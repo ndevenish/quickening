@@ -246,19 +246,26 @@ uncertainty):
    Pairing Friedel mates within one still doesn't work: an exact h, −h pair can't both be
    in diffraction on the same still.
 
-**Outputs and selection:**
+**Outputs and selection** (implemented in M4; parameters are PHIL, like every other
+command):
 
 ```
-quicken screen data.nxs --table screen.parquet \
-    --select "n_spots >= 30 && fwhm_med < 4.8 && ice_score < 0.2" --selected frames.txt
-quicken screen select screen.parquet --where "..." --selected frames.txt   # no reprocessing
+quicken screen data.nxs table=screen.parquet \
+    select="n_spots >= 30 && d_min < 3" selected=frames.txt
+quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessing
 ```
 
-- The table is Arrow, written as Parquet (CSV and JSON also available), in row groups as frames
-  complete.
-- `--select` / `--where`: a small hand-written expression language over the table's
-  columns: numbers, arithmetic, comparisons, `&& || !`, and a few functions (`abs`, `sqrt`,
-  `isnan`). Unknown column names get an error that lists the available ones.
-- `--selected`: a frame list (indices/ranges), or a sparse `.expt` that keeps original
-  indices (as `--hits-only`) and goes straight into `dials.ssx_index`.
+- The table (`output.table`) is Arrow, written as Parquet in row groups of 1024 frames as
+  they complete; `.csv` and `.json` also work. Columns so far: `image` (the DIALS image
+  number, 1-based), `n_spots` (after the size and peak–centroid filters), `n_strong`
+  (pixels), `strong_fraction`, `total_intensity` (summed counts of the filtered spots),
+  `d_min` (Å, smallest d among the filtered spots' centroids; NaN without spots). M4b
+  adds the feature columns above.
+- `select`: a small hand-written expression language over the table's columns:
+  numbers, arithmetic, comparisons, `&& || !` (also `and or not`), and the functions
+  `abs`, `sqrt`, `isnan`. Unknown column names get an error that lists the available
+  ones. With a table (`.parquet`/`.csv`) as the input, only the selection runs.
+- `output.selected`: the selected image numbers as inclusive ranges, one per line
+  (`12`, `15-20`). Later: a sparse `.expt` that keeps original indices (as
+  `--hits-only`) and goes straight into `dials.ssx_index`.
 - Live progress on stderr: frames/s and the running fraction that passes the selection.

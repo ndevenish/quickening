@@ -8,7 +8,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Extensions recognised as input data or models.
-pub const INPUT_EXTENSIONS: &[&str] = &["expt", "refl", "nxs", "h5", "nx5", "hdf5"];
+pub const INPUT_EXTENSIONS: &[&str] = &[
+    "expt", "refl", "nxs", "h5", "nx5", "hdf5", "parquet", "pq", "csv",
+];
 
 /// A classified positional argument.
 #[derive(Debug, Clone, PartialEq, Eq)]

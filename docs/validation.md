@@ -51,6 +51,22 @@ For `screen` and non-DIALS algorithms:
   albion and the grid scans. Report ROC/AUC per candidate score, and agreement with the
   DIALS ≥ 30-spot proxy (this also tests the proxy itself,
   [spotfinding §2](spotfinding.md#2-hit-finding-outputs)).
+
+  Measured by `tools/parity/screen_roc.py` (truth from `dials.ssx_index` without a
+  cell, in `quicken_ref/albion_ssx/`). **albion, 2026-11-27**, `poisson_local` defaults
+  (7×7, k = 3, min_count = 2): 268 of 1600 images indexed.
+
+  | Score | AUC |
+  |---|---|
+  | quicken `n_strong` | 0.847 |
+  | DIALS `n_spots` (`dispersion_extended`) | 0.833 |
+  | quicken `n_spots` | 0.819 |
+  | quicken `total_intensity` | 0.817 |
+
+  The ≥ 30-spot proxy: quicken recall 0.918 and precision 0.354, DIALS 0.918 and 0.355.
+  They agree on 99.94% of images, and the per-image spot counts have Spearman ρ = 0.93.
+  The proxy's low precision is the proxy's, not the threshold's: 448 images with ≥ 30
+  spots did not index. Grid-scan ROC is pending their image data.
 - **Spot recall and precision** against DIALS `dispersion_extended`, matching spots by
   centroid within 1.5 px, plus a rank correlation of per-frame spot counts.
 - **Beam centre:** truth is the centre after `dials.refine` on the reference sets. Shift

@@ -6,6 +6,7 @@
 
 pub mod find_spots;
 pub mod import;
+pub mod screen;
 
 use std::path::PathBuf;
 

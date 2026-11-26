@@ -1,0 +1,65 @@
+# quicken screen master parameters (docs/spotfinding.md §4). quicken-only; spot finding
+# parameters keep dials.find_spots' names where they mean the same thing.
+output {
+  table = None
+    .help = "Write the per-frame table here (.parquet, .csv or .json)."
+    .type = str
+  selected = None
+    .help = "Write the image numbers (1-based) of frames passing 'select' here, as"
+            "inclusive ranges, one per line."
+    .type = str
+  log = 'quicken.screen.log'
+    .help = "The log filename"
+    .type = str
+}
+select = None
+  .help = "Selection expression over the table's columns, e.g."
+          "'n_spots >= 30 && d_min < 3'. Operators: + - * / < <= > >= == !="
+          "&& || ! (and, or, not), functions abs, sqrt, isnan. With a table as"
+          "input, selects from it without reprocessing."
+  .type = str
+spotfinder {
+  threshold {
+    algorithm = *poisson_local
+      .help = "The threshold algorithm (docs/spotfinding.md §1)."
+      .type = choice
+    poisson_local
+      .help = "A pixel is strong if v >= m + k*sqrt(g*m), m the window mean."
+    {
+      kernel_size = 3 3
+        .help = "Half-sizes of the window, (2*nx+1) x (2*ny+1) pixels; at most 5 5."
+        .type = ints(size=2, value_min=0, value_max=5)
+        .expert_level = 1
+      sigma_strong = 3
+        .help = "k: standard deviations above the local mean."
+        .type = float(value_min=0)
+      gain = None
+        .help = "g: detector gain (None = 1)."
+        .type = float(value_min=0, allow_none=True)
+        .expert_level = 1
+      min_local = 2
+        .help = "Minimum usable pixels in the window."
+        .type = int(value_min=0)
+        .expert_level = 1
+      min_count = 2
+        .help = "Minimum pixel value for a strong pixel."
+        .type = int
+        .expert_level = 1
+    }
+  }
+  filter {
+    min_spot_size = Auto
+      .help = "The minimum number of contiguous pixels for a spot to be"
+              "accepted by the filtering algorithm."
+      .type = int(value_min=1, allow_none=True)
+    max_spot_size = 1000
+      .help = "The maximum number of contiguous pixels for a spot to be"
+              "accepted by the filtering algorithm."
+      .type = int(value_min=1, allow_none=True)
+    max_separation = 2
+      .help = "The maximum peak-to-centroid separation (in pixels) for a spot"
+              "to be accepted by the filtering algorithm."
+      .type = float(value_min=0, allow_none=True)
+      .expert_level = 1
+  }
+}

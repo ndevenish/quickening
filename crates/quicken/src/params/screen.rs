@@ -1,0 +1,95 @@
+//! `screen` parameters.
+
+use phil_rs::Auto;
+use serde::Deserialize;
+
+use super::Master;
+
+pub const MASTER: Master = Master {
+    dials_program: "quicken.screen",
+    text: include_str!("screen.phil"),
+    dials_paths: "",
+};
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Params {
+    pub output: Output,
+    pub select: Option<String>,
+    pub spotfinder: Spotfinder,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Output {
+    pub table: Option<String>,
+    pub selected: Option<String>,
+    pub log: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Spotfinder {
+    pub threshold: Threshold,
+    pub filter: Filter,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Algorithm {
+    PoissonLocal,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Threshold {
+    pub algorithm: Algorithm,
+    pub poisson_local: PoissonLocal,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct PoissonLocal {
+    pub kernel_size: [u32; 2],
+    pub sigma_strong: f64,
+    pub gain: Option<f64>,
+    pub min_local: u32,
+    pub min_count: i32,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Filter {
+    pub min_spot_size: Option<Auto<u32>>,
+    pub max_spot_size: Option<u32>,
+    pub max_separation: Option<f64>,
+}
+
+impl Params {
+    pub fn from_value(v: &phil_rs::Value) -> Result<Self, super::ParamError> {
+        phil_rs::from_value(v).map_err(|e| super::ParamError(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_suffixes() {
+        let r = MASTER
+            .resolve(
+                &[],
+                &[
+                    "table=s.parquet".into(),
+                    "select=n_spots >= 30".into(),
+                    "sigma_strong=4".into(),
+                ],
+            )
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.output.table.as_deref(), Some("s.parquet"));
+        assert_eq!(p.select.as_deref(), Some("n_spots >= 30"));
+        assert_eq!(p.spotfinder.threshold.algorithm, Algorithm::PoissonLocal);
+        let pl = &p.spotfinder.threshold.poisson_local;
+        assert_eq!(
+            (pl.kernel_size, pl.sigma_strong, pl.min_count),
+            ([3, 3], 4.0, 2)
+        );
+        assert_eq!(p.spotfinder.filter.min_spot_size, Some(Auto::Auto));
+    }
+}

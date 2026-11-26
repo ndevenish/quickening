@@ -1,0 +1,364 @@
+//! `quicken screen`: rapid per-frame screening (docs/spotfinding.md §4, M4).
+//!
+//! Pipeline (docs/ingest.md §1): one reader thread reads raw chunks (all HDF5 calls)
+//! into a bounded channel; rayon workers decode and run the fused threshold+label
+//! kernel; the collector writes rows in image order and evaluates the selection.
+//!
+//! With a table (`.parquet`, `.csv`) as input, only the selection runs.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
+use dx2rs::{Detector, ExperimentList};
+use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames};
+use quicken_spotfinder::filter::SpotFilter;
+use quicken_spotfinder::{PixelMask, PoissonLocal, cpu};
+use rayon::prelude::*;
+use tracing::{info, warn};
+
+use super::CommandResult;
+use crate::params::screen::Params;
+
+fn is_table(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "parquet" | "pq" | "csv"))
+}
+
+pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
+    let select = params
+        .select
+        .as_deref()
+        .map(|s| Expr::parse(s, &COLUMNS).map_err(|e| format!("select: {e}")))
+        .transpose()?;
+    if params.output.selected.is_some() && select.is_none() {
+        return Err("output.selected needs a 'select' expression".into());
+    }
+    if let [one] = inputs
+        && is_table(one)
+    {
+        return select_from_table(one, params, select.as_ref());
+    }
+    let list = super::load_experiments(inputs)?;
+    let job = Job::new(&list, params)?;
+    let threads =
+        nproc.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| e.to_string())?;
+    info!(
+        "Screening {} images of {} ({}×{} {:?}) on {threads} threads",
+        job.frames.len(),
+        job.source.path().display(),
+        job.source.shape().1,
+        job.source.shape().0,
+        job.source.pixel_type()
+    );
+    let mut writer = params
+        .output
+        .table
+        .as_deref()
+        .map(|t| TableWriter::create(Path::new(t)))
+        .transpose()?;
+
+    let start = Instant::now();
+    let (raw_tx, raw_rx) = crossbeam_channel::bounded::<(usize, RawChunk)>(2 * threads);
+    let (row_tx, row_rx) = mpsc::channel::<(usize, Result<FrameRow, String>)>();
+    let mut selected = Vec::new();
+    let mut n_done = 0usize;
+    let mut error = None;
+    std::thread::scope(|s| {
+        // Reader: all HDF5 work.
+        let reader = s.spawn(|| -> Result<(), String> {
+            for (k, &frame) in job.frames.iter().enumerate() {
+                let mut raw = RawChunk::default();
+                job.source
+                    .read_raw(frame, &mut raw)
+                    .map_err(|e| e.to_string())?;
+                if raw_tx.send((k, raw)).is_err() {
+                    break; // the workers stopped
+                }
+            }
+            drop(raw_tx);
+            Ok(())
+        });
+        // Workers.
+        let job = &job;
+        s.spawn(move || {
+            pool.install(|| {
+                raw_rx
+                    .into_iter()
+                    .par_bridge()
+                    .for_each_with(row_tx, |tx, (k, raw)| {
+                        let _ = tx.send((k, job.process(&raw)));
+                    });
+            });
+        });
+        // Collector: rows in order.
+        let mut pending = BTreeMap::new();
+        let mut next = 0usize;
+        let mut last_log = Instant::now();
+        for (k, row) in row_rx {
+            pending.insert(k, row);
+            while let Some(row) = pending.remove(&next) {
+                next += 1;
+                let row = match row {
+                    Ok(r) => r,
+                    Err(e) => {
+                        error.get_or_insert(e);
+                        continue;
+                    }
+                };
+                n_done += 1;
+                if let Some(e) = &select
+                    && e.matches(&|i| row.get(i))
+                {
+                    selected.push(row.image);
+                }
+                if let Some(w) = &mut writer
+                    && let Err(e) = w.push(row)
+                {
+                    error.get_or_insert(e);
+                }
+            }
+            if last_log.elapsed() > Duration::from_secs(2) {
+                last_log = Instant::now();
+                let rate = n_done as f64 / start.elapsed().as_secs_f64();
+                let sel = select
+                    .as_ref()
+                    .map(|_| format!(", {} selected", selected.len()))
+                    .unwrap_or_default();
+                info!("{n_done}/{} images, {rate:.0}/s{sel}", job.frames.len());
+            }
+        }
+        if let Err(e) = reader.join().expect("reader thread") {
+            error.get_or_insert(e);
+        }
+    });
+    if let Some(e) = error {
+        return Err(e);
+    }
+    let secs = start.elapsed().as_secs_f64();
+    info!(
+        "Screened {n_done} images in {secs:.1} s ({:.0} images/s)",
+        n_done as f64 / secs
+    );
+    if let Some(w) = writer {
+        let n = w.finish()?;
+        info!(
+            "Wrote {n} rows to {}",
+            params.output.table.as_deref().unwrap_or("")
+        );
+    }
+    report_selection(params, select.as_ref(), &selected, n_done)
+}
+
+fn report_selection(
+    params: &Params,
+    select: Option<&Expr>,
+    selected: &[u32],
+    n: usize,
+) -> CommandResult {
+    let Some(e) = select else {
+        return Ok(());
+    };
+    info!(
+        "{} of {n} images pass '{}' ({:.1}%)",
+        selected.len(),
+        e.source(),
+        100.0 * selected.len() as f64 / n.max(1) as f64
+    );
+    if let Some(out) = &params.output.selected {
+        std::fs::write(out, frames::format_ranges(selected)).map_err(|e| format!("{out}: {e}"))?;
+        info!("Wrote the selected image numbers to {out}");
+    }
+    Ok(())
+}
+
+fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> CommandResult {
+    let table = Table::read(path)?;
+    let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+    let Some(src) = select.map(Expr::source) else {
+        info!(
+            "{}: {} rows, columns {}",
+            path.display(),
+            table.n_rows(),
+            names.join(", ")
+        );
+        return Ok(());
+    };
+    // Bind the expression to this table's columns (it may come from another version).
+    let expr = Expr::parse(src, &names).map_err(|e| format!("select: {e}"))?;
+    let images = table
+        .column("image")
+        .ok_or_else(|| format!("{}: no 'image' column", path.display()))?;
+    let selected: Vec<u32> = (0..table.n_rows())
+        .filter(|&r| expr.matches(&|c| table.columns[c][r]))
+        .map(|r| images[r] as u32)
+        .collect();
+    report_selection(params, Some(&expr), &selected, table.n_rows())
+}
+
+/// Everything a worker needs to process a frame.
+struct Job {
+    source: NexusImageSource,
+    /// File frame indices (0-based) to screen, in order.
+    frames: Vec<usize>,
+    map: ValueMap,
+    static_mask: Option<Vec<bool>>,
+    trusted_range: (f64, f64),
+    algorithm: PoissonLocal,
+    filter: SpotFilter,
+    detector: Detector,
+    s0: [f64; 3],
+}
+
+thread_local! {
+    static BUFFERS: std::cell::RefCell<(ImageBuf, cpu::Scratch)> =
+        std::cell::RefCell::new((ImageBuf::U16(Vec::new()), cpu::Scratch::default()));
+}
+
+impl Job {
+    fn new(list: &ExperimentList, params: &Params) -> Result<Job, String> {
+        let [imageset] = &list.imagesets[..] else {
+            return Err(format!(
+                "screen needs exactly one imageset, found {}",
+                list.imagesets.len()
+            ));
+        };
+        let expt = list
+            .experiments
+            .first()
+            .ok_or("no experiments in the input")?;
+        let detector =
+            list.detectors[expt.detector.ok_or("experiment without a detector")?].clone();
+        let beam = &list.beams[expt.beam.ok_or("experiment without a beam")?];
+        if detector.panels.len() != 1 {
+            return Err(format!(
+                "screen supports single-panel detectors for now; this one has {} panels",
+                detector.panels.len()
+            ));
+        }
+        let path = Path::new(&imageset.template);
+        let source = NexusImageSource::open(path).map_err(|e| e.to_string())?;
+        let frames: Vec<usize> = match &imageset.single_file_indices {
+            Some(ix) => ix.clone(),
+            None => match expt.scan.map(|i| &list.scans[i]) {
+                Some(scan) => {
+                    let [a, b] = scan.image_range;
+                    (a.max(1) as usize - 1..b as usize).collect()
+                }
+                None => (0..source.n_images()).collect(),
+            },
+        };
+        let panel = detector.panel(0);
+        let (h, w) = source.shape();
+        if panel.image_size != [w, h] {
+            return Err(format!(
+                "the panel is {:?} pixels but the images are {w}×{h}",
+                panel.image_size
+            ));
+        }
+        // Static mask: the file's pixel mask and the panel's mask rectangles.
+        let nx = dx2rs::format::nxmx::Nxmx::open(path).map_err(|e| e.to_string())?;
+        let mut static_mask = nx
+            .static_mask()
+            .map_err(|e| e.to_string())?
+            .and_then(|mut m| (!m.is_empty()).then(|| m.swap_remove(0)));
+        if !panel.mask.is_empty() {
+            let m = static_mask.get_or_insert_with(|| vec![true; w * h]);
+            for &[x0, y0, x1, y1] in &panel.mask {
+                let clamp = |v: i64, n: usize| v.clamp(0, n as i64) as usize;
+                for y in clamp(y0, h)..clamp(y1, h) {
+                    m[y * w + clamp(x0, w)..y * w + clamp(x1, w)].fill(false);
+                }
+            }
+        }
+        if static_mask.as_ref().is_some_and(|m| m.len() != w * h) {
+            warn!("the static mask does not match the image size; ignoring it");
+            static_mask = None;
+        }
+        let pl = &params.spotfinder.threshold.poisson_local;
+        let algorithm = PoissonLocal {
+            kernel_size: (pl.kernel_size[0] as usize, pl.kernel_size[1] as usize),
+            sigma_strong: pl.sigma_strong,
+            gain: pl.gain.unwrap_or(1.0),
+            min_local: pl.min_local,
+            min_count: pl.min_count,
+        };
+        algorithm.validate()?;
+        let f = &params.spotfinder.filter;
+        let filter = SpotFilter {
+            min_spot_size: match f.min_spot_size {
+                Some(phil_rs::Auto::Value(v)) => v,
+                _ => SpotFilter::auto_min_spot_size(&panel.kind),
+            },
+            max_spot_size: f.max_spot_size.unwrap_or(u32::MAX),
+            max_separation: f.max_separation.unwrap_or(f64::INFINITY),
+        };
+        Ok(Job {
+            map: source.value_map(),
+            frames,
+            static_mask,
+            trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
+            algorithm,
+            filter,
+            s0: beam.s0(),
+            detector,
+            source,
+        })
+    }
+
+    fn process(&self, raw: &RawChunk) -> Result<FrameRow, String> {
+        BUFFERS.with_borrow_mut(|(buf, scratch)| {
+            self.source
+                .decode_into(raw, buf)
+                .map_err(|e| e.to_string())?;
+            let (_, width) = self.source.shape();
+            let mask = PixelMask {
+                static_mask: self.static_mask.as_deref(),
+                trusted_range: self.trusted_range,
+            };
+            let map = self.map;
+            let result = match buf {
+                ImageBuf::U16(v) => cpu::poisson_local(
+                    v,
+                    width,
+                    |x| map.value(u32::from(x)),
+                    &mask,
+                    &self.algorithm,
+                    scratch,
+                ),
+                ImageBuf::U32(v) => {
+                    cpu::poisson_local(v, width, |x| map.value(x), &mask, &self.algorithm, scratch)
+                }
+            };
+            let panel = self.detector.panel(0);
+            let mut n_spots = 0u32;
+            let mut total = 0f64;
+            let mut d_min = f64::NAN;
+            for spot in result.spots.iter().filter(|s| self.filter.accepts(s)) {
+                n_spots += 1;
+                total += spot.sum as f64;
+                if let Some((x, y)) = spot.centroid() {
+                    let d = panel.resolution_at_pixel(self.s0, [x, y]);
+                    if d_min.is_nan() || d < d_min {
+                        d_min = d;
+                    }
+                }
+            }
+            Ok(FrameRow {
+                image: raw.index as u32 + 1,
+                n_spots,
+                n_strong: result.n_strong as u64,
+                strong_fraction: result.n_strong as f64 / result.n_valid.max(1) as f64,
+                total_intensity: total,
+                d_min,
+            })
+        })
+    }
+}

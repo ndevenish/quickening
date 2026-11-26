@@ -87,7 +87,7 @@ impl Command {
         match self {
             Command::FindSpots(_) => Some(params::find_spots::MASTER),
             Command::Import(_) => Some(params::import::MASTER),
-            Command::Screen(_) => None,
+            Command::Screen(_) => Some(params::screen::MASTER),
         }
     }
     fn name(&self) -> &'static str {
@@ -204,7 +204,9 @@ fn main() -> ExitCode {
         Command::FindSpots(_) => params::find_spots::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|_| Err("find_spots is not implemented yet".to_string())),
-        Command::Screen(_) => Err("screen is not implemented yet".to_string()),
+        Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
