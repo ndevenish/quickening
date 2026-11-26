@@ -41,6 +41,8 @@ arrow-schema = "60.2"
 parquet = { version = "60.2", default-features = false, features = ["arrow", "snap"] }
 rayon = "1.12"
 crossbeam-channel = "0.5"
+comfy-table = { version = "8.0", default-features = false }
+indicatif = "0.18"
 #
 # External projects
 phil-rs = { path = "external/phil-rs", features = ["serde"] } # git submodule; separate project

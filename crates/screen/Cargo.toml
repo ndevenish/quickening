@@ -12,6 +12,7 @@ quicken-spotfinder.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
 parquet.workspace = true
+comfy-table.workspace = true
 
 [lints]
 workspace = true

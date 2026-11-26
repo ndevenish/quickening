@@ -15,6 +15,7 @@ crossbeam-channel.workspace = true
 quicken-screen.workspace = true
 quicken-spotfinder.workspace = true
 rayon.workspace = true
+indicatif.workspace = true
 clap.workspace = true
 anstream.workspace = true
 terminal_size.workspace = true

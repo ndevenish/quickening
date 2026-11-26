@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tracing::info;
 
 use super::CommandResult;
-use super::screen::{Job, PipelineStats, run_pipeline};
+use super::screen::{Job, PipelineStats, Progress, run_pipeline};
 use crate::params::bench::{self as bp, Params};
 
 /// Bump when the JSON layout changes incompatibly.
@@ -280,7 +280,7 @@ fn bench_pipeline(job: &Job, params: &Params, nproc: Option<usize>) -> Result<Va
     let frames = &job.frames[..n];
     let mut runs = Vec::new();
     for &t in &threads {
-        let s: PipelineStats = run_pipeline(job, frames, t, false, |_| Ok(()))?;
+        let s: PipelineStats = run_pipeline(job, frames, t, Progress::Off, |_| Ok(false))?;
         let rate = s.frames as f64 / s.wall;
         info!(
             "Pipeline, {t:>3} threads: {rate:7.1} frames/s (per frame: read {:.2} ms, decode {:.2}, kernel {:.2}, post {:.2} ms CPU)",
@@ -709,10 +709,10 @@ mod tests {
     fn synthetic_frames_have_spots() {
         let job = synthetic_job(&params(bp::PixelType::U16).synthetic).unwrap();
         let mut seen = 0;
-        run_pipeline(&job, &job.frames[..4], 2, false, |r| {
+        run_pipeline(&job, &job.frames[..4], 2, Progress::Off, |r| {
             assert!(r.n_spots > 20, "{r:?}");
             seen += 1;
-            Ok(())
+            Ok(false)
         })
         .unwrap();
         assert_eq!(seen, 4);

@@ -7,7 +7,7 @@
 //! With a table (`.parquet`, `.csv`) as input, only the selection runs.
 
 use std::collections::BTreeMap;
-use std::io::{self, IsTerminal, StdoutLock};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
 use dx2rs::{Detector, ExperimentList};
-use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, TextTable, frames, shape};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
+use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::{PixelMask, PoissonLocal, cpu};
 use rayon::prelude::*;
@@ -63,22 +64,37 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .map(|t| TableWriter::create(Path::new(t)))
         .transpose()?;
     let mut selected = Vec::new();
-    let mut printer = Printer::new(params, &COLUMNS, select.is_some());
-    // The streamed table is the progress report on a terminal.
-    let progress = !(printer.is_active() && io::stdout().is_terminal());
+    // Kept for printing at the end, column-major as `Table`.
+    let mut kept = Table {
+        names: COLUMNS.iter().map(|c| c.to_string()).collect(),
+        columns: vec![Vec::new(); COLUMNS.len()],
+    };
+    let mut pass = Vec::new();
+    let progress = if select.is_some() {
+        Progress::FramesAndHits
+    } else {
+        Progress::Frames
+    };
     let stats = run_pipeline(&job, &job.frames, threads, progress, |row| {
-        let values: Vec<f64> = (0..COLUMNS.len()).map(|i| row.get(i)).collect();
-        let pass = select.as_ref().is_some_and(|e| e.matches(&|i| values[i]));
-        if pass {
+        let hit = select.as_ref().is_some_and(|e| e.matches(&|i| row.get(i)));
+        if hit {
             selected.push(row.image);
         }
-        printer.row(&values, pass);
+        if params.output.print_table {
+            for (i, c) in kept.columns.iter_mut().enumerate() {
+                c.push(row.get(i));
+            }
+            pass.push(hit);
+        }
         match &mut writer {
             Some(w) => w.push(row),
             None => Ok(()),
         }
+        .map(|()| hit)
     })?;
-    printer.finish();
+    if params.output.print_table {
+        print_table(&kept, select.as_ref().map(|e| (e.source(), &pass[..])));
+    }
     info!(
         "Screened {} images in {:.1} s ({:.0} images/s)",
         stats.frames,
@@ -95,47 +111,37 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     report_selection(params, select.as_ref(), &selected, stats.frames)
 }
 
-/// The table on stdout (`output.print_table`). Stops quietly if stdout goes away (e.g.
-/// `| head`); screening carries on.
-#[derive(Debug)]
-struct Printer(Option<TextTable<StdoutLock<'static>>>);
-
-impl Printer {
-    fn new(params: &Params, names: &[&str], marked: bool) -> Printer {
-        let mut p = Printer(None);
-        if params.output.print_table {
-            p.0 = p.check(TextTable::new(io::stdout().lock(), names, marked));
-        }
-        p
+/// Print the table and its legend to stdout. A closed stdout (e.g. `| head`) is not an
+/// error.
+fn print_table(table: &Table, select: Option<(&str, &[bool])>) {
+    let text = quicken_screen::text::render(table, select);
+    if let Err(e) = io::stdout().lock().write_all(text.as_bytes())
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        warn!("could not print the table: {e}");
     }
+}
 
-    fn is_active(&self) -> bool {
-        self.0.is_some()
-    }
+/// What [`run_pipeline`] reports while it runs: a progress bar on a terminal (stderr),
+/// otherwise a log line every few seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    Off,
+    Frames,
+    /// Also the number of rows `on_row` reported as passing the selection.
+    FramesAndHits,
+}
 
-    fn check<T>(&mut self, r: io::Result<T>) -> Option<T> {
-        r.inspect_err(|e| {
-            self.0 = None;
-            if e.kind() != io::ErrorKind::BrokenPipe {
-                warn!("stopped printing the table: {e}");
-            }
-        })
-        .ok()
-    }
-
-    fn row(&mut self, values: &[f64], selected: bool) {
-        if let Some(t) = &mut self.0 {
-            let r = t.row(values, selected);
-            self.check(r);
-        }
-    }
-
-    fn finish(mut self) {
-        if let Some(t) = self.0.take() {
-            let r = t.finish();
-            self.check(r);
-        }
-    }
+fn progress_bar(n: usize) -> ProgressBar {
+    let style = ProgressStyle::with_template(
+        "{percent:>3}%|{wide_bar}| {pos}/{len} [{elapsed_precise}<{eta_precise}, {rate}]{msg}",
+    )
+    .expect("valid template")
+    .with_key("rate", |s: &ProgressState, w: &mut dyn std::fmt::Write| {
+        let _ = write!(w, "{:.0} images/s", s.per_sec());
+    })
+    .progress_chars("█▉▊▋▌▍▎▏ ");
+    ProgressBar::with_draw_target(Some(n as u64), ProgressDrawTarget::stderr()).with_style(style)
 }
 
 /// Timings of one pipeline run, in seconds. Stage times are summed over threads.
@@ -165,13 +171,13 @@ fn secs(ns: &AtomicU64) -> f64 {
 }
 
 /// Screen `frames` of `job`'s source on `threads` workers; `on_row` gets the rows in
-/// image order.
+/// image order and says whether the row passes the selection (for [`Progress`]).
 pub fn run_pipeline(
     job: &Job,
     frames: &[usize],
     threads: usize,
-    progress: bool,
-    mut on_row: impl FnMut(FrameRow) -> Result<(), String>,
+    progress: Progress,
+    mut on_row: impl FnMut(FrameRow) -> Result<bool, String>,
 ) -> Result<PipelineStats, String> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -218,22 +224,49 @@ pub fn run_pipeline(
         let mut pending = BTreeMap::new();
         let mut next = 0usize;
         let mut last_log = Instant::now();
+        let mut hits = 0usize;
+        let bar = (progress != Progress::Off && io::stderr().is_terminal())
+            .then(|| progress_bar(frames.len()));
+        let hits_text = |hits: usize, n: usize| match progress {
+            Progress::FramesAndHits => {
+                format!(
+                    ", {hits} hits ({:.1}%)",
+                    100.0 * hits as f64 / n.max(1) as f64
+                )
+            }
+            _ => String::new(),
+        };
         for (k, row) in row_rx {
             pending.insert(k, row);
             while let Some(row) = pending.remove(&next) {
                 next += 1;
                 match row.and_then(&mut on_row) {
-                    Ok(()) => n_done += 1,
+                    Ok(hit) => {
+                        n_done += 1;
+                        hits += usize::from(hit);
+                    }
                     Err(e) => {
                         error.get_or_insert(e);
                     }
                 }
             }
-            if progress && last_log.elapsed() > Duration::from_secs(2) {
+            if let Some(bar) = &bar {
+                bar.set_position(n_done as u64);
+                bar.set_message(hits_text(hits, n_done));
+            } else if progress != Progress::Off && last_log.elapsed() > Duration::from_secs(2) {
                 last_log = Instant::now();
                 let rate = n_done as f64 / start.elapsed().as_secs_f64();
-                info!("{n_done}/{} images, {rate:.0}/s", frames.len());
+                info!(
+                    "{n_done}/{} images, {rate:.0}/s{}",
+                    frames.len(),
+                    hits_text(hits, n_done)
+                );
             }
+        }
+        if let Some(bar) = bar {
+            bar.finish();
+            // indicatif leaves the cursor at the end of the bar.
+            eprintln!();
         }
         match reader.join().expect("reader thread") {
             Ok(t) => read = t,
@@ -285,17 +318,15 @@ fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> Com
     let expr = select
         .map(|e| Expr::parse(e.source(), &names).map_err(|e| format!("select: {e}")))
         .transpose()?;
-    let mut printer = Printer::new(params, &names, expr.is_some());
-    let mut pass = vec![false; table.n_rows()];
-    let mut values = vec![0.0; names.len()];
-    for (r, p) in pass.iter_mut().enumerate() {
-        for (v, c) in values.iter_mut().zip(&table.columns) {
-            *v = c[r];
-        }
-        *p = expr.as_ref().is_some_and(|e| e.matches(&|c| values[c]));
-        printer.row(&values, *p);
+    let pass: Vec<bool> = (0..table.n_rows())
+        .map(|r| {
+            expr.as_ref()
+                .is_some_and(|e| e.matches(&|c| table.columns[c][r]))
+        })
+        .collect();
+    if params.output.print_table {
+        print_table(&table, expr.as_ref().map(|e| (e.source(), &pass[..])));
     }
-    printer.finish();
     let Some(expr) = expr else {
         info!(
             "{}: {} rows, columns {}",

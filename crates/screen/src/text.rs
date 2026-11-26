@@ -1,15 +1,18 @@
-//! The per-frame table as text: a Unicode box table written a row at a time, so it can
-//! stream as frames complete. Column widths are fixed up front from the column names
-//! (table crates size columns from all the rows, which rules out streaming).
+//! The per-frame table as text, for the terminal: a legend explaining each column, then a
+//! Unicode box table (comfy-table). The legend is right-aligned to the table's edge.
 
-use std::io::{self, Write};
+use comfy_table::presets::UTF8_FULL_CONDENSED;
+use comfy_table::{CellAlignment, ContentArrangement, Table as Grid};
+
+use crate::Table;
 
 /// How one column is shown.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Col {
-    header: String,
-    width: usize,
+    header: &'static str,
     kind: Kind,
+    /// What the column means, with units.
+    meaning: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -20,25 +23,53 @@ enum Kind {
 }
 
 impl Col {
-    fn for_name(name: &str) -> Col {
-        let (header, width, kind) = match name {
-            "image" => ("image", 6, Kind::Int),
-            "n_spots" => ("n_spots", 7, Kind::Int),
-            "n_strong" => ("n_strong", 8, Kind::Int),
-            "strong_fraction" => ("strong%", 7, Kind::Percent(3)),
-            "total_intensity" => ("intensity", 10, Kind::Int),
-            "d_min" => ("d_min", 5, Kind::Fixed(2)),
-            "fwhm_med" => ("fwhm", 5, Kind::Fixed(2)),
-            "fwhm_radial_med" => ("fwhm_rad", 8, Kind::Fixed(2)),
-            "fwhm_tangential_med" => ("fwhm_tan", 8, Kind::Fixed(2)),
-            "ellipticity_med" => ("ellip", 5, Kind::Fixed(2)),
-            other => (other, other.len().max(8), Kind::Fixed(3)),
+    fn for_name(name: &str) -> Option<Col> {
+        let (header, kind, meaning) = match name {
+            "image" => ("image", Kind::Int, "DIALS image number (1-based)"),
+            "n_spots" => (
+                "n_spots",
+                Kind::Int,
+                "spots passing the size and peak–centroid filters",
+            ),
+            "n_strong" => ("n_strong", Kind::Int, "strong pixels"),
+            "strong_fraction" => (
+                "strong%",
+                Kind::Percent(3),
+                "strong pixels, % of usable pixels",
+            ),
+            "total_intensity" => (
+                "intensity",
+                Kind::Int,
+                "summed counts of the spots (background-subtracted)",
+            ),
+            "d_min" => (
+                "d_min",
+                Kind::Fixed(2),
+                "highest resolution among the spots (Å)",
+            ),
+            "fwhm_med" => ("fwhm", Kind::Fixed(2), "median FWHM of the spots (px)"),
+            "fwhm_radial_med" => (
+                "fwhm_rad",
+                Kind::Fixed(2),
+                "median spot FWHM radial to the beam centre (px)",
+            ),
+            "fwhm_tangential_med" => (
+                "fwhm_tan",
+                Kind::Fixed(2),
+                "median spot FWHM tangential to the beam centre (px)",
+            ),
+            "ellipticity_med" => (
+                "ellip",
+                Kind::Fixed(2),
+                "median spot ellipticity, 1 − σ_minor/σ_major",
+            ),
+            _ => return None,
         };
-        Col {
-            header: header.into(),
-            width,
+        Some(Col {
+            header,
             kind,
-        }
+            meaning,
+        })
     }
 
     fn format(&self, v: f64) -> String {
@@ -50,96 +81,86 @@ impl Col {
             Kind::Fixed(p) => format!("{v:.p$}"),
             Kind::Percent(p) => format!("{:.p$}", 100.0 * v),
         };
-        if s.chars().count() > self.width {
-            format!("{v:.1e}")
-        } else {
-            s
-        }
+        // Keep columns narrow: very large values in scientific notation.
+        if s.len() > 10 { format!("{v:.3e}") } else { s }
     }
 }
 
-/// Writes rows of a table as a box table. Call [`TextTable::finish`] to close the box.
-#[derive(Debug)]
-pub struct TextTable<W: Write> {
-    out: W,
-    cols: Vec<Col>,
-    /// Add a column marking the rows that pass the selection.
-    marked: bool,
-}
-
-impl<W: Write> TextTable<W> {
-    /// Write the header for columns `names`, plus a `sel` column if `marked`.
-    pub fn new(mut out: W, names: &[&str], marked: bool) -> io::Result<Self> {
-        let mut cols: Vec<Col> = names.iter().map(|n| Col::for_name(n)).collect();
-        if marked {
-            cols.push(Col {
-                header: "sel".into(),
-                width: 3,
-                kind: Kind::Int,
-            });
-        }
-        for c in &mut cols {
-            c.width = c.width.max(c.header.chars().count());
-        }
-        let mut header = String::new();
-        rule(&cols, &mut header, '┌', '┬', '┐');
-        line(&cols, &mut header, cols.iter().map(|c| c.header.clone()));
-        rule(&cols, &mut header, '├', '┼', '┤');
-        out.write_all(header.as_bytes())?;
-        Ok(TextTable { out, cols, marked })
+/// Render `table` as a legend and a box table. With `select` (the expression and a flag
+/// per row), a `sel` column marks the rows that pass.
+pub fn render(table: &Table, select: Option<(&str, &[bool])>) -> String {
+    let cols: Vec<Option<Col>> = table.names.iter().map(|n| Col::for_name(n)).collect();
+    let mut grid = Grid::new();
+    grid.load_style(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Disabled);
+    let mut header: Vec<&str> = table
+        .names
+        .iter()
+        .zip(&cols)
+        .map(|(n, c)| c.map_or(n.as_str(), |c| c.header))
+        .collect();
+    if select.is_some() {
+        header.push("sel");
     }
-
-    /// Write one row; `values` are in the column order given to [`TextTable::new`].
-    /// `selected` fills the `sel` column, if there is one.
-    pub fn row(&mut self, values: &[f64], selected: bool) -> io::Result<()> {
-        debug_assert_eq!(values.len() + usize::from(self.marked), self.cols.len());
-        let cells = self
-            .cols
+    grid.set_header(header);
+    for r in 0..table.n_rows() {
+        let mut row: Vec<String> = table
+            .columns
             .iter()
-            .zip(values)
-            .map(|(c, &v)| c.format(v))
-            .chain(
-                self.marked
-                    .then(|| if selected { "✓" } else { "" }.to_string()),
-            );
-        let mut s = String::new();
-        line(&self.cols, &mut s, cells);
-        self.out.write_all(s.as_bytes())?;
-        self.out.flush()
-    }
-
-    /// Close the box.
-    pub fn finish(mut self) -> io::Result<W> {
-        let mut s = String::new();
-        rule(&self.cols, &mut s, '└', '┴', '┘');
-        self.out.write_all(s.as_bytes())?;
-        self.out.flush()?;
-        Ok(self.out)
-    }
-}
-
-fn rule(cols: &[Col], s: &mut String, left: char, mid: char, right: char) {
-    s.push(left);
-    for (i, c) in cols.iter().enumerate() {
-        if i > 0 {
-            s.push(mid);
+            .zip(&cols)
+            .map(|(v, c)| match c {
+                Some(c) => c.format(v[r]),
+                None if v[r].is_nan() => "-".into(),
+                None => format!("{}", v[r]),
+            })
+            .collect();
+        if let Some((_, pass)) = select {
+            row.push(if pass[r] { "✓" } else { "" }.into());
         }
-        s.extend(std::iter::repeat_n('─', c.width + 2));
+        grid.add_row(row);
     }
-    s.push(right);
-    s.push('\n');
+    for c in grid.column_iter_mut() {
+        c.set_cell_alignment(CellAlignment::Right);
+    }
+    let body = grid.to_string();
+
+    // The legend: headers right-aligned, then the meaning, and the column's name for
+    // `select` where the header shortens it.
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for (name, c) in table.names.iter().zip(&cols) {
+        if let Some(c) = c {
+            let mut m = c.meaning.to_string();
+            if c.header != name {
+                m += &format!(" [{name}]");
+            }
+            entries.push((c.header.into(), m));
+        }
+    }
+    if let Some((expr, _)) = select {
+        entries.push(("sel".into(), format!("✓ = passes '{expr}'")));
+    }
+    entries.push(("-".into(), "no value (no spots, or none measurable)".into()));
+    let key_w = entries.iter().map(|(k, _)| width(k)).max().unwrap_or(0);
+    let lines: Vec<String> = entries
+        .iter()
+        .map(|(k, m)| format!("{k:>key_w$}  {m}"))
+        .collect();
+    let legend_w = lines.iter().map(|l| width(l)).max().unwrap_or(0);
+    let table_w = body.lines().next().map_or(0, width);
+    let indent = " ".repeat(table_w.saturating_sub(legend_w));
+    let mut out = String::new();
+    for l in &lines {
+        out += &format!("{indent}{l}\n");
+    }
+    out.push('\n');
+    out += &body;
+    out.push('\n');
+    out
 }
 
-fn line(cols: &[Col], s: &mut String, cells: impl Iterator<Item = String>) {
-    s.push('│');
-    for (c, cell) in cols.iter().zip(cells) {
-        let pad = c.width.saturating_sub(cell.chars().count());
-        s.push(' ');
-        s.extend(std::iter::repeat_n(' ', pad));
-        s.push_str(&cell);
-        s.push_str(" │");
-    }
-    s.push('\n');
+/// Display width in columns (every character here is one column wide).
+fn width(s: &str) -> usize {
+    s.chars().count()
 }
 
 #[cfg(test)]
@@ -147,27 +168,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn box_table() {
-        let mut t =
-            TextTable::new(Vec::new(), &["image", "d_min", "strong_fraction"], true).unwrap();
-        t.row(&[1.0, 2.345, 0.00123], true).unwrap();
-        t.row(&[12.0, f64::NAN, 0.0], false).unwrap();
-        let s = String::from_utf8(t.finish().unwrap()).unwrap();
-        let expected = "\
-┌────────┬───────┬─────────┬─────┐
-│  image │ d_min │ strong% │ sel │
-├────────┼───────┼─────────┼─────┤
-│      1 │  2.35 │   0.123 │   ✓ │
-│     12 │     - │   0.000 │     │
-└────────┴───────┴─────────┴─────┘
+    fn legend_and_table() {
+        let table = Table {
+            names: vec!["image".into(), "d_min".into(), "strong_fraction".into()],
+            columns: vec![vec![1.0, 12.0], vec![2.345, f64::NAN], vec![0.00123, 0.0]],
+        };
+        let s = render(&table, Some(("d_min < 3", &[true, false])));
+        let expected = "  image  DIALS image number (1-based)
+  d_min  highest resolution among the spots (Å)
+strong%  strong pixels, % of usable pixels [strong_fraction]
+    sel  ✓ = passes 'd_min < 3'
+      -  no value (no spots, or none measurable)
+
+┌───────┬───────┬─────────┬─────┐
+│ image ┆ d_min ┆ strong% ┆ sel │
+╞═══════╪═══════╪═════════╪═════╡
+│     1 ┆  2.35 ┆   0.123 ┆   ✓ │
+│    12 ┆     - ┆   0.000 ┆     │
+└───────┴───────┴─────────┴─────┘
 ";
         assert_eq!(s, expected);
     }
 
     #[test]
-    fn too_wide_goes_scientific() {
-        let c = Col::for_name("total_intensity");
+    fn legend_right_aligned_to_a_wide_table() {
+        let table = Table {
+            names: crate::COLUMNS.iter().map(|n| n.to_string()).collect(),
+            columns: vec![vec![1.0]; crate::COLUMNS.len()],
+        };
+        let s = render(&table, None);
+        let lines: Vec<&str> = s.lines().collect();
+        let blank = lines.iter().position(|l| l.is_empty()).unwrap();
+        let table_w = width(lines[blank + 1]);
+        let legend_w = lines[..blank].iter().map(|l| width(l)).max().unwrap();
+        assert_eq!(legend_w, table_w);
+        assert!(lines[0].starts_with(' '), "{:?}", lines[0]);
+    }
+
+    #[test]
+    fn huge_values_go_scientific() {
+        let c = Col::for_name("total_intensity").unwrap();
         assert_eq!(c.format(123456.0), "123456");
-        assert_eq!(c.format(1.5e12), "1.5e12");
+        assert_eq!(c.format(1.5e12), "1.500e12");
     }
 }

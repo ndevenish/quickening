@@ -9,4 +9,3 @@ pub mod text;
 
 pub use expr::Expr;
 pub use table::{COLUMNS, FrameRow, Table, TableWriter};
-pub use text::TextTable;
