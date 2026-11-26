@@ -23,7 +23,7 @@ use rayon::prelude::*;
 use tracing::{info, warn};
 
 use super::CommandResult;
-use crate::params::screen::Params;
+use crate::params::screen::{Params, PrintTable};
 
 fn is_table(p: &Path) -> bool {
     p.extension()
@@ -39,6 +39,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .transpose()?;
     if params.output.selected.is_some() && select.is_none() {
         return Err("output.selected needs a 'select' expression".into());
+    }
+    if params.output.print_table == Some(PrintTable::Selected) && select.is_none() {
+        return Err("print_table=selected needs a 'select' expression".into());
     }
     if let [one] = inputs
         && is_table(one)
@@ -80,7 +83,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         if hit {
             selected.push(row.image);
         }
-        if params.output.print_table {
+        let keep = match params.output.print_table {
+            Some(PrintTable::All) => true,
+            Some(PrintTable::Selected) => hit,
+            None => false,
+        };
+        if keep {
             for (i, c) in kept.columns.iter_mut().enumerate() {
                 c.push(row.get(i));
             }
@@ -92,9 +100,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         }
         .map(|()| hit)
     })?;
-    if params.output.print_table {
-        print_table(&kept, select.as_ref().map(|e| (e.source(), &pass[..])));
-    }
+    print_table(
+        params,
+        &kept,
+        select.as_ref().map(|e| (e.source(), &pass[..])),
+    );
     info!(
         "Screened {} images in {:.1} s ({:.0} images/s)",
         stats.frames,
@@ -111,10 +121,32 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     report_selection(params, select.as_ref(), &selected, stats.frames)
 }
 
-/// Print the table and its legend to stdout. A closed stdout (e.g. `| head`) is not an
-/// error.
-fn print_table(table: &Table, select: Option<(&str, &[bool])>) {
-    let text = quicken_screen::text::render(table, select);
+/// Print the table and its legend to stdout, as `output.print_table` says. With
+/// `selected`, only the rows passing the selection, without the `sel` column. A closed
+/// stdout (e.g. `| head`) is not an error.
+fn print_table(params: &Params, table: &Table, select: Option<(&str, &[bool])>) {
+    let text = match (params.output.print_table, select) {
+        (None, _) => return,
+        (Some(PrintTable::Selected), Some((_, pass))) => {
+            let columns = table
+                .columns
+                .iter()
+                .map(|c| {
+                    c.iter()
+                        .zip(pass)
+                        .filter(|&(_, &p)| p)
+                        .map(|(&v, _)| v)
+                        .collect()
+                })
+                .collect();
+            let only = Table {
+                names: table.names.clone(),
+                columns,
+            };
+            quicken_screen::text::render(&only, None)
+        }
+        _ => quicken_screen::text::render(table, select),
+    };
     if let Err(e) = io::stdout().lock().write_all(text.as_bytes())
         && e.kind() != io::ErrorKind::BrokenPipe
     {
@@ -323,9 +355,11 @@ fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> Com
                 .is_some_and(|e| e.matches(&|c| table.columns[c][r]))
         })
         .collect();
-    if params.output.print_table {
-        print_table(&table, expr.as_ref().map(|e| (e.source(), &pass[..])));
-    }
+    print_table(
+        params,
+        &table,
+        expr.as_ref().map(|e| (e.source(), &pass[..])),
+    );
     let Some(expr) = expr else {
         info!(
             "{}: {} rows, columns {}",

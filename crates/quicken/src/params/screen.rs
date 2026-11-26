@@ -21,9 +21,18 @@ pub struct Params {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Output {
     pub table: Option<String>,
-    pub print_table: bool,
+    /// `None`: don't print.
+    pub print_table: Option<PrintTable>,
     pub selected: Option<String>,
     pub log: Option<String>,
+}
+
+/// `output.print_table`.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintTable {
+    All,
+    Selected,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -84,8 +93,29 @@ mod tests {
             .unwrap();
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.output.table.as_deref(), Some("s.parquet"));
+        assert_eq!(p.output.print_table, Some(PrintTable::All));
+        let r = MASTER
+            .resolve(&[], &["print_table=selected".into()])
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.output.print_table, Some(PrintTable::Selected));
+        let r = MASTER.resolve(&[], &["print_table=None".into()]).unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.output.print_table, None);
+        let r = MASTER
+            .resolve(
+                &[],
+                &[
+                    "table=s.parquet".into(),
+                    "select=n_spots >= 30".into(),
+                    "sigma_strong=4".into(),
+                ],
+            )
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.output.table.as_deref(), Some("s.parquet"));
         assert_eq!(p.select.as_deref(), Some("n_spots >= 30"));
-        assert!(p.output.print_table);
+        assert_eq!(p.output.print_table, Some(PrintTable::All));
         assert_eq!(p.spotfinder.threshold.algorithm, Algorithm::PoissonLocal);
         let pl = &p.spotfinder.threshold.poisson_local;
         assert_eq!(
