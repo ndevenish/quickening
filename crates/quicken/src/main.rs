@@ -1,6 +1,7 @@
 //! The `quicken` executable.
 
 mod cli;
+mod commands;
 mod params;
 
 use std::process::ExitCode;
@@ -85,7 +86,8 @@ impl Command {
     fn master(&self) -> Option<params::Master> {
         match self {
             Command::FindSpots(_) => Some(params::find_spots::MASTER),
-            Command::Import(_) | Command::Screen(_) => None,
+            Command::Import(_) => Some(params::import::MASTER),
+            Command::Screen(_) => None,
         }
     }
     fn name(&self) -> &'static str {
@@ -194,15 +196,23 @@ fn main() -> ExitCode {
     if let Some(r) = &resolved {
         debug!("effective parameters:\n{}", r.as_phil(0, None));
     }
-    if let Command::FindSpots(_) = cli.command {
-        let p = params::find_spots::Params::from_value(&resolved.as_ref().expect("master").value);
-        if let Err(e) = p {
+    let value = resolved.as_ref().map(|r| &r.value);
+    let result = match &cli.command {
+        Command::Import(_) => params::import::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::import::run(&p, &classified.inputs)),
+        Command::FindSpots(_) => params::find_spots::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|_| Err("find_spots is not implemented yet".to_string())),
+        Command::Screen(_) => Err("screen is not implemented yet".to_string()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
             error!("{e}");
-            return ExitCode::from(2);
+            ExitCode::FAILURE
         }
     }
-    error!("quicken {}: not implemented yet", cli.command.name());
-    ExitCode::FAILURE
 }
 
 #[cfg(test)]

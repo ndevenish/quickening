@@ -18,6 +18,12 @@ jobs:
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init --recursive
+      - name: Install HDF5 >= 2.0 (distribution packages are 1.x)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: hdf5
+          create-args: hdf5>=2.0
+      - run: echo "HDF5_DIR=$MAMBA_ROOT_PREFIX/envs/hdf5" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

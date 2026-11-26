@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+hdf5.workspace = true
+hdf5-sys.workspace = true
 
 [lints]
 workspace = true

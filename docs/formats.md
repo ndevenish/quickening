@@ -102,6 +102,19 @@ own `scan` (`image_range [i, i]`, zero `oscillation_width`) and its own `beam`.
 `single_file_indices` are 0-based indices into the Nexus data. Scan `image_range`s are
 1-based. Rotation data has the same structure, with one experiment covering the scan.
 
+`dials.import` produces two still-sequence shapes (both implemented in
+`dx2rs::format::nxmx`, checked against DIALS 2026-11-27):
+
+- **Sample with a goniometer chain but no varying axis** (e.g. albion, DLS I24): the
+  file's scan has zero width, so the experiments share **one beam** and the file's
+  goniometer; each has a one-image scan with `oscillation` = the axis start and
+  `oscillation_width` = 0. `params` has no `lazy` key.
+- **No sample `depends_on`** (e.g. SACLA): images start as an `ImageSet` and are converted
+  with `convert_stills_to_sequences`: **one beam per image** (per-image wavelengths),
+  goniometer `(0, 1, 0)` with identity rotations, and `params.lazy = false`.
+
+Rotation scans have no `oscillation_width` column; still scans do.
+
 Paths may be relative to the `.expt` location (as in `cunir_serial_processed`): resolve them
 against the `.expt` directory on read.
 

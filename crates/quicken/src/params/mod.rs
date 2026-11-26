@@ -5,6 +5,7 @@
 //! quicken doesn't implement is reported as such instead of as unknown (docs/phil.md §6).
 
 pub mod find_spots;
+pub mod import;
 
 use std::path::PathBuf;
 

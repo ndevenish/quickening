@@ -1,0 +1,3 @@
+[env]
+# HDF5 >= 2.0 (docs: CLAUDE.md). Used only when HDF5_DIR is not already set.
+HDF5_DIR = { value = "/opt/homebrew/opt/hdf5", force = false }

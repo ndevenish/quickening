@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+dx2rs.workspace = true
 phil-rs.workspace = true
 serde.workspace = true
 tracing.workspace = true

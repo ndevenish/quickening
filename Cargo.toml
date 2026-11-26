@@ -16,15 +16,17 @@ publish = false
 # then add `<name>.workspace = true` to that crate's [dependencies].
 #
 # Internal crates
-# dx2rs = { path = "crates/dx2rs" }
+dx2rs = { path = "crates/dx2rs" }
 # quicken-accel = { path = "crates/accel" }
 # quicken-codecs = { path = "crates/codecs" }
-# quicken-h5io = { path = "crates/h5io" }
+quicken-h5io = { path = "crates/h5io" }
 # quicken-reflection = { path = "crates/reflection" }
 # quicken-spotfinder = { path = "crates/spotfinder" }
 #
 # External crates
 clap = { version = "4.6", features = ["derive"] }
+hdf5 = { package = "hdf5-metno", version = "0.15" }
+hdf5-sys = { package = "hdf5-metno-sys", version = "0.12.7" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 tracing = "0.1"

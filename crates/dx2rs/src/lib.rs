@@ -4,7 +4,9 @@
 //! ExperimentList, with `ImageSequence` as the only imageset (rotation and still
 //! sequences). `.expt` JSON compatibility, and a `Format` abstraction with NXmx first.
 
+pub mod format;
 pub mod geometry;
+pub mod identifier;
 pub mod model;
 pub mod serialize;
 

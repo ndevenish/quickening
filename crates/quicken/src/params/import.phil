@@ -1,0 +1,9 @@
+# quicken import master parameters (copied from dials.import where they exist there).
+output {
+  experiments = imported.expt
+    .help = "The output JSON or pickle file"
+    .type = str
+  log = 'quicken.import.log'
+    .help = "The log filename"
+    .type = str
+}
