@@ -429,7 +429,8 @@ Open:
   import`; detection is automatic from the scan.
 - **Grid-scan goniometers:** does `dials.import` of a grid-scan stills collection produce
   per-image goniometers? If so, §4.2's shared goniometer needs a qualifier. Verify on
-  `thaumatin_i03_grid_scans` (not yet downloaded) before M2.
+  `thaumatin_i03_grid_scans` (not yet downloaded). M2 was closed without this check;
+  Zenodo returned 504 on 2026-11-27. Only the two `.nxs` files and `_meta.h5` are needed.
 - **`output.shoeboxes` default:** `True` as in DIALS (hit-finding sets it off), or `False`
   as spotfinding §1 step 5 implies (the parity harness then overrides both sides)?
 - **`-o` flag:** keep as a quicken-specific alias of DIALS' `output.reflections`?
