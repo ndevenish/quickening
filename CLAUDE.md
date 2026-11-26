@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-quicken: a Rust reimplementation of DIALS processing (first: fast `find_spots` for serial and
-rotation Nexus data). The design is in `PLAN.md`; on-disk formats are in `docs/formats.md`.
+quicken: a Rust reimplementation of DIALS processing (first: `quicken screen` for rapid feedback, then a fast
+`find_spots`, for serial and rotation Nexus data). The design is in `PLAN.md`; on-disk formats are in `docs/formats.md`.
 Read both before making structural changes, and update them when a decision changes.
 
 ## Environment
@@ -48,4 +48,8 @@ Read both before making structural changes, and update them when a decision chan
   (`convert_stills_to_sequences=True` shape), never `ImageSet`/`ImageSweep`.
 - Serial data: spots on different images are never merged. Rotation: 3D merge as in DIALS.
 - Every SIMD kernel has a scalar reference, and tests require bit-identical output.
-- Correctness bar: parity with `dials.find_spots` / `dials.import` on the reference datasets.
+- Correctness bar: parity with `dials.find_spots` / `dials.import` on the reference datasets,
+  for import and the DIALS threshold algorithms. `quicken screen` and quicken's own
+  algorithms are judged by usefulness metrics (PLAN §8) instead. Approximations are fine there.
+- Kernels: a staged scalar reference per algorithm; fused CPU/GPU kernels must be
+  bit-identical to it (PLAN §7.3).

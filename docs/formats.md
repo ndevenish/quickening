@@ -13,6 +13,7 @@ Top level:
 ```json
 {
   "__id__": "ExperimentList",
+  "history":    [ "2026-11-26T10:00:00Z|dials.import|v3.x" ],
   "experiment": [ {"__id__": "Experiment", "identifier": "<uuid>",
                    "beam": 0, "detector": 0, "goniometer": 0, "scan": 0,
                    "crystal": 0, "imageset": 0, ...} ],
@@ -29,6 +30,12 @@ Top level:
 
 - Models are written once and referenced by index. A missing key in an experiment means
   `None`. Serial data has no `goniometer` or `scan`.
+- `history` is a list of strings. `ExperimentList.to_dict` always writes it, possibly as
+  `[]`. `as_json` merges the experiments' histories (`consolidate_histories`) and appends
+  one item per write: `<ISO-8601 UTC, seconds>Z|<dispatcher>|v<version>`, plus
+  `|integrated`, `|scaled` or `|integrated,scaled` when those flags are set
+  (`dxtbx/model/history.h` `append_history_item`). Round-trip tests must compare
+  `history[:-1]` and check only the shape of the last entry.
 - `profile` and `scaling_model` are opaque to quicken for now. Keep them as
   `serde_json::Value` and write them back unchanged.
 
@@ -46,6 +53,9 @@ the extra fields of the polychromatic/TOF variants in dxtbx before claiming supp
 
 **Goniometer** (single axis): `rotation_axis`, `fixed_rotation` (9),
 `setting_rotation` (9). The multi-axis form adds `axes`, `angles`, `names`, `scan_axis`.
+Nexus rotation imports always produce the multi-axis form (`dxtbx/format/nexus.py`). It
+contains every axis in the NXtransformations chain, with exactly one scan axis
+(thaumatin_i03: 3 axes, `scan_axis = 2`).
 
 **Scan:** dxtbx **writes** (from `dxtbx/model/boost_python/scan.cc` `to_dict`):
 
@@ -146,7 +156,7 @@ produce exactly these:
 
 Check the exact dtypes against a file written by the installed DIALS before relying on
 this table. For example, run `dials.find_spots` on a reference set and `h5dump -H` the
-output. That check is the first job in milestone M4.
+output. That check is the first job in milestone M5 (`fs` serial).
 
 **Gotchas for the Rust writer:**
 - `/nx_reflections` uses HDF5 **region references**. quicken requires HDF5 ≥ 2.0, so
