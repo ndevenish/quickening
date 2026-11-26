@@ -1,0 +1,120 @@
+# Image ingest
+
+Detailed design for getting pixels from Nexus/HDF5 files into the spotfinding kernels. This
+is the critical path for hit-finding. The top-level plan is [PLAN.md](../PLAN.md); the
+`ImageSource` trait is PLAN §4.4; the bitshuffle/LZ4 chunk format is
+[formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4-hdf5-filter-32008).
+
+---
+
+## 1. Pipeline
+
+For Eiger data (bitshuffle + LZ4, one chunk per image), the HDF5 filter pipeline is
+single-threaded and is the bottleneck. Instead:
+
+```
+[reader thread per file] --H5Dread_chunk--> raw bytes
+      │  bounded channel (backpressure; caps memory)
+      ▼
+[rayon workers]  bitshuffle+LZ4 decode, block-streamed into the threshold's row band
+      ▼          → threshold → label → spot moments (same worker, band stays in cache)
+      ▼
+[collector]  orders results by image index, aggregates, writes outputs
+```
+
+- Buffer pools mean steady-state processing does no allocation.
+- The HDF5 C library is not reentrant (the crate serialises calls through a global lock).
+  So all HDF5 calls happen on the reader threads, and all CPU work happens off the lock.
+- Later, `ImageSource` can also take images from a live stream (shared memory or ZeroMQ
+  from the detector), using the same downstream pipeline.
+
+---
+
+## 2. Streamed decode
+
+**Stream the decode; don't materialise the frame.** The reason is memory bandwidth, not
+latency. Parallelism across frames already hides the time spent waiting for one frame to
+decode. But an Eiger2 16M frame (4148 × 4362 ≈ 18 Mpx) is 72 MB decoded as u32,
+far larger than any cache. Decoding the whole frame and then thresholding it costs ≥ 72 MB
+written and ≥ 72 MB read per frame through DRAM, more than 72 GB/s at 500 Hz, a large
+share of an M3 Pro's ~150 GB/s. Streaming the decode into the ~11-row threshold band
+([spotfinding §1](spotfinding.md#1-threshold-algorithms)) keeps decoded pixels in cache, so
+DRAM only sees the compressed input (about 1–5 MB per serial frame). For a GPU this matters
+even more ([spotfinding §3](spotfinding.md#3-kernel-structure-and-acceleration)).
+
+The bitshuffle/LZ4 chunk format ([formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4-hdf5-filter-32008))
+supports this directly: after the header come independently decodable blocks. The default
+block is about half a row of a 16M frame for u32, or one row for u16.
+
+- **Streaming:** decode blocks in order into the band ring buffer. Block and row
+  boundaries don't align, so carry a partial row over to the next block. Release each row
+  once it is complete.
+- **Parallel within a frame:** walking the size prefixes gives every block's offset. A
+  band's blocks can then be decoded on several cores or GPU workgroups.
+  This is for latency (few frames, live streams) and the GPU. Batch throughput already comes
+  from parallelism across frames.
+- **API:** `codecs` decodes block ranges from the start (`decode_blocks(chunk, range,
+  out)` plus a block-offset index). Whole-frame decode is built on top of that. Whole-frame decode
+  is the staged reference ([spotfinding §3.1](spotfinding.md#31-kernel-structure-staged-references-fused-production-kernels)).
+  A fused decode+threshold path must be bit-identical to it, which is easy because decoding
+  is exact.
+- Tile skip ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)) does not save
+  decode work: a tile must be decoded to know its maximum.
+
+---
+
+## 3. Supported image layouts (Phase 1)
+
+The fast path handles exactly these layouts, and `ImageSource` checks for them when it
+opens the file:
+
+- A chunked dataset `(N, H, W)` with chunk `(1, H, W)` (one chunk per frame), filtered by
+  bitshuffle/LZ4 (HDF5 filter 32008, compression = LZ4; [formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4-hdf5-filter-32008)). u16 and u32
+  both occur: thaumatin is u16, albion u32.
+- A **whole-frame VDS** whose every mapping maps complete frames: virtual and source
+  selections are regular hyperslabs with stride 1, spanning the full `H × W`, with
+  frame ranges starting at `(k, 0, 0)`. Each source is a dataset of the kind above,
+  usually reached through an external link (`FILE "."` + `data_00000N → file.h5//data`).
+  This is the DLS master-file pattern, used by both reference sets. The mapping is
+  resolved once at open into a table frame → (source file, dataset, local frame), and
+  reader threads read raw chunks directly from the sources.
+
+**Anything else aborts with a clear error** naming the dataset and the rule it breaks.
+That covers VDS mappings that split a frame across sources (e.g. Jungfrau modules assembled
+into one frame), unlimited or printf-style (`%b`) VDS mappings, chunks other than one per
+frame, contiguous/compact layouts, and filters other than bitshuffle/LZ4. There is no
+silent slow fallback through the HDF5 filter pipeline. Tests build a small HDF5 file
+for each rejected layout and assert the error.
+
+Supporting these layouts is **essential but late (after the GPU backend, M9)**. Split-frame
+VDS needs a band to gather rows from several sources, each with its own chunking. The
+band-streaming design ([spotfinding §1](spotfinding.md#1-threshold-algorithms)) suits this,
+since each module covers a range of rows and columns, but nothing before M9 is built for it
+beyond keeping `ImageSource` behind a trait.
+
+---
+
+## 4. Pixel type and bit depth
+
+The declared types can be wrong: sometimes the VDS has the
+right data type and the source is mislabelled, sometimes the reverse. dxtbx copes because
+it reads through the VDS (HDF5 converts source values to the VDS's declared type), then
+applies a separately determined bit depth (`dxtbx/nexus/__init__.py` `_dataset_as_flex`,
+`FormatNXmx*.get_raw_data`). Raw chunk reads bypass HDF5's conversion, so quicken must
+settle this explicitly:
+
+1. **Storage element size (how to decode the bytes):** take it from the chunk itself,
+   i.e. the bitshuffle header's uncompressed byte count ÷ (H·W). Cross-check it against the
+   filter's `elem_size` parameter and the source and VDS dtypes. A disagreement is logged
+   with all values; a chunk whose size is inconsistent with the frame shape aborts.
+2. **Bit depth (what the values mean), in dxtbx's order of precedence:**
+   `/entry/instrument/detector/bit_depth_image` (Eiger filewriter) >
+   `bit_depth_readout` > DLS legacy meta file `/_dectris/bit_depth_image` > meta
+   `datatype` > 16 with a warning.
+3. **Values, as dxtbx produces them:** convert to `i32` (u32 wraps). Then with
+   `top = 2^31` for 32-bit, else `2^bit_depth`, map `top−1 → −1` (masked/bad) and
+   `top−2 → −2`. Where the VDS's declared type is narrower than the stored elements,
+   emulate HDF5's conversion to the VDS type first, because that is what dxtbx sees.
+   Test this against dxtbx on a fixture.
+4. The M3 pixel-identical test covers a deliberately mismatched VDS/source pair
+   (both directions), compared against dxtbx.

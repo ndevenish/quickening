@@ -1,6 +1,6 @@
 # On-disk formats
 
-Reference for the formats quicken reads and writes. Facts here come from the installed
+Reference for the formats quicken reads and writes ([PLAN.md](../PLAN.md) is the top-level plan). Facts here come from the installed
 DIALS/dxtbx sources (`/Users/nickd/dials/dist/modules/{dials,dxtbx}`) and from files they
 actually produce. Re-check them when upgrading the DIALS reference.
 
@@ -79,7 +79,7 @@ contains every axis in the NXtransformations chain, with exactly one scan axis
   `oscillation`/`exposure_time`/`epochs` (e.g. `cunir_serial_processed`) are rejected with
   a "re-import with current DIALS" error.
 
-**Imageset:** `ImageSequence` only (PLAN §4.2). `ImageSet` / `ImageSweep` are rejected.
+**Imageset:** `ImageSequence` only ([PLAN §4.2](../PLAN.md#42-imagesets-imagesequence-only-decided)). `ImageSet` / `ImageSweep` are rejected.
 
 ```jsonc
 // Rotation (rotation sequences also carry "single_file_indices": [0, …, n-1])
@@ -93,11 +93,12 @@ contains every axis in the NXtransformations chain, with exactly one scan axis
  "params": {"dynamic_shadowing": "Auto", "multi_panel": false, "lazy": false}}
 ```
 
-A still sequence is one imageset for the whole file. There is one experiment per image,
+A still sequence (checked on `SACLA-MPCCD-run197287-0-nexus.h5` with
+`convert_stills_to_sequences=True`) is one imageset for the whole file. There is one experiment per image,
 and the experiments share the detector, goniometer and imageset. Each experiment has its
 own `scan` (`image_range [i, i]`, zero `oscillation_width`) and its own `beam`.
 `single_file_indices` are 0-based indices into the Nexus data. Scan `image_range`s are
-1-based.
+1-based. Rotation data has the same structure, with one experiment covering the scan.
 
 Paths may be relative to the `.expt` location (as in `cunir_serial_processed`): resolve them
 against the `.expt` directory on read.
@@ -180,7 +181,7 @@ current DIALS", instead of failing with a generic HDF5 open error.
 ## 3. Combined experiments + reflections (`.reflex`), design notes only
 
 **Not a decided format and not scheduled.** These notes exist so the I/O design keeps room
-for it (PLAN §6.3). Nothing here should be implemented without a separate decision.
+for it ([PLAN §6.3](../PLAN.md#63-keeping-room-for-a-combined-format-reflex-undecided)). Nothing here should be implemented without a separate decision.
 
 One possible shape: a file that holds experiments and reflections, which DIALS can still
 read through its existing HDF5 `.refl` decoder.
@@ -219,7 +220,7 @@ detector, …) indices, instead of 100k JSON objects.
 
 ## 4. Eiger image chunks: bitshuffle + LZ4 (HDF5 filter 32008)
 
-Read as raw chunks with `H5Dread_chunk`, one chunk per image (PLAN §6.1). Facts from
+Read as raw chunks with `H5Dread_chunk`, one chunk per image ([ingest.md](ingest.md)). Facts from
 `bitshuffle_core.c` / `bitshuffle.c` (a vendored copy is in
 `/Users/nickd/dials/fauxdin/gw-eiger/RED_DIAMOND/`). Verify the header fields against a
 real chunk before relying on them.
@@ -247,11 +248,11 @@ block  = u32 BE  compressed size n
   bitshuffle version 0.4, element size 2, block size 0 (default), compression 2 (LZ4).
 - In DLS files the frames are usually reached through a whole-frame VDS in the master
   `.nxs` (`/entry/data/data` → `data_00000N` external links → `file_00000N.h5//data`),
-  with mappings in 1000-frame blocks for albion. See PLAN §6.1 for which layouts are supported.
+  with mappings in 1000-frame blocks for albion. See [ingest.md §3](ingest.md#3-supported-image-layouts-phase-1)
+  for which layouts are supported.
 - **Declared types can be wrong:** the VDS and source dtypes can disagree, with either
-  one being the correct one. The chunk header's uncompressed byte count ÷ (H·W) is the
-  physical element size. The meaning of the values (masked/saturated sentinels) comes from the bit depth
-  metadata, not the dtype. See PLAN §6.1 for the precedence order and the dxtbx value mapping.
+  one being the correct one. [ingest.md §4](ingest.md#4-pixel-type-and-bit-depth) covers
+  how quicken determines the element size and bit depth and maps values as dxtbx does.
 - fast-feedback-service skips the 12-byte header and calls `bshuf_decompress_lz4(...,
   block_size = 0)` (`spotfinder/spotfinder.cc` ~L817), i.e. it assumes the default block
   size. quicken should take the block size from the header.

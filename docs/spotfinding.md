@@ -1,0 +1,237 @@
+# Spotfinding: threshold algorithms, kernels, acceleration and `screen`
+
+Detailed design for `quicken find_spots` and `quicken screen`. The top-level plan is
+[PLAN.md](../PLAN.md); how images reach these kernels is [ingest.md](ingest.md); how the
+results are validated is [validation.md](validation.md).
+
+---
+
+## 1. Threshold algorithms
+
+`threshold.algorithm` (DIALS' PHIL name) selects the threshold:
+
+| Algorithm | Source | Validated by |
+|---|---|---|
+| `dispersion_extended` (default for `fs`) | DIALS | Parity with `dials.find_spots` |
+| `dispersion` | DIALS | Parity with `dials.find_spots` |
+| `poisson_local` (default for `screen`) | quicken: `I ≥ m + k·√(g·m)` over a box mean, plus a minimum count. This is DIALS' extended step 3 alone: one box sum, no Σ², no erosion | Usefulness metrics ([validation §3](validation.md#3-usefulness-metrics)) |
+
+More quicken algorithms may be added on the same terms. Each algorithm has a staged scalar
+reference (§3.1). The DIALS algorithms are as follows.
+Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:
+`gain = 1`, `kernel_size = 3,3`, `sigma_background = 6`, `sigma_strong = 3`,
+`min_local = 2`, `global_threshold = 0`. Steps:
+
+1. **Correct and mask.** Apply `(raw − pedestal) / gain` when the imageset carries scalar
+   gain/pedestal (normally 0/None and 1/integer), as in dxtbx' `get_corrected_data`
+   (pedestal first, then gain division, in double); **abort with a clear error** for a
+   2-D+ (per-pixel) gain or pedestal map — rare, to be supported later. Then combine the
+   static mask (detector rectangles, pixel_mask, user mask) with the per-image
+   trusted-range mask; the trusted-range test is against **raw** (uncorrected) values,
+   bounds inclusive. Later: resolution and ice-ring masks from geometry, and dynamic
+   shadowing.
+2. **Threshold: banded sliding windows, no summed-area table (decided).** Every box
+   sum is a sliding window: keep per-column sums over a ring buffer of rows, add the
+   incoming row and subtract the outgoing one, then take a horizontal running sum.
+   With integer counts this equals an integer SAT exactly, using O(width × rows)
+   memory instead of whole-image u64 tables. Column updates are lane-parallel (SIMD), and
+   one GPU thread per column walking down a tile maps directly onto SIMT. Per-tile
+   sums fit in `u32` on Eiger data, so no 64-bit atomics are needed.
+   `dispersion_extended` (`dials/algorithms/image/threshold/local.h`) is three windowed
+   steps:
+   1. masked count, Σ, Σ² over the 7×7 kernel (`kernel_size=3,3`) → dispersion test →
+      `cv_mask`;
+   2. erosion: Chebyshev distance to background ≥ 3, i.e. "the 7×7 box is all
+      `cv_mask`", another box count;
+   3. masked mean over the widened 11×11 kernel (`kernel+2`) excluding the eroded pixels,
+      then `I ≥ m + σ_s·√(g·m)`.
+
+   A row band therefore needs about 3 + 3 + 5 = 11 rows of context. Integer sums and
+   multiplication-based comparisons are the reference. DIALS accumulates in double,
+   which can flip borderline pixels on very high-count frames. Such flips are explained
+   differences, to be shown by a test, and there is no double-SAT replica (decided). Any
+   other divergence from DIALS must be explained by a test, not left as tolerance.
+3. **Label:**
+   - **Serial:** 2D connected components per image. Images are fully independent, so they
+     parallelise trivially and **never merge** across images.
+   - **Rotation:** 2D per image, then a 3D merge across consecutive frames, matching
+     `PixelListLabeller`. Merging is an ordered reduction over image blocks, and the
+     only stage that needs neighbouring images.
+   - `force_2d` gives rotation data the serial behaviour, as in DIALS.
+4. **Filter:** `min_spot_size` (`Auto` → detector-dependent, as in DIALS), `max_spot_size`
+   = 1000, `max_separation` = 2 (peak–centroid distance). Later: `d_min`/`d_max` and ice
+   rings.
+5. **Measure:** `bbox`, `xyzobs.px.value/variance`, `intensity.sum.value/variance`,
+   `n_signal`, `panel`, `flags` (strong), `id`; then `xyzobs.mm.*` via the detector's
+   px↔mm strategy. Shoeboxes are optional (off for hit-finding: they dominate output size).
+
+---
+
+## 2. Hit-finding outputs
+
+**Definition (decided):** a *hit* is an image that can be indexed. With spotfinding only,
+the proxy is **strong-spot count ≥ 30** by default (configurable, e.g.
+`hits.min_spots=30`). Count spots after the standard filters (size, peak-centroid
+distance) and, once implemented, within the resolution and ice-ring limits, because those
+are the spots an indexer would actually use. A later improvement is to check the proxy
+against real indexing: run `dials.ssx_index` on all images of a reference collection and
+measure how well spot count predicts indexability. Possibly add a quick indexability test
+inside quicken.
+
+Per image: `n_spots`, `n_spots_no_ice` (later), `total_intensity`, an estimated
+resolution limit (min-d over the strong spots for now), and `is_hit`.
+Output options:
+
+- `--hits hits.json|.csv|.parquet`: per-image table (written incrementally, so partial
+  results survive a crash; Parquet in row groups).
+- `--spots spots.parquet` (optional): spots as a flat Arrow table with the `.refl` column
+  names, for fast inspection outside DIALS. It supplements `-o strong.refl` and doesn't
+  replace it.
+- `-o strong.refl` (+ `imported.expt`), with `--hits-only` to restrict experiments and
+  reflections to hits. **Original image indices are kept** (decided), so outputs are sparse
+  and trace back to the raw data. This is the input for `dials.ssx_index`.
+- Live progress (images/s, hit rate) on stderr.
+
+---
+
+## 3. Kernel structure and acceleration
+
+### 3.1 Kernel structure: staged references, fused production kernels
+
+- **Staged scalar references** (CPU, always built): one simple stage per step (correct/
+  mask, each threshold step, label, measure), materialising whole-image intermediates.
+  These are the specification. The DIALS algorithms' references are checked against
+  DIALS; quicken's own algorithms' references are checked against the usefulness
+  metrics ([validation §3](validation.md#3-usefulness-metrics)).
+- **Fused production kernels** (CPU SIMD and GPU): one band-streaming pass per image that
+  decodes, thresholds, labels and accumulates spot moments while the data is in cache or
+  on the device. Each fused kernel must match its staged reference bit for bit, so
+  every fast path is validated against both its reference and, through it, against
+  DIALS where that applies.
+- How much to fuse (e.g. whether decompression joins the CPU pass, or the threshold and
+  labelling stay separate on GPU) is decided by benchmarks in M7/M8, not up front. The
+  `SpotfindBackend` seam (§3.3) allows either. The block-streamed `codecs` API
+  ([ingest §2](ingest.md#2-streamed-decode)) keeps decode fusion available.
+- **GPU: send compressed bytes, decode on the device (planned default for M8).**
+  fast-feedback-service decodes on the CPU and copies the 72 MB decoded frame
+  (`spotfinder.cc` ~L817–840). Over PCIe 4 (~25 GB/s) that is ~3 ms per frame, capping it near
+  350 Hz before any compute. Sending the compressed chunk (15–70× smaller) plus its
+  block-offset index lets one workgroup decode each bitshuffle block straight into the
+  threshold tile.
+
+### 3.2 CPU, first and always available
+
+- Parallelism across images via rayon, plus parallel decompression
+  ([ingest §1](ingest.md#1-pipeline)). For a 16M detector a single image is already big
+  enough to also split by row-blocks when the image count is small.
+- SIMD with runtime dispatch: the hot kernels are bitshuffle, LZ4 decode, the
+  summed-area-table passes, the dispersion compare and mask/threshold packing.
+  - First tool: `#[multiversion(targets(...))]`. It compiles each kernel for x86-64-v3
+    (AVX2), x86-64-v4 (AVX-512) and aarch64 NEON, and picks at runtime. Write kernels in
+    autovectorisation-friendly form (column-major SAT updates, no branches in inner loops,
+    fixed-width lane chunks).
+  - Hand-written `std::arch` intrinsics only where autovectorisation measurably falls short.
+    Bitshuffle likely needs this.
+  - `accel::cpu_features()` logs the selected path at startup so benchmarks are
+    reproducible. `QUICKEN_SIMD=scalar|avx2|…` forces a level, for testing each path
+    against the scalar reference.
+- Every SIMD kernel has a scalar reference, and property tests require bit-identical
+  results.
+
+### 3.3 GPU, not in the initial pass, behind a backend trait
+
+Targets (decided): **macOS (Metal), Linux (CUDA or another API), Windows if possible.**
+Phase 1 only has to keep the seam clean:
+
+```rust
+trait SpotfindBackend {
+    fn process_batch(&mut self, images: &[ImageBuf], out: &mut [ImageSpots]) -> Result<()>;
+}
+```
+
+- `cpu`: default, always available, and the reference implementation.
+- **`wgpu` (recommended first GPU backend):** one WGSL compute implementation that runs on
+  Metal (macOS), Vulkan (Linux, including NVIDIA/AMD/Intel) and DX12 (Windows). That covers
+  all three targets with one codebase, so it's the natural default. Check early:
+  - storage-buffer limits for 16M+ images and batches;
+  - the lack of guaranteed 64-bit atomics (keep the summed-area-table sums in `u32` or
+    split them);
+  - availability of subgroup operations;
+  - the performance gap against CUDA on the same NVIDIA card.
+- **`cuda` (optional, later):** via `cudarc`. Port or reuse the kernels from
+  `fast-feedback-service` (`spotfinder/kernels`, connected components; its
+  `docs/rust-rewrite.md` sketches the boundary). Worth adding only if `wgpu` on NVIDIA falls
+  measurably short, or if nvCOMP-style LZ4 beats our own per-block decode in WGSL.
+- Backend choice happens at runtime (`--backend cpu|gpu|auto`) with cargo features
+  controlling what's compiled in. GPU results must match the CPU backend (integer
+  arithmetic makes exact parity achievable).
+
+Keep the trait's unit a **batch of images**, so GPU transfers amortise. The CPU backend
+just iterates.
+
+---
+
+## 4. `quicken screen` (rapid feedback)
+
+Purpose: **rapid feedback**. Say which frames have diffraction and how they look, at
+the rate the data arrives. Exact agreement with DIALS is not required. SIMD- and GPU-shaped
+approximations are fine as long as they give useful results
+([validation §3](validation.md#3-usefulness-metrics)).
+
+- **2D only, per frame**, for serial and rotation data alike. Screening the sub-frames of a
+  rotation sweep separately doesn't make sense, so there is no 3D merge.
+- Same pipeline as `fs`: direct chunk reads → decode → fused threshold+label. The default
+  threshold is `poisson_local`; any `fs` algorithm can be selected.
+- **Tile skip:** if a tile's maximum can't pass its threshold, skip it. Sparse serial
+  frames are mostly skipped.
+- **Spots as moments, not pixel lists:** union-find per band, accumulating per spot
+  `n, Σw, Σwx, Σwy, Σwx², Σwxy, Σwy², peak` (w = background-subtracted counts).
+
+**Per-frame quantities** (columns of the table):
+
+- Spot counts: `n_spots`, counts in resolution shells, `d_min` from the spots.
+- **Spot size:** FWHM = 2.355·σ from the second moments, with the 1/12 px² pixel-box
+  variance removed. Report the median per frame. Also report half-flux radius (more robust to
+  threshold truncation), ellipticity, and **radial vs tangential** FWHM relative to the
+  beam (radial ↔ energy spread or split crystals, tangential ↔ mosaicity or crystal motion
+  during exposure).
+  Spots are 2–4 px on Eiger, so FWHM is coarse.
+- **Rings:** histogram strong pixels/spots by radius. A ring is a radial peak with high
+  *azimuthal coverage* (fraction of occupied φ bins). That catches whole rings and aligned
+  fragments, and rejects Bragg spots. Peaks at ice d-spacings (3.90, 3.67, 3.44, 2.67,
+  2.25 Å, …) give `ice_score`. Water-ring intensity in the background profile gives a
+  "sample in beam" signal.
+- **Background and detector:** background median (beam off, empty jet, shutter), number of
+  saturated/overloaded pixels, total intensity.
+
+**Beam-centre offset** (per frame where rings allow, and per dataset with an
+uncertainty):
+
+1. **Ring fit:** an offset (dx, dy) shows as r(φ) ≈ R + dx·cos φ + dy·sin φ.
+   Take spots in a wide band around each ring peak, use RANSAC with an algebraic circle fit, then refine
+   geometrically. Concentric rings share one centre. Later, an ellipse fit could also give
+   detector tilt.
+2. **Virtual powder:** accumulate spot positions over all hits. With random orientations
+   this forms rings, so (1) applies even when no single frame has rings.
+3. **Point symmetry:** accumulated spot density is symmetric under 180° rotation about the
+   true centre (Friedel symmetry + random orientations). Its self-convolution peaks
+   at 2×centre (FFT), normalised by the self-convolution of the mask (gaps, beamstop).
+   Pairing Friedel mates within one still doesn't work: an exact h, −h pair can't both be
+   in diffraction on the same still.
+
+**Outputs and selection:**
+
+```
+quicken screen data.nxs --table screen.parquet \
+    --select "n_spots >= 30 && fwhm_med < 4.8 && ice_score < 0.2" --selected frames.txt
+quicken screen select screen.parquet --where "..." --selected frames.txt   # no reprocessing
+```
+
+- The table is Arrow, written as Parquet (CSV and JSON also available), in row groups as frames
+  complete.
+- `--select` / `--where`: a small hand-written expression language over the table's
+  columns: numbers, arithmetic, comparisons, `&& || !`, and a few functions (`abs`, `sqrt`,
+  `isnan`). Unknown column names get an error that lists the available ones.
+- `--selected`: a frame list (indices/ranges), or a sparse `.expt` that keeps original
+  indices (as `--hits-only`) and goes straight into `dials.ssx_index`.
+- Live progress on stderr: frames/s and the running fraction that passes the selection.

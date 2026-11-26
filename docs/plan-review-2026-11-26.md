@@ -1,5 +1,11 @@
 # Plan review — 2026-11-26
 
+> **Historical snapshot, superseded by [PLAN.md](../PLAN.md).** This review was written
+> against `PLAN.md` and `docs/formats.md` as of commit `5d03e35`; its section numbers
+> (§7.1, §5.1, M4, …) refer to that version, not to the current plan or the `docs/`
+> split. Its still-live open questions (§5) have moved to PLAN.md §10 "Open". Don't
+> update this file; record new findings in the plan documents.
+
 Scope: `PLAN.md` + `docs/formats.md`, checked against the installed DIALS
 (sources at `/Users/nickd/dials/dist/modules/{dials,dxtbx}`, `v3.25.dev0`),
 `dials_data`, live `dials.import` / `dials.find_spots` runs (thaumatin

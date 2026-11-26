@@ -1,8 +1,11 @@
 # CLAUDE.md
 
 quicken: a Rust reimplementation of DIALS processing (first: `quicken screen` for rapid feedback, then a fast
-`find_spots`, for serial and rotation Nexus data). The design is in `PLAN.md`; on-disk formats are in `docs/formats.md`.
-Read both before making structural changes, and update them when a decision changes.
+`find_spots`, for serial and rotation Nexus data). Before working, read `PLAN.md` (the
+top-level plan), the `docs/` file for the milestone you're working on (`docs/phil.md`,
+`docs/ingest.md`, `docs/spotfinding.md`, `docs/validation.md`), and `docs/formats.md` for
+on-disk formats. Update them when a decision changes; each fact lives in one place.
+`docs/plan-review-2026-11-26.md` is a historical snapshot: don't edit it.
 
 ## Environment
 
@@ -21,7 +24,7 @@ Read both before making structural changes, and update them when a decision chan
   changes general-purpose, and never reference quicken or dxtbx from it. It also serves a future Rust `dials` front end that validates and then
   hands off to Python, so keep it application-agnostic: no quicken types in it. Its
   uncommitted quoting refactor is abandoned. Its known bugs (number tokenising, dropped `!`,
-  unquoted writer) are listed in PLAN §5.1. The correctness bar is zero differences
+  unquoted writer) are listed in `docs/phil.md` §2. The correctness bar is zero differences
   against `libtbx.phil` on its corpus files `all_dials.phil` and `all.phil`.
 - Related prior art: `/Users/nickd/dials/fast-feedback-service` (CUDA spotfinder, baseline
   CPU references, `docs/rust-rewrite.md`), `/Users/nickd/dials/dx2` (C++ dxtbx models).
@@ -50,6 +53,6 @@ Read both before making structural changes, and update them when a decision chan
 - Every SIMD kernel has a scalar reference, and tests require bit-identical output.
 - Correctness bar: parity with `dials.find_spots` / `dials.import` on the reference datasets,
   for import and the DIALS threshold algorithms. `quicken screen` and quicken's own
-  algorithms are judged by usefulness metrics (PLAN §8) instead. Approximations are fine there.
+  algorithms are judged by usefulness metrics (`docs/validation.md` §3) instead. Approximations are fine there.
 - Kernels: a staged scalar reference per algorithm; fused CPU/GPU kernels must be
-  bit-identical to it (PLAN §7.3).
+  bit-identical to it (`docs/spotfinding.md` §3.1).
