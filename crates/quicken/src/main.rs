@@ -1,6 +1,7 @@
 //! The `quicken` executable.
 
 mod cli;
+mod params;
 
 use std::process::ExitCode;
 
@@ -48,7 +49,12 @@ const COMMANDS: &[CommandName] = &[
 
 /// Program-level flags shared by every subcommand. Algorithm parameters are PHIL only.
 #[derive(Debug, Args)]
+#[command(disable_help_flag = true)]
 struct CommonArgs {
+    /// Print help and the parameter table; with PATTERN, only parameters whose path
+    /// contains it. Combine with -e for expert parameters and -v for full paths.
+    #[arg(short = 'h', long = "help", num_args = 0..=1, value_name = "PATTERN", default_missing_value = "")]
+    help: Option<String>,
     /// Increase log verbosity (repeatable).
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -76,6 +82,12 @@ impl Command {
             Command::Import(c) | Command::FindSpots(c) | Command::Screen(c) => c,
         }
     }
+    fn master(&self) -> Option<params::Master> {
+        match self {
+            Command::FindSpots(_) => Some(params::find_spots::MASTER),
+            Command::Import(_) | Command::Screen(_) => None,
+        }
+    }
     fn name(&self) -> &'static str {
         match self {
             Command::Import(_) => "import",
@@ -99,6 +111,34 @@ fn init_tracing(verbose: u8) {
         .init();
 }
 
+fn terminal_width() -> usize {
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(100)
+}
+
+fn print_help(command: &Command) {
+    use clap::CommandFactory;
+    let common = command.common();
+    let mut cmd = Cli::command();
+    cmd.build();
+    let sub = cmd
+        .find_subcommand_mut(command.name())
+        .expect("subcommand exists");
+    println!("{}", sub.render_long_help());
+    if let Some(master) = command.master() {
+        let opt = phil_rs::HelpOptions {
+            expert_level: i64::from(common.expert_level),
+            filter: common.help.clone().filter(|p| !p.is_empty()),
+            full_paths: common.verbose > 0,
+            width: terminal_width(),
+        };
+        println!("Parameters (PHIL; set with key=value or a .phil file):\n");
+        print!("{}", phil_rs::help_table(&master.scope(), &opt));
+    }
+}
+
 fn main() -> ExitCode {
     let argv = match cli::rewrite_subcommand(std::env::args().collect(), COMMANDS) {
         Ok(a) => a,
@@ -109,6 +149,10 @@ fn main() -> ExitCode {
     };
     let cli = Cli::parse_from(argv);
     let common = cli.command.common();
+    if common.help.is_some() {
+        print_help(&cli.command);
+        return ExitCode::SUCCESS;
+    }
     init_tracing(common.verbose);
 
     let classified = match cli::classify_all(&common.args) {
@@ -125,6 +169,38 @@ fn main() -> ExitCode {
         ?classified,
         "parsed arguments"
     );
+
+    let resolved = match cli.command.master() {
+        Some(master) => match master.resolve(&classified.phil_files, &classified.assignments) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                error!("{e}");
+                return ExitCode::from(2);
+            }
+        },
+        None if classified.phil_files.is_empty() && classified.assignments.is_empty() => None,
+        None => {
+            error!("quicken {} takes no parameters yet", cli.command.name());
+            return ExitCode::from(2);
+        }
+    };
+    if common.show_config {
+        if let Some(r) = &resolved {
+            let expert = Some(i64::from(common.expert_level));
+            print!("{}", r.as_phil(common.attributes_level as u8, expert));
+        }
+        return ExitCode::SUCCESS;
+    }
+    if let Some(r) = &resolved {
+        debug!("effective parameters:\n{}", r.as_phil(0, None));
+    }
+    if let Command::FindSpots(_) = cli.command {
+        let p = params::find_spots::Params::from_value(&resolved.as_ref().expect("master").value);
+        if let Err(e) = p {
+            error!("{e}");
+            return ExitCode::from(2);
+        }
+    }
     error!("quicken {}: not implemented yet", cli.command.name());
     ExitCode::FAILURE
 }

@@ -1,0 +1,133 @@
+# quicken find_spots master parameters.
+#
+# Copied from dials.find_spots where the parameter exists in DIALS (names, defaults and
+# help unchanged), pruned to what quicken implements. quicken-only parameters are marked.
+output {
+  reflections = 'strong.refl'
+    .help = "The output filename"
+    .type = str
+  shoeboxes = True
+    .help = "Save the raw pixel values inside the reflection shoeboxes."
+    .type = bool
+  experiments = None
+    .help = "Save the modified experiments. (usually only modified with hot"
+            "pixel mask)"
+    .type = str
+  log = 'quicken.find_spots.log'
+    .help = "The log filename"
+    .type = str
+}
+maximum_trusted_value = None
+  .help = "Override maximum trusted value for spot finding only"
+  .type = float(allow_none=True)
+  .expert_level = 2
+spotfinder
+  .help = "Parameters used in the spot finding algorithm."
+{
+  lookup
+    .help = "Parameters specifying lookup file path"
+  {
+    mask = None
+      .help = "The path to the mask file."
+      .type = str
+  }
+  scan_range = None
+    .help = "The range of images to use in finding spots. The ranges are"
+            "inclusive (e.g. j0 <= j < j1). For sequences the scan range is"
+            "interpreted as the literal scan range. Whereas for imagesets the"
+            "scan range is interpreted as the image number in the imageset."
+            "Multiple ranges can be specified by repeating the scan_range="
+            "parameter."
+    .type = ints(size=2)
+    .multiple = True
+  filter
+    .help = "Parameters used in the spot finding filter strategy."
+  {
+    min_spot_size = Auto
+      .help = "The minimum number of contiguous pixels for a spot to be"
+              "accepted by the filtering algorithm."
+      .type = int(value_min=1, allow_none=True)
+    max_spot_size = 1000
+      .help = "The maximum number of contiguous pixels for a spot to be"
+              "accepted by the filtering algorithm."
+      .type = int(value_min=1, allow_none=True)
+    max_separation = 2
+      .help = "The maximum peak-to-centroid separation (in pixels) for a spot"
+              "to be accepted by the filtering algorithm."
+      .type = float(value_min=0, allow_none=True)
+      .expert_level = 1
+    max_strong_pixel_fraction = 0.25
+      .help = "If the fraction of pixels in an image marked as strong is"
+              "greater than this value, throw an exception"
+      .type = float(value_min=0, value_max=1, allow_none=True)
+    d_min = None
+      .help = "The high resolution limit in Angstrom for a pixel to be"
+              "accepted by the filtering algorithm."
+      .type = float(value_min=0, allow_none=True)
+    d_max = None
+      .help = "The low resolution limit in Angstrom for a pixel to be accepted"
+              "by the filtering algorithm."
+      .type = float(value_min=0, allow_none=True)
+  }
+  mp {
+    nproc = Auto
+      .help = "The number of processes to use per cluster job"
+      .type = int(value_min=1, allow_none=True)
+  }
+  threshold
+    .help = "Extensions for threshold algorithms to be used in spot finding."
+  {
+    algorithm = dispersion *dispersion_extended poisson_local
+      .help = "The choice of algorithm. poisson_local is quicken's own (docs/spotfinding.md)"
+      .type = choice
+    dispersion
+      .help = "Extensions to do dispersion threshold."
+    {
+      gain = None
+        .help = "Use a flat gain map for the entire detector to act as a"
+                "multiplier for the gain set by the format. Cannot be used in"
+                "conjunction with lookup.gain_map parameter."
+        .type = float(value_min=0, allow_none=True)
+      kernel_size = 3 3
+        .help = "The size of the local area around the spot in which to"
+                "calculate the mean and variance. The kernel is given as a box"
+                "of size (2 * nx + 1, 2 * ny + 1) centred at the pixel."
+        .type = ints(size=2)
+        .expert_level = 1
+      sigma_background = 6
+        .help = "The number of standard deviations of the index of dispersion"
+                "(variance / mean) in the local area below which the pixel"
+                "will be classified as background."
+        .type = float(allow_none=True)
+        .expert_level = 1
+      sigma_strong = 3
+        .help = "The number of standard deviations above the mean in the local"
+                "area above which the pixel will be classified as strong."
+        .type = float(allow_none=True)
+        .expert_level = 1
+      min_local = 2
+        .help = "The minimum number of pixels under the image processing"
+                "kernel that are need to do the thresholding operation."
+                "Setting the value between 2 and the total number of pixels"
+                "under the kernel will force the algorithm to use that number"
+                "as the minimum. If the value is less than or equal to zero,"
+                "then the algorithm will use all pixels under the kernel. In"
+                "effect this will add a border of pixels which are always"
+                "classed as background around the edge of the image and around"
+                "any masked out pixels."
+        .type = int(allow_none=True)
+        .expert_level = 1
+      global_threshold = 0
+        .help = "The global threshold value. Consider all pixels less than"
+                "this value to be part of the background."
+        .type = float(allow_none=True)
+    }
+  }
+}
+hits
+  .help = "Hit finding (quicken)."
+{
+  min_spots = 30
+    .help = "An image with at least this many strong spots is a hit."
+    .type = int(value_min=0)
+}

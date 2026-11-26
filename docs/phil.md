@@ -44,86 +44,45 @@ live in quicken. The submodule pointer moves whenever quicken needs a newer phil
 
 ---
 
-## 2. Starting point and known bugs
+## 2. State (M0.5 done, 2026-11-27)
 
-**Starting point: `/Users/nickd/dials/phil/phil-rs`.** I checked it:
+phil-rs was rewritten as a port of `libtbx.phil` (the earlier rust-peg grammar is gone):
 
-- The committed `HEAD` builds and passes its 83 tests.
-- It accepts the full `all_dials.phil` corpus (31.6k lines covering 69 DIALS programs at
-  attribute level 3) and `all.phil` (cctbx-wide) without a parse error.
-- The grammar is a single rust-peg parser that already handles the *structure* of many
-  PHIL quirks: continued quoted strings, `\` line escapes, comments inside values, dotted
-  definitions, inline options, and `call=` with arguments.
-- The uncommitted `QuoteStateTracker` refactor in its working tree is **abandoned**
-  (decided). It was an attempt to fix writer quoting by guessing after the fact which
-  strings need quotes. That approach is unreliable because the parser had already thrown
-  away the original quoting. The fix is to keep each token's quote style from the parser
-  (below).
+- **Tokeniser and parser** follow `libtbx.phil.tokenizer` and `parser.collect_objects`
+  line by line. Values are whitespace-delimited words that keep their quote style and
+  source span (`3,3`, `20.`, `*auto 3d` stay single words), and the `!` disable marker is
+  kept on scopes, definitions and attributes. The earlier bugs (number tokenising, dropped
+  `!`, unquoted writer) are fixed by construction.
+- **Writer** (`show`) is byte-identical to libtbx `as_str` at every attributes level
+  (0–3) and expert level (none, 0–2) on both corpora, including quoting, attribute
+  wrapping and the canonical `.type` text (`float(value_min=0, allow_none=True)`).
+- **Extraction** gives the same value as libtbx's converters for every definition of both
+  corpora (9,397 definitions), including failures.
+- The differential harness is phil-rs `tools/libtbx_compare/compare.sh` (needs
+  `libtbx.python`). **Zero differences** on `all_dials.phil` and `all.phil`. A Rust test
+  (`tests/corpus_parse.rs`) checks both corpora parse and round-trip without libtbx.
 
-**Differential test against `libtbx.phil` (2026-11-26).** I parsed both corpus files with
-`libtbx.phil` and with phil-rs, then compared every definition's path and value. Scripts:
-phil-rs `tools/libtbx_compare/`, with the corpora in `tests/corpus/` and a Rust test that
-both parse (`tests/corpus_parse.rs`). The scripts compare phil-rs's regenerated PHIL with
-the original; until the writer is fixed that regenerated text doesn't re-parse with
-libtbx, so they currently fail on that side.
-
-| Corpus | Definitions (libtbx / phil-rs) | Findings |
-|---|---|---|
-| `all_dials.phil` | 2088 / 2088, same paths | **28 values tokenised wrongly** (all DIALS-relevant): `3,3` → `3 ,3`, `20.` → `20 .`, `1. 0. 0.` → `1 . 0 . 0 .`, and choices `*auto 3d flat3d 2d` → `*auto 3 d flat3d 2 d`, which breaks the choice itself. |
-| `all.phil` | 7309 / 7326; paths diverge at index 363 | The `!` disable marker is parsed then **discarded**, so disabled scopes and definitions (`!name {…}`, `!a=b`) become active. Also `d=1 1/2` → `1 1 /2` (the same tokeniser bug). |
-
-Root causes:
-1. **Tokenising:** the grammar tries `number()` before `string()` with no word-boundary
-   check, so a word that starts with a number is split. PHIL values are
-   **whitespace-delimited words** (plus quoted strings). Numbers have no meaning at the
-   syntax level; type conversion belongs in stage 2.
-2. **Disable marker dropped:** `("!" _*)?` is matched but not recorded. It must be a flag
-   on the node (and on options: `!.help`).
-3. **Writer (`to_philstr`):** values are written unquoted, so words containing `;`, `{`,
-   `}`, `#`, whitespace or quotes are misread on re-parse (e.g. `f="1;1/2"`,
-   `template = "{prefix}_…"`). The `.type =` keyword is dropped entirely and the type is
-   printed with Rust `Debug` (`Other("choice")`); phil-rs must write `.type`, like every
-   attribute, back as valid PHIL. Explicit `None` attributes are replaced by defaults
-   (`.optional = None` → `True`), and `.style` is written empty. The regenerated text is
-   not valid PHIL, so round-trip tests against `libtbx.phil` fail. That is how these bugs
-   went unnoticed.
-
-A simpler grammar that mirrors `libtbx.phil.tokenizer` probably fixes 1 and 2 by design:
-a word tokeniser (quoted / unquoted words, with spans and quote style) and a small
-structural parser over the tokens.
-
-So the syntax layer is a **usable starting point with real bugs**. Its test cases and
-corpus are worth more than its grammar. Remaining gaps:
-
-| Gap in phil-rs | Needed for quicken |
-|---|---|
-| Tokeniser splits numbers from words; `!` discarded; writer doesn't quote | Word-based tokeniser; disabled flag on nodes; writer that re-emits original quoting and synthesises quotes only for new values. **Differential tests against `libtbx.phil` on both corpora** (paths, values, attributes, disabled state), run wherever DIALS is installed. |
-| `.type` is stored as unparsed text (`DefinitionType::Other`) | A type registry: `bool int float str path choice ints floats strings words`, with `size`, `value_min/max` and `allow_none`, plus application-registered domain types (corpus has `experiment_list` ×64, `reflection_table` ×38, `space_group`, `unit_cell`). |
-| Values are `Vec<String>`; quoting is lost | Keep tokens with quote status and source span, so that `None`/`Auto` stay distinct from `"None"` and choice `*` markers survive. |
-| No source spans | Errors that point at file:line:col of the user's `.phil` or the command-line argument. |
-| Errors via `String::leak()` into rust-peg's `&'static str`. Root cause: validation runs *inside* grammar actions (`{? Ok(DefinitionOptions::from_phil(o)?) }`) | Split parsing from validation (§3). The grammar never fails for semantic reasons, so it never needs dynamic messages. |
-| No semantics | **fetch/merge** (master + files + command line, with `.multiple` scope instances), **command-line interpretation** (unique path-suffix match: `sigma_strong=4` → `spotfinder.threshold.dispersion.sigma_strong`; ambiguity is an error listing candidates), **extract** to typed Rust, **show/diff** at expert/attribute levels. |
-| `include scope x.y` refers to Python modules | Named-scope registry in Rust. quicken masters are written to need few includes. |
-| Definition expert-level filter is inverted (`expert_level > def_level` hides) | Show items with `level <= requested`. The scope branch is already correct. |
-
----
+Known, deliberate libtbx behaviours that phil-rs reproduces: `int(allow_none=False)` is
+written as `int`, which reads back as `allow_none=True` (the writer is not idempotent);
+attributes written with `!.name` are ignored. Not implemented: `$variable` substitution,
+`include file`, and Python-module includes (replaced by the named-scope registry, §3).
 
 ## 3. Architecture: three stages, each with its own error type
 
-1. **Syntax (rust-peg):** text → a *raw* tree of scopes, definitions, includes and
-   `.key = tokens` options. Every node and token carries a `Span`; tokens keep quote style.
-   No interpretation and no `{? }` actions, so the only errors are peg's own
-   expected-token errors. Unknown option keywords parse as raw options, to be rejected in
-   stage 2 with a proper message. This is the phil-rs grammar minus its `from_phil` calls.
-2. **Lowering/validation (plain Rust):** raw tree → typed `MasterScope`. This stage parses
-   `.type` expressions (`float(value_min=0, allow_none=True)`), converts option values
-   (bool variants, expert_level), validates defaults against types, and resolves includes
-   from the registry. It collects **all** errors (`Vec<Diagnostic { span, message, notes }>`)
-   instead of stopping at the first. Render diagnostics with `annotate-snippets` or
-   `miette`.
-3. **Semantics:** merge user sources into the master, interpret the command line, extract
-   into structs, and show/diff output. User files and `key=value` arguments go through
-   stage 1, then get validated against the *master* (not lowered as masters).
+1. **Syntax** (`syntax`, `tokenizer`): text → a *raw* tree of scopes, definitions,
+   includes and `.key = words` attributes. Every word carries a `Span` and its quote style.
+   The only errors are structural, with libtbx's message text. Unknown attribute names
+   parse as raw attributes and are rejected in stage 2.
+2. **Lowering** (`lower`, `types`): raw tree → typed `Scope`. Parses `.type` expressions,
+   converts attribute values (bool variants, expert_level), checks names, and splits dotted
+   names into nested scopes as libtbx `adopt` does. It collects **all** errors
+   (`Vec<Diagnostic>`). Pretty rendering (`annotate-snippets`/`miette`) is not added yet.
+3. **Semantics:** `fetch` (merge sources into the master, choices and `.multiple`),
+   `command_line` (suffix-score interpretation), `extract` (typed `Value` tree, serde
+   `Deserializer` behind the `serde` feature, `Auto<T>`), `include` (named-scope registry
+   for `include scope`), `json`, `help`. User files and `key=value` arguments go through
+   stages 1–2, then are fetched against the master; definitions that match nothing are
+   reported (§6).
 
 The split also means a user parameter file and a master definition share one grammar,
 differing only in their stage-2/3 rules.
@@ -134,7 +93,9 @@ differing only in their stage-2/3 rules.
 
 There are two routes to the same master; the derive route is the goal.
 
-*Route A, text master (first, and kept for the Python front end):*
+*Route A, text master (implemented; kept for the Python front end):* quicken's masters
+live in `crates/quicken/src/params/` (`find_spots.phil` + `find_spots.rs`), with the
+frozen DIALS path lists (`dials_<program>.paths`) used for §6.
 
 1. A command embeds a master PHIL string (`include_str!("find_spots.phil")`). Where a
    parameter exists in DIALS, copy its text from DIALS so names, defaults and help match.
