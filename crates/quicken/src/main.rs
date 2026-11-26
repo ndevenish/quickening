@@ -30,6 +30,10 @@ enum Command {
     /// Rapid per-frame screening: spot counts, spot sizes, rings, beam centre.
     #[command(name = "screen")]
     Screen(CommonArgs),
+    /// Benchmark the kernels and pipeline on data or synthetic frames, writing JSON;
+    /// with .json result files as input, compare them.
+    #[command(name = "bench")]
+    Bench(CommonArgs),
 }
 
 /// Subcommand names for the resolver. A test checks this matches the clap definitions.
@@ -44,6 +48,10 @@ const COMMANDS: &[CommandName] = &[
     },
     CommandName {
         name: "screen",
+        aliases: &[],
+    },
+    CommandName {
+        name: "bench",
         aliases: &[],
     },
 ];
@@ -80,7 +88,9 @@ struct CommonArgs {
 impl Command {
     fn common(&self) -> &CommonArgs {
         match self {
-            Command::Import(c) | Command::FindSpots(c) | Command::Screen(c) => c,
+            Command::Import(c) | Command::FindSpots(c) | Command::Screen(c) | Command::Bench(c) => {
+                c
+            }
         }
     }
     fn master(&self) -> Option<params::Master> {
@@ -88,6 +98,7 @@ impl Command {
             Command::FindSpots(_) => Some(params::find_spots::MASTER),
             Command::Import(_) => Some(params::import::MASTER),
             Command::Screen(_) => Some(params::screen::MASTER),
+            Command::Bench(_) => Some(params::bench::MASTER),
         }
     }
     fn name(&self) -> &'static str {
@@ -95,6 +106,7 @@ impl Command {
             Command::Import(_) => "import",
             Command::FindSpots(_) => "find_spots",
             Command::Screen(_) => "screen",
+            Command::Bench(_) => "bench",
         }
     }
 }
@@ -207,6 +219,9 @@ fn main() -> ExitCode {
         Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),
+        Command::Bench(_) => params::bench::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::bench::run(&p, &classified.inputs, common.nproc)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -250,6 +265,7 @@ mod tests {
             ("find", "find_spots"),
             ("fi_sp", "find_spots"),
             ("screen", "screen"),
+            ("bench", "bench"),
         ] {
             assert_eq!(cli::resolve(input, COMMANDS), Ok(expected), "{input}");
         }

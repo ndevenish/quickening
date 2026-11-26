@@ -1,0 +1,37 @@
+# quicken bench master parameters (PLAN M4c). quicken-only.
+output {
+  json = None
+    .help = "Write the results here (default: quicken-bench-<host>-<UTC time>.json)."
+    .type = str
+}
+kernels = True
+  .help = "Time each kernel on single frames, on one thread."
+  .type = bool
+reference = True
+  .help = "Also time the staged reference stages (slow; full frames)."
+  .type = bool
+pipeline = True
+  .help = "Time whole screen pipeline runs."
+  .type = bool
+frames = 8
+  .help = "Frames per kernel timing (spread evenly through the data)."
+  .type = int(value_min=1)
+pipeline_frames = 400
+  .help = "Frames per pipeline run (the first ones; cycled for synthetic data)."
+  .type = int(value_min=1)
+threads = None
+  .help = "Thread counts for pipeline runs (default: 1, a quarter, half and all"
+          "logical cores)."
+  .type = ints(value_min=1)
+synthetic
+  .help = "Synthetic Eiger-like frames, used when no data file is given."
+{
+  size = 4148 4362
+    .help = "Frame size (fast, slow); the default is an Eiger2 16M."
+    .type = ints(size=2, value_min=16)
+  pixel_type = *u16 u32
+    .type = choice
+  spots = 400
+    .help = "Spots per frame."
+    .type = int(value_min=0)
+}

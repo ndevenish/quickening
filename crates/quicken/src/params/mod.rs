@@ -4,6 +4,7 @@
 //! there) and a frozen list of the DIALS program's parameter paths, so a DIALS parameter
 //! quicken doesn't implement is reported as such instead of as unknown (docs/phil.md §6).
 
+pub mod bench;
 pub mod find_spots;
 pub mod import;
 pub mod screen;

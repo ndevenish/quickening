@@ -80,5 +80,32 @@ For `screen` and non-DIALS algorithms:
 
 ## 4. Benchmarks
 
-`criterion` for kernels (per-SIMD-level), and an end-to-end
-`quicken fs --bench` reporting images/s split into I/O, decompress and spotfind time.
+`quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
+any build can run it:
+
+```
+quicken bench                                # synthetic Eiger2 16M u16 frames
+quicken bench data.nxs "threads=1 8 32"      # real data, chosen thread counts
+quicken bench a.json b.json c.json           # compare results side by side
+```
+
+- **Kernels**, on one thread over single frames: `read_raw`, `decode` (plus
+  `decode.block_index` and `decode.unshuffle_only`; LZ4 ≈ decode − unshuffle), the fused
+  `poisson_local` threshold + label, each staged reference stage (`reference=False`
+  skips them), and `filter`. Each timed frame also checks that the fused kernel equals
+  the reference, and stops on a difference.
+- **Pipeline:** the `screen` pipeline at several thread counts, as frames/s, with
+  per-frame CPU time in read, decode, kernel and post.
+- **Results JSON** (default `quicken-bench-<host>-<UTC>.json`): machine (CPU model,
+  detected SIMD features, cores, memory, OS), build (git commit, rustc, target, profile,
+  HDF5), backend and SIMD level, data, kernels, pipeline. `schema` is bumped on
+  incompatible changes. GPU backends will add their device and driver here.
+- Synthetic frames (`synthetic.size`, `.pixel_type`, `.spots`) are generated in memory
+  and encoded with bitshuffle/LZ4, so machines without the data can run it. `read_raw`
+  is then a memory copy.
+
+Baseline, scalar code, M3 Pro, 2026-11-27: synthetic 16M u16, decode 31 ms (22 ms of it
+the bit transpose), fused threshold + label 114 ms; pipeline 54 frames/s on 12 threads.
+albion (9M u32): decode 34 ms, fused 63 ms; 83 frames/s on 12 threads.
+
+Later (M7): `criterion` micro-benchmarks per SIMD level for kernel development.

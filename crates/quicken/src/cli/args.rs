@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// Extensions recognised as input data or models.
 pub const INPUT_EXTENSIONS: &[&str] = &[
-    "expt", "refl", "nxs", "h5", "nx5", "hdf5", "parquet", "pq", "csv",
+    "expt", "refl", "nxs", "h5", "nx5", "hdf5", "parquet", "pq", "csv", "json",
 ];
 
 /// A classified positional argument.

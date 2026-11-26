@@ -878,10 +878,13 @@ dependencies = [
  "crossbeam-channel",
  "dx2rs",
  "phil-rs",
+ "quicken-codecs",
+ "quicken-h5io",
  "quicken-screen",
  "quicken-spotfinder",
  "rayon",
  "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

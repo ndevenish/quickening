@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -46,14 +47,10 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let job = Job::new(&list, params)?;
     let threads =
         nproc.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .map_err(|e| e.to_string())?;
     info!(
         "Screening {} images of {} ({}×{} {:?}) on {threads} threads",
         job.frames.len(),
-        job.source.path().display(),
+        job.name,
         job.source.shape().1,
         job.source.shape().0,
         job.source.pixel_type()
@@ -64,37 +61,107 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .as_deref()
         .map(|t| TableWriter::create(Path::new(t)))
         .transpose()?;
+    let mut selected = Vec::new();
+    let stats = run_pipeline(&job, &job.frames, threads, true, |row| {
+        if let Some(e) = &select
+            && e.matches(&|i| row.get(i))
+        {
+            selected.push(row.image);
+        }
+        match &mut writer {
+            Some(w) => w.push(row),
+            None => Ok(()),
+        }
+    })?;
+    info!(
+        "Screened {} images in {:.1} s ({:.0} images/s)",
+        stats.frames,
+        stats.wall,
+        stats.frames as f64 / stats.wall
+    );
+    if let Some(w) = writer {
+        let n = w.finish()?;
+        info!(
+            "Wrote {n} rows to {}",
+            params.output.table.as_deref().unwrap_or("")
+        );
+    }
+    report_selection(params, select.as_ref(), &selected, stats.frames)
+}
 
+/// Timings of one pipeline run, in seconds. Stage times are summed over threads.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PipelineStats {
+    pub frames: usize,
+    pub threads: usize,
+    pub wall: f64,
+    /// Reader thread time in `read_raw` (HDF5 I/O).
+    pub read: f64,
+    pub decode: f64,
+    /// Threshold and labelling (the fused kernel).
+    pub kernel: f64,
+    /// Spot filters and per-frame quantities.
+    pub post: f64,
+}
+
+#[derive(Debug, Default)]
+struct StageClock {
+    decode: AtomicU64,
+    kernel: AtomicU64,
+    post: AtomicU64,
+}
+
+fn secs(ns: &AtomicU64) -> f64 {
+    ns.load(Ordering::Relaxed) as f64 * 1e-9
+}
+
+/// Screen `frames` of `job`'s source on `threads` workers; `on_row` gets the rows in
+/// image order.
+pub fn run_pipeline(
+    job: &Job,
+    frames: &[usize],
+    threads: usize,
+    progress: bool,
+    mut on_row: impl FnMut(FrameRow) -> Result<(), String>,
+) -> Result<PipelineStats, String> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let clock = StageClock::default();
     let start = Instant::now();
     let (raw_tx, raw_rx) = crossbeam_channel::bounded::<(usize, RawChunk)>(2 * threads);
     let (row_tx, row_rx) = mpsc::channel::<(usize, Result<FrameRow, String>)>();
-    let mut selected = Vec::new();
     let mut n_done = 0usize;
     let mut error = None;
+    let mut read = 0.0;
     std::thread::scope(|s| {
         // Reader: all HDF5 work.
-        let reader = s.spawn(|| -> Result<(), String> {
-            for (k, &frame) in job.frames.iter().enumerate() {
+        let reader = s.spawn(|| -> Result<f64, String> {
+            let mut busy = Duration::ZERO;
+            for (k, &frame) in frames.iter().enumerate() {
                 let mut raw = RawChunk::default();
+                let t = Instant::now();
                 job.source
                     .read_raw(frame, &mut raw)
                     .map_err(|e| e.to_string())?;
+                busy += t.elapsed();
                 if raw_tx.send((k, raw)).is_err() {
                     break; // the workers stopped
                 }
             }
             drop(raw_tx);
-            Ok(())
+            Ok(busy.as_secs_f64())
         });
         // Workers.
-        let job = &job;
+        let clock = &clock;
         s.spawn(move || {
             pool.install(|| {
                 raw_rx
                     .into_iter()
                     .par_bridge()
                     .for_each_with(row_tx, |tx, (k, raw)| {
-                        let _ = tx.send((k, job.process(&raw)));
+                        let _ = tx.send((k, job.process(&raw, clock)));
                     });
             });
         });
@@ -106,55 +173,38 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             pending.insert(k, row);
             while let Some(row) = pending.remove(&next) {
                 next += 1;
-                let row = match row {
-                    Ok(r) => r,
+                match row.and_then(&mut on_row) {
+                    Ok(()) => n_done += 1,
                     Err(e) => {
                         error.get_or_insert(e);
-                        continue;
                     }
-                };
-                n_done += 1;
-                if let Some(e) = &select
-                    && e.matches(&|i| row.get(i))
-                {
-                    selected.push(row.image);
-                }
-                if let Some(w) = &mut writer
-                    && let Err(e) = w.push(row)
-                {
-                    error.get_or_insert(e);
                 }
             }
-            if last_log.elapsed() > Duration::from_secs(2) {
+            if progress && last_log.elapsed() > Duration::from_secs(2) {
                 last_log = Instant::now();
                 let rate = n_done as f64 / start.elapsed().as_secs_f64();
-                let sel = select
-                    .as_ref()
-                    .map(|_| format!(", {} selected", selected.len()))
-                    .unwrap_or_default();
-                info!("{n_done}/{} images, {rate:.0}/s{sel}", job.frames.len());
+                info!("{n_done}/{} images, {rate:.0}/s", frames.len());
             }
         }
-        if let Err(e) = reader.join().expect("reader thread") {
-            error.get_or_insert(e);
+        match reader.join().expect("reader thread") {
+            Ok(t) => read = t,
+            Err(e) => {
+                error.get_or_insert(e);
+            }
         }
     });
     if let Some(e) = error {
         return Err(e);
     }
-    let secs = start.elapsed().as_secs_f64();
-    info!(
-        "Screened {n_done} images in {secs:.1} s ({:.0} images/s)",
-        n_done as f64 / secs
-    );
-    if let Some(w) = writer {
-        let n = w.finish()?;
-        info!(
-            "Wrote {n} rows to {}",
-            params.output.table.as_deref().unwrap_or("")
-        );
-    }
-    report_selection(params, select.as_ref(), &selected, n_done)
+    Ok(PipelineStats {
+        frames: n_done,
+        threads,
+        wall: start.elapsed().as_secs_f64(),
+        read,
+        decode: secs(&clock.decode),
+        kernel: secs(&clock.kernel),
+        post: secs(&clock.post),
+    })
 }
 
 fn report_selection(
@@ -204,17 +254,20 @@ fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> Com
 }
 
 /// Everything a worker needs to process a frame.
-struct Job {
-    source: NexusImageSource,
-    /// File frame indices (0-based) to screen, in order.
-    frames: Vec<usize>,
-    map: ValueMap,
-    static_mask: Option<Vec<bool>>,
-    trusted_range: (f64, f64),
-    algorithm: PoissonLocal,
-    filter: SpotFilter,
-    detector: Detector,
-    s0: [f64; 3],
+#[derive(Debug)]
+pub struct Job {
+    /// For messages: the data file.
+    pub name: String,
+    pub source: Box<dyn ImageSource>,
+    /// Source frame indices (0-based) to screen, in order.
+    pub frames: Vec<usize>,
+    pub map: ValueMap,
+    pub static_mask: Option<Vec<bool>>,
+    pub trusted_range: (f64, f64),
+    pub algorithm: PoissonLocal,
+    pub filter: SpotFilter,
+    /// The detector and `s0`, for `d_min`; without them `d_min` is NaN.
+    pub geometry: Option<(Detector, [f64; 3])>,
 }
 
 thread_local! {
@@ -223,7 +276,7 @@ thread_local! {
 }
 
 impl Job {
-    fn new(list: &ExperimentList, params: &Params) -> Result<Job, String> {
+    pub fn new(list: &ExperimentList, params: &Params) -> Result<Job, String> {
         let [imageset] = &list.imagesets[..] else {
             return Err(format!(
                 "screen needs exactly one imageset, found {}",
@@ -282,42 +335,32 @@ impl Job {
             warn!("the static mask does not match the image size; ignoring it");
             static_mask = None;
         }
-        let pl = &params.spotfinder.threshold.poisson_local;
-        let algorithm = PoissonLocal {
-            kernel_size: (pl.kernel_size[0] as usize, pl.kernel_size[1] as usize),
-            sigma_strong: pl.sigma_strong,
-            gain: pl.gain.unwrap_or(1.0),
-            min_local: pl.min_local,
-            min_count: pl.min_count,
-        };
-        algorithm.validate()?;
-        let f = &params.spotfinder.filter;
-        let filter = SpotFilter {
-            min_spot_size: match f.min_spot_size {
-                Some(phil_rs::Auto::Value(v)) => v,
-                _ => SpotFilter::auto_min_spot_size(&panel.kind),
-            },
-            max_spot_size: f.max_spot_size.unwrap_or(u32::MAX),
-            max_separation: f.max_separation.unwrap_or(f64::INFINITY),
-        };
+        let (algorithm, filter) = algorithm_and_filter(params, &panel.kind)?;
         Ok(Job {
+            name: path.display().to_string(),
             map: source.value_map(),
             frames,
             static_mask,
             trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
             algorithm,
             filter,
-            s0: beam.s0(),
-            detector,
-            source,
+            geometry: Some((detector.clone(), beam.s0())),
+            source: Box::new(source),
         })
     }
 
-    fn process(&self, raw: &RawChunk) -> Result<FrameRow, String> {
+    fn process(&self, raw: &RawChunk, clock: &StageClock) -> Result<FrameRow, String> {
+        let lap = |t: &mut Instant, c: &AtomicU64| {
+            let now = Instant::now();
+            c.fetch_add((now - *t).as_nanos() as u64, Ordering::Relaxed);
+            *t = now;
+        };
         BUFFERS.with_borrow_mut(|(buf, scratch)| {
+            let mut t = Instant::now();
             self.source
                 .decode_into(raw, buf)
                 .map_err(|e| e.to_string())?;
+            lap(&mut t, &clock.decode);
             let (_, width) = self.source.shape();
             let mask = PixelMask {
                 static_mask: self.static_mask.as_deref(),
@@ -337,20 +380,23 @@ impl Job {
                     cpu::poisson_local(v, width, |x| map.value(x), &mask, &self.algorithm, scratch)
                 }
             };
-            let panel = self.detector.panel(0);
+            lap(&mut t, &clock.kernel);
             let mut n_spots = 0u32;
             let mut total = 0f64;
             let mut d_min = f64::NAN;
             for spot in result.spots.iter().filter(|s| self.filter.accepts(s)) {
                 n_spots += 1;
                 total += spot.sum as f64;
-                if let Some((x, y)) = spot.centroid() {
-                    let d = panel.resolution_at_pixel(self.s0, [x, y]);
+                if let Some((x, y)) = spot.centroid()
+                    && let Some((detector, s0)) = &self.geometry
+                {
+                    let d = detector.panel(0).resolution_at_pixel(*s0, [x, y]);
                     if d_min.is_nan() || d < d_min {
                         d_min = d;
                     }
                 }
             }
+            lap(&mut t, &clock.post);
             Ok(FrameRow {
                 image: raw.index as u32 + 1,
                 n_spots,
@@ -361,4 +407,30 @@ impl Job {
             })
         })
     }
+}
+
+/// The threshold and filter settings from the parameters.
+pub fn algorithm_and_filter(
+    params: &Params,
+    panel_type: &str,
+) -> Result<(PoissonLocal, SpotFilter), String> {
+    let pl = &params.spotfinder.threshold.poisson_local;
+    let algorithm = PoissonLocal {
+        kernel_size: (pl.kernel_size[0] as usize, pl.kernel_size[1] as usize),
+        sigma_strong: pl.sigma_strong,
+        gain: pl.gain.unwrap_or(1.0),
+        min_local: pl.min_local,
+        min_count: pl.min_count,
+    };
+    algorithm.validate()?;
+    let f = &params.spotfinder.filter;
+    let filter = SpotFilter {
+        min_spot_size: match f.min_spot_size {
+            Some(phil_rs::Auto::Value(v)) => v,
+            _ => SpotFilter::auto_min_spot_size(panel_type),
+        },
+        max_spot_size: f.max_spot_size.unwrap_or(u32::MAX),
+        max_separation: f.max_separation.unwrap_or(f64::INFINITY),
+    };
+    Ok((algorithm, filter))
 }
