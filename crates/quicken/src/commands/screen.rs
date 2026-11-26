@@ -264,9 +264,8 @@ pub fn run_pipeline(
             }
         }
         if let Some(bar) = bar {
-            bar.finish();
-            // indicatif leaves the cursor at the end of the bar.
-            eprintln!();
+            // The summary that follows gives the rate.
+            bar.finish_and_clear();
         }
         match reader.join().expect("reader thread") {
             Ok(t) => read = t,

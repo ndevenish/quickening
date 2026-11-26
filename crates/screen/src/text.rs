@@ -3,6 +3,7 @@
 
 use comfy_table::presets::UTF8_FULL_CONDENSED;
 use comfy_table::{CellAlignment, ContentArrangement, Table as Grid};
+use comfy_table::{ContentLineStyle, TableStyle};
 
 use crate::Table;
 
@@ -31,12 +32,8 @@ impl Col {
                 Kind::Int,
                 "spots passing the size and peak–centroid filters",
             ),
-            "n_strong" => ("n_strong", Kind::Int, "strong pixels"),
-            "strong_fraction" => (
-                "strong%",
-                Kind::Percent(3),
-                "strong pixels, % of usable pixels",
-            ),
+            "n_strong" => ("n_px", Kind::Int, "strong pixels"),
+            "strong_fraction" => ("%", Kind::Percent(3), "strong pixels, % of usable pixels"),
             "total_intensity" => (
                 "intensity",
                 Kind::Int,
@@ -91,7 +88,7 @@ impl Col {
 pub fn render(table: &Table, select: Option<(&str, &[bool])>) -> String {
     let cols: Vec<Option<Col>> = table.names.iter().map(|n| Col::for_name(n)).collect();
     let mut grid = Grid::new();
-    grid.load_style(UTF8_FULL_CONDENSED)
+    grid.load_style(STYLE)
         .set_content_arrangement(ContentArrangement::Disabled);
     let mut header: Vec<&str> = table
         .names
@@ -122,7 +119,7 @@ pub fn render(table: &Table, select: Option<(&str, &[bool])>) -> String {
     for c in grid.column_iter_mut() {
         c.set_cell_alignment(CellAlignment::Right);
     }
-    let body = grid.to_string();
+    let body = group_header(&grid.to_string(), &table.names);
 
     // The legend: headers right-aligned, then the meaning, and the column's name for
     // `select` where the header shortens it.
@@ -158,6 +155,95 @@ pub fn render(table: &Table, select: Option<(&str, &[bool])>) -> String {
     out
 }
 
+/// comfy-table's condensed style (no lines between rows) with solid inner borders, so
+/// the group header joins them cleanly.
+const STYLE: TableStyle = UTF8_FULL_CONDENSED
+    .header_lines(ContentLineStyle::new('│', '│', '│'))
+    .content_lines(ContentLineStyle::new('│', '│', '│'));
+
+/// Column groups: a title over a run of adjacent columns.
+const GROUPS: [(&str, &[&str]); 2] = [
+    ("Strong", &["n_strong", "strong_fraction"]),
+    (
+        "Spot shape",
+        &[
+            "fwhm_med",
+            "fwhm_radial_med",
+            "fwhm_tangential_med",
+            "ellipticity_med",
+        ],
+    ),
+];
+
+/// Add a row above the headers of the rendered table `body` (columns `names`) with a
+/// title spanning each run of columns in one of [`GROUPS`]. comfy-table has no spans, so
+/// this redraws the top border from the column positions it rendered.
+fn group_header(body: &str, names: &[String]) -> String {
+    let lines: Vec<Vec<char>> = body.lines().map(|l| l.chars().collect()).collect();
+    let [top, header, ..] = &lines[..] else {
+        return body.into();
+    };
+    // Column boundaries in the top border (one more than the columns; `sel` is extra).
+    let bounds: Vec<usize> = top
+        .iter()
+        .enumerate()
+        .filter(|&(_, c)| matches!(c, '┌' | '┬' | '┐'))
+        .map(|(i, _)| i)
+        .collect();
+    // Runs (first column, last column, title) of adjacent columns in a group.
+    let mut runs: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let Some((title, _)) = GROUPS.iter().find(|(_, m)| m.contains(&name.as_str())) else {
+            continue;
+        };
+        match runs.last_mut() {
+            Some((_, last, t)) if *last + 1 == i && t == title => *last = i,
+            _ => runs.push((i, i, title)),
+        }
+    }
+    // Skip runs whose title doesn't fit.
+    runs.retain(|&(a, b, t)| width(t) + 2 < bounds[b + 1] - bounds[a]);
+    if runs.is_empty() {
+        return body.into();
+    }
+    let mut new_top = top.clone();
+    let mut title_row: Vec<char> = header
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| if bounds.contains(&i) { c } else { ' ' })
+        .collect();
+    let mut rule = title_row.clone();
+    for &(a, b, title) in &runs {
+        let (left, right) = (bounds[a], bounds[b + 1]);
+        for i in left + 1..right {
+            let interior = bounds.contains(&i);
+            if interior {
+                new_top[i] = '─';
+                title_row[i] = ' ';
+            }
+            rule[i] = if interior { '┬' } else { '─' };
+        }
+        rule[left] = '├';
+        rule[right] = '┤';
+        let span = right - left - 1;
+        let start = left + 1 + (span - width(title)) / 2;
+        for (k, c) in title.chars().enumerate() {
+            title_row[start + k] = c;
+        }
+    }
+    let mut out = String::new();
+    for l in [&new_top, &title_row, &rule] {
+        out.extend(l.iter());
+        out.push('\n');
+    }
+    for l in &lines[1..] {
+        out.extend(l.iter());
+        out.push('\n');
+    }
+    out.pop();
+    out
+}
+
 /// Display width in columns (every character here is one column wide).
 fn width(s: &str) -> usize {
     s.chars().count()
@@ -170,22 +256,36 @@ mod tests {
     #[test]
     fn legend_and_table() {
         let table = Table {
-            names: vec!["image".into(), "d_min".into(), "strong_fraction".into()],
-            columns: vec![vec![1.0, 12.0], vec![2.345, f64::NAN], vec![0.00123, 0.0]],
+            names: vec![
+                "image".into(),
+                "n_strong".into(),
+                "strong_fraction".into(),
+                "d_min".into(),
+            ],
+            columns: vec![
+                vec![1.0, 12.0],
+                vec![104.0, 0.0],
+                vec![0.00123, 0.0],
+                vec![2.345, f64::NAN],
+            ],
         };
         let s = render(&table, Some(("d_min < 3", &[true, false])));
-        let expected = "  image  DIALS image number (1-based)
-  d_min  highest resolution among the spots (Å)
-strong%  strong pixels, % of usable pixels [strong_fraction]
-    sel  ✓ = passes 'd_min < 3'
-      -  no value (no spots, or none measurable)
+        let expected = "\
+image  DIALS image number (1-based)
+ n_px  strong pixels [n_strong]
+    %  strong pixels, % of usable pixels [strong_fraction]
+d_min  highest resolution among the spots (Å)
+  sel  ✓ = passes 'd_min < 3'
+    -  no value (no spots, or none measurable)
 
-┌───────┬───────┬─────────┬─────┐
-│ image ┆ d_min ┆ strong% ┆ sel │
-╞═══════╪═══════╪═════════╪═════╡
-│     1 ┆  2.35 ┆   0.123 ┆   ✓ │
-│    12 ┆     - ┆   0.000 ┆     │
-└───────┴───────┴─────────┴─────┘
+┌───────┬──────────────┬───────┬─────┐
+│       │    Strong    │       │     │
+│       ├──────┬───────┤       │     │
+│ image │ n_px │     % │ d_min │ sel │
+╞═══════╪══════╪═══════╪═══════╪═════╡
+│     1 │  104 │ 0.123 │  2.35 │   ✓ │
+│    12 │    0 │ 0.000 │     - │     │
+└───────┴──────┴───────┴───────┴─────┘
 ";
         assert_eq!(s, expected);
     }
@@ -203,6 +303,27 @@ strong%  strong pixels, % of usable pixels [strong_fraction]
         let legend_w = lines[..blank].iter().map(|l| width(l)).max().unwrap();
         assert_eq!(legend_w, table_w);
         assert!(lines[0].starts_with(' '), "{:?}", lines[0]);
+    }
+
+    #[test]
+    fn group_header_spans_the_shape_columns() {
+        let names = ["image", "fwhm_med", "ellipticity_med"];
+        let table = Table {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            columns: vec![vec![1.0]; names.len()],
+        };
+        let s = render(&table, None);
+        let grid: Vec<&str> = s.lines().skip_while(|l| !l.starts_with('┌')).collect();
+        let expected = [
+            "┌───────┬──────────────┐",
+            "│       │  Spot shape  │",
+            "│       ├──────┬───────┤",
+            "│ image │ fwhm │ ellip │",
+            "╞═══════╪══════╪═══════╡",
+            "│     1 │ 1.00 │  1.00 │",
+            "└───────┴──────┴───────┘",
+        ];
+        assert_eq!(grid, expected, "\n{}", grid.join("\n"));
     }
 
     #[test]

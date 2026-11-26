@@ -275,9 +275,11 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   `--hits-only`) and goes straight into `dials.ssx_index`.
 - `output.print_table` (default on): after screening, the table is printed to stdout
   (comfy-table, Unicode box, no lines between rows) under a legend of each column's
-  meaning and units, right-aligned to the table. Headers are short (`strong%`,
-  `fwhm_rad`, …; the legend gives the full name for `select`), and a `sel` column marks
-  frames that pass `select`. With a table as input, it prints that table.
-- Live progress on stderr: a progress bar (indicatif) when stderr is a terminal,
+  meaning and units, right-aligned to the table. Related columns sit under a group
+  header ("Strong": `n_px`, `%`; "Spot shape": `fwhm`, `fwhm_rad`, `fwhm_tan`, `ellip`);
+  comfy-table has no spans, so the group row is drawn over its output. Headers are short
+  (the legend gives the full name for `select`), and a `sel` column marks frames that
+  pass `select`. With a table as input, it prints that table.
+- Live progress on stderr: a progress bar (indicatif, cleared when done) when stderr is a terminal,
   otherwise a log line every 2 s, with frames/s and the running count and fraction of
   frames passing `select`.
