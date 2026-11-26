@@ -273,6 +273,28 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
 - `output.selected`: the selected image numbers as inclusive ranges, one per line
   (`12`, `15-20`). Later: a sparse `.expt` that keeps original indices (as
   `--hits-only`) and goes straight into `dials.ssx_index`.
+- **Planned (M4d): `output.nxs`**, a NeXus file of the selected frames: the input
+  unchanged except that `/entry/data/data` is a VDS over only the selected images, so it
+  is small, standalone and readable by any NeXus tool (the sparse `.expt` above serves
+  DIALS without writing HDF5). The VDS is the easy part (`dx2rs` tests already build one
+  through `hdf5-sys`). The rest:
+  - **Copy, don't clone bytes:** rebuild the file object by object (`H5Ocopy`), since a
+    master file may hold data inline. Relative external links (`_meta.h5`,
+    `data_00000N.h5`) are rewritten when the output goes to another directory.
+  - **Map to the real sources:** when the input's `data` is itself a VDS (Diamond) or
+    external links (Dectris), the new VDS points at the underlying files, never VDS on
+    VDS; runs of consecutive frames become one mapping each.
+  - **Subset per-image arrays** to the same frames: the scan axis (omega/phi), grid-scan
+    sample positions, and any other per-frame dataset, or `dials.import` sees mismatched
+    lengths. Finding these generally is the risky part; start from the NXmx fields dxtbx
+    reads and abort on an unrecognised per-frame array rather than guess.
+  - **Rotation input is refused:** a subset of a sweep has omega gaps and is not a valid
+    rotation `ImageSequence`. Serial and grid data first.
+  - **Image numbers change** (frame 47 may become image 3), unlike `--hits-only`
+    (PLAN §10.4). Record the original 1-based image numbers in the file (e.g. a dataset
+    beside `data`) so results map back.
+  - Test data: the grid scans (data files only partly downloaded, validation §1) or a
+    serial Nexus set still to fetch.
 - `output.print_table` (`*all selected`; `None` turns it off): after screening, the
   table is printed to stdout
   (comfy-table, Unicode box, no lines between rows) under a legend of each column's
