@@ -17,13 +17,22 @@ jobs:
         # Login shell, so the micromamba environment is active in every step.
         shell: bash -el {0}
     steps:
-      # phil-rs is a submodule (HTTPS URL). While it is private, checkout needs a token
-      # with read access to ndevenish/phil-rs: the default GITHUB_TOKEN only covers this
-      # repository. If phil-rs becomes public, the token can be dropped.
+      # phil-rs is a private submodule. It is checked out separately with a read-only
+      # deploy key on ndevenish/phil-rs (secret PHIL_RS_DEPLOY_KEY): giving the key to the
+      # first checkout would make it fetch this repository with it too. The ref is the
+      # submodule commit this repository records. If phil-rs becomes public, use
+      # `submodules: recursive` on the first checkout instead.
+      - uses: actions/checkout@v4
+      - id: phil
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD:external/phil-rs)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
-          token: ${{ secrets.SUBMODULE_TOKEN || github.token }}
+          repository: ndevenish/phil-rs
+          ref: ${{ steps.phil.outputs.sha }}
+          path: external/phil-rs
+          ssh-key: ${{ secrets.PHIL_RS_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-file: environment.yml
