@@ -16,6 +16,15 @@ results are validated is [validation.md](validation.md).
 | `dispersion` | DIALS | Parity with `dials.find_spots` |
 | `poisson_local` (default for `screen`) | quicken: `I ≥ m + k·√(g·m)` over a box mean, plus a minimum count. This is DIALS' extended step 3 alone: one box sum, no Σ², no erosion | Usefulness metrics ([validation §3](validation.md#3-usefulness-metrics)) |
 
+`poisson_local` exactly (`quicken-spotfinder`, `PoissonLocal`): a pixel is strong when it
+is usable, its `(2·kx+1)×(2·ky+1)` window (default 7×7, at most 11×11) holds at least
+`min_local` (2) summed pixels, `v ≥ min_count` (2, so isolated single photons on a zero
+background are not strong), and `d = v·n − S ≥ 0 ∧ d² ≥ k²·g·S·n`, which is `v ≥ m +
+k·√(g·m)` with `m = S/n` the window mean *including the pixel itself*. `n` and `S` are
+integer window sums over usable pixels below 2²⁴; the final comparison is one fixed f64
+expression shared by the reference and the fused kernels. Defaults `k = 3`, `g = 1`
+are starting points to tune against the usefulness metrics.
+
 More quicken algorithms may be added on the same terms. Each algorithm has a staged scalar
 reference (§3.1). The DIALS algorithms are as follows.
 Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:
