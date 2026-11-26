@@ -156,7 +156,15 @@ Output options:
     autovectorisation-friendly form (column-sum updates, no branches in inner loops,
     fixed-width lane chunks).
   - Hand-written `std::arch` intrinsics only where autovectorisation measurably falls short.
-    Bitshuffle likely needs this.
+    Bitshuffle needed it: the aarch64 unshuffle is NEON (`codecs::bitshuffle::neon`,
+    16 groups of 8 elements per step), bit-identical to the scalar reference.
+  - The fused `poisson_local` kernel never calls the value map per pixel: a
+    `Classifier` (`quicken-spotfinder` `values`) describes usable stored values as an
+    interval plus up to four special values (sentinels, wrapped negatives), found
+    and verified against the map at setup; other maps fall back to the call. Each row
+    then goes through separate passes (ingest, column update, doubling window sums,
+    branchless f64 strong test) that auto-vectorise, and the labeller visits only
+    strong pixels.
   - `accel::cpu_features()` logs the selected path at startup so benchmarks are
     reproducible. `QUICKEN_SIMD=scalar|avx2|…` forces a level, for testing each path
     against the scalar reference.

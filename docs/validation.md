@@ -151,4 +151,15 @@ Baseline, scalar code, M3 Pro, 2026-11-27: synthetic 16M u16, decode 31 ms (22 m
 the bit transpose), fused threshold + label 114 ms; pipeline 54 frames/s on 12 threads.
 albion (9M u32): decode 34 ms, fused 63 ms; 83 frames/s on 12 threads.
 
+M7, first pass (M3 Pro, 2026-11-27; aarch64 only, x86 deferred until we run there):
+NEON unshuffle, a `Classifier` instead of a per-pixel map call, row passes with doubling
+window sums, byte-flag labelling (docs/spotfinding.md §3.2). albion: decode 14.7 ms
+(bit transpose 6.8), fused 22 ms, `screen` post-processing (shapes, rings) 6.3 ms;
+pipeline 181 frames/s on 12 threads. Synthetic 16M u16: decode 14 ms, fused 45 ms;
+123 frames/s. Tried and dropped: inlining the row passes into one loop (kernel 2×
+slower: worse vectorisation) and a per-16-pixel candidate pre-check before the f64
+strong test (albion 22 → 28 ms, synthetic 45 → 72 ms). Next: LZ4 (≈ 8 ms), `u16`
+window counts, the f64 strong test (largest pass), fusing ingest with the column
+update, and the post-processing.
+
 Later (M7): `criterion` micro-benchmarks per SIMD level for kernel development.
