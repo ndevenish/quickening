@@ -38,6 +38,10 @@ libtbx.python "$here/make_vds_fixtures.py" "$(dirname "$thau")" vds_mismatch
 for f in vds_u16_src_u32 vds_u32_src_u16; do
   hashes "vds_mismatch/$f.nxs" "vds_mismatch/$f.hashes.json" 0 1 2
 done
+masks=("$thau" "$data/image_examples/SACLA-MPCCD-run197287-0-nexus.h5")
+[ -e "$albion/albion_3055.nxs" ] && masks+=("$albion/albion_3055.nxs")
+[ -e "$grid/thau_3_113.nxs" ] && masks+=("$grid/thau_3_113.nxs")
+libtbx.python "$here/static_masks.py" static_masks.json "${masks[@]}" > /dev/null
 if [ -e "$albion/albion_3055.nxs" ]; then
   hashes "$albion/albion_3055.nxs" albion_image_hashes.json \
       0 1 2 100 250 500 750 998 999 1000 1001 1200 1400 1598 1599

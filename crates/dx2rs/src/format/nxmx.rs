@@ -905,6 +905,85 @@ impl Nxmx {
         p.is_file().then_some(p)
     }
 
+    /// dxtbx's static mask (`dxtbx.nexus.get_static_mask`): per module, in panel order,
+    /// `true` where `pixel_mask == 0`, row-major over the module's `data_size`. `None`
+    /// without a (non-empty) pixel mask, and for legacy DLS files whose mask shape does
+    /// not match the first module (FormatNXmxDLS ignores it there).
+    pub fn static_mask(&self) -> Result<Option<Vec<Vec<bool>>>> {
+        let path = format!("{}/pixel_mask", self.detector);
+        if !h5::exists(&self.file.root(), &path) {
+            return Ok(None);
+        }
+        let ds = self.file.dataset(&path)?;
+        let shape = ds.shape();
+        if shape.is_empty() || shape.contains(&0) {
+            return Ok(None);
+        }
+        let legacy = self.dls_legacy()?;
+        let mut slices = Vec::new();
+        for m in self.modules()? {
+            let mut size = h5::read_i64(&self.file.dataset(&format!("{m}/data_size"))?)?;
+            if legacy {
+                size.reverse();
+            }
+            let origin_path = format!("{m}/data_origin");
+            let origin = if h5::exists(&self.file.root(), &origin_path) {
+                h5::read_i64(&self.file.dataset(&origin_path)?)?
+            } else {
+                vec![0; size.len()]
+            };
+            if legacy && slices.is_empty() && shape.iter().map(|&x| x as i64).ne(size.clone()) {
+                return Ok(None);
+            }
+            slices.push((origin, size));
+        }
+        let values = h5::read_i64(&ds)?;
+        // Row-major strides of the mask.
+        let mut strides = vec![1usize; shape.len()];
+        for d in (0..shape.len().saturating_sub(1)).rev() {
+            strides[d] = strides[d + 1] * shape[d + 1];
+        }
+        let mut out = Vec::with_capacity(slices.len());
+        for (origin, size) in slices {
+            // As numpy `pixel_mask[slices]`: one slice per data_origin entry, leading
+            // dimensions first; dimensions beyond them are taken whole.
+            if origin.len() != size.len() || origin.len() > shape.len() {
+                return Err(ferr(format!(
+                    "{path}: shape {shape:?} does not match module data_origin {origin:?} / \
+                     data_size {size:?}"
+                )));
+            }
+            let ranges: Vec<(usize, usize)> = (0..shape.len())
+                .map(|d| match origin.get(d) {
+                    Some(&o) => {
+                        let o = o.max(0) as usize;
+                        (o.min(shape[d]), (o + size[d].max(0) as usize).min(shape[d]))
+                    }
+                    None => (0, shape[d]),
+                })
+                .collect();
+            let n: usize = ranges.iter().map(|(a, b)| b - a).product();
+            let mut mask = Vec::with_capacity(n);
+            if n > 0 {
+                let mut idx: Vec<usize> = ranges.iter().map(|r| r.0).collect();
+                'outer: loop {
+                    let off: usize = idx.iter().zip(&strides).map(|(i, s)| i * s).sum();
+                    mask.push(values[off] == 0);
+                    for d in (0..idx.len()).rev() {
+                        idx[d] += 1;
+                        if idx[d] < ranges[d].1 {
+                            continue 'outer;
+                        }
+                        idx[d] = ranges[d].0;
+                    }
+                    break;
+                }
+            }
+            out.push(mask);
+        }
+        Ok(Some(out))
+    }
+
     /// The open master file.
     pub fn file(&self) -> &File {
         &self.file

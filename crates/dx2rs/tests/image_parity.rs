@@ -138,3 +138,47 @@ fn vds_u32_source_u16() {
         None,
     );
 }
+
+/// `Nxmx::static_mask` matches dxtbx's `get_static_mask` (from `static_masks.py`).
+#[test]
+fn static_masks() {
+    let reference = ref_dir().join("static_masks.json");
+    if !reference.exists() {
+        eprintln!("skipping: {} not found", reference.display());
+        return;
+    }
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(&reference).unwrap()).unwrap();
+    for (master, want) in all.as_object().unwrap() {
+        let master = Path::new(master);
+        if !master.exists() {
+            eprintln!("skipping: {} not found", master.display());
+            continue;
+        }
+        let nx = dx2rs::format::nxmx::Nxmx::open(master).unwrap();
+        let got = nx.static_mask().unwrap();
+        let Some(want) = want.as_array() else {
+            assert!(
+                got.is_none(),
+                "{}: dxtbx has no static mask",
+                master.display()
+            );
+            continue;
+        };
+        let got = got.unwrap_or_else(|| panic!("{}: no static mask", master.display()));
+        assert_eq!(got.len(), want.len(), "{}: modules", master.display());
+        for (i, (g, w)) in got.iter().zip(want).enumerate() {
+            let n_masked = g.iter().filter(|&&v| !v).count() as u64;
+            let bytes: Vec<u8> = g.iter().map(|&v| u8::from(v)).collect();
+            let hash = format!("{:x}", Sha256::digest(&bytes));
+            assert_eq!(
+                (n_masked, hash.as_str()),
+                (
+                    w["n_masked"].as_u64().unwrap(),
+                    w["sha256"].as_str().unwrap()
+                ),
+                "{} module {i}",
+                master.display()
+            );
+        }
+    }
+}
