@@ -254,7 +254,8 @@ uniquely.
 
 **Inputs.** Each processing subcommand accepts either models (`.expt` [+ `.refl`]) or raw
 data (`.nxs`, `_master.h5`). For raw data it runs the same code path as `quicken import`
-in memory. `--write-imported <path>` saves the result.
+in memory. `--write-imported <path>` saves the result. Phase 1 accepts a **single input
+file** per invocation; multiple inputs come later.
 
 **Argument classification** (as in DIALS): clap owns program-level flags (`-v`, `--nproc`,
 `-c/--show-config`, `-e/--expert-level`, `-a/--attributes-level`, `--help`). Every
@@ -445,7 +446,9 @@ masters at runtime (the Python front end).
 **DIALS parameters quicken doesn't implement:** recognise them by name but reject them.
 Ship a frozen list of DIALS parameter paths per program, so we can say "known DIALS
 parameter, not supported by quicken". That's better than "unknown parameter", and avoids
-silently ignoring a parameter the user expected to take effect.
+silently ignoring a parameter the user expected to take effect. The list starts with
+`find_spots`' `per_image_statistics` — the per-image table stays quicken's own `--hits`
+output, kept separate from the DIALS feature.
 
 Effective parameters are logged at startup (`-c` prints them and exits) and stored in the
 output provenance: a `/provenance` group at the root of the `.refl` HDF5 file. DIALS'
@@ -528,9 +531,14 @@ Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:
 `gain = 1`, `kernel_size = 3,3`, `sigma_background = 6`, `sigma_strong = 3`,
 `min_local = 2`, `global_threshold = 0`. Steps:
 
-1. **Mask:** static mask (detector rectangles, pixel_mask, user mask), combined with a
-   per-image trusted-range mask. Later: resolution and ice-ring masks from geometry, and
-   dynamic shadowing.
+1. **Correct and mask.** Apply `(raw − pedestal) / gain` when the imageset carries scalar
+   gain/pedestal (normally 0/None and 1/integer), as in dxtbx' `get_corrected_data`
+   (pedestal first, then gain division, in double); **abort with a clear error** for a
+   2-D+ (per-pixel) gain or pedestal map — rare, to be supported later. Then combine the
+   static mask (detector rectangles, pixel_mask, user mask) with the per-image
+   trusted-range mask; the trusted-range test is against **raw** (uncorrected) values,
+   bounds inclusive. Later: resolution and ice-ring masks from geometry, and dynamic
+   shadowing.
 2. **Threshold:** summed-area tables of count, sum and sum² over the mask, then the
    dispersion test per pixel. Use integer arithmetic (`u32`/`u64` sums) and
    multiplication-based comparisons wherever possible. That makes the result exact and
@@ -562,7 +570,7 @@ measure how well spot count predicts indexability. Possibly add a quick indexabi
 inside quicken.
 
 Per image: `n_spots`, `n_spots_no_ice` (later), `total_intensity`, an estimated
-resolution limit (as `dials.find_spots_server` / per-image analysis does), and `is_hit`.
+resolution limit (min-d over the strong spots for now), and `is_hit`.
 Output options:
 
 - `--hits hits.json|.csv`: per-image table (written incrementally, so partial results
@@ -634,7 +642,7 @@ just iterates.
 
 | Dataset | Use |
 |---|---|
-| `thaumatin_i03_rotation` | Rotation, Eiger2 XE 16M, 100 images. Primary rotation parity set. Downloaded (304 MB: `thau_2_1.nxs`, `_000001.h5`, `_meta.h5`). Imports with the updated DIALS (an older build crashed on its `NXattenuator`, which has no `transmission`, so quicken should treat a missing `transmission` as 1.0). |
+| `thaumatin_i03_rotation` | Rotation, Eiger2 XE 16M, 100 images. Primary rotation parity set. Downloaded (304 MB: `thau_2_1.nxs`, `_000001.h5`, `_meta.h5`). |
 | `thaumatin_i03_grid_scans` | Grid scans. Hit/miss classification. |
 | `image_examples/SACLA-MPCCD-*-nexus.h5` | Serial, multi-panel Nexus. Format/import coverage. |
 | `image_examples/dectris_eiger_master.h5` | Small Eiger Nexus smoke test. |
@@ -694,5 +702,22 @@ Decided (2026-11-26):
    `external/phil-rs` (§5.1). quickening must therefore be a git repository. The phil-rs
    quoting refactor is abandoned. Eventual derive-macro support and a `--help` table are
    goals.
+9. **Correction:** scalar gain/pedestal supported now — apply `(raw − pedestal) / gain`
+   as in dxtbx; abort with a clear error on 2-D+ per-pixel gain/pedestal maps (later).
+10. **`per_image_statistics`:** not implemented in Phase 1 (goes on the not-supported
+   list); the per-image table is quicken's own `--hits` output.
+11. **Inputs:** Phase 1 takes a single input file per invocation.
+12. **`--hits` resolution limit:** min-d over the strong spots, for now.
 
-Open: none. New questions go here as they come up.
+Open:
+
+- **Threshold precision reference (§7.1):** exact-integer SAT, or replicate DIALS'
+  double SAT accumulation (row-prefix + vertical, same order). DIALS' float64
+  sum-of-squares prefix rounds on 16M-px frames once whole-image Σcount² > 2⁵³
+  (mean pixel ≳ 22k), so an exact-integer path can flip borderline pixels versus
+  DIALS there; a non-unit scalar gain also makes the threshold input non-integer,
+  which the integer-SAT path must handle (or route through double). Related: the
+  strength of the parity criterion — exact spot counts, or an explicit
+  divergence-exception clause (see docs/plan-review-2026-11-26.md §"Open questions").
+
+New questions go here as they come up.
