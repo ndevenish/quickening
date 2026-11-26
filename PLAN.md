@@ -537,6 +537,29 @@ The bitshuffle/LZ4 chunk format supports this directly (`bitshuffle_core.c`; det
   resolved once at open into a table frame → (source file, dataset, local frame), and
   reader threads read raw chunks directly from the sources.
 
+**Pixel type and bit depth.** The declared types can be wrong: sometimes the VDS has the
+right data type and the source is mislabelled, sometimes the reverse. dxtbx copes because
+it reads through the VDS (HDF5 converts source values to the VDS's declared type), then
+applies a separately determined bit depth (`dxtbx/nexus/__init__.py` `_dataset_as_flex`,
+`FormatNXmx*.get_raw_data`). Raw chunk reads bypass HDF5's conversion, so quicken must
+settle this explicitly:
+
+1. **Storage element size (how to decode the bytes):** take it from the chunk itself,
+   i.e. the bitshuffle header's uncompressed byte count ÷ (H·W). Cross-check it against the
+   filter's `elem_size` parameter and the source and VDS dtypes. A disagreement is logged
+   with all values; a chunk whose size is inconsistent with the frame shape aborts.
+2. **Bit depth (what the values mean), in dxtbx's order of precedence:**
+   `/entry/instrument/detector/bit_depth_image` (Eiger filewriter) >
+   `bit_depth_readout` > DLS legacy meta file `/_dectris/bit_depth_image` > meta
+   `datatype` > 16 with a warning.
+3. **Values, as dxtbx produces them:** convert to `i32` (u32 wraps). Then with
+   `top = 2^31` for 32-bit, else `2^bit_depth`, map `top−1 → −1` (masked/bad) and
+   `top−2 → −2`. Where the VDS's declared type is narrower than the stored elements,
+   emulate HDF5's conversion to the VDS type first, because that is what dxtbx sees.
+   Test this against dxtbx on a fixture.
+4. The M3 pixel-identical test covers a deliberately mismatched VDS/source pair
+   (both directions), compared against dxtbx.
+
 **Anything else aborts with a clear error** naming the dataset and the rule it breaks.
 That covers VDS mappings that split a frame across sources (e.g. Jungfrau modules assembled
 into one frame), unlimited or printf-style (`%b`) VDS mappings, chunks other than one per
@@ -873,7 +896,7 @@ implementations are a second reference for the exact threshold semantics.
 | (later) | `phil-derive` proc-macro; port quicken commands to it | Derived masters parse with phil-rs and `libtbx.phil`; defaults extract to `Default` |
 | M1 | `dx2rs` models + `.expt` JSON round-trip (ImageSequence, including still sequences) | `.expt` files written by current DIALS for the reference sets (rotation with a multi-axis goniometer, still sequence) round-trip to semantically identical files, apart from the one history entry quicken appends |
 | M2 | NXmx `Format`: `quicken import` for serial and rotation | `imported.expt` matches `dials.import` on the reference sets (multi-axis goniometer included; history compared up to timestamp/dispatcher) |
-| M3 | `h5io` direct chunk read + `codecs` (scalar), `ImageSource` with layout check and whole-frame VDS resolution (§6.1) | Pixel-identical images vs dxtbx on Eiger data (u16 thaumatin, u32 albion); every unsupported layout aborts with a clear error (tests) |
+| M3 | `h5io` direct chunk read + `codecs` (scalar), `ImageSource` with layout check and whole-frame VDS resolution (§6.1) | Pixel-identical images vs dxtbx on Eiger data (u16 thaumatin, u32 albion) and on VDS/source dtype-mismatch fixtures (both directions); every unsupported layout aborts with a clear error (tests) |
 | M4 | `quicken screen` core (§7.4): banded threshold (staged reference + first fused CPU kernel), moment labelling, spot counts, Parquet table, `--select`/`select`, frame list | Hit-classification ROC on albion and grid scans reported against `dials.ssx_index`; fused kernel bit-identical to staged reference |
 | M4b | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
 | M5 | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |

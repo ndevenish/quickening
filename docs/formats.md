@@ -248,6 +248,10 @@ block  = u32 BE  compressed size n
 - In DLS files the frames are usually reached through a whole-frame VDS in the master
   `.nxs` (`/entry/data/data` → `data_00000N` external links → `file_00000N.h5//data`),
   with mappings in 1000-frame blocks for albion. See PLAN §6.1 for which layouts are supported.
+- **Declared types can be wrong:** the VDS and source dtypes can disagree, with either
+  one being the correct one. The chunk header's uncompressed byte count ÷ (H·W) is the
+  physical element size. The meaning of the values (masked/saturated sentinels) comes from the bit depth
+  metadata, not the dtype. See PLAN §6.1 for the precedence order and the dxtbx value mapping.
 - fast-feedback-service skips the 12-byte header and calls `bshuf_decompress_lz4(...,
   block_size = 0)` (`spotfinder/spotfinder.cc` ~L817), i.e. it assumes the default block
   size. quicken should take the block size from the header.
