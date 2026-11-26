@@ -21,6 +21,7 @@ pub struct Params {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Output {
     pub table: Option<String>,
+    pub print_table: bool,
     pub selected: Option<String>,
     pub log: Option<String>,
 }
@@ -84,6 +85,7 @@ mod tests {
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.output.table.as_deref(), Some("s.parquet"));
         assert_eq!(p.select.as_deref(), Some("n_spots >= 30"));
+        assert!(p.output.print_table);
         assert_eq!(p.spotfinder.threshold.algorithm, Algorithm::PoissonLocal);
         let pl = &p.spotfinder.threshold.poisson_local;
         assert_eq!(

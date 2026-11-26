@@ -7,6 +7,7 @@
 //! With a table (`.parquet`, `.csv`) as input, only the selection runs.
 
 use std::collections::BTreeMap;
+use std::io::{self, IsTerminal, StdoutLock};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
 use dx2rs::{Detector, ExperimentList};
-use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
+use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, TextTable, frames, shape};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::{PixelMask, PoissonLocal, cpu};
 use rayon::prelude::*;
@@ -62,17 +63,22 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .map(|t| TableWriter::create(Path::new(t)))
         .transpose()?;
     let mut selected = Vec::new();
-    let stats = run_pipeline(&job, &job.frames, threads, true, |row| {
-        if let Some(e) = &select
-            && e.matches(&|i| row.get(i))
-        {
+    let mut printer = Printer::new(params, &COLUMNS, select.is_some());
+    // The streamed table is the progress report on a terminal.
+    let progress = !(printer.is_active() && io::stdout().is_terminal());
+    let stats = run_pipeline(&job, &job.frames, threads, progress, |row| {
+        let values: Vec<f64> = (0..COLUMNS.len()).map(|i| row.get(i)).collect();
+        let pass = select.as_ref().is_some_and(|e| e.matches(&|i| values[i]));
+        if pass {
             selected.push(row.image);
         }
+        printer.row(&values, pass);
         match &mut writer {
             Some(w) => w.push(row),
             None => Ok(()),
         }
     })?;
+    printer.finish();
     info!(
         "Screened {} images in {:.1} s ({:.0} images/s)",
         stats.frames,
@@ -87,6 +93,49 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         );
     }
     report_selection(params, select.as_ref(), &selected, stats.frames)
+}
+
+/// The table on stdout (`output.print_table`). Stops quietly if stdout goes away (e.g.
+/// `| head`); screening carries on.
+#[derive(Debug)]
+struct Printer(Option<TextTable<StdoutLock<'static>>>);
+
+impl Printer {
+    fn new(params: &Params, names: &[&str], marked: bool) -> Printer {
+        let mut p = Printer(None);
+        if params.output.print_table {
+            p.0 = p.check(TextTable::new(io::stdout().lock(), names, marked));
+        }
+        p
+    }
+
+    fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn check<T>(&mut self, r: io::Result<T>) -> Option<T> {
+        r.inspect_err(|e| {
+            self.0 = None;
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                warn!("stopped printing the table: {e}");
+            }
+        })
+        .ok()
+    }
+
+    fn row(&mut self, values: &[f64], selected: bool) {
+        if let Some(t) = &mut self.0 {
+            let r = t.row(values, selected);
+            self.check(r);
+        }
+    }
+
+    fn finish(mut self) {
+        if let Some(t) = self.0.take() {
+            let r = t.finish();
+            self.check(r);
+        }
+    }
 }
 
 /// Timings of one pipeline run, in seconds. Stage times are summed over threads.
@@ -232,7 +281,22 @@ fn report_selection(
 fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> CommandResult {
     let table = Table::read(path)?;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-    let Some(src) = select.map(Expr::source) else {
+    // Bind the expression to this table's columns (it may come from another version).
+    let expr = select
+        .map(|e| Expr::parse(e.source(), &names).map_err(|e| format!("select: {e}")))
+        .transpose()?;
+    let mut printer = Printer::new(params, &names, expr.is_some());
+    let mut pass = vec![false; table.n_rows()];
+    let mut values = vec![0.0; names.len()];
+    for (r, p) in pass.iter_mut().enumerate() {
+        for (v, c) in values.iter_mut().zip(&table.columns) {
+            *v = c[r];
+        }
+        *p = expr.as_ref().is_some_and(|e| e.matches(&|c| values[c]));
+        printer.row(&values, *p);
+    }
+    printer.finish();
+    let Some(expr) = expr else {
         info!(
             "{}: {} rows, columns {}",
             path.display(),
@@ -241,13 +305,11 @@ fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> Com
         );
         return Ok(());
     };
-    // Bind the expression to this table's columns (it may come from another version).
-    let expr = Expr::parse(src, &names).map_err(|e| format!("select: {e}"))?;
     let images = table
         .column("image")
         .ok_or_else(|| format!("{}: no 'image' column", path.display()))?;
     let selected: Vec<u32> = (0..table.n_rows())
-        .filter(|&r| expr.matches(&|c| table.columns[c][r]))
+        .filter(|&r| pass[r])
         .map(|r| images[r] as u32)
         .collect();
     report_selection(params, Some(&expr), &selected, table.n_rows())

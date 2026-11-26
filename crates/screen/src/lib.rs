@@ -5,6 +5,8 @@ pub mod expr;
 pub mod frames;
 pub mod shape;
 pub mod table;
+pub mod text;
 
 pub use expr::Expr;
 pub use table::{COLUMNS, FrameRow, Table, TableWriter};
+pub use text::TextTable;

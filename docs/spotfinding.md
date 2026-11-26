@@ -273,4 +273,10 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
 - `output.selected`: the selected image numbers as inclusive ranges, one per line
   (`12`, `15-20`). Later: a sparse `.expt` that keeps original indices (as
   `--hits-only`) and goes straight into `dials.ssx_index`.
+- `output.print_table` (default on): the table streams to stdout as a Unicode box table,
+  one row per frame as it completes, with short headers (`strong%`, `fwhm_rad`, …) and a
+  `sel` column marking frames that pass `select`. Columns have fixed widths so rows can
+  stream (table crates size columns from all rows); a value too wide for its column is
+  shown in scientific notation. With a table as input, it prints that table.
 - Live progress on stderr: frames/s and the running fraction that passes the selection.
+  Off when the printed table goes to a terminal, since the table is the progress.

@@ -4,6 +4,9 @@ output {
   table = None
     .help = "Write the per-frame table here (.parquet, .csv or .json)."
     .type = str
+  print_table = True
+    .help = "Print the per-frame table to standard output as frames complete."
+    .type = bool
   selected = None
     .help = "Write the image numbers (1-based) of frames passing 'select' here, as"
             "inclusive ranges, one per line."
