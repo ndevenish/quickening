@@ -1,0 +1,13 @@
+[package]
+name = "quicken-h5io"
+description = "Thin safe HDF5 layer: direct chunk read/write, attributes, filter registration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,51 @@
+# CLAUDE.md
+
+quicken: a Rust reimplementation of DIALS processing (first: fast `find_spots` for serial and
+rotation Nexus data). The design is in `PLAN.md`; on-disk formats are in `docs/formats.md`.
+Read both before making structural changes, and update them when a decision changes.
+
+## Environment
+
+- Rust 1.100 stable (`rust-version = "1.100"`, edition 2024). Apple M3 Pro (aarch64/NEON)
+  for development. Production targets include x86-64 (AVX2/AVX-512) and NVIDIA GPUs.
+- HDF5 **≥ 2.0 only** (decided; no 1.x compatibility code). Available: conda's `libhdf5` 2.1.0 in `/Users/nickd/dials/dist/conda_base` (matches DIALS),
+  or brew's 2.2.0 in `/opt/homebrew/opt/hdf5`. Point `HDF5_DIR` at one of them explicitly.
+- Reference DIALS: `source /Users/nickd/dials/dist/dials`, then `dials.import`,
+  `dials.find_spots` etc. Sources are in `/Users/nickd/dials/dist/modules/{dials,dxtbx}`.
+- Test data: `DIALS_DATA=/Users/nickd/dials/data/dials_data`; fetch with
+  `dials.data get <name>`.
+- PHIL: `/Users/nickd/dials/phil/phil-rs` is a **separate project**
+  (`github.com/ndevenish/phil-rs`), included as a git submodule at `external/phil-rs` and
+  used as a Cargo path dependency. quicken may freely rewrite or restructure phil-rs (API,
+  tree, grammar) for its needs. Keep it logically separate: commit in that repo, keep the
+  changes general-purpose, and never reference quicken or dxtbx from it. It also serves a future Rust `dials` front end that validates and then
+  hands off to Python, so keep it application-agnostic: no quicken types in it. Its
+  uncommitted quoting refactor is abandoned. Its known bugs (number tokenising, dropped `!`,
+  unquoted writer) are listed in PLAN §5.1. The correctness bar is zero differences
+  against `libtbx.phil` on its corpus files `all_dials.phil` and `all.phil`.
+- Related prior art: `/Users/nickd/dials/fast-feedback-service` (CUDA spotfinder, baseline
+  CPU references, `docs/rust-rewrite.md`), `/Users/nickd/dials/dx2` (C++ dxtbx models).
+
+## Build
+
+- `cargo build`, `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check`. All must
+  be warning-free.
+- Clone with `git clone --recurse-submodules`, or run `git submodule update --init`.
+- Workspace dependencies are commented out in the root `Cargo.toml` until first used
+  (cargo warns about unused ones). Uncomment the entry and add `<name>.workspace = true`
+  to the crate that uses it.
+- No `rust-toolchain.toml`: use current stable. `rust-version` in `Cargo.toml` sets the
+  minimum.
+
+## Rules
+
+- License: BSD-3-Clause.
+- Hit = indexable image; spotfinding proxy is ≥ 30 strong spots.
+- No legacy formats: no `ImageSet`/`ImageSweep`, no pre-`properties` scan JSON, no msgpack
+  `.refl` unless it becomes necessary.
+
+- Imagesets: `ImageSequence` only. Serial data is a *still sequence*
+  (`convert_stills_to_sequences=True` shape), never `ImageSet`/`ImageSweep`.
+- Serial data: spots on different images are never merged. Rotation: 3D merge as in DIALS.
+- Every SIMD kernel has a scalar reference, and tests require bit-identical output.
+- Correctness bar: parity with `dials.find_spots` / `dials.import` on the reference datasets.

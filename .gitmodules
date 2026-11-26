@@ -1,0 +1,3 @@
+[submodule "external/phil-rs"]
+	path = external/phil-rs
+	url = git@github.com:ndevenish/phil-rs

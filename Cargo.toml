@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# phil-rs is a separate project (git submodule), used as a path dependency only.
+exclude = ["external"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace.dependencies]
+# Uncomment each entry when a crate first uses it (cargo warns about unused ones),
+# then add `<name>.workspace = true` to that crate's [dependencies].
+#
+# Internal crates
+# dx2rs = { path = "crates/dx2rs" }
+# quicken-accel = { path = "crates/accel" }
+# quicken-codecs = { path = "crates/codecs" }
+# quicken-h5io = { path = "crates/h5io" }
+# quicken-reflection = { path = "crates/reflection" }
+# quicken-spotfinder = { path = "crates/spotfinder" }
+#
+# External projects
+# phil-rs = { path = "external/phil-rs" }  # git submodule; separate project (PLAN §5.1)
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+# Do not set target-cpu=native: SIMD is selected at runtime (PLAN §7.3).
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only" # keep profiles/backtraces usable
+
+[profile.dev.package."*"]
+# Dependencies optimised even in dev builds; pixel loops are unusable at opt-level 0.
+opt-level = 2

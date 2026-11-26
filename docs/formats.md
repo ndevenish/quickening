@@ -1,0 +1,206 @@
+# On-disk formats
+
+Reference for the formats quicken reads and writes. Facts here come from the installed
+DIALS/dxtbx sources (`/Users/nickd/dials/dist/modules/{dials,dxtbx}`) and from files they
+actually produce. Re-check them when upgrading the DIALS reference.
+
+---
+
+## 1. `.expt` — dxtbx ExperimentList JSON
+
+Top level:
+
+```json
+{
+  "__id__": "ExperimentList",
+  "experiment": [ {"__id__": "Experiment", "identifier": "<uuid>",
+                   "beam": 0, "detector": 0, "goniometer": 0, "scan": 0,
+                   "crystal": 0, "imageset": 0, ...} ],
+  "imageset":   [ ... ],
+  "beam":       [ ... ],
+  "detector":   [ ... ],
+  "goniometer": [ ... ],
+  "scan":       [ ... ],
+  "crystal":    [ ... ],
+  "profile":    [ ... ],
+  "scaling_model": [ ... ]
+}
+```
+
+- Models are written once and referenced by index. A missing key in an experiment means
+  `None`. Serial data has no `goniometer` or `scan`.
+- `profile` and `scaling_model` are opaque to quicken for now. Keep them as
+  `serde_json::Value` and write them back unchanged.
+
+**Beam** (monochromatic): `direction`, `wavelength`, `divergence`, `sigma_divergence`,
+`polarization_normal`, `polarization_fraction`, `flux`, `transmission`. Later, check for
+the extra fields of the polychromatic/TOF variants in dxtbx before claiming support.
+
+**Detector:** `{"panels": [...], "hierarchy": {...}}`. Each panel has `name`, `type`,
+`fast_axis`, `slow_axis`, `origin`, `raw_image_offset`, `image_size [fast, slow]`,
+`pixel_size`, `trusted_range`, `thickness`, `material`, `mu`, `identifier`,
+`mask` (a list of `[x0, y0, x1, y1]` rectangles), `gain`, `pedestal`, and
+`px_mm_strategy: {"type": "SimplePxMmStrategy" | "ParallaxCorrectedPxMmStrategy"}`.
+`hierarchy` is a recursive group node with the same geometric fields plus
+`children: [{"panel": i} | {group...}]`. DIALS writes it even for one panel.
+
+**Goniometer** (single axis): `rotation_axis`, `fixed_rotation` (9),
+`setting_rotation` (9). The multi-axis form adds `axes`, `angles`, `names`, `scan_axis`.
+
+**Scan:** dxtbx **writes** (from `dxtbx/model/boost_python/scan.cc` `to_dict`):
+
+```json
+{"image_range": [1, 1], "batch_offset": 0,
+ "properties": {"epochs": [0.0], "exposure_time": [0.0],
+                "oscillation": [0.0], "oscillation_width": [0.0]},
+ "valid_image_ranges": {}}
+```
+
+- `image_range [first, last]` is 1-based and inclusive.
+- `properties` is a table of per-image columns (length = number of images).
+  `oscillation` is the per-image start angle, in degrees in JSON (radians internally in
+  dxtbx). `oscillation_width` is the per-image width. It is present in still-sequence
+  scans (value 0) but **absent** in the rotation scan DIALS wrote for
+  `thaumatin_i03_rotation`, so derive the width from consecutive `oscillation` values
+  when the key is missing. Other property columns may appear (int/double/bool/string/vec
+  types, e.g. `time_of_flight`). Keep unknown ones as typed columns and write them back.
+- `valid_image_ranges` maps experiment identifier → list of ranges.
+- Only the `properties` form is supported. Old files with top-level
+  `oscillation`/`exposure_time`/`epochs` (e.g. `cunir_serial_processed`) are rejected with
+  a "re-import with current DIALS" error.
+
+**Imageset:** `ImageSequence` only (PLAN §4.2). `ImageSet` / `ImageSweep` are rejected.
+
+```jsonc
+// Rotation (rotation sequences also carry "single_file_indices": [0, …, n-1])
+{"__id__": "ImageSequence", "template": "…/thau_2_1.nxs", "mask": null, "gain": null,
+ "pedestal": null, "dx": null, "dy": null,
+ "params": {"dynamic_shadowing": "Auto", "multi_panel": false, "lazy": false}}
+
+// Serial: still sequence (dials.import convert_stills_to_sequences=True)
+{"__id__": "ImageSequence", "template": "…/serial.h5", "single_file_indices": [0, 1, 2],
+ "mask": null, "gain": null, "pedestal": null, "dx": null, "dy": null,
+ "params": {"dynamic_shadowing": "Auto", "multi_panel": false, "lazy": false}}
+```
+
+A still sequence is one imageset for the whole file. There is one experiment per image,
+and the experiments share the detector, goniometer and imageset. Each experiment has its
+own `scan` (`image_range [i, i]`, zero `oscillation_width`) and its own `beam`.
+`single_file_indices` are 0-based indices into the Nexus data. Scan `image_range`s are
+1-based.
+
+Paths may be relative to the `.expt` location (as in `cunir_serial_processed`): resolve them
+against the `.expt` directory on read.
+
+**Compatibility rules for the writer:**
+- Keep key order as dxtbx writes it (`serde_json` `preserve_order`), so text diffs against
+  DIALS output are meaningful.
+- Floats must round-trip exactly (`float_roundtrip`). The textual form may differ from
+  Python's `repr`, which is acceptable as long as parsing gives the same `f64`.
+
+---
+
+## 2. `.refl` — DIALS reflection table
+
+### 2.1 HDF5, file_version 1 (DIALS current default)
+
+Written by `dials/util/table_as_hdf5_file.py` (`ReflectionListEncoder`). DIALS opens it
+with `libver="latest"`.
+
+```
+/                         attrs: file_type = "dials_processed_data", file_version = 1
+/dials/                   (track_order)
+  processing/             second-level "process name"; DIALS currently always uses "processing"
+    group_0/              attrs: identifiers = [str…], experiment_ids = uint64[…]
+      <column>            one dataset per column (see type mapping)
+      shoebox/            group: shoebox_data, shoebox_background, shoebox_mask,
+                                 bbox (N,6), panel   — all LZ4 (hdf5plugin filter 32004)
+    group_1/ …
+/nx_reflections/
+  group_0/                attrs: NX_class = "NXreflections"
+                          hard links to some columns under NeXus names (e.g. id, flags,
+                          bounding_box, int_sum…), plus *region references* for split
+                          vector columns (h/k/l, observed_px_x/y/frame…)
+```
+
+The reader takes **the last group at the second level** under `/dials`. It then decodes
+every `group_N` within it as a separate table.
+
+**Column type mapping.** The decoder infers types from shape and dtype, so the writer must
+produce exactly these:
+
+| Shape / dtype | flex type | Typical columns |
+|---|---|---|
+| `(N,)` int32 | `int` | `id` |
+| `(N,)` uint64 | `size_t` | `flags`, `panel`, `n_signal` |
+| `(N,)` float64 | `double` | `d`, `partiality` |
+| `(N,)` bool | `bool` | `entering` |
+| `(N,)` vlen str (object) | `std_string` | |
+| `(N,3)` integer | `miller_index` | `miller_index` |
+| `(N,3)` float64 | `vec3_double` | `xyzobs.px.value`, `xyzobs.px.variance`, `xyzobs.mm.*`, `s1` |
+| `(N,2)` float64 | `vec2_double` | |
+| `(N,6)` integer | `int6` | `bbox` |
+| `(N,3,3)` float64 | `mat3_double` | |
+| group with `shoebox_*` | `shoebox` | `shoebox` |
+| group with `num_frames` | `frame_sliced_shoebox` | |
+
+Check the exact dtypes against a file written by the installed DIALS before relying on
+this table. For example, run `dials.find_spots` on a reference set and `h5dump -H` the
+output. That check is the first job in milestone M4.
+
+**Gotchas for the Rust writer:**
+- `/nx_reflections` uses HDF5 **region references**. quicken requires HDF5 ≥ 2.0, so
+  target only the 2.x reference API (`H5R_ref_t`). Check what `hdf5-metno` exposes; we
+  may need `-sys` calls directly. DIALS' decoder ignores `/nx_reflections`, so v0 of
+  the writer may skip it if that is hard, but say so in the file's provenance.
+- LZ4 for shoeboxes is the hdf5plugin LZ4 filter (id 32004, with its own block framing).
+  Write the chunks ourselves with `H5Dwrite_chunk` in that framing, so we don't need the
+  plugin at runtime. Readers (DIALS) do need the plugin, which `hdf5plugin` provides.
+- `identifiers` is a variable-length string array attribute.
+
+### 2.2 msgpack (legacy, not supported)
+
+Begins with a msgpack array whose first element is the string
+`"dials::af::reflection_table"` (e.g. `data/dials_data/cunir_serial_processed/strong_5.refl`).
+quicken only uses this signature to say "legacy msgpack reflection file; regenerate with
+current DIALS", instead of failing with a generic HDF5 open error.
+
+---
+
+## 3. Combined experiments + reflections (`.reflex`), design notes only
+
+**Not a decided format and not scheduled.** These notes exist so the I/O design keeps room
+for it (PLAN §6.3). Nothing here should be implemented without a separate decision.
+
+One possible shape: a file that holds experiments and reflections, which DIALS can still
+read through its existing HDF5 `.refl` decoder.
+
+### A possible layout
+
+```
+/                       attrs: file_type = "dials_processed_data", file_version = 1,
+                               quicken_reflex_version = 1
+/dials/processing/…     identical to .refl v1 (§2.1)
+/dials/experiments      scalar vlen UTF-8 string: the full .expt JSON
+                        attrs: format = "dxtbx_json"
+/dials/provenance/      optional: program, version, command line, timestamp, inputs
+```
+
+- The `.expt` JSON keeps experiments lossless and shares all serialisation code with
+  `.expt`. Compress it (gzip filter) because serial lists are large and repetitive.
+- Experiment identifiers in the JSON must equal the `identifiers` attribute of each
+  reflection group. Enforce this on write and validate it on read.
+
+`/dials/experiments` sits under `/dials`, the group that DIALS walks to find
+`processing`. Its decoder looks at the *last* item at that level and requires it to be a
+group of `group_N` subgroups. So the experiments dataset **must not be the last entry** in
+creation order under the track-ordered `/dials`, or DIALS will reject the file. Either
+write `experiments` before `processing`, or put it at `/experiments` outside `/dials`.
+**Recommendation: `/experiments` at the root.** It is simpler and doesn't depend on DIALS'
+ordering logic. Test it against DIALS before freezing.
+
+### A possible later refinement
+
+Structured experiments for serial data: per-image beams, detector shifts and crystal
+models stored as columnar datasets, with a table mapping experiment → (imageset, beam,
+detector, …) indices, instead of 100k JSON objects.

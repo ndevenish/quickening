@@ -1,0 +1,13 @@
+[package]
+name = "quicken-codecs"
+description = "Bitshuffle and LZ4 encode/decode with runtime SIMD dispatch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+//! Reproduction of the dxtbx data models and format readers.
+//!
+//! Scope (PLAN §4): Beam, Detector, Goniometer, Scan, Crystal, Experiment and
+//! ExperimentList, with `ImageSequence` as the only imageset (rotation and still
+//! sequences). `.expt` JSON compatibility, and a `Format` abstraction with NXmx first.

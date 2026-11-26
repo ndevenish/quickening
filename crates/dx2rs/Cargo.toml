@@ -1,0 +1,13 @@
+[package]
+name = "dx2rs"
+description = "Rust reproduction of the dxtbx models (beam, detector, goniometer, scan, crystal, experiments, ImageSequence) and format readers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
