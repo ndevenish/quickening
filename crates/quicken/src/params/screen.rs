@@ -15,7 +15,20 @@ pub const MASTER: Master = Master {
 pub struct Params {
     pub output: Output,
     pub select: Option<String>,
+    pub geometry: Geometry,
+    pub beam_centre: BeamCentre,
     pub spotfinder: Spotfinder,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Geometry {
+    pub fast_slow_beam_centre: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct BeamCentre {
+    pub max_offset: f64,
+    pub estimate: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -123,5 +136,15 @@ mod tests {
             ([3, 3], 4.0, 2)
         );
         assert_eq!(p.spotfinder.filter.min_spot_size, Some(Auto::Auto));
+        assert_eq!(p.geometry.fast_slow_beam_centre, None);
+        assert_eq!(
+            (p.beam_centre.max_offset, p.beam_centre.estimate),
+            (16.0, true)
+        );
+        let r = MASTER
+            .resolve(&[], &["fast_slow_beam_centre=1000.5,1100".into()])
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.geometry.fast_slow_beam_centre, Some([1000.5, 1100.0]));
     }
 }

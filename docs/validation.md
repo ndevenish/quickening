@@ -69,25 +69,55 @@ For `screen` and non-DIALS algorithms:
   spots did not index. Grid-scan ROC is pending their image data.
 
   Spot size (M4b, adaptive-moment FWHM) classifies better than spot counts: AUC 0.901
-  (`fwhm_med`), 0.908 (`fwhm_radial_med`), 0.915 (`fwhm_tangential_med`), ellipticity
-  0.727. Among the 694 images with ≥ 30 spots, where `n_spots` has no power (AUC 0.504),
-  `fwhm_tangential_med` still has AUC 0.813. `n_spots >= 30 && fwhm_tangential_med >= 4.5`
-  selects 493 images at recall 0.858 and precision 0.467. Why large spots index better
-  here (a few-pixel noise and hot-pixel clusters on misses, or real crystal properties)
-  is still to check.
+  (`fwhm_med`), 0.908 (`fwhm_radial_med`), 0.915 (`fwhm_tangential_med`), 0.896
+  (`hfr_med`), ellipticity 0.727; `background` 0.847. Among the 694 images with ≥ 30
+  spots, where `n_spots` has no power (AUC 0.504), `fwhm_tangential_med` still has AUC
+  0.813. `n_spots >= 30 && fwhm_tangential_med >= 4.5` selects 493 images at recall
+  0.858 and precision 0.467.
+
+  **albion is a preferred-orientation sample** (found 2026-11-27). The indexed P1
+  cell (44.0, 44.2, 44.3 Å, 109.4°) is a primitive body-centred cubic cell, and the
+  pairwise misorientations of the indexed crystals cluster at 0°, 90°, 120° and 180°,
+  i.e. cubic symmetry operations. So spots repeat at the same pixels from frame to
+  frame: 92% of DIALS' strong spots lie on pixels that hold ≥ 5 spots over the
+  dataset, and 99% of quicken's on hits and on misses alike share a 2 px cell with
+  another frame's. They are Bragg spots, not hot pixels: a hot-pixel mask learned from
+  recurring small spots (tried: 200 sampled frames, ≥ 2% recurrence) raised the
+  `n_spots` AUC to 0.866 but cut the FWHM AUCs to ≈ 0.84 by removing real spots, and
+  was dropped. The frames with a high background (0.03–0.05 counts/px against 0.007)
+  also carry strong azimuthally patchy features at r ≈ 1930 and 2172 px (d 1.59 and
+  1.43 Å; up to 170× the background in some sectors, ~1.2× in others); `screen` finds
+  rings on 294 frames, none on the low-background ones. Why large spots index better
+  here is still open.
 - **Spot recall and precision** against DIALS `dispersion_extended`, matching spots by
   centroid within 1.5 px, plus a rank correlation of per-frame spot counts.
 - **Beam centre:** truth is the centre after `dials.refine` on the reference sets. Shift
-  the header centre by known amounts (0–20 px) and measure how much `screen` recovers.
+  the header centre by known amounts (0–20 px, `geometry.fast_slow_beam_centre`) and
+  measure how much `screen` recovers. Synthetic (`quicken-screen` `rings` and `beam`
+  tests, 2026-11-27): a continuous ring (σ 1.5 px, 3 counts on 2, Poisson) with a
+  (5, −3) px offset is recovered to 0.1 px; two ice rings 17 px apart with a (−8, 6)
+  offset to 0.1 px; two spotty rings (40 spots each among 800 random) with (−3, 4) to
+  0.2 px; and over 300 frames of 60 spots, virtual powder and point symmetry recover
+  (6, −5) to 0.01 px. No false rings on flat Poisson frames or on 1500 random spots.
+  On the reference sets it is not yet measurable: albion's rings are patchy arcs in
+  the detector corners that give no ring fit (a +8, −5 px shift was not recovered
+  before the fit-quality limits were added), its preferred orientation rules out the
+  dataset estimates (96% recurring spots), and `thaumatin_i03_rotation` is one
+  crystal. The grid scans (random orientations, once downloaded) or a serial set with
+  ice are the candidates.
 - **FWHM:** synthetic Gaussian spots with known σ, Poisson noise and random sub-pixel centres.
   Measure bias curves, especially for σ < 1 px. Measured (`quicken-screen` `shape` tests, 2026-11-27):
   strong-pixel moments are truncated by the threshold (FWHM −22% at σ = 1 px, −43% at
   2, −74% at 3), so `screen` uses adaptive Gaussian-weighted moments on the
   background-subtracted frame: within 0.6% for σ = 0.7–2 px (−2.4% at σ = 3), and within
   0.3% for σ = 1–2 with a 1 count/px background and Poisson noise. About a quarter of
-  σ = 0.7 spots do not converge, and sub-pixel spots (σ ≤ 0.5) are out of reach.
-- **Rings:** synthetic frames with ring fragments + Bragg spots + noise. Real ice and calibrant
-  data are still to be found (check `dials_data` first).
+  σ = 0.7 spots do not converge, and sub-pixel spots (σ ≤ 0.5) are out of reach. The
+  half-flux radius (against FWHM/2): +6.3% at σ = 0.7, +2.9% at 1, +1.0% at 1.5, +0.2%
+  at 2, −3.3% at 3 (the FWHM's own bias there); within 3% for σ = 1–2 with noise.
+- **Rings:** synthetic frames with ring fragments + Bragg spots + noise (above). Real
+  ice and calibrant data are still to be found: `dials_data`'s powder sets
+  (`aluminium_standard`, MRC) are not Nexus. On albion, a z ≥ 8 profile threshold gave
+  13 rings on ~800 blank frames (z ≤ 12.5), so it is 13.
 
 ---
 

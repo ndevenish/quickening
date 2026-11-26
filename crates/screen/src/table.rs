@@ -35,10 +35,23 @@ pub struct FrameRow {
     pub fwhm_tangential_med: f64,
     /// Median `1 − σ_minor/σ_major`.
     pub ellipticity_med: f64,
+    /// Median half-flux radius (px).
+    pub hfr_med: f64,
+    /// Mean counts per usable pixel (sampled rows).
+    pub background: f64,
+    /// Powder rings found ([`crate::rings`]).
+    pub n_rings: u32,
+    /// Fraction of the strong ice lines on the detector with a ring (NaN when none are
+    /// on it).
+    pub ice_score: f64,
+    /// Beam-centre offset from the rings (px, fast and slow), NaN without rings that
+    /// constrain it.
+    pub beam_dx: f64,
+    pub beam_dy: f64,
 }
 
 /// Column names, in table order.
-pub const COLUMNS: [&str; 10] = [
+pub const COLUMNS: [&str; 16] = [
     "image",
     "n_spots",
     "n_strong",
@@ -49,7 +62,30 @@ pub const COLUMNS: [&str; 10] = [
     "fwhm_radial_med",
     "fwhm_tangential_med",
     "ellipticity_med",
+    "hfr_med",
+    "background",
+    "n_rings",
+    "ice_score",
+    "beam_dx",
+    "beam_dy",
 ];
+
+/// Columns stored as integers; the rest are `f64`.
+const INT_COLUMNS: [(&str, DataType); 3] = [
+    ("image", DataType::UInt32),
+    ("n_spots", DataType::UInt32),
+    ("n_strong", DataType::UInt64),
+];
+
+fn data_type(name: &str) -> DataType {
+    match name {
+        "n_rings" => DataType::UInt32,
+        _ => INT_COLUMNS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(DataType::Float64, |(_, t)| t.clone()),
+    }
+}
 
 impl FrameRow {
     /// Column `i` (of [`COLUMNS`]) as `f64`.
@@ -65,55 +101,37 @@ impl FrameRow {
             7 => self.fwhm_radial_med,
             8 => self.fwhm_tangential_med,
             9 => self.ellipticity_med,
+            10 => self.hfr_med,
+            11 => self.background,
+            12 => f64::from(self.n_rings),
+            13 => self.ice_score,
+            14 => self.beam_dx,
+            15 => self.beam_dy,
             _ => panic!("column {i}"),
         }
     }
 }
 
 fn schema() -> Arc<Schema> {
-    Arc::new(Schema::new(vec![
-        Field::new("image", DataType::UInt32, false),
-        Field::new("n_spots", DataType::UInt32, false),
-        Field::new("n_strong", DataType::UInt64, false),
-        Field::new("strong_fraction", DataType::Float64, false),
-        Field::new("total_intensity", DataType::Float64, false),
-        Field::new("d_min", DataType::Float64, false),
-        Field::new("fwhm_med", DataType::Float64, false),
-        Field::new("fwhm_radial_med", DataType::Float64, false),
-        Field::new("fwhm_tangential_med", DataType::Float64, false),
-        Field::new("ellipticity_med", DataType::Float64, false),
-    ]))
+    Arc::new(Schema::new(
+        COLUMNS
+            .iter()
+            .map(|&n| Field::new(n, data_type(n), false))
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn batch(rows: &[FrameRow]) -> RecordBatch {
-    let cols: Vec<ArrayRef> = vec![
-        Arc::new(UInt32Array::from_iter_values(rows.iter().map(|r| r.image))),
-        Arc::new(UInt32Array::from_iter_values(
-            rows.iter().map(|r| r.n_spots),
-        )),
-        Arc::new(UInt64Array::from_iter_values(
-            rows.iter().map(|r| r.n_strong),
-        )),
-        Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.strong_fraction),
-        )),
-        Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.total_intensity),
-        )),
-        Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.d_min))),
-        Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.fwhm_med),
-        )),
-        Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.fwhm_radial_med),
-        )),
-        Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.fwhm_tangential_med),
-        )),
-        Arc::new(Float64Array::from_iter_values(
-            rows.iter().map(|r| r.ellipticity_med),
-        )),
-    ];
+    let cols: Vec<ArrayRef> = (0..COLUMNS.len())
+        .map(|i| -> ArrayRef {
+            let vals = rows.iter().map(|r| r.get(i));
+            match data_type(COLUMNS[i]) {
+                DataType::UInt32 => Arc::new(UInt32Array::from_iter_values(vals.map(|v| v as u32))),
+                DataType::UInt64 => Arc::new(UInt64Array::from_iter_values(vals.map(|v| v as u64))),
+                _ => Arc::new(Float64Array::from_iter_values(vals)),
+            }
+        })
+        .collect();
     RecordBatch::try_new(schema(), cols).expect("columns match the schema")
 }
 
@@ -422,6 +440,12 @@ mod tests {
                 fwhm_radial_med: f64::NAN,
                 fwhm_tangential_med: 1.25,
                 ellipticity_med: 0.1,
+                hfr_med: 1.5,
+                background: 0.25,
+                n_rings: i % 3,
+                ice_score: f64::NAN,
+                beam_dx: -1.5,
+                beam_dy: 2.0,
             })
             .collect()
     }

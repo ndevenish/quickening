@@ -1,0 +1,415 @@
+//! Dataset beam-centre estimates from the spots of many frames (docs/spotfinding.md
+//! §4): with random crystal orientations the accumulated spot positions are
+//! rotationally symmetric about the true beam centre.
+//!
+//! - **Virtual powder:** the accumulated spots form rings at the lattice's low-order
+//!   d-spacings; find and fit them as for one frame's spotty rings
+//!   ([`crate::rings::RingGeometry::spot_rings`]).
+//! - **Point symmetry:** the accumulated density is symmetric under 180° rotation about
+//!   the centre `c`: maximise the mean density at the reflected positions `2c − p`
+//!   over the usable detector.
+//!
+//! [`SpotCloud`] keeps a bounded uniform sample of the spots, tagged by frame parity so
+//! that each estimate can be repeated on the even and odd frames for an uncertainty.
+
+use crate::rings::{Offset, RingGeometry, fit_centre};
+
+/// A bounded uniform sample (reservoir) of spot centroids from many frames.
+#[derive(Debug, Clone)]
+pub struct SpotCloud {
+    cap: usize,
+    seen: u64,
+    rng: u64,
+    /// `(x, y, odd frame)`.
+    points: Vec<(f32, f32, bool)>,
+}
+
+impl SpotCloud {
+    pub fn new(cap: usize) -> SpotCloud {
+        SpotCloud {
+            cap,
+            seen: 0,
+            rng: 0x9E37_79B9_7F4A_7C15,
+            points: Vec::new(),
+        }
+    }
+
+    /// Add frame `frame`'s spot centroids.
+    pub fn add(&mut self, frame: usize, spots: &[(f32, f32)]) {
+        for &(x, y) in spots {
+            let p = (x, y, frame % 2 == 1);
+            self.seen += 1;
+            if self.points.len() < self.cap {
+                self.points.push(p);
+            } else {
+                self.rng = self
+                    .rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let j = (self.rng >> 1) % self.seen;
+                if (j as usize) < self.cap {
+                    self.points[j as usize] = p;
+                }
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    /// The fraction of the points in 2×2-pixel cells holding at least 5 points and
+    /// over 20 times the mean of their 8 px annulus about `centre`. With random crystal
+    /// orientations the density is rotationally symmetric: even rings (smeared over
+    /// a few pixels if `centre` is off) raise a whole annulus. With a preferred
+    /// orientation (or fixed-pattern pixels) spots repeat at the same few positions,
+    /// and the dataset estimates, which assume the symmetry, do not apply.
+    pub fn recurrence(&self, centre: (f64, f64)) -> f64 {
+        const ANNULUS: f64 = 8.0;
+        let cell = |p: &(f32, f32, bool)| ((p.0 / 2.0).floor() as i32, (p.1 / 2.0).floor() as i32);
+        let annulus = |p: &(f32, f32, bool)| {
+            ((f64::from(p.0) - centre.0).hypot(f64::from(p.1) - centre.1) / ANNULUS) as usize
+        };
+        let mut cells: std::collections::HashMap<(i32, i32), u32> = Default::default();
+        let mut radial: Vec<f64> = Vec::new();
+        for p in &self.points {
+            *cells.entry(cell(p)).or_default() += 1;
+            let b = annulus(p);
+            if radial.len() <= b {
+                radial.resize(b + 1, 0.0);
+            }
+            radial[b] += 1.0;
+        }
+        // Mean points per 2×2 cell over each annulus (no mask: an underestimate of
+        // the density where the detector covers only part of it).
+        let mean = |b: usize| {
+            let (r0, r1) = (b as f64 * ANNULUS, (b + 1) as f64 * ANNULUS);
+            4.0 * radial[b] / (std::f64::consts::PI * (r1 * r1 - r0 * r0))
+        };
+        let n = self
+            .points
+            .iter()
+            .filter(|p| {
+                let c = f64::from(cells[&cell(p)]);
+                c >= 5.0 && c > 20.0 * mean(annulus(p))
+            })
+            .count();
+        n as f64 / self.points.len().max(1) as f64
+    }
+
+    /// The points of the even frames, the odd frames, or all.
+    pub fn points(&self, odd: Option<bool>) -> Vec<(f64, f64)> {
+        self.points
+            .iter()
+            .filter(|p| odd.is_none_or(|o| p.2 == o))
+            .map(|p| (f64::from(p.0), f64::from(p.1)))
+            .collect()
+    }
+}
+
+/// An estimate and its uncertainty from the even/odd split: `sigma` is half the
+/// distance between the two halves' estimates (NaN if a half fails).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Estimate {
+    /// Offset from the header centre (px).
+    pub dx: f64,
+    pub dy: f64,
+    pub sigma: f64,
+    /// Points used.
+    pub n: usize,
+}
+
+fn with_halves(
+    cloud: &SpotCloud,
+    f: impl Fn(&[(f64, f64)]) -> Option<(f64, f64)>,
+) -> Option<Estimate> {
+    let all = cloud.points(None);
+    let (dx, dy) = f(&all)?;
+    let halves: Vec<Option<(f64, f64)>> = [false, true]
+        .iter()
+        .map(|&o| f(&cloud.points(Some(o))))
+        .collect();
+    let sigma = match (halves[0], halves[1]) {
+        (Some(a), Some(b)) => (a.0 - b.0).hypot(a.1 - b.1) / 2.0,
+        _ => f64::NAN,
+    };
+    Some(Estimate {
+        dx,
+        dy,
+        sigma,
+        n: all.len(),
+    })
+}
+
+/// The virtual-powder estimate: rings in the accumulated spots, fitted as concentric
+/// circles.
+pub fn virtual_powder(geometry: &RingGeometry, cloud: &SpotCloud) -> Option<Estimate> {
+    with_halves(cloud, |pts| {
+        let (rings, members, start) = geometry.spot_rings(pts);
+        let mut obs = Vec::new();
+        for (k, m) in members.into_iter().enumerate() {
+            obs.extend(m.into_iter().map(|o| crate::rings::Obs { ring: k, ..o }));
+        }
+        let f: Offset = fit_centre(&obs, rings.len(), start)?;
+        let (dx, dy) = (f.dx - geometry.centre.0, f.dy - geometry.centre.1);
+        (dx.hypot(dy) <= geometry.max_offset()).then_some((dx, dy))
+    })
+}
+
+/// A blurred image on the pixel grid, read with bilinear interpolation.
+struct Field {
+    w: usize,
+    h: usize,
+    v: Vec<f32>,
+}
+
+impl Field {
+    fn blurred(w: usize, h: usize, mut v: Vec<f32>, sigma: f64) -> Field {
+        let r = (3.0 * sigma).ceil() as isize;
+        let k: Vec<f32> = (-r..=r)
+            .map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp() as f32)
+            .collect();
+        let norm: f32 = k.iter().sum();
+        let k: Vec<f32> = k.iter().map(|x| x / norm).collect();
+        let mut tmp = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut a = 0.0;
+                for (j, kk) in k.iter().enumerate() {
+                    let xx = x as isize + j as isize - r;
+                    if xx >= 0 && (xx as usize) < w {
+                        a += kk * v[y * w + xx as usize];
+                    }
+                }
+                tmp[y * w + x] = a;
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let mut a = 0.0;
+                for (j, kk) in k.iter().enumerate() {
+                    let yy = y as isize + j as isize - r;
+                    if yy >= 0 && (yy as usize) < h {
+                        a += kk * tmp[yy as usize * w + x];
+                    }
+                }
+                v[y * w + x] = a;
+            }
+        }
+        Field { w, h, v }
+    }
+
+    /// The value at pixel coordinate `(x, y)` (pixel centres at `+0.5`), or `None`
+    /// off the grid.
+    fn at(&self, x: f64, y: f64) -> Option<f64> {
+        let (fx, fy) = (x - 0.5, y - 0.5);
+        if fx < 0.0 || fy < 0.0 {
+            return None;
+        }
+        let (x0, y0) = (fx as usize, fy as usize);
+        if x0 + 1 >= self.w || y0 + 1 >= self.h {
+            return None;
+        }
+        let (tx, ty) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
+        let i = y0 * self.w + x0;
+        let v = &self.v;
+        let top = v[i] * (1.0 - tx) + v[i + 1] * tx;
+        let bot = v[i + self.w] * (1.0 - tx) + v[i + self.w + 1] * tx;
+        Some(f64::from(top * (1.0 - ty) + bot * ty))
+    }
+}
+
+/// The point-symmetry estimate: the centre `c` within `max_offset` of `centre` that
+/// maximises `Σ D(2c − p) / Σ M(2c − p)` over the points `p`, with `D` the blurred spot
+/// density and `M` the blurred usable-pixel mask. A coarse search (σ = 2 px, 1 px
+/// steps) then a fine one (σ = 1 px, ¼ px steps).
+pub fn point_symmetry(
+    width: usize,
+    height: usize,
+    static_mask: Option<&[bool]>,
+    centre: (f64, f64),
+    cloud: &SpotCloud,
+    max_offset: f64,
+) -> Option<Estimate> {
+    let mask: Vec<f32> = (0..width * height)
+        .map(|i| f32::from(u8::from(static_mask.is_none_or(|m| m[i]))))
+        .collect();
+    let masks = [
+        Field::blurred(width, height, mask.clone(), 2.0),
+        Field::blurred(width, height, mask, 1.0),
+    ];
+    with_halves(cloud, |pts| {
+        if pts.len() < 100 {
+            return None;
+        }
+        let mut density = vec![0f32; width * height];
+        for &(x, y) in pts {
+            if x >= 0.0 && y >= 0.0 && (x as usize) < width && (y as usize) < height {
+                density[y as usize * width + x as usize] += 1.0;
+            }
+        }
+        let fields = [
+            Field::blurred(width, height, density.clone(), 2.0),
+            Field::blurred(width, height, density, 1.0),
+        ];
+        let score = |level: usize, c: (f64, f64)| -> f64 {
+            let (mut d, mut m) = (0.0, 0.0);
+            for &(x, y) in pts {
+                let (qx, qy) = (2.0 * c.0 - x, 2.0 * c.1 - y);
+                if let (Some(a), Some(b)) = (fields[level].at(qx, qy), masks[level].at(qx, qy)) {
+                    d += a;
+                    m += b;
+                }
+            }
+            if m > 0.0 { d / m } else { f64::NAN }
+        };
+        let search = |level: usize, around: (f64, f64), half: f64, step: f64| {
+            let n = (half / step).round() as i32;
+            let mut best = (f64::NEG_INFINITY, around);
+            for j in -n..=n {
+                for i in -n..=n {
+                    let c = (
+                        around.0 + f64::from(i) * step,
+                        around.1 + f64::from(j) * step,
+                    );
+                    let s = score(level, c);
+                    if s > best.0 {
+                        best = (s, c);
+                    }
+                }
+            }
+            best.1
+        };
+        let coarse = search(0, centre, max_offset, 1.0);
+        // A maximum on the edge of the search is no estimate: the density is not
+        // point-symmetric (e.g. preferred orientation) or the offset is larger.
+        if (coarse.0 - centre.0).abs().max((coarse.1 - centre.1).abs()) >= max_offset - 0.5 {
+            return None;
+        }
+        let fine = search(1, coarse, 1.5, 0.25);
+        Some((fine.0 - centre.0, fine.1 - centre.1))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rings::RingParams;
+    use std::f64::consts::TAU;
+
+    struct Rng(u64);
+    impl Rng {
+        /// splitmix64: consecutive outputs are independent enough to build points
+        /// from several draws (an LCG's are not, and its points repeat).
+        fn uniform(&mut self) -> f64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        }
+    }
+
+    const W: usize = 600;
+
+    /// Spots from many frames about `truth`: a rotationally symmetric density falling
+    /// with radius, with powder-like concentrations at a few radii, inside a detector
+    /// with a gap row band and an off-centre beamstop shadow.
+    fn cloud(truth: (f64, f64), frames: usize) -> (SpotCloud, Vec<bool>) {
+        let mut mask = vec![true; W * W];
+        for y in 0..W {
+            for x in 0..W {
+                if (350..370).contains(&y) || (x as f64 - 300.0).hypot(y as f64 - 320.0) < 30.0 {
+                    mask[y * W + x] = false;
+                }
+            }
+        }
+        let mut rng = Rng(3);
+        let mut c = SpotCloud::new(200_000);
+        for f in 0..frames {
+            let mut spots = Vec::new();
+            for _ in 0..60 {
+                let r = if rng.uniform() < 0.3 {
+                    [80.0, 130.0, 190.0][(rng.uniform() * 3.0) as usize] + (rng.uniform() - 0.5)
+                } else {
+                    40.0 + 260.0 * rng.uniform().sqrt()
+                };
+                let phi = rng.uniform() * TAU;
+                let (x, y) = (truth.0 + r * phi.cos(), truth.1 + r * phi.sin());
+                if x >= 0.0
+                    && y >= 0.0
+                    && x < W as f64
+                    && y < W as f64
+                    && mask[y as usize * W + x as usize]
+                {
+                    spots.push((x as f32, y as f32));
+                }
+            }
+            c.add(f, &spots);
+        }
+        (c, mask)
+    }
+
+    #[test]
+    fn point_symmetry_recovers_offset() {
+        let truth = (306.0, 295.0);
+        let (c, mask) = cloud(truth, 300);
+        let e = point_symmetry(W, W, Some(&mask), (300.0, 300.0), &c, 16.0).unwrap();
+        eprintln!("{e:?}");
+        assert!(
+            (e.dx - 6.0).abs() < 0.5 && (e.dy + 5.0).abs() < 0.5,
+            "{e:?}"
+        );
+        assert!(e.sigma < 1.0);
+    }
+
+    #[test]
+    fn virtual_powder_recovers_offset() {
+        let truth = (306.0, 295.0);
+        let (c, mask) = cloud(truth, 300);
+        let centre = (300.0, 300.0);
+        let g = RingGeometry::new(
+            W,
+            W,
+            centre,
+            Some(&mask),
+            |x, y| 1000.0 / (x - centre.0).hypot(y - centre.1).max(1.0),
+            RingParams::default(),
+        );
+        let e = virtual_powder(&g, &c).unwrap();
+        eprintln!("{e:?}");
+        assert!(
+            (e.dx - 6.0).abs() < 0.3 && (e.dy + 5.0).abs() < 0.3,
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn recurrence() {
+        let (c, _) = cloud((300.0, 300.0), 300);
+        for centre in [(300.0, 300.0), (310.0, 292.0)] {
+            let r = c.recurrence(centre);
+            assert!(r < 0.05, "{centre:?}: {r}");
+        }
+        let mut c = SpotCloud::new(1000);
+        for f in 0..100 {
+            c.add(f, &[(10.5, 20.5), (100.0 + f as f32 * 3.0, 50.0)]);
+        }
+        assert!((c.recurrence((0.0, 0.0)) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reservoir_is_bounded() {
+        let mut c = SpotCloud::new(100);
+        for f in 0..50 {
+            c.add(f, &[(1.0, 2.0); 10]);
+        }
+        assert_eq!(c.len(), 100);
+        assert_eq!(c.seen, 500);
+    }
+}

@@ -59,6 +59,28 @@ impl Col {
                 Kind::Fixed(2),
                 "median spot ellipticity, 1 − σ_minor/σ_major",
             ),
+            "hfr_med" => (
+                "hfr",
+                Kind::Fixed(2),
+                "median half-flux radius of the spots (px)",
+            ),
+            "background" => ("bg", Kind::Fixed(2), "mean counts per usable pixel"),
+            "n_rings" => ("n", Kind::Int, "powder rings"),
+            "ice_score" => (
+                "ice",
+                Kind::Fixed(2),
+                "fraction of the strong ice lines on the detector with a ring",
+            ),
+            "beam_dx" => (
+                "dx",
+                Kind::Fixed(1),
+                "beam-centre offset from rings, fast (px)",
+            ),
+            "beam_dy" => (
+                "dy",
+                Kind::Fixed(1),
+                "beam-centre offset from rings, slow (px)",
+            ),
             _ => return None,
         };
         Some(Col {
@@ -155,7 +177,7 @@ pub fn render(table: &Table, select: Option<(&str, &[bool])>) -> String {
 }
 
 /// Column groups: a title over a run of adjacent columns.
-const GROUPS: [(&str, &[&str]); 2] = [
+const GROUPS: [(&str, &[&str]); 3] = [
     ("Strong", &["n_strong", "strong_fraction"]),
     (
         "Spot shape",
@@ -164,8 +186,10 @@ const GROUPS: [(&str, &[&str]); 2] = [
             "fwhm_radial_med",
             "fwhm_tangential_med",
             "ellipticity_med",
+            "hfr_med",
         ],
     ),
+    ("Rings", &["n_rings", "ice_score", "beam_dx", "beam_dy"]),
 ];
 
 /// Add a row above the headers of the rendered table `body` (columns `names`) with a

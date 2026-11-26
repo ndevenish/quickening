@@ -27,6 +27,10 @@ pub struct Shape {
     pub fwhm_tangential: f64,
     /// `1 − σ_minor/σ_major` (0 = round).
     pub ellipticity: f64,
+    /// Half-flux radius (px): the radius about the centroid holding half the
+    /// background-subtracted flux in a 3σ aperture. Model-free; `FWHM/2` for a
+    /// Gaussian. NaN from [`shape`].
+    pub hfr: f64,
 }
 
 /// A shape from a covariance `(σx², σxy, σy²)` (pixel variance already removed) at
@@ -59,6 +63,7 @@ fn from_covariance(cov: (f64, f64, f64), pos: (f64, f64), centre: Option<(f64, f
         fwhm_radial: fr,
         fwhm_tangential: ft,
         ellipticity,
+        hfr: f64::NAN,
     }
 }
 
@@ -150,13 +155,77 @@ pub fn adaptive_shape(
                 m[1],
                 (m[2] - PIXEL_VAR).max(0.0),
             );
-            return Some(from_covariance(cov, (mx, my), centre));
+            // At the fixed point the weight's covariance `m` is the spot's.
+            let l_max = (m[0] + m[2]) / 2.0 + (((m[0] - m[2]) / 2.0).powi(2) + m[1] * m[1]).sqrt();
+            let hfr = half_flux_radius(&pixel, (mx, my), bg, (3.0 * l_max.sqrt()).max(1.5));
+            return Some(Shape {
+                hfr,
+                ..from_covariance(cov, (mx, my), centre)
+            });
         }
         if !(m[0] > 0.0 && m[2] > 0.0) || m[0] + m[2] > 2.0 * MAX_RADIUS * MAX_RADIUS {
             return None;
         }
     }
     None
+}
+
+/// The radius about `c` holding half the flux `v − bg` of the pixels whose centres lie
+/// within `aperture`, from 4×4 sub-pixel samples, with the pixel box's variance
+/// removed as for the FWHM. NaN if the flux is not
+/// positive.
+fn half_flux_radius(
+    pixel: &impl Fn(i64, i64) -> Option<f64>,
+    c: (f64, f64),
+    bg: f64,
+    aperture: f64,
+) -> f64 {
+    let a = aperture.min(MAX_RADIUS);
+    let (x0, x1) = ((c.0 - a).floor() as i64, (c.0 + a).ceil() as i64);
+    let (y0, y1) = ((c.1 - a).floor() as i64, (c.1 + a).ceil() as i64);
+    // Each pixel as 4×4 sub-pixels at their own radii, histogrammed in fine radial
+    // bins: the cumulative flux of the pixel-integrated profile.
+    const SUB: usize = 4;
+    const BINS_PER_PX: f64 = 32.0;
+    let mut hist = vec![0f64; ((a + 1.0) * BINS_PER_PX) as usize + 1];
+    let last = hist.len() - 1;
+    let mut total = 0.0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if (x as f64 + 0.5 - c.0).hypot(y as f64 + 0.5 - c.1) > a {
+                continue;
+            }
+            let Some(v) = pixel(x, y) else { continue };
+            let f = (v - bg) / (SUB * SUB) as f64;
+            total += v - bg;
+            for j in 0..SUB {
+                let dy = y as f64 + (j as f64 + 0.5) / SUB as f64 - c.1;
+                for i in 0..SUB {
+                    let dx = x as f64 + (i as f64 + 0.5) / SUB as f64 - c.0;
+                    let k = (dx.hypot(dy) * BINS_PER_PX) as usize;
+                    hist[k.min(last)] += f;
+                }
+            }
+        }
+    }
+    if total.is_nan() || total <= 0.0 {
+        return f64::NAN;
+    }
+    let half = total / 2.0;
+    let mut flux = 0.0;
+    let mut r = hist.len() as f64 / BINS_PER_PX;
+    for (k, &h) in hist.iter().enumerate() {
+        if h > 0.0 && flux + h >= half {
+            r = (k as f64 + (half - flux) / h) / BINS_PER_PX;
+            break;
+        }
+        flux += h;
+    }
+    // Remove the pixel box: for a Gaussian HFR² = 2·ln 2·σ², and the box adds 1/12 px²
+    // to σ².
+    (r * r - 2.0 * std::f64::consts::LN_2 * PIXEL_VAR)
+        .max(0.0)
+        .sqrt()
 }
 
 /// The median of the finite values (NaN if none). Reorders `v`.
@@ -319,6 +388,15 @@ mod tests {
                 rel * 100.0
             );
             assert!(rel.abs() < max_rel_err, "σ {sigma}: {got} vs {want}");
+            let mut h: Vec<f64> = shapes.iter().map(|s| s.hfr).collect();
+            let hfr = median(&mut h);
+            let rel = hfr / (want / 2.0) - 1.0;
+            eprintln!(
+                "σ {sigma}: HFR {hfr:.3} vs {:.3} ({:+.1}%)",
+                want / 2.0,
+                rel * 100.0
+            );
+            assert!(rel.abs() < 0.07, "σ {sigma}: HFR {hfr}");
         }
     }
 
@@ -352,6 +430,13 @@ mod tests {
                 shapes.len()
             );
             assert!(shapes.len() >= 60, "σ {sigma}: {} spots", shapes.len());
+            let mut h: Vec<f64> = shapes.iter().map(|s| s.hfr).collect();
+            let hfr = median(&mut h);
+            eprintln!("noisy σ {sigma}: HFR {hfr:.3} vs {:.3}", want / 2.0);
+            assert!(
+                (hfr / (want / 2.0) - 1.0).abs() < 0.06,
+                "σ {sigma}: HFR {hfr}"
+            );
             assert!(
                 (got / want - 1.0).abs() < 0.05,
                 "σ {sigma}: {got} vs {want}"

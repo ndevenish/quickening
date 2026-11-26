@@ -442,6 +442,8 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
         filter: SpotFilter::default(),
         geometry: None,
         beam_centre: Some((fast as f64 / 2.0, slow as f64 / 2.0)),
+        rings: None,
+        rotation: false,
         source: Box::new(source),
     })
 }
@@ -709,8 +711,8 @@ mod tests {
     fn synthetic_frames_have_spots() {
         let job = synthetic_job(&params(bp::PixelType::U16).synthetic).unwrap();
         let mut seen = 0;
-        run_pipeline(&job, &job.frames[..4], 2, Progress::Off, |r| {
-            assert!(r.n_spots > 20, "{r:?}");
+        run_pipeline(&job, &job.frames[..4], 2, Progress::Off, |f| {
+            assert!(f.row.n_spots > 20, "{:?}", f.row);
             seen += 1;
             Ok(false)
         })

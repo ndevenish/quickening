@@ -1,8 +1,11 @@
-//! `quicken screen` (docs/spotfinding.md §4): the per-frame table, selection expressions
-//! over it, and frame lists. Later: spot size, rings and beam-centre features (M4b).
+//! `quicken screen` (docs/spotfinding.md §4): per-frame features (spot shape, rings,
+//! beam-centre offset), dataset beam-centre estimates, the per-frame table, selection
+//! expressions over it, and frame lists.
 
+pub mod beam;
 pub mod expr;
 pub mod frames;
+pub mod rings;
 pub mod shape;
 pub mod table;
 pub mod text;

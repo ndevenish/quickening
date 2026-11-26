@@ -218,33 +218,61 @@ approximations are fine as long as they give useful results
 
 - Spot counts: `n_spots`, counts in resolution shells, `d_min` from the spots.
 - **Spot size:** FWHM = 2.355·σ from the second moments, with the 1/12 px² pixel-box
-  variance removed. Report the median per frame. Also report half-flux radius (more robust to
-  threshold truncation), ellipticity, and **radial vs tangential** FWHM relative to the
-  beam (radial ↔ energy spread or split crystals, tangential ↔ mosaicity or crystal motion
+  variance removed. Report the median per frame. Also report half-flux radius
+  (model-free: the radius holding half the background-subtracted flux in a 3σ aperture,
+  from 4×4 sub-pixel samples, pixel box removed), ellipticity, and **radial vs
+  tangential** FWHM relative to the beam (radial ↔ energy spread or split crystals, tangential ↔ mosaicity or crystal motion
   during exposure).
   Spots are 2–4 px on Eiger, so FWHM is coarse.
-- **Rings:** histogram strong pixels/spots by radius. A ring is a radial peak with high
-  *azimuthal coverage* (fraction of occupied φ bins). That catches whole rings and aligned
-  fragments, and rejects Bragg spots. Peaks at ice d-spacings (3.90, 3.67, 3.44, 2.67,
-  2.25 Å, …) give `ice_score`. Water-ring intensity in the background profile gives a
-  "sample in beam" signal.
-- **Background and detector:** background median (beam off, empty jet, shutter), number of
-  saturated/overloaded pixels, total intensity.
+- **Rings** (`quicken-screen` `rings`): everything is binned by radius about the
+  header beam centre (2 px bins). Two detectors, merged within 3 bins:
+  - *Background profile:* the mean pixel value per radial bin and per 22.5° sector,
+    from every 4th row. Each sector's peaks are found against its own pooled-mean
+    baseline (bins 4–14 away), with Poisson significance (a median baseline reads
+    sparse frames, mostly empty bins, as zero). A ring is a radius whose ±16 px window
+    has a peak in ≥ 60% of the sectors with data, a combined z ≥ 13, and a median
+    sector excess at least a tenth of the brightest (a few bright sectors are Bragg
+    spots, not a ring). This sees continuous rings, which the local threshold
+    suppresses (a ring wider than the window raises its own local mean).
+  - *Spots:* centroids of the spots of at least `min_spot_size` (ring arcs fail the
+    peak–centroid filter). The centre is first searched on a 2 px grid within
+    `beam_centre.max_offset` (the radial histogram with the most significant peak), so
+    offset rings stay sharp; a ring is a 3-bin spot count with z ≥ 7 over its baseline,
+    ≥ 10 spots, and azimuthal coverage ≥ 30% of the possible φ bins (and ≥ 8 of 64).
+  - `ice_score`: the fraction of the strong ice Ih lines (3.897, 3.669, 3.441, 2.671,
+    2.249 Å) on the detector that have a ring within DIALS' ice-ring half-width (0.002
+    in 1/d²) or 3 bins.
+  - Water-ring intensity in the background profile as a "sample in beam" signal: not
+    yet (`background`, the mean counts per pixel, stands in).
+- **Background and detector:** background (beam off, empty jet, shutter; done as the
+  mean of the ring profile's sampled pixels), number of saturated/overloaded pixels
+  (to do: it needs a count in the fused kernel), total intensity (done).
 
 **Beam-centre offset** (per frame where rings allow, and per dataset with an
-uncertainty):
+uncertainty; `quicken-screen` `rings` and `beam`):
 
-1. **Ring fit:** an offset (dx, dy) shows as r(φ) ≈ R + dx·cos φ + dy·sin φ.
-   Take spots in a wide band around each ring peak, use RANSAC with an algebraic circle fit, then refine
-   geometrically. Concentric rings share one centre. Later, an ellipse fit could also give
-   detector tilt.
-2. **Virtual powder:** accumulate spot positions over all hits. With random orientations
-   this forms rings, so (1) applies even when no single frame has rings.
-3. **Point symmetry:** accumulated spot density is symmetric under 180° rotation about the
-   true centre (Friedel symmetry + random orientations). Its self-convolution peaks
-   at 2×centre (FFT), normalised by the self-convolution of the mask (gaps, beamstop).
-   Pairing Friedel mates within one still doesn't work: an exact h, −h pair can't both be
-   in diffraction on the same still.
+1. **Ring fit (per frame, `beam_dx`, `beam_dy`):** an offset (dx, dy) shows as r(φ) ≈
+   R + dx·cos φ + dy·sin φ. All rings' points are fitted at once as concentric
+   circles (Gauss–Newton for the centre, one radius per ring, 3·MAD rejection): each
+   profile ring gives one point per sector (its peak radius there), each spot ring its
+   spots within 4 px. Reported only within `max_offset` (16 px), with a standard
+   error ≤ 0.5 px and an RMS residual ≤ 1.5 px: arcs and bright sectors that do not
+   lie on circles give none. Later, an ellipse fit could also give detector tilt.
+2. **Virtual powder (dataset):** the filtered spots of all frames (a 200 000-point
+   uniform sample) go through the spot-ring detector and the circle fit.
+3. **Point symmetry (dataset):** accumulated spot density is symmetric under 180°
+   rotation about the true centre (Friedel symmetry + random orientations). Maximise
+   `Σ D(2c − p) / Σ M(2c − p)` over the spots `p` (D: blurred density, M: blurred
+   usable-pixel mask; a 1 px search with σ = 2 px, then ¼ px with σ = 1 px); a maximum
+   on the edge of the search is no estimate. Pairing Friedel mates within one still
+   doesn't work: an exact h, −h pair can't both be in diffraction on the same still.
+
+Both dataset estimates are logged with an uncertainty (half the distance between the
+even- and odd-frame estimates). They need randomly oriented crystals, so they are not
+attempted on rotation data, nor when over 30% of the spots recur at the same 2×2-pixel
+cell (≥ 5 spots and > 20× the cell's 8 px-annulus mean; preferred orientation or
+fixed-pattern pixels). `geometry.fast_slow_beam_centre` overrides the header centre,
+to measure recovery of a known shift.
 
 **Outputs and selection** (implemented in M4; parameters are PHIL, like every other
 command):
@@ -261,11 +289,12 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   (pixels), `strong_fraction`, `total_intensity` (summed counts of the filtered spots),
   `d_min` (Å, smallest d among the filtered spots' centroids; NaN without spots), and
   the medians over spots of `fwhm_med`, `fwhm_radial_med`, `fwhm_tangential_med`
-  (px, relative to the beam centre) and `ellipticity_med` (1 − σ_minor/σ_major). Sizes
+  (px, relative to the beam centre), `ellipticity_med` (1 − σ_minor/σ_major) and
+  `hfr_med` (px), then `background` (mean counts per usable pixel), `n_rings`,
+  `ice_score`, `beam_dx` and `beam_dy` (px; NaN without a ring fit). Sizes
   come from adaptive Gaussian-weighted moments of the background-subtracted frame
   around each filtered spot (`quicken-screen` `shape`), not from the strong pixels,
   whose moments the threshold truncates ([validation §3](validation.md#3-usefulness-metrics)).
-  Rings, ice and the beam-centre offset are still to come (M4b).
 - `select`: a small hand-written expression language over the table's columns:
   numbers, arithmetic, comparisons, `&& || !` (also `and or not`), and the functions
   `abs`, `sqrt`, `isnan`. Unknown column names get an error that lists the available
@@ -299,7 +328,8 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   table is printed to stdout
   (comfy-table, Unicode box, no lines between rows) under a legend of each column's
   meaning and units, right-aligned to the table. Related columns sit under a group
-  header ("Strong": `n_px`, `%`; "Spot shape": `fwhm`, `fwhm_rad`, `fwhm_tan`, `ellip`);
+  header ("Strong": `n_px`, `%`; "Spot shape": `fwhm`, `fwhm_rad`, `fwhm_tan`, `ellip`,
+  `hfr`; "Rings": `n`, `ice`, `dx`, `dy`);
   comfy-table has no spans, so the group row is drawn over its output. Headers are short
   (the legend gives the full name for `select`), and a `sel` column marks frames that
   pass `select`. `selected` prints only those frames (no `sel` column) and needs

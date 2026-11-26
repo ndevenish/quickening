@@ -22,6 +22,24 @@ select = None
           "&& || ! (and, or, not), functions abs, sqrt, isnan. With a table as"
           "input, selects from it without reprocessing."
   .type = str
+geometry {
+  fast_slow_beam_centre = None
+    .help = "Override the header beam centre: (fast, slow) in pixels. For testing"
+            "the beam-centre estimates against a known shift."
+    .type = floats(size=2)
+    .expert_level = 1
+}
+beam_centre {
+  max_offset = 16
+    .help = "The largest beam-centre offset (px) the ring fits and dataset"
+            "estimates search for."
+    .type = float(value_min=1)
+    .expert_level = 1
+  estimate = True
+    .help = "Estimate the dataset's beam centre from the spots of all frames"
+            "(virtual powder and point symmetry), and log it."
+    .type = bool
+}
 spotfinder {
   threshold {
     algorithm = *poisson_local

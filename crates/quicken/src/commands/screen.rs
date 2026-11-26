@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
 use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
+use quicken_screen::beam::{self, SpotCloud};
+use quicken_screen::rings::{Profile, RingGeometry, RingParams};
 use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::{PixelMask, PoissonLocal, cpu};
@@ -78,7 +80,19 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     } else {
         Progress::Frames
     };
-    let stats = run_pipeline(&job, &job.frames, threads, progress, |row| {
+    if params.beam_centre.estimate && job.rotation {
+        info!(
+            "Beam centre: no dataset estimate for rotation data (it needs many randomly \
+             oriented crystals)"
+        );
+    }
+    let mut cloud = (params.beam_centre.estimate && job.rings.is_some() && !job.rotation)
+        .then(|| SpotCloud::new(CLOUD_CAP));
+    let stats = run_pipeline(&job, &job.frames, threads, progress, |frame| {
+        let Frame { row, spots } = frame;
+        if let Some(c) = &mut cloud {
+            c.add(row.image as usize, &spots);
+        }
         let hit = select.as_ref().is_some_and(|e| e.matches(&|i| row.get(i)));
         if hit {
             selected.push(row.image);
@@ -111,6 +125,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         stats.wall,
         stats.frames as f64 / stats.wall
     );
+    if let Some(c) = &cloud {
+        report_beam_centre(&job, c, params.beam_centre.max_offset);
+    }
     if let Some(w) = writer {
         let n = w.finish()?;
         info!(
@@ -119,6 +136,54 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         );
     }
     report_selection(params, select.as_ref(), &selected, stats.frames)
+}
+
+/// Spots kept for the dataset beam-centre estimates.
+const CLOUD_CAP: usize = 200_000;
+/// Above this fraction of recurring spots ([`SpotCloud::recurrence`]) the dataset
+/// estimates are not attempted.
+const MAX_RECURRENCE: f64 = 0.3;
+
+/// Log the dataset beam-centre estimates from the accumulated spots.
+fn report_beam_centre(job: &Job, cloud: &SpotCloud, max_offset: f64) {
+    let (Some(rings), Some(centre)) = (&job.rings, job.beam_centre) else {
+        return;
+    };
+    if cloud.len() < 1000 {
+        info!(
+            "Beam centre: too few spots ({}) for a dataset estimate",
+            cloud.len()
+        );
+        return;
+    }
+    let recurrence = cloud.recurrence(centre);
+    if recurrence > MAX_RECURRENCE {
+        info!(
+            "Beam centre: no dataset estimate: {:.0}% of the spots recur at the same \
+             pixels (preferred orientation?), so the spot distribution is not \
+             rotationally symmetric",
+            100.0 * recurrence
+        );
+        return;
+    }
+    let (h, w) = job.source.shape();
+    let show = |name: &str, e: Option<beam::Estimate>| match e {
+        Some(e) => info!(
+            "Beam centre offset ({name}, {} spots): {:+.2}, {:+.2} px (± {:.2}) → ({:.2}, {:.2})",
+            e.n,
+            e.dx,
+            e.dy,
+            e.sigma,
+            centre.0 + e.dx,
+            centre.1 + e.dy
+        ),
+        None => info!("Beam centre offset ({name}): no estimate"),
+    };
+    show("virtual powder", beam::virtual_powder(rings, cloud));
+    show(
+        "point symmetry",
+        beam::point_symmetry(w, h, job.static_mask.as_deref(), centre, cloud, max_offset),
+    );
 }
 
 /// Print the table and its legend to stdout, as `output.print_table` says. With
@@ -209,7 +274,7 @@ pub fn run_pipeline(
     frames: &[usize],
     threads: usize,
     progress: Progress,
-    mut on_row: impl FnMut(FrameRow) -> Result<bool, String>,
+    mut on_row: impl FnMut(Frame) -> Result<bool, String>,
 ) -> Result<PipelineStats, String> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -218,7 +283,7 @@ pub fn run_pipeline(
     let clock = StageClock::default();
     let start = Instant::now();
     let (raw_tx, raw_rx) = crossbeam_channel::bounded::<(usize, RawChunk)>(2 * threads);
-    let (row_tx, row_rx) = mpsc::channel::<(usize, Result<FrameRow, String>)>();
+    let (row_tx, row_rx) = mpsc::channel::<(usize, Result<Frame, String>)>();
     let mut n_done = 0usize;
     let mut error = None;
     let mut read = 0.0;
@@ -379,6 +444,13 @@ fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> Com
     report_selection(params, Some(&expr), &selected, table.n_rows())
 }
 
+/// One screened frame: its table row and its filtered spots' centroids (px).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub row: FrameRow,
+    pub spots: Vec<(f32, f32)>,
+}
+
 /// Everything a worker needs to process a frame.
 #[derive(Debug)]
 pub struct Job {
@@ -396,11 +468,15 @@ pub struct Job {
     pub geometry: Option<(Detector, [f64; 3])>,
     /// Beam centre (px), for radial/tangential spot sizes.
     pub beam_centre: Option<(f64, f64)>,
+    /// Radial binning for rings (needs the beam centre and geometry).
+    pub rings: Option<RingGeometry>,
+    /// Rotation data (one crystal), rather than serial stills.
+    pub rotation: bool,
 }
 
 thread_local! {
-    static BUFFERS: std::cell::RefCell<(ImageBuf, cpu::Scratch)> =
-        std::cell::RefCell::new((ImageBuf::U16(Vec::new()), cpu::Scratch::default()));
+    static BUFFERS: std::cell::RefCell<(ImageBuf, cpu::Scratch, Profile)> =
+        std::cell::RefCell::new((ImageBuf::U16(Vec::new()), cpu::Scratch::default(), Profile::default()));
 }
 
 impl Job {
@@ -415,7 +491,7 @@ impl Job {
             .experiments
             .first()
             .ok_or("no experiments in the input")?;
-        let detector =
+        let mut detector =
             list.detectors[expt.detector.ok_or("experiment without a detector")?].clone();
         let beam = &list.beams[expt.beam.ok_or("experiment without a beam")?];
         if detector.panels.len() != 1 {
@@ -423,6 +499,9 @@ impl Job {
                 "screen supports single-panel detectors for now; this one has {} panels",
                 detector.panels.len()
             ));
+        }
+        if let Some([fx, fy]) = params.geometry.fast_slow_beam_centre {
+            set_beam_centre(&mut detector, beam.s0(), (fx, fy))?;
         }
         let path = Path::new(&imageset.template);
         let source = NexusImageSource::open(path).map_err(|e| e.to_string())?;
@@ -436,6 +515,11 @@ impl Job {
                 None => (0..source.n_images()).collect(),
             },
         };
+        // A rotation sweep: a scan over several images with a non-zero width.
+        let rotation = expt
+            .scan
+            .map(|i| &list.scans[i])
+            .is_some_and(|s| s.num_images() > 1 && s.oscillation_width() != 0.0);
         let panel = detector.panel(0);
         let (h, w) = source.shape();
         if panel.image_size != [w, h] {
@@ -464,6 +548,21 @@ impl Job {
             static_mask = None;
         }
         let (algorithm, filter) = algorithm_and_filter(params, &panel.kind)?;
+        let beam_centre = panel.beam_centre_px(beam.s0()).map(|c| (c[0], c[1]));
+        let s0 = beam.s0();
+        let rings = beam_centre.map(|c| {
+            RingGeometry::new(
+                w,
+                h,
+                c,
+                static_mask.as_deref(),
+                |x, y| panel.resolution_at_pixel(s0, [x, y]),
+                RingParams {
+                    max_offset: params.beam_centre.max_offset,
+                    ..Default::default()
+                },
+            )
+        });
         Ok(Job {
             name: path.display().to_string(),
             map: source.value_map(),
@@ -472,19 +571,21 @@ impl Job {
             trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
             algorithm,
             filter,
-            beam_centre: panel.beam_centre_px(beam.s0()).map(|c| (c[0], c[1])),
+            beam_centre,
+            rings,
+            rotation,
             geometry: Some((detector.clone(), beam.s0())),
             source: Box::new(source),
         })
     }
 
-    fn process(&self, raw: &RawChunk, clock: &StageClock) -> Result<FrameRow, String> {
+    fn process(&self, raw: &RawChunk, clock: &StageClock) -> Result<Frame, String> {
         let lap = |t: &mut Instant, c: &AtomicU64| {
             let now = Instant::now();
             c.fetch_add((now - *t).as_nanos() as u64, Ordering::Relaxed);
             *t = now;
         };
-        BUFFERS.with_borrow_mut(|(buf, scratch)| {
+        BUFFERS.with_borrow_mut(|(buf, scratch, profile)| {
             let mut t = Instant::now();
             self.source
                 .decode_into(raw, buf)
@@ -522,9 +623,23 @@ impl Job {
             let mut n_spots = 0u32;
             let mut total = 0f64;
             let mut d_min = f64::NAN;
-            let mut sizes: [Vec<f64>; 4] = Default::default();
+            let mut sizes: [Vec<f64>; 5] = Default::default();
+            // Centroids of all spots of at least the minimum size (ring arcs fail the
+            // peak–centroid filter), and of the filtered spots.
+            let mut ring_points = Vec::new();
+            let mut spots = Vec::new();
+            for spot in &result.spots {
+                if spot.n >= self.filter.min_spot_size
+                    && let Some(c) = spot.centroid()
+                {
+                    ring_points.push(c);
+                }
+            }
             for spot in result.spots.iter().filter(|s| self.filter.accepts(s)) {
                 n_spots += 1;
+                if let Some((x, y)) = spot.centroid() {
+                    spots.push((x as f32, y as f32));
+                }
                 total += spot.sum as f64;
                 if let Some((x, y)) = spot.centroid()
                     && let Some((detector, s0)) = &self.geometry
@@ -540,14 +655,29 @@ impl Job {
                         sh.fwhm_radial,
                         sh.fwhm_tangential,
                         sh.ellipticity,
+                        sh.hfr,
                     ]) {
                         v.push(x);
                     }
                 }
             }
-            let [mut f, mut fr, mut ft, mut el] = sizes;
+            let [mut f, mut fr, mut ft, mut el, mut hf] = sizes;
+            let rings = self.rings.as_ref().map(|g| {
+                match buf {
+                    ImageBuf::U16(v) => g.profile(
+                        v,
+                        |x| map.value(u32::from(x)),
+                        |i, v| mask.valid(i, v),
+                        profile,
+                    ),
+                    ImageBuf::U32(v) => {
+                        g.profile(v, |x| map.value(x), |i, v| mask.valid(i, v), profile)
+                    }
+                }
+                g.analyse(profile, &ring_points)
+            });
             lap(&mut t, &clock.post);
-            Ok(FrameRow {
+            let row = FrameRow {
                 image: raw.index as u32 + 1,
                 n_spots,
                 n_strong: result.n_strong as u64,
@@ -558,9 +688,41 @@ impl Job {
                 fwhm_radial_med: shape::median(&mut fr),
                 fwhm_tangential_med: shape::median(&mut ft),
                 ellipticity_med: shape::median(&mut el),
-            })
+                hfr_med: shape::median(&mut hf),
+                background: rings.as_ref().map_or(f64::NAN, |r| r.background),
+                n_rings: rings.as_ref().map_or(0, |r| r.rings.len() as u32),
+                ice_score: rings.as_ref().map_or(f64::NAN, |r| r.ice_score),
+                beam_dx: rings
+                    .as_ref()
+                    .and_then(|r| r.offset)
+                    .map_or(f64::NAN, |o| o.dx),
+                beam_dy: rings
+                    .as_ref()
+                    .and_then(|r| r.offset)
+                    .map_or(f64::NAN, |o| o.dy),
+            };
+            Ok(Frame { row, spots })
         })
     }
+}
+
+/// Move the (single) panel so the beam `s0` meets it at `centre` (px, fast and slow),
+/// as `dials.import fast_slow_beam_centre` does.
+fn set_beam_centre(
+    detector: &mut Detector,
+    s0: [f64; 3],
+    centre: (f64, f64),
+) -> Result<(), String> {
+    let p = &mut detector.panels[0];
+    let now = p
+        .beam_centre_px(s0)
+        .ok_or("the beam does not meet the detector")?;
+    let (dx, dy) = (centre.0 - now[0], centre.1 - now[1]);
+    for i in 0..3 {
+        p.origin[i] -=
+            dx * p.pixel_size[0] * p.fast_axis[i] + dy * p.pixel_size[1] * p.slow_axis[i];
+    }
+    Ok(())
 }
 
 /// The threshold and filter settings from the parameters.
