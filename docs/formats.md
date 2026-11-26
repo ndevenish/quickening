@@ -187,9 +187,9 @@ read through its existing HDF5 `.refl` decoder.
 /                       attrs: file_type = "dials_processed_data", file_version = 1,
                                quicken_reflex_version = 1
 /dials/processing/…     identical to .refl v1 (§2.1)
-/dials/experiments      scalar vlen UTF-8 string: the full .expt JSON
+/experiments            scalar vlen UTF-8 string: the full .expt JSON
                         attrs: format = "dxtbx_json"
-/dials/provenance/      optional: program, version, command line, timestamp, inputs
+/provenance/            optional: program, version, command line, timestamp, inputs
 ```
 
 - The `.expt` JSON keeps experiments lossless and shares all serialisation code with
@@ -197,13 +197,13 @@ read through its existing HDF5 `.refl` decoder.
 - Experiment identifiers in the JSON must equal the `identifiers` attribute of each
   reflection group. Enforce this on write and validate it on read.
 
-`/dials/experiments` sits under `/dials`, the group that DIALS walks to find
-`processing`. Its decoder looks at the *last* item at that level and requires it to be a
-group of `group_N` subgroups. So the experiments dataset **must not be the last entry** in
-creation order under the track-ordered `/dials`, or DIALS will reject the file. Either
-write `experiments` before `processing`, or put it at `/experiments` outside `/dials`.
-**Recommendation: `/experiments` at the root.** It is simpler and doesn't depend on DIALS'
-ordering logic. Test it against DIALS before freezing.
+Everything quicken adds goes at the root, **never under `/dials`**. DIALS' decoder
+(`validate_format_return_groups` in `dials/util/table_as_hdf5_file.py`) checks every entry
+under `/dials`: each must be a group, each of its children a group carrying `identifiers`
+and `experiment_ids` attributes. Any other dataset or group there makes DIALS reject the
+file, whatever its creation order. The decoder never looks outside `/dials`, so root-level
+`/experiments` and `/provenance` are invisible to it. Test this against DIALS before
+freezing.
 
 ### A possible later refinement
 
