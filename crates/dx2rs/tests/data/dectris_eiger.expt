@@ -1,0 +1,260 @@
+{
+  "__id__": "ExperimentList",
+  "experiment": [
+    {
+      "__id__": "Experiment",
+      "identifier": "30091c3c-0a4c-b2ad-16d3-b1dde3d5f107",
+      "beam": 0,
+      "detector": 0,
+      "goniometer": 0,
+      "scan": 0,
+      "imageset": 0
+    }
+  ],
+  "history": [
+    "2026-11-26T15:50:31Z|dials.import|v3.25.dev0"
+  ],
+  "imageset": [
+    {
+      "__id__": "ImageSequence",
+      "template": "/Users/nickd/dials/data/dials_data/image_examples/dectris_eiger_master.h5",
+      "single_file_indices": [
+        0
+      ],
+      "mask": null,
+      "gain": null,
+      "pedestal": null,
+      "dx": null,
+      "dy": null,
+      "params": {
+        "dynamic_shadowing": "Auto",
+        "multi_panel": false
+      }
+    }
+  ],
+  "beam": [
+    {
+      "__id__": "monochromatic",
+      "direction": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "wavelength": 0.9801121950149536,
+      "divergence": 0.0,
+      "sigma_divergence": 0.0,
+      "polarization_normal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "polarization_fraction": 0.999,
+      "flux": 0.0,
+      "transmission": 1.0,
+      "probe": "x-ray",
+      "sample_to_source_distance": 0.0
+    }
+  ],
+  "detector": [
+    {
+      "panels": [
+        {
+          "name": "/entry/instrument/detector",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "slow_axis": [
+            0.0,
+            -1.0,
+            -0.0
+          ],
+          "origin": [
+            -120.5561294555664,
+            118.98236083984375,
+            -134.2550048828125
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            3110,
+            3269
+          ],
+          "pixel_size": [
+            0.07500000356230885,
+            0.07500000356230885
+          ],
+          "trusted_range": [
+            0.0,
+            12440.0
+          ],
+          "thickness": 0.44999999227002263,
+          "material": "Si",
+          "mu": 3.967637476425361,
+          "identifier": "",
+          "mask": [
+            [
+              1030,
+              0,
+              1040,
+              3269
+            ],
+            [
+              2070,
+              0,
+              2080,
+              3269
+            ],
+            [
+              0,
+              514,
+              3110,
+              551
+            ],
+            [
+              0,
+              1065,
+              3110,
+              1102
+            ],
+            [
+              0,
+              1616,
+              3110,
+              1653
+            ],
+            [
+              0,
+              2167,
+              3110,
+              2204
+            ],
+            [
+              0,
+              2718,
+              3110,
+              2755
+            ]
+          ],
+          "gain": 1.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        }
+      ],
+      "hierarchy": {
+        "name": "",
+        "type": "",
+        "fast_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "slow_axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "raw_image_offset": [
+          0,
+          0
+        ],
+        "image_size": [
+          0,
+          0
+        ],
+        "pixel_size": [
+          0.0,
+          0.0
+        ],
+        "trusted_range": [
+          0.0,
+          0.0
+        ],
+        "thickness": 0.0,
+        "material": "",
+        "mu": 0.0,
+        "identifier": "",
+        "mask": [],
+        "gain": 1.0,
+        "pedestal": 0.0,
+        "px_mm_strategy": {
+          "type": "SimplePxMmStrategy"
+        },
+        "children": [
+          {
+            "panel": 0
+          }
+        ]
+      }
+    }
+  ],
+  "goniometer": [
+    {
+      "rotation_axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "fixed_rotation": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "setting_rotation": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    }
+  ],
+  "scan": [
+    {
+      "image_range": [
+        1,
+        1
+      ],
+      "batch_offset": 0,
+      "properties": {
+        "epochs": [
+          0.0
+        ],
+        "exposure_time": [
+          0.004999999888241291
+        ],
+        "oscillation": [
+          0.0
+        ],
+        "oscillation_width": [
+          0.0
+        ]
+      },
+      "valid_image_ranges": {}
+    }
+  ],
+  "crystal": [],
+  "profile": [],
+  "scaling_model": []
+}

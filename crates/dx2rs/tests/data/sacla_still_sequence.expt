@@ -1,0 +1,660 @@
+{
+  "__id__": "ExperimentList",
+  "experiment": [
+    {
+      "__id__": "Experiment",
+      "identifier": "29ceba48-7abf-1db8-742f-d3932a45bbc7",
+      "beam": 0,
+      "detector": 0,
+      "goniometer": 0,
+      "scan": 0,
+      "imageset": 0
+    },
+    {
+      "__id__": "Experiment",
+      "identifier": "a0de811d-80b4-8361-82c7-6360ac0d65c7",
+      "beam": 1,
+      "detector": 0,
+      "goniometer": 0,
+      "scan": 1,
+      "imageset": 0
+    },
+    {
+      "__id__": "Experiment",
+      "identifier": "2ade9875-7aa4-5111-53bf-33558b95e044",
+      "beam": 2,
+      "detector": 0,
+      "goniometer": 0,
+      "scan": 2,
+      "imageset": 0
+    }
+  ],
+  "history": [
+    "2026-11-26T15:50:29Z|dials.import|v3.25.dev0"
+  ],
+  "imageset": [
+    {
+      "__id__": "ImageSequence",
+      "template": "/Users/nickd/dials/data/dials_data/image_examples/SACLA-MPCCD-run197287-0-nexus.h5",
+      "single_file_indices": [
+        0,
+        1,
+        2
+      ],
+      "mask": null,
+      "gain": null,
+      "pedestal": null,
+      "dx": null,
+      "dy": null,
+      "params": {
+        "dynamic_shadowing": "Auto",
+        "multi_panel": false,
+        "lazy": false
+      }
+    }
+  ],
+  "beam": [
+    {
+      "__id__": "monochromatic",
+      "direction": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "wavelength": 1.238665223121643,
+      "divergence": 0.0,
+      "sigma_divergence": 0.0,
+      "polarization_normal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "polarization_fraction": 0.999,
+      "flux": 0.0,
+      "transmission": 1.0,
+      "probe": "x-ray",
+      "sample_to_source_distance": 0.0
+    },
+    {
+      "__id__": "monochromatic",
+      "direction": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "wavelength": 1.2406222820281982,
+      "divergence": 0.0,
+      "sigma_divergence": 0.0,
+      "polarization_normal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "polarization_fraction": 0.999,
+      "flux": 0.0,
+      "transmission": 1.0,
+      "probe": "x-ray",
+      "sample_to_source_distance": 0.0
+    },
+    {
+      "__id__": "monochromatic",
+      "direction": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "wavelength": 1.2381703853607178,
+      "divergence": 0.0,
+      "sigma_divergence": 0.0,
+      "polarization_normal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "polarization_fraction": 0.999,
+      "flux": 0.0,
+      "transmission": 1.0,
+      "probe": "x-ray",
+      "sample_to_source_distance": 0.0
+    }
+  ],
+  "detector": [
+    {
+      "panels": [
+        {
+          "name": "/entry/instrument/detector/q1",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            -0.002340516987111178,
+            -0.9999972609863654,
+            0.0
+          ],
+          "slow_axis": [
+            -0.9999972609863654,
+            0.002340516987111178,
+            0.0
+          ],
+          "origin": [
+            -1.5459300537109375,
+            51.6083984375,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        },
+        {
+          "name": "/entry/instrument/detector/q2",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            -0.0022654160435441285,
+            -0.9999974339417825,
+            0.0
+          ],
+          "slow_axis": [
+            -0.9999974339417825,
+            0.0022654160435441285,
+            0.0
+          ],
+          "origin": [
+            -1.5944599609375,
+            24.89269921875,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        },
+        {
+          "name": "/entry/instrument/detector/q3",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            -0.0022916481121857332,
+            -0.9999973741710175,
+            0.0
+          ],
+          "slow_axis": [
+            -0.9999973741710175,
+            0.0022916481121857332,
+            0.0
+          ],
+          "origin": [
+            0.8290469970703125,
+            -1.825010009765625,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        },
+        {
+          "name": "/entry/instrument/detector/q4",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            -0.0021728714235704364,
+            -0.999997639312102,
+            0.0
+          ],
+          "slow_axis": [
+            -0.999997639312102,
+            0.0021728714235704364,
+            0.0
+          ],
+          "origin": [
+            0.7764719848632813,
+            -28.510699218750002,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        },
+        {
+          "name": "/entry/instrument/detector/q5",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            0.0021956413965722476,
+            0.9999975895765237,
+            0.0
+          ],
+          "slow_axis": [
+            0.9999975895765237,
+            -0.0021956413965722476,
+            0.0
+          ],
+          "origin": [
+            -0.788156982421875,
+            28.557800781250002,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        },
+        {
+          "name": "/entry/instrument/detector/q6",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            0.0019321221687175621,
+            0.9999981334502206,
+            0.0
+          ],
+          "slow_axis": [
+            0.9999981334502206,
+            -0.0019321221687175621,
+            0.0
+          ],
+          "origin": [
+            -0.8290560302734375,
+            1.82502001953125,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        },
+        {
+          "name": "/entry/instrument/detector/q7",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            0.0018761958872226176,
+            0.9999982399429476,
+            0.0
+          ],
+          "slow_axis": [
+            0.9999982399429475,
+            -0.0018761958872226174,
+            0.0
+          ],
+          "origin": [
+            1.59922998046875,
+            -24.902,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        },
+        {
+          "name": "/entry/instrument/detector/q8",
+          "type": "SENSOR_PAD",
+          "fast_axis": [
+            0.0004974784711070649,
+            0.9999998762575778,
+            0.0
+          ],
+          "slow_axis": [
+            0.9999998762575778,
+            -0.0004974784711070649,
+            0.0
+          ],
+          "origin": [
+            1.5471500244140626,
+            -51.6623984375,
+            0.0
+          ],
+          "raw_image_offset": [
+            0,
+            0
+          ],
+          "image_size": [
+            512,
+            1024
+          ],
+          "pixel_size": [
+            0.05,
+            0.05
+          ],
+          "trusted_range": [
+            -2147483647.0,
+            2147483647.0
+          ],
+          "thickness": 0.3,
+          "material": "Si",
+          "mu": 7.874447706742281,
+          "identifier": "",
+          "mask": [],
+          "gain": 10.0,
+          "pedestal": 0.0,
+          "px_mm_strategy": {
+            "type": "ParallaxCorrectedPxMmStrategy"
+          }
+        }
+      ],
+      "hierarchy": {
+        "name": "/entry/instrument/detector/transformations/whole",
+        "type": "",
+        "fast_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "slow_axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          -49.6
+        ],
+        "raw_image_offset": [
+          0,
+          0
+        ],
+        "image_size": [
+          0,
+          0
+        ],
+        "pixel_size": [
+          0.0,
+          0.0
+        ],
+        "trusted_range": [
+          0.0,
+          0.0
+        ],
+        "thickness": 0.0,
+        "material": "",
+        "mu": 0.0,
+        "identifier": "",
+        "mask": [],
+        "gain": 1.0,
+        "pedestal": 0.0,
+        "px_mm_strategy": {
+          "type": "SimplePxMmStrategy"
+        },
+        "children": [
+          {
+            "panel": 0
+          },
+          {
+            "panel": 1
+          },
+          {
+            "panel": 2
+          },
+          {
+            "panel": 3
+          },
+          {
+            "panel": 4
+          },
+          {
+            "panel": 5
+          },
+          {
+            "panel": 6
+          },
+          {
+            "panel": 7
+          }
+        ]
+      }
+    }
+  ],
+  "goniometer": [
+    {
+      "rotation_axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "fixed_rotation": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "setting_rotation": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    }
+  ],
+  "scan": [
+    {
+      "image_range": [
+        1,
+        1
+      ],
+      "batch_offset": 0,
+      "properties": {
+        "epochs": [
+          0.0
+        ],
+        "exposure_time": [
+          0.0
+        ],
+        "oscillation": [
+          0.0
+        ],
+        "oscillation_width": [
+          0.0
+        ]
+      },
+      "valid_image_ranges": {}
+    },
+    {
+      "image_range": [
+        2,
+        2
+      ],
+      "batch_offset": 0,
+      "properties": {
+        "epochs": [
+          0.0
+        ],
+        "exposure_time": [
+          0.0
+        ],
+        "oscillation": [
+          0.0
+        ],
+        "oscillation_width": [
+          0.0
+        ]
+      },
+      "valid_image_ranges": {}
+    },
+    {
+      "image_range": [
+        3,
+        3
+      ],
+      "batch_offset": 0,
+      "properties": {
+        "epochs": [
+          0.0
+        ],
+        "exposure_time": [
+          0.0
+        ],
+        "oscillation": [
+          0.0
+        ],
+        "oscillation_width": [
+          0.0
+        ]
+      },
+      "valid_image_ranges": {}
+    }
+  ],
+  "crystal": [],
+  "profile": [],
+  "scaling_model": []
+}

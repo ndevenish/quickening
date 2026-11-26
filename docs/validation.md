@@ -22,6 +22,11 @@ How quicken is checked against DIALS and against usefulness metrics. The top-lev
 
 ## 2. Parity harness
 
+DIALS reference outputs live in `$QUICKEN_REF_DIR` (default
+`/Users/nickd/dials/data/quicken_ref`), made by `tools/parity/make_references.sh`. Small
+ones are also committed as test fixtures (`crates/*/tests/data`); tests that need the
+large ones skip when the directory is absent.
+
 `tools/parity/`: run `dials.import` + `dials.find_spots` (via
 `source /Users/nickd/dials/dist/dials`) and quicken on the same input, then diff:
 

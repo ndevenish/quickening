@@ -3,3 +3,9 @@
 //! Scope (PLAN §4): Beam, Detector, Goniometer, Scan, Crystal, Experiment and
 //! ExperimentList, with `ImageSequence` as the only imageset (rotation and still
 //! sequences). `.expt` JSON compatibility, and a `Format` abstraction with NXmx first.
+
+pub mod geometry;
+pub mod model;
+pub mod serialize;
+
+pub use model::*;

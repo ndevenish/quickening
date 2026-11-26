@@ -5,3 +5,5 @@
 *.expt
 *.refl
 *.log
+!crates/*/tests/data/*.expt
+!crates/*/tests/data/*.refl
