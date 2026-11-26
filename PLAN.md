@@ -488,15 +488,44 @@ single-threaded and is the bottleneck. Instead:
 [reader thread per file] --H5Dread_chunk--> raw bytes
       │  bounded channel (backpressure; caps memory)
       ▼
-[rayon decode workers]  bitshuffle+LZ4 → ImageBuf (pooled, reused)
-      ▼
-[threshold → label → spot stats]  (same worker, image stays hot in cache)
+[rayon workers]  bitshuffle+LZ4 decode, block-streamed into the threshold's row band
+      ▼          → threshold → label → spot moments (same worker, band stays in cache)
       ▼
 [collector]  orders results by image index, aggregates, writes outputs
 ```
 
+**Stream the decode; don't materialise the frame.** The reason is memory bandwidth, not
+latency. Parallelism across frames already hides the time spent waiting for one frame to
+decode. But an Eiger2 16M frame (4148 × 4362 ≈ 18 Mpx) is 72 MB decoded as u32,
+far larger than any cache. Decoding the whole frame and then thresholding it costs ≥ 72 MB
+written and ≥ 72 MB read per frame through DRAM, more than 72 GB/s at 500 Hz, a large
+share of an M3 Pro's ~150 GB/s. Streaming the decode into the ~11-row threshold band (§7.1)
+keeps decoded pixels in cache, so DRAM only sees the compressed input (about 1–5 MB per serial
+frame). For a GPU this matters even more (§7.3).
+
+The bitshuffle/LZ4 chunk format supports this directly (`bitshuffle_core.c`; details in
+`docs/formats.md` §4):
+
+- a 12-byte header (total size, block size), then independent blocks, each bitshuffled
+  and LZ4-compressed and prefixed by its compressed size. The default block is 8192 bytes
+  (2048 u32 or 4096 u16 pixels, about half or one row). It is followed by one shorter
+  last block and fewer than 8 trailing elements copied raw.
+- **Streaming:** decode blocks in order into the band ring buffer. Block and row
+  boundaries don't align, so carry a partial row over to the next block. Release each row
+  once it is complete.
+- **Parallel within a frame:** walking the size prefixes (one 4-byte read per block) gives every
+  block's offset. A band's blocks can then be decoded on several cores or GPU workgroups.
+  This is for latency (few frames, live streams) and the GPU. Batch throughput already comes
+  from parallelism across frames.
+- **API:** `codecs` decodes block ranges from the start (`decode_blocks(chunk, range,
+  out)` plus a block-offset index). Whole-frame decode is built on top of that. Whole-frame decode
+  is the staged reference (§7.3). A fused decode+threshold path must be bit-identical to it,
+  which is easy because decoding is exact.
+- Tile skip (§7.4) does not save decode work: a tile must be decoded to know its maximum.
+
 - Fall back to normal `H5Dread` (filter pipeline) for datasets that aren't one chunk per
   image or that use unknown filters. That path is correct but slow, and logged as such.
+  It decodes whole frames and is not streamed.
 - Buffer pools mean steady-state processing does no allocation.
 - The HDF5 C library is not reentrant (the crate serialises calls through a global lock).
   So all HDF5 calls happen on the reader threads, and all CPU work happens off the lock.
@@ -643,9 +672,16 @@ Output options:
   on the device. Each fused kernel must match its staged reference bit for bit, so
   every fast path is validated against both its reference and, through it, against
   DIALS where that applies.
-- How much to fuse (e.g. whether decompression joins the pass, or the threshold and
+- How much to fuse (e.g. whether decompression joins the CPU pass, or the threshold and
   labelling stay separate on GPU) is decided by benchmarks in M7/M8, not up front. The
-  `SpotfindBackend` seam below allows either.
+  `SpotfindBackend` seam below allows either. The block-streamed `codecs` API (§6.1)
+  keeps decode fusion available.
+- **GPU: send compressed bytes, decode on the device (planned default for M8).**
+  fast-feedback-service decodes on the CPU and copies the 72 MB decoded frame
+  (`spotfinder.cc` ~L817–840). Over PCIe 4 (~25 GB/s) that is ~3 ms per frame, capping it near
+  350 Hz before any compute. Sending the compressed chunk (15–70× smaller) plus its
+  block-offset index lets one workgroup decode each bitshuffle block straight into the
+  threshold tile.
 
 **CPU, first and always available**
 
@@ -689,8 +725,7 @@ trait SpotfindBackend {
 - **`cuda` (optional, later):** via `cudarc`. Port or reuse the kernels from
   `fast-feedback-service` (`spotfinder/kernels`, connected components; its
   `docs/rust-rewrite.md` sketches the boundary). Worth adding only if `wgpu` on NVIDIA falls
-  measurably short, or for GPU decompression (nvCOMP-style LZ4, so compressed bytes cross
-  PCIe).
+  measurably short, or if nvCOMP-style LZ4 beats our own per-block decode in WGSL.
 - Backend choice happens at runtime (`--backend cpu|gpu|auto`) with cargo features
   controlling what's compiled in. GPU results must match the CPU backend (integer
   arithmetic makes exact parity achievable).

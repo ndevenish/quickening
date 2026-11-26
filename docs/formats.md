@@ -214,3 +214,35 @@ ordering logic. Test it against DIALS before freezing.
 Structured experiments for serial data: per-image beams, detector shifts and crystal
 models stored as columnar datasets, with a table mapping experiment → (imageset, beam,
 detector, …) indices, instead of 100k JSON objects.
+
+---
+
+## 4. Eiger image chunks: bitshuffle + LZ4 (HDF5 filter 32008)
+
+Read as raw chunks with `H5Dread_chunk`, one chunk per image (PLAN §6.1). Facts from
+`bitshuffle_core.c` / `bitshuffle.c` (a vendored copy is in
+`/Users/nickd/dials/fauxdin/gw-eiger/RED_DIAMOND/`). Verify the header fields against a
+real chunk before relying on them.
+
+```
+chunk  = header block* last_block? leftover
+header = u64 BE  uncompressed size in bytes
+         u32 BE  block size (bytes, per the HDF5 filter; 0 in the filter params = default)
+block  = u32 BE  compressed size n
+         n bytes LZ4 (raw block format) of the bitshuffled block
+```
+
+- Default block size: `8192 / elem_size` elements, rounded down to a multiple of 8
+  (`BSHUF_BLOCKED_MULT`), minimum 128. For u32 that is 2048 elements and for u16 it is 4096.
+- Bitshuffle (the bit transpose) works within one block, so every block decodes
+  independently into a known output range: block *i* covers elements
+  `[i·B, (i+1)·B)`.
+- `last_block`: the remainder `size % B`, rounded down to a multiple of 8, is shuffled and
+  compressed the same way as a shorter block.
+- `leftover`: the final `size % 8` elements are copied **raw** (not shuffled or
+  compressed) at the end.
+- Block offsets are not stored. Walk the `u32` size prefixes to build an index. That costs one read
+  per block and enables parallel or GPU decode of a frame's blocks.
+- fast-feedback-service skips the 12-byte header and calls `bshuf_decompress_lz4(...,
+  block_size = 0)` (`spotfinder/spotfinder.cc` ~L817), i.e. it assumes the default block
+  size. quicken should take the block size from the header.
