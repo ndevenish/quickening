@@ -82,6 +82,25 @@ impl PanelData {
         self.mm_to_lab([px[0] * self.pixel_size[0], px[1] * self.pixel_size[1]])
     }
 
+    /// Where the beam `s0` meets the panel's plane, in pixels `(fast, slow)` (dxtbx
+    /// `get_beam_centre_px`, without parallax). `None` if the beam is parallel to the
+    /// plane or points away from it.
+    pub fn beam_centre_px(&self, s0: Vec3) -> Option<[f64; 2]> {
+        // Solve origin + a·fast + b·slow = t·s0 for (a, b, t) by Cramer's rule.
+        let (f, sl, o) = (self.fast_axis, self.slow_axis, self.origin);
+        let neg_s0 = scale(s0, -1.0);
+        let det = |a: Vec3, b: Vec3, c: Vec3| dot(a, cross(b, c));
+        let d = det(f, sl, neg_s0);
+        if d.abs() < 1e-12 {
+            return None;
+        }
+        let rhs = scale(o, -1.0);
+        let a = det(rhs, sl, neg_s0) / d;
+        let b = det(f, rhs, neg_s0) / d;
+        let t = det(f, sl, rhs) / d;
+        (t > 0.0).then(|| [a / self.pixel_size[0], b / self.pixel_size[1]])
+    }
+
     /// Resolution (Å) at a pixel position for beam vector `s0` (|s0| = 1/λ).
     pub fn resolution_at_pixel(&self, s0: Vec3, px: [f64; 2]) -> f64 {
         let xyz = self.px_to_lab(px);

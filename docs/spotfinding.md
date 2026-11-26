@@ -259,8 +259,13 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   they complete; `.csv` and `.json` also work. Columns so far: `image` (the DIALS image
   number, 1-based), `n_spots` (after the size and peak–centroid filters), `n_strong`
   (pixels), `strong_fraction`, `total_intensity` (summed counts of the filtered spots),
-  `d_min` (Å, smallest d among the filtered spots' centroids; NaN without spots). M4b
-  adds the feature columns above.
+  `d_min` (Å, smallest d among the filtered spots' centroids; NaN without spots), and
+  the medians over spots of `fwhm_med`, `fwhm_radial_med`, `fwhm_tangential_med`
+  (px, relative to the beam centre) and `ellipticity_med` (1 − σ_minor/σ_major). Sizes
+  come from adaptive Gaussian-weighted moments of the background-subtracted frame
+  around each filtered spot (`quicken-screen` `shape`), not from the strong pixels,
+  whose moments the threshold truncates ([validation §3](validation.md#3-usefulness-metrics)).
+  Rings, ice and the beam-centre offset are still to come (M4b).
 - `select`: a small hand-written expression language over the table's columns:
   numbers, arithmetic, comparisons, `&& || !` (also `and or not`), and the functions
   `abs`, `sqrt`, `isnan`. Unknown column names get an error that lists the available

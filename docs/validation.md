@@ -67,12 +67,25 @@ For `screen` and non-DIALS algorithms:
   They agree on 99.94% of images, and the per-image spot counts have Spearman ρ = 0.93.
   The proxy's low precision is the proxy's, not the threshold's: 448 images with ≥ 30
   spots did not index. Grid-scan ROC is pending their image data.
+
+  Spot size (M4b, adaptive-moment FWHM) classifies better than spot counts: AUC 0.901
+  (`fwhm_med`), 0.908 (`fwhm_radial_med`), 0.915 (`fwhm_tangential_med`), ellipticity
+  0.727. Among the 694 images with ≥ 30 spots, where `n_spots` has no power (AUC 0.504),
+  `fwhm_tangential_med` still has AUC 0.813. `n_spots >= 30 && fwhm_tangential_med >= 4.5`
+  selects 493 images at recall 0.858 and precision 0.467. Why large spots index better
+  here (a few-pixel noise and hot-pixel clusters on misses, or real crystal properties)
+  is still to check.
 - **Spot recall and precision** against DIALS `dispersion_extended`, matching spots by
   centroid within 1.5 px, plus a rank correlation of per-frame spot counts.
 - **Beam centre:** truth is the centre after `dials.refine` on the reference sets. Shift
   the header centre by known amounts (0–20 px) and measure how much `screen` recovers.
 - **FWHM:** synthetic Gaussian spots with known σ, Poisson noise and random sub-pixel centres.
-  Measure bias curves, especially for σ < 1 px.
+  Measure bias curves, especially for σ < 1 px. Measured (`quicken-screen` `shape` tests, 2026-11-27):
+  strong-pixel moments are truncated by the threshold (FWHM −22% at σ = 1 px, −43% at
+  2, −74% at 3), so `screen` uses adaptive Gaussian-weighted moments on the
+  background-subtracted frame: within 0.6% for σ = 0.7–2 px (−2.4% at σ = 3), and within
+  0.3% for σ = 1–2 with a 1 count/px background and Poisson noise. About a quarter of
+  σ = 0.7 spots do not converge, and sub-pixel spots (σ ≤ 0.5) are out of reach.
 - **Rings:** synthetic frames with ring fragments + Bragg spots + noise. Real ice and calibrant
   data are still to be found (check `dials_data` first).
 

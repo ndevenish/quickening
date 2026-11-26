@@ -441,6 +441,7 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
         algorithm: PoissonLocal::default(),
         filter: SpotFilter::default(),
         geometry: None,
+        beam_centre: Some((fast as f64 / 2.0, slow as f64 / 2.0)),
         source: Box::new(source),
     })
 }

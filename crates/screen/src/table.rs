@@ -28,16 +28,27 @@ pub struct FrameRow {
     pub total_intensity: f64,
     /// Highest resolution (smallest d, Å) among the filtered spots; NaN without spots.
     pub d_min: f64,
+    /// Median spot FWHM (px) from adaptive moments ([`crate::shape`]), and along and
+    /// across the direction from the beam centre; NaN without measurable spots.
+    pub fwhm_med: f64,
+    pub fwhm_radial_med: f64,
+    pub fwhm_tangential_med: f64,
+    /// Median `1 − σ_minor/σ_major`.
+    pub ellipticity_med: f64,
 }
 
 /// Column names, in table order.
-pub const COLUMNS: [&str; 6] = [
+pub const COLUMNS: [&str; 10] = [
     "image",
     "n_spots",
     "n_strong",
     "strong_fraction",
     "total_intensity",
     "d_min",
+    "fwhm_med",
+    "fwhm_radial_med",
+    "fwhm_tangential_med",
+    "ellipticity_med",
 ];
 
 impl FrameRow {
@@ -50,6 +61,10 @@ impl FrameRow {
             3 => self.strong_fraction,
             4 => self.total_intensity,
             5 => self.d_min,
+            6 => self.fwhm_med,
+            7 => self.fwhm_radial_med,
+            8 => self.fwhm_tangential_med,
+            9 => self.ellipticity_med,
             _ => panic!("column {i}"),
         }
     }
@@ -63,6 +78,10 @@ fn schema() -> Arc<Schema> {
         Field::new("strong_fraction", DataType::Float64, false),
         Field::new("total_intensity", DataType::Float64, false),
         Field::new("d_min", DataType::Float64, false),
+        Field::new("fwhm_med", DataType::Float64, false),
+        Field::new("fwhm_radial_med", DataType::Float64, false),
+        Field::new("fwhm_tangential_med", DataType::Float64, false),
+        Field::new("ellipticity_med", DataType::Float64, false),
     ]))
 }
 
@@ -82,6 +101,18 @@ fn batch(rows: &[FrameRow]) -> RecordBatch {
             rows.iter().map(|r| r.total_intensity),
         )),
         Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.d_min))),
+        Arc::new(Float64Array::from_iter_values(
+            rows.iter().map(|r| r.fwhm_med),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            rows.iter().map(|r| r.fwhm_radial_med),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            rows.iter().map(|r| r.fwhm_tangential_med),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            rows.iter().map(|r| r.ellipticity_med),
+        )),
     ];
     RecordBatch::try_new(schema(), cols).expect("columns match the schema")
 }
@@ -387,6 +418,10 @@ mod tests {
                 } else {
                     1.5 + f64::from(i) / 100.0
                 },
+                fwhm_med: 2.0 + f64::from(i % 5) / 10.0,
+                fwhm_radial_med: f64::NAN,
+                fwhm_tangential_med: 1.25,
+                ellipticity_med: 0.1,
             })
             .collect()
     }

@@ -110,3 +110,37 @@ fn grid_scans() {
     check(&dir.join("thau_3_113.nxs"), "grid_scan_113.expt");
     check(&dir.join("thau_3_114.nxs"), "grid_scan_114.expt");
 }
+
+/// The beam centre in pixels matches dxtbx's `Panel.get_beam_centre_px` on the
+/// `dials.import` models (values printed by dxtbx, 2026-11-27).
+#[test]
+fn beam_centre_px() {
+    let albion = std::env::var_os("ALBION_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/nickd/dials/data/i24_albion_ssx"));
+    for (nexus, want) in [
+        (
+            dials_data().join("thaumatin_i03_rotation/thau_2_1.nxs"),
+            [2046.790438220, 2210.141818159],
+        ),
+        (
+            albion.join("albion_3055.nxs"),
+            [1640.369230769, 1664.102564103],
+        ),
+    ] {
+        if !nexus.exists() {
+            eprintln!("skipping: {} not found", nexus.display());
+            continue;
+        }
+        let list = dx2rs::format::open(&nexus).unwrap().experiments().unwrap();
+        let c = list.detectors[0]
+            .panel(0)
+            .beam_centre_px(list.beams[0].s0())
+            .unwrap();
+        assert!(
+            (c[0] - want[0]).abs() < 1e-6 && (c[1] - want[1]).abs() < 1e-6,
+            "{}: {c:?} vs {want:?}",
+            nexus.display()
+        );
+    }
+}

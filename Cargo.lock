@@ -919,6 +919,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "parquet",
+ "quicken-spotfinder",
 ]
 
 [[package]]

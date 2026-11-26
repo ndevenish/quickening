@@ -3,6 +3,7 @@
 
 pub mod expr;
 pub mod frames;
+pub mod shape;
 pub mod table;
 
 pub use expr::Expr;

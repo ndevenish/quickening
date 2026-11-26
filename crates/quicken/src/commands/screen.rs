@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
 use dx2rs::{Detector, ExperimentList};
-use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames};
+use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::{PixelMask, PoissonLocal, cpu};
 use rayon::prelude::*;
@@ -268,6 +268,8 @@ pub struct Job {
     pub filter: SpotFilter,
     /// The detector and `s0`, for `d_min`; without them `d_min` is NaN.
     pub geometry: Option<(Detector, [f64; 3])>,
+    /// Beam centre (px), for radial/tangential spot sizes.
+    pub beam_centre: Option<(f64, f64)>,
 }
 
 thread_local! {
@@ -344,6 +346,7 @@ impl Job {
             trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
             algorithm,
             filter,
+            beam_centre: panel.beam_centre_px(beam.s0()).map(|c| (c[0], c[1])),
             geometry: Some((detector.clone(), beam.s0())),
             source: Box::new(source),
         })
@@ -381,9 +384,19 @@ impl Job {
                 }
             };
             lap(&mut t, &clock.kernel);
+            let (height, _) = self.source.shape();
+            let pixel = |x: i64, y: i64| -> Option<f64> {
+                if x < 0 || y < 0 || x as usize >= width || y as usize >= height {
+                    return None;
+                }
+                let i = y as usize * width + x as usize;
+                let v = map.value(buf.get(i));
+                mask.valid(i, v).then_some(f64::from(v))
+            };
             let mut n_spots = 0u32;
             let mut total = 0f64;
             let mut d_min = f64::NAN;
+            let mut sizes: [Vec<f64>; 4] = Default::default();
             for spot in result.spots.iter().filter(|s| self.filter.accepts(s)) {
                 n_spots += 1;
                 total += spot.sum as f64;
@@ -395,7 +408,18 @@ impl Job {
                         d_min = d;
                     }
                 }
+                if let Some(sh) = shape::adaptive_shape(spot, pixel, self.beam_centre) {
+                    for (v, x) in sizes.iter_mut().zip([
+                        sh.fwhm,
+                        sh.fwhm_radial,
+                        sh.fwhm_tangential,
+                        sh.ellipticity,
+                    ]) {
+                        v.push(x);
+                    }
+                }
             }
+            let [mut f, mut fr, mut ft, mut el] = sizes;
             lap(&mut t, &clock.post);
             Ok(FrameRow {
                 image: raw.index as u32 + 1,
@@ -404,6 +428,10 @@ impl Job {
                 strong_fraction: result.n_strong as f64 / result.n_valid.max(1) as f64,
                 total_intensity: total,
                 d_min,
+                fwhm_med: shape::median(&mut f),
+                fwhm_radial_med: shape::median(&mut fr),
+                fwhm_tangential_med: shape::median(&mut ft),
+                ellipticity_med: shape::median(&mut el),
             })
         })
     }
