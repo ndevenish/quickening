@@ -13,13 +13,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
+use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, PixelType, RawChunk, ValueMap};
 use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use quicken_screen::beam::{self, SpotCloud};
 use quicken_screen::rings::{Profile, RingGeometry, RingParams};
 use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
+use quicken_spotfinder::cpu::Values;
 use quicken_spotfinder::filter::SpotFilter;
+use quicken_spotfinder::values::Classifier;
 use quicken_spotfinder::{PixelMask, PoissonLocal, cpu};
 use rayon::prelude::*;
 use tracing::{info, warn};
@@ -460,6 +462,9 @@ pub struct Job {
     /// Source frame indices (0-based) to screen, in order.
     pub frames: Vec<usize>,
     pub map: ValueMap,
+    /// The value map and trusted range as comparisons, when they allow
+    /// ([`Classifier`]); else the kernel calls the map per pixel.
+    pub classifier: Option<Classifier>,
     pub static_mask: Option<Vec<bool>>,
     pub trusted_range: (f64, f64),
     pub algorithm: PoissonLocal,
@@ -566,6 +571,7 @@ impl Job {
         Ok(Job {
             name: path.display().to_string(),
             map: source.value_map(),
+            classifier: classifier(&source, (panel.trusted_range[0], panel.trusted_range[1])),
             frames,
             static_mask,
             trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
@@ -597,19 +603,7 @@ impl Job {
                 trusted_range: self.trusted_range,
             };
             let map = self.map;
-            let result = match buf {
-                ImageBuf::U16(v) => cpu::poisson_local(
-                    v,
-                    width,
-                    |x| map.value(u32::from(x)),
-                    &mask,
-                    &self.algorithm,
-                    scratch,
-                ),
-                ImageBuf::U32(v) => {
-                    cpu::poisson_local(v, width, |x| map.value(x), &mask, &self.algorithm, scratch)
-                }
-            };
+            let result = self.kernel(buf, &mask, scratch);
             lap(&mut t, &clock.kernel);
             let (height, _) = self.source.shape();
             let pixel = |x: i64, y: i64| -> Option<f64> {
@@ -703,6 +697,68 @@ impl Job {
             };
             Ok(Frame { row, spots })
         })
+    }
+}
+
+/// The classifier for a source's value map and a trusted range, if it has the shape.
+pub fn classifier(source: &dyn ImageSource, trusted: (f64, f64)) -> Option<Classifier> {
+    let map = source.value_map();
+    let max = match source.pixel_type() {
+        PixelType::U16 => u32::from(u16::MAX),
+        PixelType::U32 => u32::MAX,
+    };
+    let c = Classifier::new(|r| map.value(r), max, trusted);
+    if c.is_none() {
+        info!("The pixel value map has no fast form; the threshold calls it per pixel");
+    }
+    c
+}
+
+impl Job {
+    /// The fused threshold and labelling kernel on a decoded frame.
+    pub fn kernel(
+        &self,
+        buf: &ImageBuf,
+        mask: &PixelMask,
+        scratch: &mut cpu::Scratch,
+    ) -> quicken_spotfinder::ImageSpots {
+        let (_, width) = self.source.shape();
+        let map = self.map;
+        let p = &self.algorithm;
+        match (buf, &self.classifier) {
+            (ImageBuf::U16(v), Some(c)) => cpu::poisson_local(
+                v,
+                width,
+                Values::<fn(u16) -> i32>::Classified(c),
+                mask,
+                p,
+                scratch,
+            ),
+            (ImageBuf::U16(v), None) => cpu::poisson_local(
+                v,
+                width,
+                Values::Map(|x: u16| map.value(u32::from(x))),
+                mask,
+                p,
+                scratch,
+            ),
+            (ImageBuf::U32(v), Some(c)) => cpu::poisson_local(
+                v,
+                width,
+                Values::<fn(u32) -> i32>::Classified(c),
+                mask,
+                p,
+                scratch,
+            ),
+            (ImageBuf::U32(v), None) => cpu::poisson_local(
+                v,
+                width,
+                Values::Map(|x: u32| map.value(x)),
+                mask,
+                p,
+                scratch,
+            ),
+        }
     }
 }
 

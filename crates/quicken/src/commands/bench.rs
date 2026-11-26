@@ -144,29 +144,6 @@ fn values(buf: &ImageBuf, map: &ValueMap) -> Vec<i32> {
     map.values(buf)
 }
 
-fn fused(
-    job: &Job,
-    buf: &ImageBuf,
-    mask: &PixelMask,
-    scratch: &mut cpu::Scratch,
-) -> quicken_spotfinder::ImageSpots {
-    let (_, width) = job.source.shape();
-    let map = job.map;
-    match buf {
-        ImageBuf::U16(v) => cpu::poisson_local(
-            v,
-            width,
-            |x| map.value(u32::from(x)),
-            mask,
-            &job.algorithm,
-            scratch,
-        ),
-        ImageBuf::U32(v) => {
-            cpu::poisson_local(v, width, |x| map.value(x), mask, &job.algorithm, scratch)
-        }
-    }
-}
-
 fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), String> {
     let (h, w) = job.source.shape();
     let n = job.frames.len();
@@ -218,7 +195,7 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), Stri
             });
         }
         let got = t.time("fused.poisson_local", || {
-            fused(job, &buf, &mask, &mut scratch)
+            job.kernel(&buf, &mask, &mut scratch)
         });
         if params.reference {
             let v = t.time("reference.value_map", || values(&buf, &job.map));
@@ -425,19 +402,21 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
     let [fast, slow] = p.size;
     info!("Generating synthetic {fast}×{slow} {pixel_type:?} frames");
     let source = SyntheticSource::new(fast, slow, pixel_type, p.spots);
+    let trusted_range = (
+        0.0,
+        if pixel_type == PixelType::U16 {
+            65000.0
+        } else {
+            1e9
+        },
+    );
     Ok(Job {
         name: format!("synthetic {fast}x{slow}"),
         map: source.value_map(),
+        classifier: super::screen::classifier(&source, trusted_range),
         frames: (0..100_000).collect(),
         static_mask: None,
-        trusted_range: (
-            0.0,
-            if pixel_type == PixelType::U16 {
-                65000.0
-            } else {
-                1e9
-            },
-        ),
+        trusted_range,
         algorithm: PoissonLocal::default(),
         filter: SpotFilter::default(),
         geometry: None,

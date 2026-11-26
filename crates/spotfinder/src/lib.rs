@@ -12,6 +12,7 @@ pub mod cpu;
 pub mod filter;
 pub mod label;
 pub mod reference;
+pub mod values;
 
 pub use label::Spot;
 
@@ -45,7 +46,7 @@ impl PixelMask<'_> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoissonLocal {
     /// Half-sizes `(x, y)` of the window: `(2x+1) × (2y+1)` pixels. At most 5 each, so
-    /// the window sum fits in `u32` ([`BIG`] × 121 < 2³¹).
+    /// the window sum fits in `i32` ([`BIG`] × 121 < 2³¹).
     pub kernel_size: (usize, usize),
     /// `k`.
     pub sigma_strong: f64,
@@ -95,7 +96,7 @@ impl PoissonLocal {
     /// The strong test for value `v` with window count `n` and sum `s`. Shared by the
     /// reference and the fused kernels, so both evaluate exactly the same expression.
     #[inline]
-    pub fn is_strong(&self, k2g: f64, v: i32, n: u32, s: u32) -> bool {
+    pub fn is_strong(&self, k2g: f64, v: i32, n: u32, s: i32) -> bool {
         if n < self.min_local || v < self.min_count {
             return false;
         }

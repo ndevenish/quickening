@@ -15,26 +15,28 @@ pub fn valid_mask(values: &[i32], mask: &PixelMask) -> Vec<bool> {
 }
 
 /// Stage 2: per pixel, the count and sum of the summed pixels (valid and below
-/// [`BIG`]) in the `(2·kx+1) × (2·ky+1)` window, clipped to the image.
+/// [`BIG`]) in the `(2·kx+1) × (2·ky+1)` window, clipped to the image. Valid values
+/// can be negative (a trusted range from −1 admits the −1 sentinel); the sums are
+/// exact in `i32` (121 × 2²⁴ < 2³¹).
 pub fn window_sums(
     values: &[i32],
     valid: &[bool],
     width: usize,
     kernel: (usize, usize),
-) -> (Vec<u32>, Vec<u32>) {
+) -> (Vec<u32>, Vec<i32>) {
     let height = values.len() / width;
     let (kx, ky) = kernel;
     let mut n = vec![0u32; values.len()];
-    let mut s = vec![0u32; values.len()];
+    let mut s = vec![0i32; values.len()];
     for y in 0..height {
         for x in 0..width {
-            let (mut cn, mut cs) = (0u32, 0u32);
+            let (mut cn, mut cs) = (0u32, 0i32);
             for yy in y.saturating_sub(ky)..(y + ky + 1).min(height) {
                 for xx in x.saturating_sub(kx)..(x + kx + 1).min(width) {
                     let i = yy * width + xx;
                     if valid[i] && values[i] < BIG {
                         cn += 1;
-                        cs += values[i] as u32;
+                        cs += values[i];
                     }
                 }
             }
@@ -50,7 +52,7 @@ pub fn poisson_strong(
     values: &[i32],
     valid: &[bool],
     n: &[u32],
-    s: &[u32],
+    s: &[i32],
     p: &PoissonLocal,
 ) -> Vec<bool> {
     let k2g = p.k2g();

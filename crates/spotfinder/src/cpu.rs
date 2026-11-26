@@ -5,29 +5,196 @@
 //! The window sums are sliding: per-column sums over a ring of `2·ky + 1` rows (add the
 //! incoming row, subtract the outgoing one), then a horizontal running sum. With
 //! integer counts this equals the reference's direct box sums exactly.
+//!
+//! Each row goes through simple whole-row passes (ingest, column update, window, strong
+//! test) written to auto-vectorise, then the labeller, which only visits strong pixels.
+//! The passes are `#[inline(never)]`: inlined into one loop they vectorise worse and the
+//! kernel takes twice as long (M3 Pro, 2026-11-27).
+//! Stored values are mapped by a [`Classifier`] (comparisons) where the value map
+//! allows, else by calling the map per pixel.
 
 use crate::label::RowLabeller;
+use crate::values::{Classifier, Pixel};
 use crate::{BIG, ImageSpots, PixelMask, PoissonLocal};
 
 /// Reusable buffers for [`poisson_local`] (no allocation per image once warm).
 #[derive(Debug, Default)]
 pub struct Scratch {
-    /// Ring of decoded rows: dxtbx values and usability.
+    /// Ring of ingested rows: dxtbx values and usability (0/1).
     values: Vec<i32>,
-    valid: Vec<bool>,
+    valid: Vec<u8>,
+    /// Column sums, padded by the half-width on both sides.
     col_n: Vec<u32>,
-    col_s: Vec<u32>,
-    strong: Vec<bool>,
+    col_s: Vec<i32>,
+    /// Window sums of the current row.
+    win_n: Vec<u32>,
+    win_s: Vec<i32>,
+    /// Partial window sums ([`window`]).
+    pow_n: [Vec<u32>; 3],
+    pow_s: [Vec<i32>; 3],
+    strong: Vec<u8>,
     labeller: RowLabeller,
 }
 
+/// How stored pixels become values: the general map, or a [`Classifier`] for it.
+#[derive(Debug, Clone, Copy)]
+pub enum Values<'a, F> {
+    Map(F),
+    Classified(&'a Classifier),
+}
+
+/// Ingest one row: values and usability (static mask and trusted range). Returns the
+/// number of usable pixels.
+#[inline(never)]
+fn ingest_row<T: Pixel, F: Fn(T) -> i32>(
+    row: &[T],
+    static_mask: Option<&[bool]>,
+    values: &Values<F>,
+    trusted: (f64, f64),
+    out_v: &mut [i32],
+    out_ok: &mut [u8],
+) -> usize {
+    match values {
+        Values::Map(f) => {
+            for x in 0..row.len() {
+                let v = f(row[x]);
+                let fv = f64::from(v);
+                out_v[x] = v;
+                out_ok[x] = u8::from(trusted.0 <= fv && fv <= trusted.1);
+            }
+        }
+        Values::Classified(c) => {
+            let (lo, span) = (c.lo, c.hi.wrapping_sub(c.lo));
+            let empty = c.lo > c.hi;
+            for x in 0..row.len() {
+                let r = row[x].get();
+                let mut v = r as i32;
+                let mut ok = !empty & (r.wrapping_sub(lo) <= span);
+                // All slots: unused ones repeat a real entry, so the loop has a fixed
+                // length and vectorises.
+                for &(sr, sv) in &c.specials {
+                    let hit = r == sr;
+                    v = if hit { sv } else { v };
+                    ok |= hit;
+                }
+                out_v[x] = v;
+                out_ok[x] = u8::from(ok);
+            }
+        }
+    }
+    if let Some(m) = static_mask {
+        for (o, &m) in out_ok.iter_mut().zip(m) {
+            *o &= u8::from(m);
+        }
+    }
+    out_ok.iter().map(|&o| usize::from(o)).sum()
+}
+
+/// Add (`sign = 1`) or remove (`sign = −1`) a row's summed pixels (usable and below
+/// [`BIG`]) to the column sums.
+#[inline(never)]
+fn column_update(values: &[i32], ok: &[u8], col_n: &mut [u32], col_s: &mut [i32], add: bool) {
+    for x in 0..values.len() {
+        let v = values[x];
+        let summed = (ok[x] != 0) & (v < BIG);
+        let (dn, ds) = (u32::from(summed), if summed { v } else { 0 });
+        if add {
+            col_n[x] += dn;
+            col_s[x] += ds;
+        } else {
+            col_n[x] -= dn;
+            col_s[x] -= ds;
+        }
+    }
+}
+
+/// `out[x] = Σ col[x .. x + 2k]` over a column array padded by `k` on both sides, by
+/// doubling: sums of 2, 4 and 8 neighbours (`pow`, reused), then one term per set bit of
+/// `2k + 1`. Every pass is a plain vector add; a running sum would be a serial chain.
+#[inline(never)]
+fn window<S: Copy + Default + std::ops::Add<Output = S> + std::ops::AddAssign>(
+    col: &[S],
+    k: usize,
+    pow: &mut [Vec<S>; 3],
+    out: &mut [S],
+) {
+    let w = 2 * k + 1;
+    let len = col.len();
+    debug_assert!(w < 16 && len == out.len() + 2 * k);
+    // pow[0][i] = Σ col[i .. i+2], pow[1] of 4, pow[2] of 8.
+    let mut span = 1;
+    for level in 0..3 {
+        if 2 * span > w {
+            break;
+        }
+        let (done, rest) = pow.split_at_mut(level);
+        let src: &[S] = if level == 0 { col } else { &done[level - 1] };
+        let dst = &mut rest[0];
+        let n = len + 1 - 2 * span;
+        dst.resize(n, S::default());
+        for i in 0..n {
+            dst[i] = src[i] + src[i + span];
+        }
+        span *= 2;
+    }
+    // Terms from the highest bit down.
+    let mut offset = 0;
+    let mut first = true;
+    for level in (0..4).rev() {
+        let size = 1 << level;
+        if w & size == 0 {
+            continue;
+        }
+        let src: &[S] = if level == 0 { col } else { &pow[level - 1] };
+        let src = &src[offset..offset + out.len()];
+        if first {
+            out.copy_from_slice(src);
+            first = false;
+        } else {
+            for (o, &v) in out.iter_mut().zip(src) {
+                *o += v;
+            }
+        }
+        offset += size;
+    }
+}
+
+/// The strong test for one row (branchless; the same expression as
+/// [`PoissonLocal::is_strong`], in `f64` where every intermediate is exact up to the
+/// final products). Returns the number of strong pixels.
+#[inline(never)]
+fn strong_row(
+    values: &[i32],
+    ok: &[u8],
+    n: &[u32],
+    s: &[i32],
+    p: &PoissonLocal,
+    k2g: f64,
+    out: &mut [u8],
+) -> usize {
+    let (min_local, min_count) = (p.min_local, p.min_count);
+    for x in 0..values.len() {
+        let (v, nn, ss) = (values[x], n[x], s[x]);
+        let (vf, nf, sf) = (f64::from(v), f64::from(nn), f64::from(ss));
+        // v·n − s is exact in f64 (|v·n| < 2³⁹), so this equals the i64 difference.
+        let d = vf * nf - sf;
+        let strong = (ok[x] != 0)
+            & (nn >= min_local)
+            & (v >= min_count)
+            & (d >= 0.0)
+            & (d * d >= k2g * (sf * nf));
+        out[x] = u8::from(strong);
+    }
+    out.iter().map(|&o| usize::from(o)).sum()
+}
+
 /// `poisson_local` on one image of stored pixels `raw` (row-major, `width` wide), with
-/// `value` mapping a stored pixel to its dxtbx value. Same result as
-/// [`crate::reference::poisson_local`] on the mapped values.
-pub fn poisson_local<T: Copy>(
+/// `values` giving their dxtbx values. Same result as [`crate::reference::poisson_local`]
+/// on the mapped values.
+pub fn poisson_local<T: Pixel, F: Fn(T) -> i32>(
     raw: &[T],
     width: usize,
-    value: impl Fn(T) -> i32,
+    values: Values<F>,
     mask: &PixelMask,
     p: &PoissonLocal,
     scratch: &mut Scratch,
@@ -37,78 +204,72 @@ pub fn poisson_local<T: Copy>(
     let ring = 2 * ky + 1;
     let k2g = p.k2g();
     let Scratch {
-        values,
-        valid,
+        values: ring_v,
+        valid: ring_ok,
         col_n,
         col_s,
+        win_n,
+        win_s,
+        pow_n,
+        pow_s,
         strong,
         labeller,
     } = scratch;
-    values.resize(ring * width, 0);
-    valid.resize(ring * width, false);
+    ring_v.resize(ring * width, 0);
+    ring_ok.resize(ring * width, 0);
     col_n.clear();
-    col_n.resize(width, 0);
+    col_n.resize(width + 2 * kx, 0);
     col_s.clear();
-    col_s.resize(width, 0);
-    strong.resize(width, false);
+    col_s.resize(width + 2 * kx, 0);
+    win_n.resize(width, 0);
+    win_s.resize(width, 0);
+    strong.resize(width, 0);
     labeller.reset(width);
 
+    let slot = |y: usize| (y % ring) * width..(y % ring + 1) * width;
+    let cols = kx..kx + width;
     let mut n_valid = 0usize;
     let mut n_strong = 0usize;
     let mut next_in = 0usize;
     for yo in 0..height {
         // Drop the row leaving the window, before its ring slot is reused.
         if yo > ky {
-            let r = (yo - ky - 1) % ring * width;
-            for x in 0..width {
-                let v = values[r + x];
-                if valid[r + x] && v < BIG {
-                    col_n[x] -= 1;
-                    col_s[x] -= v as u32;
-                }
-            }
+            let r = slot(yo - ky - 1);
+            column_update(
+                &ring_v[r.clone()],
+                &ring_ok[r],
+                &mut col_n[cols.clone()],
+                &mut col_s[cols.clone()],
+                false,
+            );
         }
         // Add rows up to yo + ky.
         while next_in < height && next_in <= yo + ky {
-            let r = next_in % ring * width;
-            let row = &raw[next_in * width..(next_in + 1) * width];
-            for x in 0..width {
-                let v = value(row[x]);
-                let ok = mask.valid(next_in * width + x, v);
-                values[r + x] = v;
-                valid[r + x] = ok;
-                if ok {
-                    n_valid += 1;
-                    if v < BIG {
-                        col_n[x] += 1;
-                        col_s[x] += v as u32;
-                    }
-                }
-            }
+            let r = slot(next_in);
+            let px = next_in * width..(next_in + 1) * width;
+            n_valid += ingest_row(
+                &raw[px.clone()],
+                mask.static_mask.map(|m| &m[px]),
+                &values,
+                mask.trusted_range,
+                &mut ring_v[r.clone()],
+                &mut ring_ok[r.clone()],
+            );
+            column_update(
+                &ring_v[r.clone()],
+                &ring_ok[r],
+                &mut col_n[cols.clone()],
+                &mut col_s[cols.clone()],
+                true,
+            );
             next_in += 1;
         }
-        // Horizontal running sums for row yo, and the strong test.
-        let r = yo % ring * width;
-        let (mut hn, mut hs) = (0u32, 0u32);
-        for x in 0..kx.min(width) {
-            hn += col_n[x];
-            hs += col_s[x];
-        }
-        for x in 0..width {
-            if x + kx < width {
-                hn += col_n[x + kx];
-                hs += col_s[x + kx];
-            }
-            if x > kx {
-                hn -= col_n[x - kx - 1];
-                hs -= col_s[x - kx - 1];
-            }
-            let s = valid[r + x] && p.is_strong(k2g, values[r + x], hn, hs);
-            strong[x] = s;
-            n_strong += usize::from(s);
-        }
-        let row_values = &values[r..r + width];
-        labeller.push_row(strong, |x| row_values[x]);
+        window(col_n, kx, pow_n, win_n);
+        window(col_s, kx, pow_s, win_s);
+        let r = slot(yo);
+        let row_v = &ring_v[r.clone()];
+        n_strong += strong_row(row_v, &ring_ok[r], win_n, win_s, p, k2g, strong);
+        labeller.push_row_flags(strong, |x| row_v[x]);
     }
     ImageSpots {
         spots: labeller.finish(),
@@ -170,11 +331,23 @@ mod tests {
         let values: Vec<i32> = f.iter().map(|&v| map(v)).collect();
         let want = reference::poisson_local(&values, w, &mask, p);
         let mut scratch = Scratch::default();
-        let got = poisson_local(&f, w, map, &mask, p, &mut scratch);
+        let got = poisson_local(&f, w, Values::Map(map), &mask, p, &mut scratch);
         assert_eq!(got, want, "{w}×{h} seed {seed} {p:?}");
         // Reusing the scratch for another image gives the same result again.
-        let again = poisson_local(&f, w, map, &mask, p, &mut scratch);
+        let again = poisson_local(&f, w, Values::Map(map), &mask, p, &mut scratch);
         assert_eq!(again, want);
+        // Through a classifier of the map.
+        let c = Classifier::new(|r| map(r as u16), u16::MAX.into(), mask.trusted_range)
+            .expect("the map has the classifier shape");
+        let got = poisson_local(
+            &f,
+            w,
+            Values::<fn(u16) -> i32>::Classified(&c),
+            &mask,
+            p,
+            &mut scratch,
+        );
+        assert_eq!(got, want, "classified {w}×{h} seed {seed} {p:?}");
     }
 
     #[test]
@@ -213,6 +386,61 @@ mod tests {
                 };
                 check(41, 33, 11, &p, true);
             }
+        }
+    }
+
+    /// u32 data whose trusted range admits the −1 sentinels (albion): negative values
+    /// are usable and summed.
+    #[test]
+    fn negative_usable_values() {
+        let (w, h) = (53, 41);
+        let mut r = rng(17);
+        let mut f: Vec<u32> = frame(w, h, 17).iter().map(|&v| u32::from(v)).collect();
+        for v in f.iter_mut() {
+            match r() % 40 {
+                0 => *v = 0x7FFF_FFFF, // bit-depth 32 sentinel → −1
+                1 => *v = u32::MAX,    // wraps to −1
+                2 => *v = 0x7FFF_FFFE, // → −2, untrusted
+                _ => {}
+            }
+        }
+        let map = |r: u32| -> i32 {
+            let v = r as i32;
+            match v {
+                0x7FFF_FFFF => -1,
+                0x7FFF_FFFE => -2,
+                _ => v,
+            }
+        };
+        let mask = PixelMask {
+            static_mask: None,
+            trusted_range: (-1.0, 50649.0),
+        };
+        let values: Vec<i32> = f.iter().map(|&v| map(v)).collect();
+        for p in [
+            PoissonLocal::default(),
+            PoissonLocal {
+                min_count: -1,
+                ..Default::default()
+            },
+        ] {
+            let want = reference::poisson_local(&values, w, &mask, &p);
+            let mut scratch = Scratch::default();
+            assert_eq!(
+                poisson_local(&f, w, Values::Map(map), &mask, &p, &mut scratch),
+                want
+            );
+            let c = Classifier::new(map, u32::MAX, mask.trusted_range).unwrap();
+            assert_eq!(c.n_specials, 2);
+            let got = poisson_local(
+                &f,
+                w,
+                Values::<fn(u32) -> i32>::Classified(&c),
+                &mask,
+                &p,
+                &mut scratch,
+            );
+            assert_eq!(got, want);
         }
     }
 }

@@ -189,6 +189,8 @@ pub struct RowLabeller {
     width: usize,
     y: u32,
     above: Vec<u32>,
+    /// The previous row's strong flags ([`RowLabeller::push_row_flags`]).
+    prev: Vec<u8>,
     sets: Sets,
 }
 
@@ -205,6 +207,8 @@ impl RowLabeller {
         self.y = 0;
         self.above.clear();
         self.above.resize(width, u32::MAX);
+        self.prev.clear();
+        self.prev.resize(width, 0);
         self.sets.clear();
     }
 
@@ -230,6 +234,40 @@ impl RowLabeller {
             self.above[x] = id;
             left = id;
         }
+        self.y += 1;
+    }
+
+    /// As [`RowLabeller::push_row`], with strong flags as bytes (non-zero = strong).
+    /// Only strong pixels are visited: runs of 8 weak pixels are skipped at once. Do not
+    /// mix with [`RowLabeller::push_row`] within an image.
+    pub fn push_row_flags(&mut self, strong: &[u8], value: impl Fn(usize) -> i32) {
+        let width = self.width;
+        debug_assert_eq!(strong.len(), width);
+        let y = self.y;
+        let mut x = 0;
+        while x < width {
+            if x + 8 <= width {
+                let word = u64::from_ne_bytes(strong[x..x + 8].try_into().expect("8 bytes"));
+                if word == 0 {
+                    x += 8;
+                    continue;
+                }
+            }
+            if strong[x] != 0 {
+                let mut id = self.sets.add(Spot::new(x as u32, y, value(x), width));
+                if x > 0 && strong[x - 1] != 0 {
+                    id = self.sets.join(id, self.above[x - 1], width);
+                }
+                if self.prev[x] != 0 {
+                    id = self.sets.join(id, self.above[x], width);
+                }
+                // `above[x]` now holds this row's label; the previous row's is no
+                // longer needed (only `x + 1 …` are read later in this row).
+                self.above[x] = id;
+            }
+            x += 1;
+        }
+        self.prev.copy_from_slice(strong);
         self.y += 1;
     }
 
@@ -301,5 +339,12 @@ mod tests {
         }
         assert_eq!(l.finish(), want);
         assert!(want.len() > 20);
+        let mut l = RowLabeller::new(w);
+        for y in 0..h {
+            let r = y * w..(y + 1) * w;
+            let flags: Vec<u8> = strong[r.clone()].iter().map(|&b| u8::from(b)).collect();
+            l.push_row_flags(&flags, |x| values[r.start + x]);
+        }
+        assert_eq!(l.finish(), want);
     }
 }
