@@ -244,8 +244,24 @@ block  = u32 BE  compressed size n
   compressed) at the end.
 - Block offsets are not stored. Walk the `u32` size prefixes to build an index. That costs one read
   per block and enables parallel or GPU decode of a frame's blocks.
-- Filter parameters seen on the reference sets (thaumatin, u16): `PARAMS { 0 4 2 0 2 }` =
-  bitshuffle version 0.4, element size 2, block size 0 (default), compression 2 (LZ4).
+- Source datasets on the reference sets (checked 2026-11-27 with `read_direct_chunk` on
+  frame 0; both are `(N, H, W)` chunked `(1, H, W)`, one chunk per frame):
+
+  | | thaumatin_i03_rotation | i24_albion_ssx (`_000001.h5`) |
+  |---|---|---|
+  | Shape | 100 × 4362 × 4148 (Eiger2 XE 16M) | 1000 × 3262 × 3108 (Eiger2 X 9M) |
+  | Source dtype / VDS dtype | u16 / – | u32 / u32 (no mismatch) |
+  | Filter 32008 `cd_values` | `{0, 4, 2, 0, 2}`: bitshuffle 0.4, elem 2, default block, LZ4 | `{0, 3, 4, 0, 2}`: bitshuffle **0.3**, elem **4**, default block, LZ4 |
+  | Filter flags | 1 (optional) | 0 (mandatory) |
+  | Header: uncompressed bytes ÷ (H·W) | 2.0 | 4.0 |
+  | Header: block size | 8192 (bytes, = 4096 elements) | 8192 (bytes, = 2048 elements) |
+  | Frame 0 compressed size | 1.66 MB (22× smaller) | 1.04 MB (39× smaller) |
+  | Frame 0 pixels at the type's max (gaps/masked) | 1,253,121 (`0xFFFF`) | 684,162 (`0xFFFFFFFF`) |
+
+  The header's block-size field is in bytes, and the element size from the header agrees
+  with the filter's `elem_size` and the dtypes on both sets.
+- albion's `bit_depth_image`, `bit_depth_readout`, `pixel_mask` and `flatfield` are
+  external links into `albion_3055_meta.h5`, which is needed alongside the data files.
 - In DLS files the frames are usually reached through a whole-frame VDS in the master
   `.nxs` (`/entry/data/data` → `data_00000N` external links → `file_00000N.h5//data`),
   with mappings in 1000-frame blocks for albion. See [ingest.md §3](ingest.md#3-supported-image-layouts-phase-1)
