@@ -29,7 +29,7 @@ Top level:
 ```
 
 - Models are written once and referenced by index. A missing key in an experiment means
-  `None`. Serial data has no `goniometer` or `scan`.
+  `None`. Still sequences (quicken's serial form) have both a `goniometer` and a `scan`.
 - `history` is a list of strings. `ExperimentList.to_dict` always writes it, possibly as
   `[]`. `as_json` merges the experiments' histories (`consolidate_histories`) and appends
   one item per write: `<ISO-8601 UTC, seconds>Z|<dispatcher>|v<version>`, plus
@@ -40,7 +40,8 @@ Top level:
   `serde_json::Value` and write them back unchanged.
 
 **Beam** (monochromatic): `direction`, `wavelength`, `divergence`, `sigma_divergence`,
-`polarization_normal`, `polarization_fraction`, `flux`, `transmission`. Later, check for
+`polarization_normal`, `polarization_fraction`, `flux`, `transmission`, `probe`
+(`"x-ray"`), `sample_to_source_distance`. Later, check for
 the extra fields of the polychromatic/TOF variants in dxtbx before claiming support.
 
 **Detector:** `{"panels": [...], "hierarchy": {...}}`. Each panel has `name`, `type`,
@@ -67,7 +68,8 @@ contains every axis in the NXtransformations chain, with exactly one scan axis
 ```
 
 - `image_range [first, last]` is 1-based and inclusive.
-- `properties` is a table of per-image columns (length = number of images).
+- `properties` is a table of per-image columns (length = number of images). Its keys
+  are written sorted by name (dxtbx stores them in a `std::map`).
   `oscillation` is the per-image start angle, in degrees in JSON (radians internally in
   dxtbx). `oscillation_width` is the per-image width. It is present in still-sequence
   scans (value 0) but **absent** in the rotation scan DIALS wrote for
@@ -85,12 +87,12 @@ contains every axis in the NXtransformations chain, with exactly one scan axis
 // Rotation (rotation sequences also carry "single_file_indices": [0, …, n-1])
 {"__id__": "ImageSequence", "template": "…/thau_2_1.nxs", "mask": null, "gain": null,
  "pedestal": null, "dx": null, "dy": null,
- "params": {"dynamic_shadowing": "Auto", "multi_panel": false, "lazy": false}}
+ "params": {"dynamic_shadowing": "Auto", "multi_panel": false}}
 
 // Serial: still sequence (dials.import convert_stills_to_sequences=True)
 {"__id__": "ImageSequence", "template": "…/serial.h5", "single_file_indices": [0, 1, 2],
  "mask": null, "gain": null, "pedestal": null, "dx": null, "dy": null,
- "params": {"dynamic_shadowing": "Auto", "multi_panel": false, "lazy": false}}
+ "params": {"dynamic_shadowing": "Auto", "multi_panel": false}}
 ```
 
 A still sequence (checked on `SACLA-MPCCD-run197287-0-nexus.h5` with
@@ -125,7 +127,7 @@ with `libver="latest"`.
     group_0/              attrs: identifiers = [str…], experiment_ids = uint64[…]
       <column>            one dataset per column (see type mapping)
       shoebox/            group: shoebox_data, shoebox_background, shoebox_mask,
-                                 bbox (N,6), panel   — all LZ4 (hdf5plugin filter 32004)
+                                 bbox (N,6), panel   — bitshuffle + LZ4 (§4 chunk format)
     group_1/ …
 /nx_reflections/
   group_0/                attrs: NX_class = "NXreflections"
@@ -164,17 +166,10 @@ output. That check is the first job in milestone M5 (`fs` serial).
   target only the 2.x reference API (`H5R_ref_t`). Check what `hdf5-metno` exposes; we
   may need `-sys` calls directly. DIALS' decoder ignores `/nx_reflections`, so v0 of
   the writer may skip it if that is hard, but say so in the file's provenance.
-- LZ4 for shoeboxes is the hdf5plugin LZ4 filter (id 32004, with its own block framing).
-  Write the chunks ourselves with `H5Dwrite_chunk` in that framing, so we don't need the
+- Datasets are compressed with bitshuffle + LZ4, in the same chunk format as the Eiger
+  images (§4). Write the chunks ourselves with `H5Dwrite_chunk`, so we don't need the
   plugin at runtime. Readers (DIALS) do need the plugin, which `hdf5plugin` provides.
 - `identifiers` is a variable-length string array attribute.
-
-### 2.2 msgpack (legacy, not supported)
-
-Begins with a msgpack array whose first element is the string
-`"dials::af::reflection_table"` (e.g. `data/dials_data/cunir_serial_processed/strong_5.refl`).
-quicken only uses this signature to say "legacy msgpack reflection file; regenerate with
-current DIALS", instead of failing with a generic HDF5 open error.
 
 ---
 
@@ -218,7 +213,7 @@ detector, …) indices, instead of 100k JSON objects.
 
 ---
 
-## 4. Eiger image chunks: bitshuffle + LZ4 (HDF5 filter 32008)
+## 4. Eiger image chunks: bitshuffle + LZ4
 
 Read as raw chunks with `H5Dread_chunk`, one chunk per image ([ingest.md](ingest.md)). Facts from
 `bitshuffle_core.c` / `bitshuffle.c` (a vendored copy is in
@@ -251,7 +246,7 @@ block  = u32 BE  compressed size n
   |---|---|---|
   | Shape | 100 × 4362 × 4148 (Eiger2 XE 16M) | 1000 × 3262 × 3108 (Eiger2 X 9M) |
   | Source dtype / VDS dtype | u16 / – | u32 / u32 (no mismatch) |
-  | Filter 32008 `cd_values` | `{0, 4, 2, 0, 2}`: bitshuffle 0.4, elem 2, default block, LZ4 | `{0, 3, 4, 0, 2}`: bitshuffle **0.3**, elem **4**, default block, LZ4 |
+  | Bitshuffle filter parameters | `{0, 4, 2, 0, 2}`: bitshuffle 0.4, elem 2, default block, LZ4 | `{0, 3, 4, 0, 2}`: bitshuffle **0.3**, elem **4**, default block, LZ4 |
   | Filter flags | 1 (optional) | 0 (mandatory) |
   | Header: uncompressed bytes ÷ (H·W) | 2.0 | 4.0 |
   | Header: block size | 8192 (bytes, = 4096 elements) | 8192 (bytes, = 2048 elements) |

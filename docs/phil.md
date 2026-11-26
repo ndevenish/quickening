@@ -62,8 +62,10 @@ live in quicken. The submodule pointer moves whenever quicken needs a newer phil
 
 **Differential test against `libtbx.phil` (2026-11-26).** I parsed both corpus files with
 `libtbx.phil` and with phil-rs, then compared every definition's path and value. Scripts:
-`/private/tmp/claude-504/-Users-nickd-dials-quickening/9717c3c4-3bc3-4af0-9e55-c04a3265f6db/scratchpad/philcmp/`.
-They're in a temporary directory, so turn them into a permanent phil-rs test.
+phil-rs `tools/libtbx_compare/`, with the corpora in `tests/corpus/` and a Rust test that
+both parse (`tests/corpus_parse.rs`). The scripts compare phil-rs's regenerated PHIL with
+the original; until the writer is fixed that regenerated text doesn't re-parse with
+libtbx, so they currently fail on that side.
 
 | Corpus | Definitions (libtbx / phil-rs) | Findings |
 |---|---|---|
@@ -79,8 +81,9 @@ Root causes:
    on the node (and on options: `!.help`).
 3. **Writer (`to_philstr`):** values are written unquoted, so words containing `;`, `{`,
    `}`, `#`, whitespace or quotes are misread on re-parse (e.g. `f="1;1/2"`,
-   `template = "{prefix}_…"`). `.type` is printed with Rust `Debug`
-   (`Other("choice")`). Explicit `None` attributes are replaced by defaults
+   `template = "{prefix}_…"`). The `.type =` keyword is dropped entirely and the type is
+   printed with Rust `Debug` (`Other("choice")`); phil-rs must write `.type`, like every
+   attribute, back as valid PHIL. Explicit `None` attributes are replaced by defaults
    (`.optional = None` → `True`), and `.style` is written empty. The regenerated text is
    not valid PHIL, so round-trip tests against `libtbx.phil` fail. That is how these bugs
    went unnoticed.
@@ -200,7 +203,8 @@ Ship a frozen list of DIALS parameter paths per program, so we can say "known DI
 parameter, not supported by quicken". That's better than "unknown parameter", and avoids
 silently ignoring a parameter the user expected to take effect. The list starts with
 `find_spots`' `per_image_statistics` — the per-image table stays quicken's own `--hits`
-output, kept separate from the DIALS feature.
+output, kept separate from the DIALS feature — and `force_2d`, which does nothing in
+`dials.find_spots` and makes little sense for rotation data.
 
 Effective parameters are logged at startup (`-c` prints them and exits) and stored in the
 output provenance: a `/provenance` group at the root of the `.refl` HDF5 file. DIALS'

@@ -3,7 +3,7 @@
 Detailed design for getting pixels from Nexus/HDF5 files into the spotfinding kernels. This
 is the critical path for hit-finding. The top-level plan is [PLAN.md](../PLAN.md); the
 `ImageSource` trait is PLAN §4.4; the bitshuffle/LZ4 chunk format is
-[formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4-hdf5-filter-32008).
+[formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4).
 
 ---
 
@@ -37,12 +37,12 @@ latency. Parallelism across frames already hides the time spent waiting for one 
 decode. But an Eiger2 16M frame (4148 × 4362 ≈ 18 Mpx) is 72 MB decoded as u32,
 far larger than any cache. Decoding the whole frame and then thresholding it costs ≥ 72 MB
 written and ≥ 72 MB read per frame through DRAM, more than 72 GB/s at 500 Hz, a large
-share of an M3 Pro's ~150 GB/s. Streaming the decode into the ~11-row threshold band
-([spotfinding §1](spotfinding.md#1-threshold-algorithms)) keeps decoded pixels in cache, so
+share of an M3 Pro's ~150 GB/s. Streaming the decode into the threshold's row band (±10 rows of context,
+[spotfinding §1](spotfinding.md#1-threshold-algorithms)) keeps decoded pixels in cache, so
 DRAM only sees the compressed input (about 1–5 MB per serial frame). For a GPU this matters
 even more ([spotfinding §3](spotfinding.md#3-kernel-structure-and-acceleration)).
 
-The bitshuffle/LZ4 chunk format ([formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4-hdf5-filter-32008))
+The bitshuffle/LZ4 chunk format ([formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4))
 supports this directly: after the header come independently decodable blocks. The default
 block is about half a row of a 16M frame for u32, or one row for u16.
 
@@ -69,7 +69,7 @@ The fast path handles exactly these layouts, and `ImageSource` checks for them w
 opens the file:
 
 - A chunked dataset `(N, H, W)` with chunk `(1, H, W)` (one chunk per frame), filtered by
-  bitshuffle/LZ4 (HDF5 filter 32008, compression = LZ4; [formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4-hdf5-filter-32008)). u16 and u32
+  bitshuffle/LZ4 ([formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4)). u16 and u32
   both occur: thaumatin is u16, albion u32.
 - A **whole-frame VDS** whose every mapping maps complete frames: virtual and source
   selections are regular hyperslabs with stride 1, spanning the full `H × W`, with
@@ -116,5 +116,10 @@ settle this explicitly:
    `top−2 → −2`. Where the VDS's declared type is narrower than the stored elements,
    emulate HDF5's conversion to the VDS type first, because that is what dxtbx sees.
    Test this against dxtbx on a fixture.
+
+   The pipeline keeps pixels in their stored type (u16/u32) rather than converting to
+   `i32`, to avoid the extra memory traffic. This step defines the values the kernels
+   must behave as if they saw; it is applied as comparisons on the raw values (sentinels
+   → masked), not as a converted copy.
 4. The M3 pixel-identical test covers a deliberately mismatched VDS/source pair
    (both directions), compared against dxtbx.

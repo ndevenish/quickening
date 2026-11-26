@@ -157,7 +157,7 @@ The JSON shapes these models read and write are in [formats.md §1](docs/formats
 
 Plain Rust structs that mirror the dxtbx JSON, plus the derived geometry quantities that
 spotfinding needs (pixel → lab coordinates, resolution per pixel for `d_min`/`d_max`,
-ice-ring filtering, and the `xyzobs.mm` conversions).
+and ice-ring filtering).
 
 - `Beam`: monochromatic first. Keep room for the polychromatic and TOF variants without
   implementing them.
@@ -200,7 +200,7 @@ struct ImageSequence {
     template: PathBuf,                        // the Nexus master file
     single_file_indices: Option<Vec<usize>>,  // present for still sequences
     mask, gain, pedestal, dx, dy: Option<…>,
-    params: ImageSetParams,                   // dynamic_shadowing, multi_panel, lazy
+    params: ImageSetParams,                   // dynamic_shadowing, multi_panel
 }
 ```
 
@@ -311,9 +311,8 @@ threads. Only whole-frame layouts are supported in Phase 1; anything else aborts
   The test suite round-trips `.expt` files written by current DIALS for the reference sets
   (M1); legacy files in `dials_data` are rejected (§4.2).
 - `.refl`: quicken reads and writes **HDF5 v1 only**
-  ([formats.md §2.1](docs/formats.md#21-hdf5-file_version-1-dials-current-default)). Legacy
-  msgpack `.refl` files are detected by their header and rejected with a clear error
-  ([formats.md §2.2](docs/formats.md#22-msgpack-legacy-not-supported)). Parity references
+  ([formats.md §2.1](docs/formats.md#21-hdf5-file_version-1-dials-current-default)).
+  Legacy msgpack `.refl` is out of scope: not read, written or detected. Parity references
   are regenerated with current DIALS rather than taken from old `dials_data` files.
 - `ReflectionTable`: a struct-of-arrays with typed columns (`Int`, `Double`, `Vec3<f64>`,
   `Int6`, `Miller`, `Shoebox`, `Flags u64`, …) and an identifier map
@@ -390,7 +389,7 @@ priority. Serial (M5) comes before rotation (M6) by design.
 
 Decided (2026-11-26). One line each; the detail lives where linked.
 
-1. **Imagesets:** `ImageSequence` only, serial as still sequences; no legacy shapes, scan JSON or msgpack `.refl` (§4.2, §6.2).
+1. **Imagesets:** `ImageSequence` only, serial as still sequences; no legacy shapes or scan JSON; msgpack `.refl` out of scope (§4.2, §6.2).
 2. **Serial vs rotation detection:** automatic from the scans (no DLS-specific metadata takes priority), with a CLI override (§4.3).
 3. **Hit:** an indexable image; proxy ≥ 30 strong spots ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
 4. **`--hits-only`:** keeps original image indices ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
@@ -410,6 +409,15 @@ Decided (2026-11-26). One line each; the detail lives where linked.
 18. **`fs` algorithms selectable** via `threshold.algorithm` ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 19. **Tables:** Arrow/Parquet for `screen` and optional `fs` outputs; `.refl` stays HDF5 ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
 20. **Image layouts:** whole-frame bitshuffle/LZ4 only in Phase 1; others abort; split-frame VDS in M9 ([ingest §3](docs/ingest.md#3-supported-image-layouts-phase-1)).
+
+Decided (2026-11-27):
+
+21. **Gain:** default `None`; `gain = 1` is treated as no gain ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
+22. **`screen` kernel:** fixed 7×7, possibly compile-time; `kernel_size` stays user-adjustable in `fs` ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)).
+23. **`fs` output:** no `xyzobs.mm.*` ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
+24. **`force_2d`:** not supported ([phil §6](docs/phil.md#6-unsupported-dials-parameters-and-provenance)).
+25. **Pixel storage:** pixels stay in their stored type; wide sums only off the fast path ([ingest §4](docs/ingest.md#4-pixel-type-and-bit-depth), [spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
+26. **DIALS bugs:** not reproduced bug for bug where a correct version is simpler or faster ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 
 Open:
 

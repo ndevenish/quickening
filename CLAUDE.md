@@ -44,8 +44,8 @@ on-disk formats. Update them when a decision changes; each fact lives in one pla
 
 - License: BSD-3-Clause.
 - Hit = indexable image; spotfinding proxy is ≥ 30 strong spots.
-- No legacy formats: no `ImageSet`/`ImageSweep`, no pre-`properties` scan JSON, no msgpack
-  `.refl` unless it becomes necessary.
+- No legacy formats: no `ImageSet`/`ImageSweep`, no pre-`properties` scan JSON. msgpack
+  `.refl` is out of scope: don't implement it.
 
 - Imagesets: `ImageSequence` only. Serial data is a *still sequence*
   (`convert_stills_to_sequences=True` shape), never `ImageSet`/`ImageSweep`.

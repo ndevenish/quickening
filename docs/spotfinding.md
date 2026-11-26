@@ -19,8 +19,15 @@ results are validated is [validation.md](validation.md).
 More quicken algorithms may be added on the same terms. Each algorithm has a staged scalar
 reference (§3.1). The DIALS algorithms are as follows.
 Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:
-`gain = 1`, `kernel_size = 3,3`, `sigma_background = 6`, `sigma_strong = 3`,
-`min_local = 2`, `global_threshold = 0`. Steps:
+`gain = None`, `kernel_size = 3,3` (user-adjustable in `fs`), `sigma_background = 6`,
+`sigma_strong = 3`, `min_local = 2`, `global_threshold = 0`.
+
+**Gain:** DIALS' gain path (`local.h`) tests `m·y − x² > g·x·(m−1 + σ_b·√(2(m−1)))` and
+`I ≥ m̄ + σ_s·√(g·m̄)`. At g = 1 these rearrange exactly to the no-gain tests, so quicken
+treats `gain = 1` as no gain and skips the per-pixel multiplication. Any other value uses
+the gain formulas.
+
+Steps:
 
 1. **Correct and mask.** Apply `(raw − pedestal) / gain` when the imageset carries scalar
    gain/pedestal (normally 0/None and 1/integer), as in dxtbx' `get_corrected_data`
@@ -35,35 +42,44 @@ Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:
    incoming row and subtract the outgoing one, then take a horizontal running sum.
    With integer counts this equals an integer SAT exactly, using O(width × rows)
    memory instead of whole-image u64 tables. Column updates are lane-parallel (SIMD), and
-   one GPU thread per column walking down a tile maps directly onto SIMT. Per-tile
-   sums fit in `u32` on Eiger data, so no 64-bit atomics are needed.
+   one GPU thread per column walking down a tile maps directly onto SIMT.
+   **Widths:** pixels stay in their stored type ([ingest §4](ingest.md#4-pixel-type-and-bit-depth)).
+   As in DIALS (`local.h`, `BIG = 1 << 24`), pixels ≥ 2²⁴ are left out of the window
+   sums like masked pixels. So with the default kernel the 7×7 Σ is < 2³⁰ (`u32`), Σ² is
+   < 2⁵⁴ (`u64`), and the 11×11 mean's Σ is < 2³¹ (`u32`). These widths hold up to
+   `kernel_size = 5`; larger user kernels take a wider, slower path chosen at setup,
+   off the fast path.
    `dispersion_extended` (`dials/algorithms/image/threshold/local.h`) is three windowed
    steps:
    1. masked count, Σ, Σ² over the 7×7 kernel (`kernel_size=3,3`) → dispersion test →
       `cv_mask`;
-   2. erosion: Chebyshev distance to background ≥ 3, i.e. "the 7×7 box is all
-      `cv_mask`", another box count;
+   2. erosion: Chebyshev distance to the nearest background pixel ≥ `min(kernel_size)`
+      = 3, i.e. "the 5×5 box is all `cv_mask`" (no background within radius 2), another
+      box count. Masked pixels and pixels outside the image count as non-background;
    3. masked mean over the widened 11×11 kernel (`kernel+2`) excluding the eroded pixels,
       then `I ≥ m + σ_s·√(g·m)`.
 
-   A row band therefore needs about 3 + 3 + 5 = 11 rows of context. Integer sums and
+   A row band therefore needs ±10 rows of context (3 + 2 + 5) for the default kernel. Integer sums and
    multiplication-based comparisons are the reference. DIALS accumulates in double,
    which can flip borderline pixels on very high-count frames. Such flips are explained
    differences, to be shown by a test, and there is no double-SAT replica (decided). Any
    other divergence from DIALS must be explained by a test, not left as tolerance.
+   Where DIALS has a bug (e.g. in the erosion), quicken doesn't reproduce it bug for bug
+   if a correct version is simpler or faster; that is then an explained difference.
 3. **Label:**
    - **Serial:** 2D connected components per image. Images are fully independent, so they
      parallelise trivially and **never merge** across images.
    - **Rotation:** 2D per image, then a 3D merge across consecutive frames, matching
      `PixelListLabeller`. Merging is an ordered reduction over image blocks, and the
      only stage that needs neighbouring images.
-   - `force_2d` gives rotation data the serial behaviour, as in DIALS.
-4. **Filter:** `min_spot_size` (`Auto` → detector-dependent, as in DIALS), `max_spot_size`
-   = 1000, `max_separation` = 2 (peak–centroid distance). Later: `d_min`/`d_max` and ice
-   rings.
+4. **Filter:** `min_spot_size` (`Auto` → 3 if the first panel's type is `SENSOR_PAD`,
+   as for Eiger and Pilatus, else 6), `max_spot_size` = 1000, `max_separation` = 2 px
+   (peak–centroid distance), and `max_strong_pixel_fraction` = 0.25 (an image with more
+   strong pixels is an error). Later: `d_min`/`d_max` and ice rings. These filters
+   mainly reject rings; `screen` measures rings directly instead (§4).
 5. **Measure:** `bbox`, `xyzobs.px.value/variance`, `intensity.sum.value/variance`,
-   `n_signal`, `panel`, `flags` (strong), `id`; then `xyzobs.mm.*` via the detector's
-   px↔mm strategy. Shoeboxes are optional (off for hit-finding: they dominate output size).
+   `n_signal`, `panel`, `flags` (strong), `id`. No `xyzobs.mm.*` (`dials.find_spots`
+   doesn't write it either). Shoeboxes are optional (off for hit-finding: they dominate output size).
 
 ---
 
@@ -125,10 +141,10 @@ Output options:
   ([ingest §1](ingest.md#1-pipeline)). For a 16M detector a single image is already big
   enough to also split by row-blocks when the image count is small.
 - SIMD with runtime dispatch: the hot kernels are bitshuffle, LZ4 decode, the
-  summed-area-table passes, the dispersion compare and mask/threshold packing.
+  sliding-window box sums, the dispersion compare and mask/threshold packing.
   - First tool: `#[multiversion(targets(...))]`. It compiles each kernel for x86-64-v3
     (AVX2), x86-64-v4 (AVX-512) and aarch64 NEON, and picks at runtime. Write kernels in
-    autovectorisation-friendly form (column-major SAT updates, no branches in inner loops,
+    autovectorisation-friendly form (column-sum updates, no branches in inner loops,
     fixed-width lane chunks).
   - Hand-written `std::arch` intrinsics only where autovectorisation measurably falls short.
     Bitshuffle likely needs this.
@@ -154,7 +170,7 @@ trait SpotfindBackend {
   Metal (macOS), Vulkan (Linux, including NVIDIA/AMD/Intel) and DX12 (Windows). That covers
   all three targets with one codebase, so it's the natural default. Check early:
   - storage-buffer limits for 16M+ images and batches;
-  - the lack of guaranteed 64-bit atomics (keep the summed-area-table sums in `u32` or
+  - the lack of guaranteed 64-bit atomics (keep the window sums in `u32` or
     split them);
   - availability of subgroup operations;
   - the performance gap against CUDA on the same NVIDIA card.
@@ -178,6 +194,8 @@ the rate the data arrives. Exact agreement with DIALS is not required. SIMD- and
 approximations are fine as long as they give useful results
 ([validation §3](validation.md#3-usefulness-metrics)).
 
+- **Fixed 7×7 kernel** (`kernel_size = 3,3`), possibly a compile-time constant: it has
+  been very robust, and fixing it lets the kernels specialise.
 - **2D only, per frame**, for serial and rotation data alike. Screening the sub-frames of a
   rotation sweep separately doesn't make sense, so there is no 3D merge.
 - Same pipeline as `fs`: direct chunk reads → decode → fused threshold+label. The default
