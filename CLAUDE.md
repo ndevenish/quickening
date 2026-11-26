@@ -11,8 +11,11 @@ on-disk formats. Update them when a decision changes; each fact lives in one pla
 
 - Rust 1.100 stable (`rust-version = "1.100"`, edition 2024). Apple M3 Pro (aarch64/NEON)
   for development. Production targets include x86-64 (AVX2/AVX-512) and NVIDIA GPUs.
-- HDF5 **≥ 2.0 only** (decided; no 1.x compatibility code). Available: conda's `libhdf5` 2.1.0 in `/Users/nickd/dials/dist/conda_base` (matches DIALS),
-  or brew's 2.2.0 in `/opt/homebrew/opt/hdf5`. Point `HDF5_DIR` at one of them explicitly.
+- HDF5 **≥ 2.0 only** (decided; no 1.x compatibility code). CI and local CI use the
+  micromamba env from `environment.yml` (conda-forge `hdf5` 2.x + `hdf5plugin` for the
+  bitshuffle/LZ4 filter plugins; `hdf5-external-filter-plugins` has no 2.x builds).
+  For day-to-day builds `.cargo/config.toml` defaults `HDF5_DIR` to brew's 2.2.0 in
+  `/opt/homebrew/opt/hdf5`; DIALS' conda in `/Users/nickd/dials/dist/conda_base` also has 2.2.0.
 - Reference DIALS: `source /Users/nickd/dials/dist/dials`, then `dials.import`,
   `dials.find_spots` etc. Sources are in `/Users/nickd/dials/dist/modules/{dials,dxtbx}`.
 - Test data: `DIALS_DATA=/Users/nickd/dials/data/dials_data`; fetch with
@@ -22,16 +25,18 @@ on-disk formats. Update them when a decision changes; each fact lives in one pla
   used as a Cargo path dependency. quicken may freely rewrite or restructure phil-rs (API,
   tree, grammar) for its needs. Keep it logically separate: commit in that repo, keep the
   changes general-purpose, and never reference quicken or dxtbx from it. It also serves a future Rust `dials` front end that validates and then
-  hands off to Python, so keep it application-agnostic: no quicken types in it. Its
-  uncommitted quoting refactor is abandoned. Its known bugs (number tokenising, dropped `!`,
-  unquoted writer) are listed in `docs/phil.md` §2. The correctness bar is zero differences
-  against `libtbx.phil` on its corpus files `all_dials.phil` and `all.phil`.
+  hands off to Python, so keep it application-agnostic: no quicken types in it. It is
+  a port of `libtbx.phil` (state in `docs/phil.md` §2). The correctness bar is zero
+  differences against `libtbx.phil` on its corpus files `all_dials.phil` and `all.phil`,
+  checked by phil-rs `tools/libtbx_compare/compare.sh`.
 - Related prior art: `/Users/nickd/dials/fast-feedback-service` (CUDA spotfinder, baseline
   CPU references, `docs/rust-rewrite.md`), `/Users/nickd/dials/dx2` (C++ dxtbx models).
 
 ## Build
 
-- `cargo build`, `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check`. All must
+- `tools/ci.sh` runs the CI checks locally in the micromamba env (separate
+  `target/ci` dir). Otherwise
+  `cargo build`, `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check`. All must
   be warning-free.
 - Clone with `git clone --recurse-submodules`, or run `git submodule update --init`.
 - Workspace dependencies are commented out in the root `Cargo.toml` until first used

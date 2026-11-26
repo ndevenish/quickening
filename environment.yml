@@ -1,0 +1,10 @@
+# Native dependencies for building and testing quicken (CI and local CI: tools/ci.sh).
+name: quicken-ci
+channels:
+  - conda-forge
+dependencies:
+  - hdf5>=2.0
+  # HDF5 filter plugins (bitshuffle/LZ4, …), so HDF5 itself can read compressed test
+  # datasets through the filter pipeline. conda-forge's hdf5-external-filter-plugins has
+  # no HDF5 2.x builds; hdf5plugin does (and is what DIALS uses).
+  - hdf5plugin

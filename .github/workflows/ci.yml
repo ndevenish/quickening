@@ -12,22 +12,24 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        # Login shell, so the micromamba environment is active in every step.
+        shell: bash -el {0}
     steps:
+      # phil-rs is a private submodule with an SSH URL. checkout rewrites it to HTTPS and
+      # authenticates with this token, which needs read access to ndevenish/phil-rs
+      # (the default GITHUB_TOKEN only covers this repository).
       - uses: actions/checkout@v4
-      - name: Check out the phil-rs submodule over HTTPS
-        run: |
-          git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init --recursive
-      - name: Install HDF5 >= 2.0 (distribution packages are 1.x)
-        uses: mamba-org/setup-micromamba@v2
         with:
-          environment-name: hdf5
-          create-args: hdf5>=2.0
-      - run: echo "HDF5_DIR=$MAMBA_ROOT_PREFIX/envs/hdf5" >> "$GITHUB_ENV"
+          submodules: recursive
+          token: ${{ secrets.SUBMODULE_TOKEN }}
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: environment.yml
+          cache-environment: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets
-      - run: cargo test
+      - run: tools/ci.sh
