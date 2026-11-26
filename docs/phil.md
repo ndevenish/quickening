@@ -153,7 +153,14 @@ Make help readable, not a PHIL dump:
 - `-c` / `--show-config` still prints the effective PHIL (with `-a` attribute levels), for
   copying into files.
 - Table rendering lives in phil-rs (a `help` feature), so the Python front end gets the same
-  table. Terminal-width detection and colour come from the caller.
+  table. Terminal-width detection and colour come from the caller: phil-rs takes a width
+  and the text to put around each element (`HelpStyle`), and keeps every line within the
+  width. Below about 85 columns the help moves under each row instead of a column.
+- In quicken the table is each subcommand's clap `after_long_help`, so
+  `quicken help <command>` shows it too, styled with clap's header/literal/placeholder/valid
+  colours (stripped when not a terminal or `NO_COLOR` is set). The width is `$COLUMNS`,
+  else the terminal's, at most 120, as clap wraps. `-h [pattern]` is quicken's own flag
+  (clap's takes no value); it rebuilds the table with the pattern, `-e` and `-v`.
 
 ---
 

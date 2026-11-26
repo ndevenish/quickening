@@ -25,7 +25,9 @@ quicken-spotfinder = { path = "crates/spotfinder" }
 quicken-screen = { path = "crates/screen" }
 #
 # External crates
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive", "wrap_help"] }
+anstream = "1"
+terminal_size = "0.4"
 hdf5 = { package = "hdf5-metno", version = "0.15" }
 hdf5-sys = { package = "hdf5-metno-sys", version = "0.12.7" }
 serde = { version = "1", features = ["derive"] }

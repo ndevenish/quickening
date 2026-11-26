@@ -6,7 +6,7 @@ mod params;
 
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tracing::{debug, error};
 
 use cli::CommandName;
@@ -94,11 +94,15 @@ impl Command {
         }
     }
     fn master(&self) -> Option<params::Master> {
-        match self {
-            Command::FindSpots(_) => Some(params::find_spots::MASTER),
-            Command::Import(_) => Some(params::import::MASTER),
-            Command::Screen(_) => Some(params::screen::MASTER),
-            Command::Bench(_) => Some(params::bench::MASTER),
+        Command::master_for(self.name())
+    }
+    fn master_for(name: &str) -> Option<params::Master> {
+        match name {
+            "find_spots" => Some(params::find_spots::MASTER),
+            "import" => Some(params::import::MASTER),
+            "screen" => Some(params::screen::MASTER),
+            "bench" => Some(params::bench::MASTER),
+            _ => None,
         }
     }
     fn name(&self) -> &'static str {
@@ -125,32 +129,85 @@ fn init_tracing(verbose: u8) {
         .init();
 }
 
-fn terminal_width() -> usize {
+/// The widest help text, in columns; clap wraps to the smaller of this and the terminal.
+const MAX_HELP_WIDTH: usize = 120;
+
+/// The help width: `$COLUMNS`, else the terminal's width, else 100; at most
+/// [`MAX_HELP_WIDTH`]. This is the rule clap uses, so the two parts of the help agree.
+fn help_width() -> usize {
     std::env::var("COLUMNS")
         .ok()
         .and_then(|c| c.parse().ok())
+        .or_else(|| terminal_size::terminal_size().map(|(w, _)| usize::from(w.0)))
         .unwrap_or(100)
+        .min(MAX_HELP_WIDTH)
 }
 
+/// The PHIL parameter table for a subcommand's long help, styled like clap's help (clap
+/// strips the styling when colour is off).
+fn params_help(
+    master: &params::Master,
+    opt: phil_rs::HelpOptions,
+    styles: &clap::builder::Styles,
+) -> String {
+    let s = |st: &clap::builder::styling::Style| {
+        phil_rs::Style::new(st.render().to_string(), st.render_reset().to_string())
+    };
+    let opt = phil_rs::HelpOptions {
+        style: phil_rs::HelpStyle {
+            header: s(styles.get_header()),
+            scope: s(styles.get_header()),
+            name: s(styles.get_literal()),
+            ty: s(styles.get_placeholder()),
+            default: s(styles.get_valid()),
+        },
+        ..opt
+    };
+    format!(
+        "{}\n\n{}",
+        s(styles.get_header()).prefix
+            + "Parameters (PHIL; set with key=value or a .phil file):"
+            + &s(styles.get_header()).suffix,
+        phil_rs::help_table(&master.scope(), &opt).trim_end()
+    )
+}
+
+/// The clap command with each subcommand's PHIL parameters in its long help, so
+/// `quicken help <command>` shows them too. `opt` selects the rows (filter, expert level).
+fn cli_command(opt: &phil_rs::HelpOptions) -> clap::Command {
+    let mut cmd = Cli::command().max_term_width(MAX_HELP_WIDTH);
+    let styles = cmd.get_styles().clone();
+    for c in COMMANDS {
+        let Some(master) = Command::master_for(c.name) else {
+            continue;
+        };
+        let text = params_help(&master, opt.clone(), &styles);
+        cmd = cmd.mut_subcommand(c.name, |s| s.after_long_help(text));
+    }
+    cmd
+}
+
+fn help_options(common: Option<&CommonArgs>) -> phil_rs::HelpOptions {
+    phil_rs::HelpOptions {
+        expert_level: common.map_or(0, |c| i64::from(c.expert_level)),
+        filter: common
+            .and_then(|c| c.help.clone())
+            .filter(|p| !p.is_empty()),
+        full_paths: common.is_some_and(|c| c.verbose > 0),
+        width: help_width(),
+        ..Default::default()
+    }
+}
+
+/// `-h [PATTERN]`: clap's help for the subcommand with the parameter table filtered by
+/// the pattern, -e and -v.
 fn print_help(command: &Command) {
-    use clap::CommandFactory;
-    let common = command.common();
-    let mut cmd = Cli::command();
+    let mut cmd = cli_command(&help_options(Some(command.common())));
     cmd.build();
     let sub = cmd
         .find_subcommand_mut(command.name())
         .expect("subcommand exists");
-    println!("{}", sub.render_long_help());
-    if let Some(master) = command.master() {
-        let opt = phil_rs::HelpOptions {
-            expert_level: i64::from(common.expert_level),
-            filter: common.help.clone().filter(|p| !p.is_empty()),
-            full_paths: common.verbose > 0,
-            width: terminal_width(),
-        };
-        println!("Parameters (PHIL; set with key=value or a .phil file):\n");
-        print!("{}", phil_rs::help_table(&master.scope(), &opt));
-    }
+    anstream::println!("{}", sub.render_long_help().ansi());
 }
 
 fn main() -> ExitCode {
@@ -161,7 +218,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let cli = Cli::parse_from(argv);
+    let matches = cli_command(&help_options(None)).get_matches_from(argv);
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(c) => c,
+        Err(e) => e.exit(),
+    };
     let common = cli.command.common();
     if common.help.is_some() {
         print_help(&cli.command);
@@ -235,11 +296,24 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn clap_definition_is_valid() {
         Cli::command().debug_assert();
+        cli_command(&help_options(None)).debug_assert();
+    }
+
+    #[test]
+    fn every_command_has_parameters_in_long_help() {
+        let mut cmd = cli_command(&help_options(None));
+        for c in COMMANDS {
+            let help = cmd
+                .find_subcommand_mut(c.name)
+                .expect("subcommand")
+                .render_long_help()
+                .to_string();
+            assert!(help.contains("Parameters (PHIL"), "{}: {help}", c.name);
+        }
     }
 
     #[test]
