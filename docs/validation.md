@@ -12,7 +12,7 @@ How quicken is checked against DIALS and against usefulness metrics. The top-lev
 | Dataset | Use |
 |---|---|
 | `thaumatin_i03_rotation` | Rotation, Eiger2 XE 16M, 100 images. Primary rotation parity set. Downloaded (304 MB: `thau_2_1.nxs`, `_000001.h5`, `_meta.h5`). |
-| `thaumatin_i03_grid_scans` | Grid scans. Hit/miss classification. Not downloaded: the download failed on 2026-11-27, and large downloads are deferred for now. |
+| `thaumatin_i03_grid_scans` | Two orthogonal grid scans (`thau_3_113.nxs`, 420 images, omega 0°; `thau_3_114.nxs`, 810 images, omega 90°) sharing two data files. Hit/miss classification. Only the `.nxs` and `_meta.h5` files are complete (hash-checked), which is all import parity needs. The 3.6 GB of data files are partial: the download failed on 2026-11-27, and large downloads are deferred for now. `dials.import` gives each scan one shared goniometer and a scan per image, as in PLAN §4.2. |
 | `image_examples/SACLA-MPCCD-*-nexus.h5` | Serial, multi-panel Nexus. Format/import coverage. |
 | `image_examples/dectris_eiger_master.h5` | Not NXmx: DIALS reads it with `FormatHDF5EigerNearlyNexus`, and `quicken import` rejects it. Out of scope unless a non-NXmx Eiger format is added. |
 | `/Users/nickd/dials/data/i24_albion_ssx` | **Primary serial set.** A real I24 SSX collection (`albion_3055.nxs` + `albion_3055_00000N.h5` + `albion_3055_meta.h5`, 1600 frames). Serial parity, hit-rate checks and the throughput benchmark. |

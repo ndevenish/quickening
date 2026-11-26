@@ -101,3 +101,12 @@ fn sacla_multi_panel_stills() {
         "sacla_still_sequence.expt",
     );
 }
+
+#[test]
+fn grid_scans() {
+    // Two orthogonal grid scans (omega 0° and 90°) sharing their data files; only the
+    // `.nxs` and `_meta.h5` files are needed for import.
+    let dir = dials_data().join("thaumatin_i03_grid_scans");
+    check(&dir.join("thau_3_113.nxs"), "grid_scan_113.expt");
+    check(&dir.join("thau_3_114.nxs"), "grid_scan_114.expt");
+}

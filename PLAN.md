@@ -374,7 +374,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M0.5 ✅ | In the phil-rs repo ([phil](docs/phil.md)): word tokeniser + disabled flag + quoting-preserving writer; split parsing from validation; spans, types, merge, command-line interpretation, PHIL/JSON output, `serde` extraction, help table. In quicken: depend on it. | **Zero differences against `libtbx.phil`** on `all_dials.phil` and `all.phil`; `quicken fs -c` round-trips; `sigma_strong=4` resolves by suffix; `quicken fs --help` shows the table |
 | (later) | `phil-derive` proc-macro; port quicken commands to it | Derived masters parse with phil-rs and `libtbx.phil`; defaults extract to `Default` |
 | M1 ✅ | `dx2rs` models + `.expt` JSON round-trip (ImageSequence, including still sequences) | `.expt` files written by current DIALS for the reference sets (rotation with a multi-axis goniometer, still sequence) round-trip to semantically identical files, apart from the one history entry quicken appends |
-| M2 (done except grid-scan check) | NXmx `Format`: `quicken import` for serial and rotation | `imported.expt` matches `dials.import` on the reference sets (multi-axis goniometer included; history compared up to timestamp/dispatcher) |
+| M2 ✅ | NXmx `Format`: `quicken import` for serial and rotation | `imported.expt` matches `dials.import` on the reference sets (multi-axis goniometer included; history compared up to timestamp/dispatcher) |
 | M3 ✅ | `h5io` direct chunk read + `codecs` (scalar), `ImageSource` with layout check and whole-frame VDS resolution ([ingest §3–4](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical images vs dxtbx on Eiger data (u16 thaumatin, u32 albion) and on VDS/source dtype-mismatch fixtures (both directions); every unsupported layout aborts with a clear error (tests) |
 | M4 | `quicken screen` core ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)): banded threshold (staged reference + first fused CPU kernel), moment labelling, spot counts, Parquet table, `--select`/`select`, frame list | Hit-classification ROC on albion and grid scans reported against `dials.ssx_index`; fused kernel bit-identical to staged reference |
 | M4b | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
@@ -430,10 +430,6 @@ Open:
   flips from DIALS' double accumulation; [spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 - **CLI `--serial`/`--rotation` override (§4.3):** not implemented yet in `quicken
   import`; detection is automatic from the scan.
-- **Grid-scan goniometers:** does `dials.import` of a grid-scan stills collection produce
-  per-image goniometers? If so, §4.2's shared goniometer needs a qualifier. Verify on
-  `thaumatin_i03_grid_scans` (not yet downloaded). This is the last item for M2;
-  Zenodo returned 504 on 2026-11-27. Only the two `.nxs` files and `_meta.h5` are needed.
 - **`output.shoeboxes` default:** `True` as in DIALS (hit-finding sets it off), or `False`
   as spotfinding §1 step 5 implies (the parity harness then overrides both sides)?
 - **`-o` flag:** keep as a quicken-specific alias of DIALS' `output.reflections`?

@@ -20,6 +20,13 @@ if [ -e "$albion/albion_3055.nxs" ]; then
   imp "$albion/albion_3055.nxs" convert_stills_to_sequences=True \
       output.experiments=albion_still_sequence.expt
 fi
+grid="$data/thaumatin_i03_grid_scans"
+for n in 113 114; do
+  if [ -e "$grid/thau_3_$n.nxs" ]; then
+    imp "$grid/thau_3_$n.nxs" convert_stills_to_sequences=True \
+        output.experiments=grid_scan_$n.expt
+  fi
+done
 
 # Image parity (M3): per-frame hashes of dxtbx's pixel values, and the VDS/source dtype
 # mismatch fixtures built from thaumatin.
