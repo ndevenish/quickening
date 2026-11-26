@@ -5,7 +5,7 @@ A Rust reimplementation of the DIALS processing pipeline, starting with a very f
 DIALS-compatible files (`.expt` JSON, `.refl` HDF5), so you can mix quicken and DIALS
 programs in one workflow.
 
-Status: **planning**. Nothing is implemented yet.
+Status: **in progress**. Milestones marked ✅ in §9 are done.
 
 This file is the top-level plan. Detailed designs live in `docs/`:
 
@@ -265,7 +265,8 @@ in order:
 1. **Normalise:** strip a leading `dials.` and treat `-`/`_`/`.` as equivalent
    (`find-spots`, `dials.find_spots` → `find_spots`).
 2. **Exact match** on the canonical name or an alias.
-3. **Word initials:** `fs` → `find_spots`; `ssxi` → `ssx_index` later.
+3. **Word initials:** `fs` → `find_spots`; a word may contribute a prefix instead of
+   its initial, so `ssxi` → `ssx_index` later.
 4. **Unique prefix:** `imp` → `import`; `find` → `find_spots`.
 5. **Unique per-word prefix:** `fi_sp` → `find_spots`.
 6. **Ambiguous** → error listing the candidates. **No match** → error with the closest
@@ -366,7 +367,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | # | Deliverable | Done when |
 |---|---|---|
 | M0a ✅ | `git init`, phil-rs submodule at `external/phil-rs`, Cargo workspace skeleton (all crates from §3, empty), BSD-3 licence | `cargo build` / `cargo test` / `cargo clippy` pass on the empty workspace |
-| M0b | CLI subcommand resolver (§5), `tracing`, CI (fmt, clippy, test) | `quicken fs --help` works; abbreviation tests pass |
+| M0b ✅ | CLI subcommand resolver (§5), `tracing`, CI (fmt, clippy, test) | `quicken fs --help` works; abbreviation tests pass |
 | M0.5 | In the phil-rs repo ([phil](docs/phil.md)): word tokeniser + disabled flag + quoting-preserving writer; split parsing from validation; spans, types, merge, command-line interpretation, PHIL/JSON output, `serde` extraction, help table. In quicken: depend on it. | **Zero differences against `libtbx.phil`** on `all_dials.phil` and `all.phil`; `quicken fs -c` round-trips; `sigma_strong=4` resolves by suffix; `quicken fs --help` shows the table |
 | (later) | `phil-derive` proc-macro; port quicken commands to it | Derived masters parse with phil-rs and `libtbx.phil`; defaults extract to `Default` |
 | M1 | `dx2rs` models + `.expt` JSON round-trip (ImageSequence, including still sequences) | `.expt` files written by current DIALS for the reference sets (rotation with a multi-axis goniometer, still sequence) round-trip to semantically identical files, apart from the one history entry quicken appends |
