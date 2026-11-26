@@ -243,6 +243,11 @@ block  = u32 BE  compressed size n
   compressed) at the end.
 - Block offsets are not stored. Walk the `u32` size prefixes to build an index. That costs one read
   per block and enables parallel or GPU decode of a frame's blocks.
+- Filter parameters seen on the reference sets (thaumatin, u16): `PARAMS { 0 4 2 0 2 }` =
+  bitshuffle version 0.4, element size 2, block size 0 (default), compression 2 (LZ4).
+- In DLS files the frames are usually reached through a whole-frame VDS in the master
+  `.nxs` (`/entry/data/data` → `data_00000N` external links → `file_00000N.h5//data`),
+  with mappings in 1000-frame blocks for albion. See PLAN §6.1 for which layouts are supported.
 - fast-feedback-service skips the 12-byte header and calls `bshuf_decompress_lz4(...,
   block_size = 0)` (`spotfinder/spotfinder.cc` ~L817), i.e. it assumes the default block
   size. quicken should take the block size from the header.

@@ -523,9 +523,31 @@ The bitshuffle/LZ4 chunk format supports this directly (`bitshuffle_core.c`; det
   which is easy because decoding is exact.
 - Tile skip (§7.4) does not save decode work: a tile must be decoded to know its maximum.
 
-- Fall back to normal `H5Dread` (filter pipeline) for datasets that aren't one chunk per
-  image or that use unknown filters. That path is correct but slow, and logged as such.
-  It decodes whole frames and is not streamed.
+**Supported image layouts (Phase 1).** The fast path handles exactly these layouts, and
+`ImageSource` checks for them when it opens the file:
+
+- A chunked dataset `(N, H, W)` with chunk `(1, H, W)` (one chunk per frame), filtered by
+  bitshuffle/LZ4 (HDF5 filter 32008, compression = LZ4; `docs/formats.md` §4). u16 and u32
+  both occur: thaumatin is u16, albion u32.
+- A **whole-frame VDS** whose every mapping maps complete frames: virtual and source
+  selections are regular hyperslabs with stride 1, spanning the full `H × W`, with
+  frame ranges starting at `(k, 0, 0)`. Each source is a dataset of the kind above,
+  usually reached through an external link (`FILE "."` + `data_00000N → file.h5//data`).
+  This is the DLS master-file pattern, used by both reference sets. The mapping is
+  resolved once at open into a table frame → (source file, dataset, local frame), and
+  reader threads read raw chunks directly from the sources.
+
+**Anything else aborts with a clear error** naming the dataset and the rule it breaks.
+That covers VDS mappings that split a frame across sources (e.g. Jungfrau modules assembled
+into one frame), unlimited or printf-style (`%b`) VDS mappings, chunks other than one per
+frame, contiguous/compact layouts, and filters other than bitshuffle/LZ4. There is no
+silent slow fallback through the HDF5 filter pipeline. Tests build a small HDF5 file
+for each rejected layout and assert the error.
+
+Supporting these layouts is **essential but late (after the GPU backend, M9)**. Split-frame
+VDS needs a band to gather rows from several sources, each with its own chunking. The
+band-streaming design (§7.1) suits this, since each module covers a range of rows and columns,
+but nothing before M9 is built for it beyond keeping `ImageSource` behind a trait.
 - Buffer pools mean steady-state processing does no allocation.
 - The HDF5 C library is not reentrant (the crate serialises calls through a global lock).
   So all HDF5 calls happen on the reader threads, and all CPU work happens off the lock.
@@ -851,13 +873,14 @@ implementations are a second reference for the exact threshold semantics.
 | (later) | `phil-derive` proc-macro; port quicken commands to it | Derived masters parse with phil-rs and `libtbx.phil`; defaults extract to `Default` |
 | M1 | `dx2rs` models + `.expt` JSON round-trip (ImageSequence, including still sequences) | `.expt` files written by current DIALS for the reference sets (rotation with a multi-axis goniometer, still sequence) round-trip to semantically identical files, apart from the one history entry quicken appends |
 | M2 | NXmx `Format`: `quicken import` for serial and rotation | `imported.expt` matches `dials.import` on the reference sets (multi-axis goniometer included; history compared up to timestamp/dispatcher) |
-| M3 | `h5io` direct chunk read + `codecs` (scalar), `ImageSource` | Pixel-identical images vs dxtbx on Eiger data |
+| M3 | `h5io` direct chunk read + `codecs` (scalar), `ImageSource` with layout check and whole-frame VDS resolution (§6.1) | Pixel-identical images vs dxtbx on Eiger data (u16 thaumatin, u32 albion); every unsupported layout aborts with a clear error (tests) |
 | M4 | `quicken screen` core (§7.4): banded threshold (staged reference + first fused CPU kernel), moment labelling, spot counts, Parquet table, `--select`/`select`, frame list | Hit-classification ROC on albion and grid scans reported against `dials.ssx_index`; fused kernel bit-identical to staged reference |
 | M4b | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
 | M5 | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |
 | M6 | Rotation 3D merge | Rotation spots match DIALS on `thaumatin_i03_rotation` |
 | M7 | Performance: pipeline, fused SIMD kernels (multiversion) for all algorithms, buffer pools, benchmarks; decide fusion granularity | Documented frames/s for `screen` and `fs`; fused paths bit-identical to staged references |
 | M8 | GPU backend (`wgpu` first; §7.3) | Bit-identical to the staged references on macOS and Linux; throughput numbers |
+| M9 | General image layouts: split-frame VDS (e.g. Jungfrau module mosaics), sub-frame chunks, further filters (§6.1) | Pixel-identical vs dxtbx on a split-frame VDS dataset; streaming and fused paths still bit-identical |
 
 M1–M3 can partly run in parallel. `screen` (M4) comes first because rapid feedback is the
 priority. Serial (M5) comes before rotation (M6) by design.
@@ -905,6 +928,9 @@ Decided (2026-11-26):
    (parity-tested) plus quicken's own (usefulness-tested).
 19. **Tables:** Arrow/Parquet for `screen` and as an optional `fs` spot/hit output;
    `.refl` stays HDF5.
+20. **Image layouts:** Phase 1 supports one-chunk-per-frame bitshuffle/LZ4 datasets, read
+   directly or through a whole-frame VDS. Every other layout aborts with a tested, clear
+   error. Split-frame VDS (Jungfrau) is essential but comes after GPU (M9) (§6.1).
 
 Open:
 
