@@ -3,7 +3,6 @@
 
 use comfy_table::presets::UTF8_FULL_CONDENSED;
 use comfy_table::{CellAlignment, ContentArrangement, Table as Grid};
-use comfy_table::{ContentLineStyle, TableStyle};
 
 use crate::Table;
 
@@ -88,7 +87,7 @@ impl Col {
 pub fn render(table: &Table, select: Option<(&str, &[bool])>) -> String {
     let cols: Vec<Option<Col>> = table.names.iter().map(|n| Col::for_name(n)).collect();
     let mut grid = Grid::new();
-    grid.load_style(STYLE)
+    grid.load_style(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Disabled);
     let mut header: Vec<&str> = table
         .names
@@ -155,12 +154,6 @@ pub fn render(table: &Table, select: Option<(&str, &[bool])>) -> String {
     out
 }
 
-/// comfy-table's condensed style (no lines between rows) with solid inner borders, so
-/// the group header joins them cleanly.
-const STYLE: TableStyle = UTF8_FULL_CONDENSED
-    .header_lines(ContentLineStyle::new('│', '│', '│'))
-    .content_lines(ContentLineStyle::new('│', '│', '│'));
-
 /// Column groups: a title over a run of adjacent columns.
 const GROUPS: [(&str, &[&str]); 2] = [
     ("Strong", &["n_strong", "strong_fraction"]),
@@ -176,7 +169,8 @@ const GROUPS: [(&str, &[&str]); 2] = [
 ];
 
 /// Add a row above the headers of the rendered table `body` (columns `names`) with a
-/// title spanning each run of columns in one of [`GROUPS`]. comfy-table has no spans, so
+/// title spanning each run of columns in one of [`GROUPS`]. The joins are solid: there
+/// are no dotted tee characters. comfy-table has no spans, so
 /// this redraws the top border from the column positions it rendered.
 fn group_header(body: &str, names: &[String]) -> String {
     let lines: Vec<Vec<char>> = body.lines().map(|l| l.chars().collect()).collect();
@@ -279,12 +273,12 @@ d_min  highest resolution among the spots (Å)
     -  no value (no spots, or none measurable)
 
 ┌───────┬──────────────┬───────┬─────┐
-│       │    Strong    │       │     │
-│       ├──────┬───────┤       │     │
-│ image │ n_px │     % │ d_min │ sel │
+│       ┆    Strong    ┆       ┆     │
+│       ├──────┬───────┤       ┆     │
+│ image ┆ n_px ┆     % ┆ d_min ┆ sel │
 ╞═══════╪══════╪═══════╪═══════╪═════╡
-│     1 │  104 │ 0.123 │  2.35 │   ✓ │
-│    12 │    0 │ 0.000 │     - │     │
+│     1 ┆  104 ┆ 0.123 ┆  2.35 ┆   ✓ │
+│    12 ┆    0 ┆ 0.000 ┆     - ┆     │
 └───────┴──────┴───────┴───────┴─────┘
 ";
         assert_eq!(s, expected);
@@ -316,11 +310,11 @@ d_min  highest resolution among the spots (Å)
         let grid: Vec<&str> = s.lines().skip_while(|l| !l.starts_with('┌')).collect();
         let expected = [
             "┌───────┬──────────────┐",
-            "│       │  Spot shape  │",
+            "│       ┆  Spot shape  │",
             "│       ├──────┬───────┤",
-            "│ image │ fwhm │ ellip │",
+            "│ image ┆ fwhm ┆ ellip │",
             "╞═══════╪══════╪═══════╡",
-            "│     1 │ 1.00 │  1.00 │",
+            "│     1 ┆ 1.00 ┆  1.00 │",
             "└───────┴──────┴───────┘",
         ];
         assert_eq!(grid, expected, "\n{}", grid.join("\n"));
