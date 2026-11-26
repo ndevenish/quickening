@@ -825,16 +825,16 @@ impl Nxmx {
         quantity(&self.file, &format!("{}/frame_time", self.detector), "s")
     }
 
-    /// Number of images in the data (NXdata signal, else its first dataset).
-    fn data_images(&self) -> Result<usize> {
+    /// Path of the image dataset (NXdata `signal`, else its first dataset by name).
+    pub fn data_path(&self) -> Result<String> {
         let Some(d) = &self.data else {
             return Err(ferr("no NXdata"));
         };
         let g = self.file.group(d)?;
         let signal = h5::attr_string(&g, "signal")?;
         let name = match signal {
-            Some(s) => s,
-            None => {
+            Some(s) if g.dataset(&s).is_ok() => s,
+            _ => {
                 let mut names = g.member_names().map_err(|e| ferr(e.to_string()))?;
                 names.sort();
                 names
@@ -843,10 +843,71 @@ impl Nxmx {
                     .ok_or_else(|| ferr("empty NXdata"))?
             }
         };
-        let ds = g
-            .dataset(&name)
-            .map_err(|e| ferr(format!("{d}/{name}: {e}")))?;
+        Ok(join_path(d, &name))
+    }
+
+    /// Number of images in the data.
+    fn data_images(&self) -> Result<usize> {
+        let path = self.data_path()?;
+        let ds = self.file.dataset(&path)?;
         Ok(ds.shape().first().copied().unwrap_or(0))
+    }
+
+    /// The bit depth dxtbx uses to map the top two values to -1/-2 (ingest §4), following
+    /// the format class dxtbx picks: FormatNXmxDLS takes `bit_depth_readout`, or for
+    /// legacy files the meta file's `/_dectris/bit_depth_image` (16 if absent);
+    /// FormatNXmxEigerFilewriter prefers `bit_depth_image`; plain FormatNXmx takes
+    /// `bit_depth_readout`. `None` means no mapping.
+    pub fn bit_depth(&self) -> Result<Option<u32>> {
+        let read = |name: &str| -> Result<Option<u32>> {
+            Ok(
+                read_scalar_f64(&self.file, &format!("{}/{name}", self.detector))?
+                    .map(|v| v as u32),
+            )
+        };
+        if self.is_dls() {
+            if self.dls_legacy()? {
+                let from_meta = self.meta_file().and_then(|m| {
+                    let f = File::open(&m).ok()?;
+                    read_scalar_f64(&f, "/_dectris/bit_depth_image").ok()?
+                });
+                return Ok(Some(from_meta.map_or(16, |v| v as u32)));
+            }
+            return read("bit_depth_readout");
+        }
+        let eiger_fw = format!("{}/detectorSpecific/eiger_fw_version", self.detector);
+        if h5::exists(&self.file.root(), &eiger_fw)
+            && let Some(b) = read("bit_depth_image")?
+            && b != 0
+        {
+            return Ok(Some(b));
+        }
+        read("bit_depth_readout")
+    }
+
+    /// The DLS `_meta.h5` file (dxtbx `find_meta_filename`): the target of an external
+    /// link whose file stem ends in `meta`, else `<stem without _master>_meta.h5`.
+    pub fn meta_file(&self) -> Option<PathBuf> {
+        let dir = self.path.parent()?;
+        for (_, _, f) in h5::external_links(&self.file) {
+            let p = dir.join(&f);
+            if p.file_stem()
+                .is_some_and(|s| s.to_string_lossy().ends_with("meta"))
+            {
+                return Some(p);
+            }
+        }
+        let stem = self.path.file_stem()?.to_string_lossy().into_owned();
+        let p = dir.join(format!(
+            "{}_meta.h5",
+            stem.strip_suffix("_master").unwrap_or(&stem)
+        ));
+        p.is_file().then_some(p)
+    }
+
+    /// The open master file.
+    pub fn file(&self) -> &File {
+        &self.file
     }
 
     /// FormatNXmxDLS16MI03: two known-bad modules masked for 2021-04-22..2021-06-22.

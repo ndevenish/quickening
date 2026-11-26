@@ -12,10 +12,10 @@ How quicken is checked against DIALS and against usefulness metrics. The top-lev
 | Dataset | Use |
 |---|---|
 | `thaumatin_i03_rotation` | Rotation, Eiger2 XE 16M, 100 images. Primary rotation parity set. Downloaded (304 MB: `thau_2_1.nxs`, `_000001.h5`, `_meta.h5`). |
-| `thaumatin_i03_grid_scans` | Grid scans. Hit/miss classification. |
+| `thaumatin_i03_grid_scans` | Grid scans. Hit/miss classification. Not downloaded: the download failed on 2026-11-27, and large downloads are deferred for now. |
 | `image_examples/SACLA-MPCCD-*-nexus.h5` | Serial, multi-panel Nexus. Format/import coverage. |
 | `image_examples/dectris_eiger_master.h5` | Not NXmx: DIALS reads it with `FormatHDF5EigerNearlyNexus`, and `quicken import` rejects it. Out of scope unless a non-NXmx Eiger format is added. |
-| `/Users/nickd/dials/data/i24_albion_ssx` | **Primary serial set.** A real I24 SSX collection (`albion_3055.nxs` + `albion_3055_00000N.h5` + `albion_3055_meta.h5`; copy was in progress on 2026-11-27, and the `_meta.h5` file wasn't part of it). Serial parity, hit-rate checks and the throughput benchmark. |
+| `/Users/nickd/dials/data/i24_albion_ssx` | **Primary serial set.** A real I24 SSX collection (`albion_3055.nxs` + `albion_3055_00000N.h5` + `albion_3055_meta.h5`, 1600 frames). Serial parity, hit-rate checks and the throughput benchmark. |
 | `lysozyme_ssx_25keV` | Secondary serial set, if needed. Confirm it is Eiger Nexus first. |
 
 ---
@@ -31,6 +31,11 @@ large ones skip when the directory is absent.
 `source /Users/nickd/dials/dist/dials`) and quicken on the same input, then diff:
 
 - `.expt`: structural JSON diff with float tolerance.
+- Images: `image_hashes.py` records a SHA-256 per frame of dxtbx's `get_raw_data` values
+  (little-endian `i32`) plus summary counts; `crates/dx2rs/tests/image_parity.rs` hashes
+  quicken's values the same way. References: all 100 thaumatin frames (the test checks 5,
+  or all with `QUICKEN_ALL_FRAMES=1`), 15 albion frames, and the two VDS/source
+  dtype-mismatch fixtures (`vds_mismatch/`).
 - `.refl`: match spots per image by centroid, then compare all columns.
 
 The harness runs in CI wherever DIALS is available. The `fast-feedback-service` `baseline/`

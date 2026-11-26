@@ -78,6 +78,11 @@ opens the file:
   This is the DLS master-file pattern, used by both reference sets. The mapping is
   resolved once at open into a table frame → (source file, dataset, local frame), and
   reader threads read raw chunks directly from the sources.
+  A source selection of `ALL` covers the source's current extent (the mapping does not
+  record it, so it is taken from the opened source). Frames no mapping covers, and
+  chunks never written, are errors when read, not zeros.
+- Chunks that a writer stored unfiltered (the filter mask's bit set, allowed when the
+  filter is optional, as on thaumatin) are read as raw pixels.
 
 **Anything else aborts with a clear error** naming the dataset and the rule it breaks.
 That covers VDS mappings that split a frame across sources (e.g. Jungfrau modules assembled
@@ -107,10 +112,15 @@ settle this explicitly:
    i.e. the bitshuffle header's uncompressed byte count ÷ (H·W). Cross-check it against the
    filter's `elem_size` parameter and the source and VDS dtypes. A disagreement is logged
    with all values; a chunk whose size is inconsistent with the frame shape aborts.
-2. **Bit depth (what the values mean), in dxtbx's order of precedence:**
-   `/entry/instrument/detector/bit_depth_image` (Eiger filewriter) >
-   `bit_depth_readout` > DLS legacy meta file `/_dectris/bit_depth_image` > meta
-   `datatype` > 16 with a warning.
+2. **Bit depth (what the values mean):** the one the dxtbx format class that reads the
+   file uses (`Nxmx::bit_depth`), not one fixed order of precedence:
+   - DLS files (`FormatNXmxDLS`): `bit_depth_readout`. For legacy DLS files, the meta
+     file's `/_dectris/bit_depth_image`, else 16. DLS files carry both, and dxtbx uses
+     the readout value.
+   - Eiger filewriter files (`FormatNXmxEigerFilewriter`, recognised by
+     `detectorSpecific/eiger_fw_version`): `bit_depth_image` if present and non-zero,
+     else `bit_depth_readout`.
+   - Other NXmx: `bit_depth_readout`; none means no `−1`/`−2` mapping.
 3. **Values, as dxtbx produces them:** convert to `i32` (u32 wraps). Then with
    `top = 2^31` for 32-bit, else `2^bit_depth`, map `top−1 → −1` (masked/bad) and
    `top−2 → −2`. Where the VDS's declared type is narrower than the stored elements,
@@ -122,4 +132,6 @@ settle this explicitly:
    must behave as if they saw; it is applied as comparisons on the raw values (sentinels
    → masked), not as a converted copy.
 4. The M3 pixel-identical test covers a deliberately mismatched VDS/source pair
-   (both directions), compared against dxtbx.
+   (both directions), compared against dxtbx (`crates/dx2rs/tests/image_parity.rs`;
+   fixtures from `tools/parity/make_vds_fixtures.py`). dxtbx raises `TypeError` reading
+   u32 data unless the bit depth is 32, so the u32-VDS fixture sets it to 32.

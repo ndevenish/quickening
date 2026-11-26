@@ -1,0 +1,461 @@
+//! Frames of an NXmx file, read as raw bitshuffle/LZ4 chunks (docs/ingest.md §3).
+//!
+//! Supported layouts: a chunked `(N, H, W)` dataset with one `(1, H, W)` chunk per frame
+//! and the bitshuffle/LZ4 filter, either directly or through a whole-frame virtual dataset
+//! whose mappings each map complete frames. The frame → source table is built once at open.
+//! Anything else is rejected with an error naming the dataset and the rule it breaks.
+
+use std::path::{Path, PathBuf};
+
+use quicken_codecs::bslz4;
+use quicken_h5io::chunk::{self, ElemType, Layout, Selection, VdsMapping};
+use quicken_h5io::{self as h5, File, hdf5};
+
+use super::{
+    DeclaredType, ImageBuf, ImageError, ImageSource, PixelType, RawChunk, Result, ValueMap,
+};
+use crate::format::nxmx::Nxmx;
+
+fn ierr(m: impl Into<String>) -> ImageError {
+    ImageError(m.into())
+}
+
+/// A chunked source dataset.
+#[derive(Debug)]
+struct Source {
+    ds: hdf5::Dataset,
+    /// `file//dataset`, for messages.
+    label: String,
+    /// Whether the bitshuffle filter is optional (chunks may be stored raw).
+    optional: bool,
+}
+
+/// Frames `[start, start + len)` of the image stack come from frames
+/// `[src_start, src_start + len)` of `sources[source]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Segment {
+    start: usize,
+    len: usize,
+    source: usize,
+    src_start: usize,
+}
+
+/// NXmx image frames read as raw chunks.
+#[derive(Debug)]
+pub struct NexusImageSource {
+    path: PathBuf,
+    data_path: String,
+    n_images: usize,
+    shape: (usize, usize),
+    pixel_type: PixelType,
+    value_map: ValueMap,
+    sources: Vec<Source>,
+    segments: Vec<Segment>,
+}
+
+// hdf5-metno handles are reference-counted ids and every HDF5 call takes the library's
+// global lock, so the source can be shared across reader threads.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<NexusImageSource>();
+};
+
+/// The `(frame start, frame count, slow, fast)` of a selection that covers whole frames,
+/// or why it does not.
+fn whole_frames(
+    sel: &Selection,
+    extent: &[u64],
+    shape: (usize, usize),
+) -> std::result::Result<(usize, usize), String> {
+    let (h, w) = (shape.0 as u64, shape.1 as u64);
+    let dims: Vec<(u64, u64)> = match sel {
+        Selection::All => extent.iter().map(|&e| (0, e)).collect(),
+        Selection::Regular(s) => {
+            let mut out = Vec::new();
+            for d in 0..s.start.len() {
+                let Some(count) = s.count[d] else {
+                    return Err("an unlimited selection".into());
+                };
+                // Contiguous only: one block, or blocks that abut (stride == block).
+                if count > 1 && s.stride[d] != s.block[d] {
+                    return Err(format!("a strided selection in dimension {d}"));
+                }
+                out.push((s.start[d], count * s.block[d]));
+            }
+            out
+        }
+        Selection::Other(what) => return Err(what.clone()),
+    };
+    if dims.len() != 3 {
+        return Err(format!("a {}-dimensional selection", dims.len()));
+    }
+    if dims[1] != (0, h) || dims[2] != (0, w) {
+        return Err(format!(
+            "a selection of rows {}..{} and columns {}..{} (frames are {h} × {w}): \
+             frames split across sources are not supported yet",
+            dims[1].0,
+            dims[1].0 + dims[1].1,
+            dims[2].0,
+            dims[2].0 + dims[2].1
+        ));
+    }
+    Ok((dims[0].0 as usize, dims[0].1 as usize))
+}
+
+impl NexusImageSource {
+    /// Open the image data of an NXmx file.
+    pub fn open(path: &Path) -> Result<NexusImageSource> {
+        let nx = Nxmx::open(path)?;
+        Self::from_nxmx(&nx)
+    }
+
+    pub fn from_nxmx(nx: &Nxmx) -> Result<NexusImageSource> {
+        Self::from_dataset(nx.file(), &nx.data_path()?, nx.bit_depth()?)
+    }
+
+    /// The `(N, H, W)` image stack at `data_path` in `master`, with dxtbx's bit depth.
+    pub fn from_dataset(
+        master: &File,
+        data_path: &str,
+        bit_depth: Option<u32>,
+    ) -> Result<NexusImageSource> {
+        let master_path = &master.path;
+        let ds = master.dataset(data_path)?;
+        let master_label = format!("{}//{data_path}", master_path.display());
+        let shape = ds.shape();
+        if shape.len() != 3 {
+            return Err(ierr(format!(
+                "{master_label}: image data has shape {shape:?}; only (N, H, W) is supported"
+            )));
+        }
+        let frame = (shape[1], shape[2]);
+        let declared = match chunk::elem_type(&ds)? {
+            ElemType::Unsigned(n) => DeclaredType::Unsigned(n),
+            ElemType::Signed(n) => DeclaredType::Signed(n),
+            t @ ElemType::Float(_) => {
+                return Err(ierr(format!(
+                    "{master_label}: {t} image data is not supported"
+                )));
+            }
+        };
+
+        let mut sources = Vec::new();
+        let mut segments = Vec::new();
+        match chunk::layout(&ds)? {
+            Layout::Virtual => {
+                let dir = master_path.parent().unwrap_or(Path::new("."));
+                for (i, m) in chunk::virtual_mappings(&ds)?.iter().enumerate() {
+                    let (src_ds, src_label) = open_mapping_source(master, dir, m)
+                        .map_err(|e| ierr(format!("{master_label}: VDS mapping {i}: {e}")))?;
+                    let rule = |e: String| {
+                        ierr(format!(
+                            "{master_label}: VDS mapping {i} ({src_label}) has {e}; only \
+                             mappings of whole frames are supported"
+                        ))
+                    };
+                    let (start, len) = whole_frames(
+                        &m.vds,
+                        &shape.iter().map(|&x| x as u64).collect::<Vec<_>>(),
+                        frame,
+                    )
+                    .map_err(rule)?;
+                    // An `All` source selection covers the source's current extent,
+                    // which the mapping does not record.
+                    let src_extent: Vec<u64> = match m.src {
+                        chunk::Selection::All => src_ds.shape().iter().map(|&x| x as u64).collect(),
+                        _ => m.src_shape.clone(),
+                    };
+                    let (src_start, src_len) =
+                        whole_frames(&m.src, &src_extent, frame).map_err(rule)?;
+                    if len != src_len {
+                        return Err(rule(format!(
+                            "{len} virtual frames mapped from {src_len} source frames"
+                        )));
+                    }
+                    let source = sources.len();
+                    sources.push(check_source(src_ds, src_label, frame)?);
+                    segments.push(Segment {
+                        start,
+                        len,
+                        source,
+                        src_start,
+                    });
+                }
+            }
+            _ => {
+                sources.push(check_source(ds.clone(), master_label.clone(), frame)?);
+                segments.push(Segment {
+                    start: 0,
+                    len: shape[0],
+                    source: 0,
+                    src_start: 0,
+                });
+            }
+        }
+        segments.sort_by_key(|s| s.start);
+        for w in segments.windows(2) {
+            if w[0].start + w[0].len > w[1].start {
+                return Err(ierr(format!(
+                    "{master_label}: VDS mappings overlap at frame {}",
+                    w[1].start
+                )));
+            }
+        }
+
+        // Element size from the first frame's chunk header, cross-checked against the
+        // filter parameters and the declared types (ingest §4.1).
+        let mut src = Self {
+            path: master_path.clone(),
+            data_path: data_path.to_string(),
+            n_images: shape[0],
+            shape: frame,
+            pixel_type: PixelType::U16,
+            value_map: ValueMap {
+                declared,
+                bit_depth,
+            },
+            sources,
+            segments,
+        };
+        if let Some(first) = src.segments.first() {
+            let mut raw = RawChunk::default();
+            src.read_raw(first.start, &mut raw)?;
+            let es = src.chunk_elem_size(&raw)?;
+            src.pixel_type = PixelType::from_size(es).ok_or_else(|| {
+                ierr(format!(
+                    "{master_label}: {es}-byte pixels are not supported (u16 and u32 only)"
+                ))
+            })?;
+            let s = &src.sources[first.source];
+            let stored = chunk::elem_type(&s.ds)?;
+            let filter_es = chunk::filters(&s.ds)?
+                .first()
+                .and_then(|f| f.params.get(2).copied());
+            let declared_es = match declared {
+                DeclaredType::Unsigned(n) | DeclaredType::Signed(n) => n,
+            };
+            if stored.size() != es
+                || filter_es.is_some_and(|f| f as usize != es)
+                || declared_es != es
+            {
+                tracing::warn!(
+                    "{}: element sizes disagree: chunk header {es} bytes, source dtype {stored}, \
+                     filter elem_size {filter_es:?}, declared dtype {declared:?}; decoding \
+                     {es}-byte elements",
+                    s.label
+                );
+            }
+        }
+        Ok(src)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn data_path(&self) -> &str {
+        &self.data_path
+    }
+
+    fn locate(&self, index: usize) -> Result<(&Source, usize)> {
+        let i = self.segments.partition_point(|s| s.start + s.len <= index);
+        match self.segments.get(i) {
+            Some(s) if s.start <= index => {
+                Ok((&self.sources[s.source], s.src_start + index - s.start))
+            }
+            _ => Err(ierr(format!(
+                "{}//{}: frame {index} is not mapped to any source",
+                self.path.display(),
+                self.data_path
+            ))),
+        }
+    }
+
+    fn frame_pixels(&self) -> usize {
+        self.shape.0 * self.shape.1
+    }
+
+    /// The element size a chunk holds, checked against the frame size.
+    fn chunk_elem_size(&self, raw: &RawChunk) -> Result<usize> {
+        let n = self.frame_pixels();
+        let bytes = if raw.compressed {
+            bslz4::Header::parse(&raw.bytes)
+                .map_err(|e| ierr(format!("frame {}: {e}", raw.index)))?
+                .uncompressed as usize
+        } else {
+            raw.bytes.len()
+        };
+        if n == 0 || !bytes.is_multiple_of(n) || !matches!(bytes / n, 1 | 2 | 4 | 8) {
+            return Err(ierr(format!(
+                "frame {}: chunk holds {bytes} bytes, inconsistent with a {} × {} frame",
+                raw.index, self.shape.0, self.shape.1
+            )));
+        }
+        Ok(bytes / n)
+    }
+}
+
+/// Open the dataset a VDS mapping refers to, relative to the master file.
+fn open_mapping_source(
+    master: &File,
+    dir: &Path,
+    m: &VdsMapping,
+) -> std::result::Result<(hdf5::Dataset, String), String> {
+    if m.file.contains('%') || m.dataset.contains('%') {
+        return Err(format!(
+            "printf-style source names ({} // {}) are not supported",
+            m.file, m.dataset
+        ));
+    }
+    if m.file == "." {
+        // Usually an external link in the master (DLS: data_00000N → file.h5//data).
+        let ds = master
+            .dataset(&m.dataset)
+            .map_err(|e| format!("source {}: {e}", m.dataset))?;
+        let label = match h5::external_link(
+            &master
+                .group(parent(&m.dataset))
+                .map_err(|e| e.to_string())?,
+            basename(&m.dataset),
+        ) {
+            Some((f, p)) => format!("{}//{p}", dir.join(f).display()),
+            None => format!("{}//{}", master.path.display(), m.dataset),
+        };
+        Ok((ds, label))
+    } else {
+        let p = Path::new(&m.file);
+        let p = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            dir.join(p)
+        };
+        let f = File::open(&p).map_err(|e| e.to_string())?;
+        let ds = f.dataset(&m.dataset).map_err(|e| e.to_string())?;
+        Ok((ds, format!("{}//{}", p.display(), m.dataset)))
+    }
+}
+
+fn parent(p: &str) -> &str {
+    match p.rfind('/') {
+        Some(0) => "/",
+        Some(i) => &p[..i],
+        None => ".",
+    }
+}
+
+fn basename(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+/// Check that a source dataset has the supported chunked bitshuffle/LZ4 layout.
+fn check_source(ds: hdf5::Dataset, label: String, frame: (usize, usize)) -> Result<Source> {
+    let fail = |rule: String| Err(ierr(format!("{label}: {rule}")));
+    let shape = ds.shape();
+    if shape.len() != 3 || (shape[1], shape[2]) != frame {
+        return fail(format!(
+            "shape {shape:?} does not hold {} × {} frames",
+            frame.0, frame.1
+        ));
+    }
+    match chunk::layout(&ds)? {
+        Layout::Chunked => {}
+        other => {
+            return fail(format!(
+                "{other:?} layout; only chunked bitshuffle/LZ4 data with one chunk per frame \
+                 is supported"
+            ));
+        }
+    }
+    let dims = chunk::chunk_dims(&ds)?;
+    if dims != [1, frame.0, frame.1] {
+        return fail(format!(
+            "chunks of {dims:?}; only one chunk per frame ([1, {}, {}]) is supported",
+            frame.0, frame.1
+        ));
+    }
+    let filters = chunk::filters(&ds)?;
+    let ok = filters.len() == 1
+        && filters[0].id == bslz4::FILTER_ID as i32
+        && filters[0].params.get(4) == Some(&bslz4::COMPRESS_LZ4);
+    if !ok {
+        let names: Vec<String> = filters
+            .iter()
+            .map(|f| format!("{} (id {}, params {:?})", f.name, f.id, f.params))
+            .collect();
+        return fail(format!(
+            "filters [{}]; only bitshuffle with LZ4 (id 32008, compression 2) is supported",
+            names.join(", ")
+        ));
+    }
+    match chunk::elem_type(&ds)? {
+        ElemType::Float(_) => return fail("floating-point data is not supported".into()),
+        ElemType::Unsigned(_) | ElemType::Signed(_) => {}
+    }
+    Ok(Source {
+        optional: filters[0].flags & 1 != 0,
+        ds,
+        label,
+    })
+}
+
+impl ImageSource for NexusImageSource {
+    fn n_images(&self) -> usize {
+        self.n_images
+    }
+
+    fn shape(&self) -> (usize, usize) {
+        self.shape
+    }
+
+    fn pixel_type(&self) -> PixelType {
+        self.pixel_type
+    }
+
+    fn value_map(&self) -> ValueMap {
+        self.value_map
+    }
+
+    fn read_raw(&self, index: usize, out: &mut RawChunk) -> Result<()> {
+        if index >= self.n_images {
+            return Err(ierr(format!(
+                "frame {index} out of range (0..{})",
+                self.n_images
+            )));
+        }
+        let (src, frame) = self.locate(index)?;
+        let mask = chunk::read_chunk(&src.ds, &[frame as u64, 0, 0], &mut out.bytes)
+            .map_err(|e| ierr(format!("{}: frame {frame}: {}", src.label, e.message)))?;
+        if mask & 1 != 0 && !src.optional {
+            return Err(ierr(format!(
+                "{}: frame {frame}: the mandatory filter was skipped",
+                src.label
+            )));
+        }
+        out.index = index;
+        out.compressed = mask & 1 == 0;
+        Ok(())
+    }
+
+    fn decode_into(&self, raw: &RawChunk, out: &mut ImageBuf) -> Result<()> {
+        let es = self.chunk_elem_size(raw)?;
+        if es != self.pixel_type.size() {
+            return Err(ierr(format!(
+                "frame {}: {es}-byte pixels, but the dataset's frames are {}-byte",
+                raw.index,
+                self.pixel_type.size()
+            )));
+        }
+        out.reset(self.pixel_type, self.frame_pixels());
+        let bytes = out.as_bytes_mut();
+        if raw.compressed {
+            bslz4::decode(&raw.bytes, es, bytes)
+                .map_err(|e| ierr(format!("frame {}: {e}", raw.index)))?;
+        } else {
+            bytes.copy_from_slice(&raw.bytes);
+        }
+        if cfg!(target_endian = "big") {
+            return Err(ierr("big-endian hosts are not supported"));
+        }
+        Ok(())
+    }
+}

@@ -18,7 +18,7 @@ publish = false
 # Internal crates
 dx2rs = { path = "crates/dx2rs" }
 # quicken-accel = { path = "crates/accel" }
-# quicken-codecs = { path = "crates/codecs" }
+quicken-codecs = { path = "crates/codecs" }
 quicken-h5io = { path = "crates/h5io" }
 # quicken-reflection = { path = "crates/reflection" }
 # quicken-spotfinder = { path = "crates/spotfinder" }
@@ -30,6 +30,8 @@ hdf5-sys = { package = "hdf5-metno-sys", version = "0.12.7" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 tracing = "0.1"
+bytemuck = "1"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "checked-decode"] }
 tracing-subscriber = "0.3"
 #
 # External projects
@@ -51,4 +53,8 @@ debug = "line-tables-only" # keep profiles/backtraces usable
 
 [profile.dev.package."*"]
 # Dependencies optimised even in dev builds; pixel loops are unusable at opt-level 0.
+opt-level = 2
+
+[profile.dev.package.quicken-codecs]
+# The decode loops, likewise (the image parity tests decode full Eiger frames).
 opt-level = 2

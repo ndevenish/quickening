@@ -230,8 +230,9 @@ detector, …) indices, instead of 100k JSON objects.
 
 Read as raw chunks with `H5Dread_chunk`, one chunk per image ([ingest.md](ingest.md)). Facts from
 `bitshuffle_core.c` / `bitshuffle.c` (a vendored copy is in
-`/Users/nickd/dials/fauxdin/gw-eiger/RED_DIAMOND/`). Verify the header fields against a
-real chunk before relying on them.
+`/Users/nickd/dials/fauxdin/gw-eiger/RED_DIAMOND/`). Implemented in `quicken-codecs`
+(`bslz4`, scalar `bitshuffle`); decoded frames match dxtbx pixel for pixel on both
+reference sets (M3).
 
 ```
 chunk  = header block* last_block? leftover

@@ -8,9 +8,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
+quicken-codecs.workspace = true
+tracing.workspace = true
 quicken-h5io.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+hdf5-sys.workspace = true
+ndarray = "0.17"
+quicken-codecs.workspace = true
+sha2 = "0.10"

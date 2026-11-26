@@ -243,13 +243,16 @@ facilities' Nexus layouts) slot in. Phase 1 implements **NXmx** only, following
 ```rust
 trait ImageSource: Send + Sync {
     fn n_images(&self) -> usize;
-    fn pixel_type(&self) -> PixelType;                  // U16 | U32 | I32 | F32…
-    fn raw_chunk(&self, index: usize) -> Result<RawChunk>; // compressed bytes + filter info
+    fn shape(&self) -> (usize, usize);                  // (slow, fast)
+    fn pixel_type(&self) -> PixelType;                  // stored type: U16 | U32
+    fn value_map(&self) -> ValueMap;                    // stored → dxtbx values (ingest §4)
+    fn read_raw(&self, index: usize, out: &mut RawChunk) -> Result<()>; // bytes + filter mask
     fn decode_into(&self, chunk: &RawChunk, out: &mut ImageBuf) -> Result<()>;
 }
 ```
 
-Splitting `raw_chunk` (I/O, ideally serial per file) from `decode_into` (CPU, parallel) is
+`dx2rs::image` (M3) implements it for NXmx as `NexusImageSource`. Splitting `read_raw`
+(I/O, ideally serial per file) from `decode_into` (CPU, parallel) is
 the core performance decision ([ingest](docs/ingest.md)). Generic code is monomorphised
 over the pixel type, so there is no per-pixel branch and no separate 16-bit and 32-bit
 builds.
@@ -372,7 +375,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | (later) | `phil-derive` proc-macro; port quicken commands to it | Derived masters parse with phil-rs and `libtbx.phil`; defaults extract to `Default` |
 | M1 ✅ | `dx2rs` models + `.expt` JSON round-trip (ImageSequence, including still sequences) | `.expt` files written by current DIALS for the reference sets (rotation with a multi-axis goniometer, still sequence) round-trip to semantically identical files, apart from the one history entry quicken appends |
 | M2 (done except grid-scan check) | NXmx `Format`: `quicken import` for serial and rotation | `imported.expt` matches `dials.import` on the reference sets (multi-axis goniometer included; history compared up to timestamp/dispatcher) |
-| M3 | `h5io` direct chunk read + `codecs` (scalar), `ImageSource` with layout check and whole-frame VDS resolution ([ingest §3–4](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical images vs dxtbx on Eiger data (u16 thaumatin, u32 albion) and on VDS/source dtype-mismatch fixtures (both directions); every unsupported layout aborts with a clear error (tests) |
+| M3 ✅ | `h5io` direct chunk read + `codecs` (scalar), `ImageSource` with layout check and whole-frame VDS resolution ([ingest §3–4](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical images vs dxtbx on Eiger data (u16 thaumatin, u32 albion) and on VDS/source dtype-mismatch fixtures (both directions); every unsupported layout aborts with a clear error (tests) |
 | M4 | `quicken screen` core ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)): banded threshold (staged reference + first fused CPU kernel), moment labelling, spot counts, Parquet table, `--select`/`select`, frame list | Hit-classification ROC on albion and grid scans reported against `dials.ssx_index`; fused kernel bit-identical to staged reference |
 | M4b | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
 | M5 | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |

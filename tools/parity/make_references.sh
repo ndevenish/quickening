@@ -3,7 +3,8 @@
 #
 # Usage: tools/parity/make_references.sh [OUT_DIR]
 #   OUT_DIR defaults to $QUICKEN_REF_DIR or /Users/nickd/dials/data/quicken_ref.
-# Needs DIALS on PATH (source <dials>/dials) and DIALS_DATA.
+# Needs DIALS on PATH (source <dials>/dials), DIALS_DATA, and hdf5plugin in DIALS'
+# Python (for the VDS fixtures).
 set -euo pipefail
 out="${1:-${QUICKEN_REF_DIR:-/Users/nickd/dials/data/quicken_ref}}"
 data="${DIALS_DATA:-/Users/nickd/dials/data/dials_data}"
@@ -18,5 +19,20 @@ imp "$data/image_examples/dectris_eiger_master.h5" output.experiments=dectris_ei
 if [ -e "$albion/albion_3055.nxs" ]; then
   imp "$albion/albion_3055.nxs" convert_stills_to_sequences=True \
       output.experiments=albion_still_sequence.expt
+fi
+
+# Image parity (M3): per-frame hashes of dxtbx's pixel values, and the VDS/source dtype
+# mismatch fixtures built from thaumatin.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+hashes() { libtbx.python "$here/image_hashes.py" "$@" > /dev/null; }
+thau="$data/thaumatin_i03_rotation/thau_2_1.nxs"
+hashes "$thau" thaumatin_image_hashes.json
+libtbx.python "$here/make_vds_fixtures.py" "$(dirname "$thau")" vds_mismatch
+for f in vds_u16_src_u32 vds_u32_src_u16; do
+  hashes "vds_mismatch/$f.nxs" "vds_mismatch/$f.hashes.json" 0 1 2
+done
+if [ -e "$albion/albion_3055.nxs" ]; then
+  hashes "$albion/albion_3055.nxs" albion_image_hashes.json \
+      0 1 2 100 250 500 750 998 999 1000 1001 1200 1400 1598 1599
 fi
 echo "references written to $out"

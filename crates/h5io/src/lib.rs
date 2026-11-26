@@ -5,6 +5,8 @@
 //! The HDF5 C library is not reentrant; `hdf5-metno` serialises calls through a global
 //! lock, so all HDF5 work should happen on dedicated reader threads (docs/ingest.md §1).
 
+pub mod chunk;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +31,7 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn err(path: impl Into<String>, e: impl fmt::Display) -> Error {
+pub(crate) fn err(path: impl Into<String>, e: impl fmt::Display) -> Error {
     Error {
         path: path.into(),
         message: e.to_string(),

@@ -7,6 +7,7 @@
 pub mod format;
 pub mod geometry;
 pub mod identifier;
+pub mod image;
 pub mod model;
 pub mod serialize;
 
