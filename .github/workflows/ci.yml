@@ -17,13 +17,13 @@ jobs:
         # Login shell, so the micromamba environment is active in every step.
         shell: bash -el {0}
     steps:
-      # phil-rs is a private submodule with an SSH URL. checkout rewrites it to HTTPS and
-      # authenticates with this token, which needs read access to ndevenish/phil-rs
-      # (the default GITHUB_TOKEN only covers this repository).
+      # phil-rs is a submodule (HTTPS URL). While it is private, checkout needs a token
+      # with read access to ndevenish/phil-rs: the default GITHUB_TOKEN only covers this
+      # repository. If phil-rs becomes public, the token can be dropped.
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-          token: ${{ secrets.SUBMODULE_TOKEN }}
+          token: ${{ secrets.SUBMODULE_TOKEN || github.token }}
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-file: environment.yml
