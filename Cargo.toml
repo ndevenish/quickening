@@ -23,6 +23,7 @@ quicken-h5io = { path = "crates/h5io" }
 # quicken-reflection = { path = "crates/reflection" }
 quicken-spotfinder = { path = "crates/spotfinder" }
 quicken-screen = { path = "crates/screen" }
+quicken-nxsubset = { path = "crates/nxsubset" }
 #
 # External crates
 clap = { version = "4.6", features = ["derive", "wrap_help"] }

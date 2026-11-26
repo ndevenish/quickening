@@ -12,6 +12,11 @@ output {
     .help = "Write the image numbers (1-based) of frames passing 'select' here, as"
             "inclusive ranges, one per line."
     .type = str
+  nxs = None
+    .help = "Write a NeXus file of the frames passing 'select' here: a copy of the"
+            "input master file whose image data is a virtual dataset over only"
+            "those frames. It must be in the input's folder. Not for rotation data."
+    .type = str
   log = 'quicken.screen.log'
     .help = "The log filename"
     .type = str

@@ -111,6 +111,8 @@ quickening/
       src/gpu/               #   wgpu / cuda (later)
     screen/                  # per-frame features (FWHM, rings, beam centre), Arrow table,
                              #   selection-expression parser
+    nxsubset/                # NeXus file of selected frames (VDS over the data files);
+                             #   HDF5/NeXus only, independent of the other crates
     accel/                   # backend trait, CPU feature detection, dispatch, buffer pools
     quicken/                 # the binary: CLI, subcommand resolution, pipelines, reporting
   external/phil-rs/          # git submodule → github.com/ndevenish/phil-rs (docs/phil.md)
@@ -120,7 +122,7 @@ quickening/
 
 Package names: `dx2rs` and `quicken` keep their names. The other crates are published
 under a `quicken-` prefix (`quicken-h5io`, `quicken-codecs`, `quicken-accel`,
-`quicken-reflection`, `quicken-spotfinder`, `quicken-screen`) so their generic directory names don't read as
+`quicken-reflection`, `quicken-spotfinder`, `quicken-screen`, `quicken-nxsubset`) so their generic directory names don't read as
 third-party crates. Workspace settings: edition 2024, `rust-version = "1.100"` (no
 `rust-toolchain.toml` pin; use the current stable), release profile with fat LTO and one
 codegen unit, and dependencies optimised in dev builds.
@@ -379,7 +381,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M4 (done except grid-scan ROC: data not downloaded) | `quicken screen` core ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)): banded threshold (staged reference + first fused CPU kernel), moment labelling, spot counts, Parquet table, `--select`/`select`, frame list | Hit-classification ROC on albion and grid scans reported against `dials.ssx_index`; fused kernel bit-identical to staged reference |
 | M4c ✅ | Benchmark app (`quicken bench`, a subcommand: PLAN §3 keeps one binary): each kernel (decode, staged and fused thresholds, labelling) and whole-pipeline runs on real or synthetic data, JSON results with machine and build details, and a compare tool, to run across targets, drivers and backends | Runs on this machine; results from two machines compare side by side |
 | M4b (done except beam-shift recovery on real data: none suitable yet, validation §3) | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
-| M4d | `screen` writes a NeXus file of the selected frames (`output.nxs`): a copy of the input whose `data` is a VDS over only the selected images, serial and grid data first ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)) | `dials.import` on the output gives the same models as on the input, and pixel-identical images at the selected frames; rotation input is refused |
+| M4d ✅ | `screen` writes a NeXus file of the selected frames (`output.nxs`): a copy of the input whose `data` is a VDS over only the selected images, serial and grid data first ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)) | `dials.import` on the output gives the same models as on the input, and pixel-identical images at the selected frames; rotation input is refused |
 | M5 | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |
 | M6 | Rotation 3D merge | Rotation spots match DIALS on `thaumatin_i03_rotation` |
 | M7 (started: aarch64 kernel and bitshuffle, validation §4) | Performance: pipeline, fused SIMD kernels (multiversion) for all algorithms, buffer pools, benchmarks; decide fusion granularity | Documented frames/s for `screen` and `fs`; fused paths bit-identical to staged references |

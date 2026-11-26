@@ -37,6 +37,13 @@ large ones skip when the directory is absent.
   or all with `QUICKEN_ALL_FRAMES=1`), 15 albion frames, and the two VDS/source
   dtype-mismatch fixtures (`vds_mismatch/`).
 - `.refl`: match spots per image by centroid, then compare all columns.
+- `screen output.nxs` subsets (M4d): `check_subset.py INPUT SUBSET` compares dxtbx's
+  beam, detector, goniometer and scan at the selected frames, and raw pixels (every
+  `--every`-th frame and both sides of every gap; `--every 0`: models only). **2026-11-27:**
+  albion, 694 frames in 3 mappings and 19 frames in 13 mappings (all 19 compared),
+  identical; grid scans `thau_3_113`/`114` (16 and 24 frames; models only, the data files
+  are partial), identical, and `dials.import` gives one scan per selected image as on the
+  input. Screening the 19-frame subset reproduces the input's table rows exactly.
 
 The harness runs in CI wherever DIALS is available. The `fast-feedback-service` `baseline/`
 implementations are a second reference for the exact threshold semantics.

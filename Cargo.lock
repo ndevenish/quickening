@@ -973,6 +973,7 @@ dependencies = [
  "phil-rs",
  "quicken-codecs",
  "quicken-h5io",
+ "quicken-nxsubset",
  "quicken-screen",
  "quicken-spotfinder",
  "rayon",
@@ -1000,6 +1001,15 @@ version = "0.1.0"
 dependencies = [
  "hdf5-metno",
  "hdf5-metno-sys",
+]
+
+[[package]]
+name = "quicken-nxsubset"
+version = "0.1.0"
+dependencies = [
+ "hdf5-metno-sys",
+ "ndarray",
+ "quicken-h5io",
 ]
 
 [[package]]

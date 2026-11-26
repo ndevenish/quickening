@@ -45,6 +45,7 @@ pub struct Output {
     /// `None`: don't print.
     pub print_table: Option<PrintTable>,
     pub selected: Option<String>,
+    pub nxs: Option<String>,
     pub log: Option<String>,
     pub hot_pixel_mask: Option<String>,
     pub masked_nxs: Option<String>,

@@ -45,16 +45,29 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     if params.output.selected.is_some() && select.is_none() {
         return Err("output.selected needs a 'select' expression".into());
     }
+    if params.output.nxs.is_some() && select.is_none() {
+        return Err("output.nxs needs a 'select' expression".into());
+    }
     if params.output.print_table == Some(PrintTable::Selected) && select.is_none() {
         return Err("print_table=selected needs a 'select' expression".into());
     }
     if let [one] = inputs
         && is_table(one)
     {
+        if params.output.nxs.is_some() {
+            return Err("output.nxs needs the image data as input, not a table".into());
+        }
         return select_from_table(one, params, select.as_ref());
     }
     let list = super::load_experiments(inputs)?;
     let job = Job::new(&list, params)?;
+    if params.output.nxs.is_some() && job.rotation {
+        return Err(
+            "output.nxs: a subset of a rotation sweep is not a valid sweep; \
+                    it is written for serial and grid-scan data only"
+                .into(),
+        );
+    }
     let threads =
         nproc.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
     info!(
@@ -139,7 +152,38 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             params.output.table.as_deref().unwrap_or("")
         );
     }
-    report_selection(params, select.as_ref(), &selected, stats.frames)
+    report_selection(params, select.as_ref(), &selected, stats.frames)?;
+    if let Some(out) = &params.output.nxs {
+        write_nxs(
+            Path::new(&list.imagesets[0].template),
+            Path::new(out),
+            &selected,
+        )?;
+    }
+    Ok(())
+}
+
+/// Write `output.nxs`: the input master with only the selected images
+/// (`quicken_nxsubset`, docs/spotfinding.md §4).
+fn write_nxs(input: &Path, output: &Path, selected: &[u32]) -> CommandResult {
+    let mut frames: Vec<usize> = selected.iter().map(|&i| i as usize - 1).collect();
+    frames.sort_unstable();
+    frames.dedup();
+    if frames.is_empty() {
+        warn!("No images selected; not writing {}", output.display());
+        return Ok(());
+    }
+    let r =
+        quicken_nxsubset::write(input, output, &frames).map_err(|e| format!("output.nxs: {e}"))?;
+    info!(
+        "Wrote {} images to {} ({} VDS mappings; original image numbers in \
+         NXdata/{})",
+        r.n_frames,
+        output.display(),
+        r.blocks.len(),
+        quicken_nxsubset::ORIGINAL_IMAGE
+    );
+    Ok(())
 }
 
 /// Log the hot pixels and write the masks asked for.

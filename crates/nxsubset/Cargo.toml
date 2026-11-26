@@ -1,0 +1,18 @@
+[package]
+name = "quicken-nxsubset"
+description = "Write a NeXus file holding a subset of another's frames, as a VDS over the original data files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hdf5-sys.workspace = true
+quicken-h5io.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+ndarray = "0.17"

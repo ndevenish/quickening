@@ -324,38 +324,39 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
 - `output.selected`: the selected image numbers as inclusive ranges, one per line
   (`12`, `15-20`). Later: a sparse `.expt` that keeps original indices (as
   `--hits-only`) and goes straight into `dials.ssx_index`.
-- **Planned (M4d): `output.nxs`**, a NeXus file of the selected frames: the input
-  unchanged except that `/entry/data/data` is a VDS over only the selected images, so it
-  is small, standalone and readable by any NeXus tool (the sparse `.expt` above serves
-  DIALS without writing HDF5). The VDS is the easy part (`dx2rs` tests already build one
-  through `hdf5-sys`). The rest:
-  - **Copy, then edit in place (decided 2026-11-27):** the output goes in the input's
-    folder, so a byte copy of the `.nxs` keeps its relative external links
-    (`_meta.h5`, `data_00000N.h5`) valid. Then replace `/entry/data/data` and each
-    per-frame array: unlink, recreate under the same name with the old attributes.
-    NeXus files often hard-link one dataset under several names (`/entry/data/data` and
-    `…/detector/data`, the omega axis in both the transformations and `NXdata`), so
-    find every name of each replaced object and relink them all. HDF5 does not reclaim
-    the unlinked space; that is a few KB for a normal master file, so a master file
-    holding image data inline is refused (or, later, rebuilt object by object with
-    `H5Ocopy`). Object references to replaced datasets: check on the test files.
-  - **Map to the real sources:** when the input's `data` is itself a VDS (Diamond) or
-    external links (Dectris), the new VDS points at the underlying files, never VDS on
-    VDS. Each run of selected frames that is consecutive *and* contiguous in one source
-    dataset becomes a single block mapping, so reads of consecutive frames do not
-    resolve the VDS per frame; a run crossing a data-file boundary splits there.
-  - **Subset per-image arrays** to the same frames: the scan axis (omega/phi), grid-scan
-    sample positions, and any other per-frame dataset, or `dials.import` sees mismatched
-    lengths. Rewriting them is cheap (they are small); finding them all is the risky
-    part. Start from the NXmx fields dxtbx reads and abort on any other dataset whose
-    length is the frame count rather than guess.
-  - **Rotation input is refused:** a subset of a sweep has omega gaps and is not a valid
-    rotation `ImageSequence`. Serial and grid data first.
+- `output.nxs` (M4d, needs `select`): a NeXus file of the selected frames, the input
+  unchanged except that `/entry/data/data` is a VDS over only those frames, so it is
+  small, standalone and readable by any NeXus tool (the sparse `.expt` above would serve
+  DIALS without writing HDF5). The `quicken-nxsubset` crate writes it; it knows only
+  HDF5 and NeXus (no dx2rs), and `screen` only calls it with the input path and the
+  0-based frames.
+  - **Copy, then edit in place (decided 2026-11-27):** the output must be in the
+    input's folder, so a byte copy of the `.nxs` keeps its relative external links
+    (`_meta.h5`, `data_00000N.h5`) valid; it refuses to overwrite the input or any file
+    the input links to. Each replaced dataset is unlinked and recreated under the same
+    name with its type and attributes (and the image VDS's fill value). Every hard-linked
+    name of it (`/entry/data/omega` is also `…/transformations/omega`) is found by a
+    walk of the file's hard links and relinked. HDF5 does not reclaim the unlinked space
+    (a few KB); a master file holding image data inline is refused. None of the
+    reference files hold object references, so they are not handled.
+  - **Mapped to the real sources:** when the input's `data` is a VDS whose sources are
+    external links in the master (Diamond), or itself an external link, the new VDS
+    points at the underlying files by their relative names (HDF5 resolves those against
+    the master's folder, whatever the working directory), never VDS on VDS. Each run of
+    selected frames consecutive in one source dataset is one block mapping; a run
+    crossing a data-file boundary splits there.
+  - **Per-image arrays subset to the same frames:** every dataset of length N (the frame
+    count) in an `NXtransformations` or `NXdata` group (omega, `omega_end`, grid
+    `sam_x/y/z`). Any other dataset of length N is an error (fixed vectors in
+    `NXdetector_module` excepted) rather than a guess. Numeric types only.
+  - **Rotation input is refused** (before screening): a subset of a sweep has omega
+    gaps and is not a valid rotation `ImageSequence`.
   - **Image numbers change** (frame 47 may become image 3), unlike `--hits-only`
-    (PLAN §10.4). Record the original 1-based image numbers in the file (e.g. a dataset
-    beside `data`) so results map back.
-  - Test data: albion (complete, Diamond VDS) first; the grid scans (data files only
-    partly downloaded, validation §1) for grid sample positions.
+    (PLAN §10.4). `NXdata/original_image` holds each frame's 1-based image number in
+    the input (attribute `original_file`); a subset of a subset keeps the first file's
+    numbers.
+  - Validated with `tools/parity/check_subset.py` on albion and the grid scans
+    ([validation §2](validation.md#2-parity-harness)).
 - `output.print_table` (`*all selected`; `None` turns it off): after screening, the
   table is printed to stdout
   (comfy-table, Unicode box, no lines between rows) under a legend of each column's
