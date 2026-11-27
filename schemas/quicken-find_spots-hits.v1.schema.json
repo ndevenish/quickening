@@ -1,0 +1,46 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-find_spots-hits.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "quicken find_spots output.hits (.json)",
+  "description": "The per-image hit table (docs/spotfinding.md §2), one object per image in image order.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "image": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "n_spots": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "total_intensity": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "d_min": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "is_hit": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      }
+    },
+    "required": [
+      "image",
+      "n_spots",
+      "total_intensity",
+      "d_min",
+      "is_hit"
+    ]
+  }
+}

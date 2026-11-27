@@ -583,7 +583,7 @@ fn table(spots: &[Spot]) -> ReflectionTable {
 }
 
 /// Columns of the per-image hit table (`output.hits`).
-fn hit_columns() -> Vec<(String, ColType)> {
+pub(crate) fn hit_columns() -> Vec<(String, ColType)> {
     [
         ("image", ColType::U32),
         ("n_spots", ColType::U32),
@@ -597,7 +597,7 @@ fn hit_columns() -> Vec<(String, ColType)> {
 }
 
 /// Columns of the flat spot table (`output.spots`): the `.refl` columns, vectors split.
-fn spot_columns() -> Vec<(String, ColType)> {
+pub(crate) fn spot_columns() -> Vec<(String, ColType)> {
     let mut c = vec![
         ("image".to_string(), ColType::U32),
         ("id".to_string(), ColType::I32),

@@ -3,6 +3,7 @@
 mod cli;
 mod commands;
 mod params;
+mod schemas;
 
 use std::process::ExitCode;
 
@@ -76,8 +77,8 @@ struct CommonArgs {
     /// Print the effective parameters as PHIL and exit.
     #[arg(short = 'c', long)]
     show_config: bool,
-    /// Print the JSON Schema of an output file and exit: `cells` (screen's
-    /// output.cells).
+    /// Print the JSON Schema of a JSON output and exit: screen `cells`, `overlays`,
+    /// `table`; find_spots `hits`, `spots`; bench `results`.
     #[arg(long, value_name = "OUTPUT")]
     show_schema: Option<String>,
     /// Expert level for parameter display.
@@ -242,17 +243,13 @@ fn main() -> ExitCode {
     }
     init_tracing(common.verbose);
     if let Some(name) = &common.show_schema {
-        return match (&cli.command, name.as_str()) {
-            (Command::Screen(_), "cells") => {
-                print!("{}", commands::cells_file::schema());
+        return match schemas::find(cli.command.name(), name) {
+            Ok(s) => {
+                print!("{}", (s.generate)());
                 ExitCode::SUCCESS
             }
-            (Command::Screen(_), _) => {
-                error!("no schema for '{name}': screen has `cells`");
-                ExitCode::from(2)
-            }
-            _ => {
-                error!("quicken {} has no output schemas", cli.command.name());
+            Err(e) => {
+                error!("{e}");
                 ExitCode::from(2)
             }
         };

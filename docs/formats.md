@@ -321,3 +321,36 @@ protocol from 2: DIALS 2026.10 writes protocol 5 with memo and framing, and the 
 into the static mask as dxtbx's `get_mask` and `dials.find_spots` do; checked on 40
 frames masked by `dials.generate_mask`: the same spots as `dials.find_spots`.
 
+---
+
+## 6. quicken's own JSON outputs and their schemas
+
+Decided 2026-11-28. Each JSON output quicken defines (not `.expt`, a dxtbx format) has a
+JSON Schema (draft 2020-12), checked in under `schemas/` and printed by
+`quicken <command> --show-schema=<output>`, so calling programs can validate what they
+read:
+
+| Command | `--show-schema=` | Output | Schema file |
+|---|---|---|---|
+| `screen` | `cells` | `output.cells` ([indexing §2.4](indexing.md#24-output)) | `quicken-screen-cells.v1.schema.json` |
+| `screen` | `overlays` | `output.overlays`, JSON Lines: the schema is of one line, a `dataset` or `frame` record by `type` ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)) | `quicken-screen-overlays.v1.schema.json` |
+| `screen` | `table` | `output.table` as `.json` | `quicken-screen-table.v1.schema.json` |
+| `find_spots` | `hits`, `spots` | `output.hits`, `output.spots` as `.json` ([spotfinding §2](spotfinding.md#2-hit-finding-outputs)) | `quicken-find_spots-{hits,spots}.v1.schema.json` |
+| `bench` | `results` | the results file ([validation §4](validation.md#4-benchmarks)) | `quicken-bench-results.v1.schema.json` |
+
+- **`$id`** is `https://github.com/ndevenish/quickening/schemas/<file name>`. The file
+  name carries the version (`.v1.`), bumped on an incompatible change; adding a field is
+  compatible, and unknown fields are allowed everywhere.
+- **`$schema`** in the output names that `$id`: in `output.cells`, the bench results and
+  each overlays `dataset` record. The `.json` tables are bare arrays of row objects
+  (the same layout as `.csv`/`.parquet`), so they carry none. In a table, integer
+  columns are integers and float columns are numbers, or `null` for NaN.
+- **Generated, not hand-written:** from the serde types with schemars
+  (`commands/{cells,overlays,bench}_file.rs`, whose doc comments are the descriptions),
+  and from the column lists for the tables (`crates/quicken/src/schemas.rs`, the
+  registry). A test fails when a checked-in file differs or is left over, so any output
+  change shows up as a schema diff; `QUICKEN_UPDATE_SCHEMAS=1 cargo test` rewrites them.
+  Other tests validate sample outputs (constructed, and as `TableWriter` and `bench`
+  write them) with the `jsonschema` crate, and
+  `QUICKEN_VALIDATE=<command>:<output>:<file> cargo test -p quicken validate_given_file`
+  validates a real file. All six validated on PAL run 283/293 outputs (2026-11-28).

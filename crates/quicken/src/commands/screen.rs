@@ -29,7 +29,7 @@ use quicken_spotfinder::{Dispersion, ImageSpots, PixelMask, PoissonLocal, cpu, l
 use rayon::prelude::*;
 use tracing::{info, warn};
 
-use super::CommandResult;
+use super::{CommandResult, overlays_file};
 use crate::params::screen::{Algorithm, ImageFormat, ImagesWhich, Params, PrintTable};
 
 fn is_table(p: &Path) -> bool {
@@ -1022,15 +1022,8 @@ fn r2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn xy(p: (f64, f64)) -> serde_json::Value {
-    serde_json::json!([r2(p.0), r2(p.1)])
-}
-
-/// Add the input file number (several files) to an overlay record.
-fn with_file(record: &mut serde_json::Value, file: Option<u32>) {
-    if let (Some(f), Some(m)) = (file, record.as_object_mut()) {
-        m.insert("file".into(), f.into());
-    }
+fn xy(p: (f64, f64)) -> overlays_file::Point {
+    [r2(p.0), r2(p.1)]
 }
 
 impl OverlayWriter {
@@ -1045,30 +1038,25 @@ impl OverlayWriter {
     /// The `dataset` record before a file's frames (with several files, one per file).
     fn dataset(&mut self, job: &Job) -> Result<(), String> {
         let (h, wd) = job.source.shape();
-        let rings: Vec<_> = job
-            .resolution_rings
-            .iter()
-            .map(|r| {
-                serde_json::json!({
-                    "d": r.d,
-                    "points": r.points.iter().map(|&p| xy(p)).collect::<Vec<_>>(),
+        self.line(&overlays_file::Record::Dataset(overlays_file::Dataset {
+            schema: overlays_file::SCHEMA_ID,
+            source: job.name.clone(),
+            file: job.file,
+            coordinates: overlays_file::COORDINATES,
+            image_size: [wd, h],
+            beam_centre: job.beam_centre.map(xy),
+            resolution_rings: job
+                .resolution_rings
+                .iter()
+                .map(|r| overlays_file::ResolutionRing {
+                    d: r.d,
+                    points: r.points.iter().map(|&p| xy(p)).collect(),
                 })
-            })
-            .collect();
-        let mut record = serde_json::json!({
-            "type": "dataset",
-            "source": job.name,
-            "coordinates": "pixels (fast, slow), pixel i spanning [i, i+1); \
-                            bbox [x0, x1, y0, y1] with exclusive upper bounds",
-            "image_size": [wd, h],
-            "beam_centre": job.beam_centre.map(xy),
-            "resolution_rings": rings,
-        });
-        with_file(&mut record, job.file);
-        self.line(&record)
+                .collect(),
+        }))
     }
 
-    fn line(&mut self, v: &serde_json::Value) -> Result<(), String> {
+    fn line(&mut self, v: &overlays_file::Record) -> Result<(), String> {
         serde_json::to_writer(&mut self.out, v)
             .map_err(io::Error::from)
             .and_then(|()| self.out.write_all(b"\n"))
@@ -1076,54 +1064,50 @@ impl OverlayWriter {
     }
 
     fn push(&mut self, job: &Job, image: u32, o: &FrameOverlay) -> Result<(), String> {
-        let spots: Vec<_> = o
-            .spots
-            .iter()
-            .map(|(b, c)| serde_json::json!({ "bbox": b, "centroid": c.map(xy) }))
-            .collect();
         let centre = o.fitted_centre(job.beam_centre);
-        let rings: Vec<_> = o
+        let rings = o
             .rings
             .iter()
             .flat_map(|r| &r.rings)
             .zip(o.found_rings(job.beam_centre))
-            .map(|(r, f)| {
-                serde_json::json!({
-                    "centre": xy(f.centre),
-                    "radius": r2(r.radius),
-                    "d": r.d,
-                    "z": r.z,
-                    "coverage": r.coverage,
-                    "from_profile": r.from_profile,
-                    "from_spots": r.from_spots,
-                })
+            .map(|(r, f)| overlays_file::Ring {
+                centre: xy(f.centre),
+                radius: r2(r.radius),
+                d: r.d,
+                z: r.z,
+                coverage: r.coverage,
+                from_profile: r.from_profile,
+                from_spots: r.from_spots,
             })
             .collect();
-        let fit = o
+        let beam_centre_fit = o
             .rings
             .as_ref()
             .and_then(|r| r.offset)
             .zip(centre)
-            .map(|(f, c)| {
-                serde_json::json!({
-                    "centre": xy(c),
-                    "dx": f.dx,
-                    "dy": f.dy,
-                    "sigma": f.sigma,
-                    "rms": f.rms,
-                    "n": f.n,
-                })
+            .map(|(f, c)| overlays_file::BeamCentreFit {
+                centre: xy(c),
+                dx: f.dx,
+                dy: f.dy,
+                sigma: f.sigma,
+                rms: f.rms,
+                n: f.n,
             });
-        let mut record = serde_json::json!({
-            "type": "frame",
-            "image": image,
-            "image_file": o.image_file.as_ref().map(|p| p.display().to_string()),
-            "spots": spots,
-            "rings": rings,
-            "beam_centre_fit": fit,
-        });
-        with_file(&mut record, job.file);
-        self.line(&record)
+        self.line(&overlays_file::Record::Frame(overlays_file::Frame {
+            image,
+            file: job.file,
+            image_file: o.image_file.as_ref().map(|p| p.display().to_string()),
+            spots: o
+                .spots
+                .iter()
+                .map(|&(bbox, c)| overlays_file::Spot {
+                    bbox,
+                    centroid: c.map(xy),
+                })
+                .collect(),
+            rings,
+            beam_centre_fit,
+        }))
     }
 
     fn finish(mut self) -> Result<(), String> {

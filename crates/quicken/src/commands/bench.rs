@@ -15,15 +15,16 @@ use quicken_codecs::{bitshuffle, bslz4};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::measure::DialsFilter;
 use quicken_spotfinder::{Dispersion, PixelMask, PoissonLocal, cpu, label, reference, synthetic};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tracing::info;
 
 use super::CommandResult;
+use super::bench_file::{
+    Build, CpuPerFrame, Data, KernelCheck, Machine, PipelineRun, Results, SCHEMA_ID,
+    SCHEMA_VERSION, Timing,
+};
 use super::screen::{Job, PipelineStats, Progress, run_pipeline};
 use crate::params::bench::{self as bp, Params};
-
-/// Bump when the JSON layout changes incompatibly.
-const SCHEMA: u32 = 1;
 
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
     let json_inputs: Vec<&PathBuf> = inputs
@@ -57,39 +58,41 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         job.frames.len(),
         job.source.pixel_type()
     );
-    let mut out = json!({
-        "schema": SCHEMA,
-        "timestamp": dx2rs::serialize::history::iso8601(
+    let mut out = Results {
+        schema_id: SCHEMA_ID,
+        schema: SCHEMA_VERSION,
+        timestamp: dx2rs::serialize::history::iso8601(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64)
+                .map_or(0, |d| d.as_secs() as i64),
         ),
-        "machine": machine(),
-        "build": build(),
-        "backend": "cpu",
-        "simd": "scalar (no SIMD kernels yet)",
-        "data": {
-            "source": job.name,
-            "shape": [h, w],
-            "pixel_type": format!("{:?}", job.source.pixel_type()),
-            "n_images": job.frames.len(),
+        machine: machine(),
+        build: build(),
+        backend: "cpu".into(),
+        simd: "scalar (no SIMD kernels yet)".into(),
+        data: Data {
+            source: job.name.clone(),
+            shape: [h, w],
+            pixel_type: format!("{:?}", job.source.pixel_type()),
+            n_images: job.frames.len(),
+            compressed_mb_per_frame: None,
         },
-    });
+        kernels: None,
+        kernel_check: None,
+        pipeline: None,
+    };
     if params.kernels {
         let (kernels, check, bytes) = bench_kernels(&job, params)?;
-        out["kernels"] = kernels;
-        out["kernel_check"] = check;
-        out["data"]["compressed_mb_per_frame"] = json!(bytes / 1e6);
+        out.kernels = Some(kernels);
+        out.kernel_check = Some(check);
+        out.data.compressed_mb_per_frame = Some(bytes / 1e6);
     }
     if params.pipeline {
-        out["pipeline"] = bench_pipeline(&job, params, nproc)?;
+        out.pipeline = Some(bench_pipeline(&job, params, nproc)?);
     }
     let path = params.output.json.clone().unwrap_or_else(|| {
-        let host = out["machine"]["hostname"]
-            .as_str()
-            .unwrap_or("host")
-            .to_string();
-        let t = out["timestamp"].as_str().unwrap_or("").replace(':', "");
+        let host = out.machine.hostname.as_deref().unwrap_or("host");
+        let t = out.timestamp.replace(':', "");
         format!("quicken-bench-{host}-{t}.json")
     });
     std::fs::write(&path, serde_json::to_string_pretty(&out).unwrap() + "\n")
@@ -117,27 +120,25 @@ impl Timings {
         r
     }
 
-    fn to_json(&self, pixels: usize) -> Value {
-        Value::Array(
-            self.0
-                .iter()
-                .map(|(name, v)| {
-                    let mut s = v.clone();
-                    s.sort_by(f64::total_cmp);
-                    let median = s[s.len() / 2];
-                    let mean = s.iter().sum::<f64>() / s.len() as f64;
-                    info!("  {name:<28} {:9.2} ms median", median * 1e3);
-                    json!({
-                        "name": name,
-                        "frames": s.len(),
-                        "median_ms": median * 1e3,
-                        "min_ms": s[0] * 1e3,
-                        "mean_ms": mean * 1e3,
-                        "mpix_per_s": pixels as f64 / median / 1e6,
-                    })
-                })
-                .collect(),
-        )
+    fn timings(&self, pixels: usize) -> Vec<Timing> {
+        self.0
+            .iter()
+            .map(|(name, v)| {
+                let mut s = v.clone();
+                s.sort_by(f64::total_cmp);
+                let median = s[s.len() / 2];
+                let mean = s.iter().sum::<f64>() / s.len() as f64;
+                info!("  {name:<28} {:9.2} ms median", median * 1e3);
+                Timing {
+                    name: name.to_string(),
+                    frames: s.len(),
+                    median_ms: median * 1e3,
+                    min_ms: s[0] * 1e3,
+                    mean_ms: mean * 1e3,
+                    mpix_per_s: pixels as f64 / median / 1e6,
+                }
+            })
+            .collect()
     }
 }
 
@@ -145,7 +146,7 @@ fn values(buf: &ImageBuf, map: &ValueMap) -> Vec<i32> {
     map.values(buf)
 }
 
-fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), String> {
+fn bench_kernels(job: &Job, params: &Params) -> Result<(Vec<Timing>, KernelCheck, f64), String> {
     let (h, w) = job.source.shape();
     let n = job.frames.len();
     let picks: Vec<usize> = (0..params.frames.min(n))
@@ -286,11 +287,11 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), Stri
         });
         info!("  frame {} done ({}/{})", frame, k + 1, picks.len());
     }
-    let check = json!({
-        "frames": if params.reference { picks.len() } else { 0 },
-        "identical": identical,
-    });
-    Ok((t.to_json(h * w), check, bytes / picks.len() as f64))
+    let check = KernelCheck {
+        frames: if params.reference { picks.len() } else { 0 },
+        identical,
+    };
+    Ok((t.timings(h * w), check, bytes / picks.len() as f64))
 }
 
 fn bytes_of(buf: &ImageBuf) -> &[u8] {
@@ -305,7 +306,11 @@ fn bytemuck_cast<T: Copy>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), std::mem::size_of_val(v)) }
 }
 
-fn bench_pipeline(job: &Job, params: &Params, nproc: Option<usize>) -> Result<Value, String> {
+fn bench_pipeline(
+    job: &Job,
+    params: &Params,
+    nproc: Option<usize>,
+) -> Result<Vec<PipelineRun>, String> {
     let all = nproc.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
     let mut threads = params
         .threads
@@ -326,20 +331,20 @@ fn bench_pipeline(job: &Job, params: &Params, nproc: Option<usize>) -> Result<Va
             s.kernel / s.frames as f64 * 1e3,
             s.post / s.frames as f64 * 1e3
         );
-        runs.push(json!({
-            "threads": t,
-            "frames": s.frames,
-            "wall_s": s.wall,
-            "frames_per_s": rate,
-            "cpu_ms_per_frame": {
-                "read": s.read / s.frames as f64 * 1e3,
-                "decode": s.decode / s.frames as f64 * 1e3,
-                "kernel": s.kernel / s.frames as f64 * 1e3,
-                "post": s.post / s.frames as f64 * 1e3,
+        runs.push(PipelineRun {
+            threads: t,
+            frames: s.frames,
+            wall_s: s.wall,
+            frames_per_s: rate,
+            cpu_ms_per_frame: CpuPerFrame {
+                read: s.read / s.frames as f64 * 1e3,
+                decode: s.decode / s.frames as f64 * 1e3,
+                kernel: s.kernel / s.frames as f64 * 1e3,
+                post: s.post / s.frames as f64 * 1e3,
             },
-        }));
+        });
     }
-    Ok(Value::Array(runs))
+    Ok(runs)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -518,7 +523,7 @@ fn cpu_features() -> Vec<&'static str> {
     f
 }
 
-fn machine() -> Value {
+fn machine() -> Machine {
     let (cpu, memory, os_version) = if cfg!(target_os = "macos") {
         (
             cmd("sysctl", &["-n", "machdep.cpu.brand_string"]),
@@ -541,30 +546,30 @@ fn machine() -> Value {
     } else {
         proc_field("/proc/cpuinfo", "cpu cores")
     };
-    json!({
-        "hostname": cmd("hostname", &["-s"]).or_else(|| cmd("hostname", &[])),
-        "cpu": cpu,
-        "arch": std::env::consts::ARCH,
-        "features": cpu_features(),
-        "logical_cores": std::thread::available_parallelism().map_or(1, |n| n.get()),
-        "physical_cores": physical.and_then(|s| s.parse::<u64>().ok()),
-        "memory_gb": memory.map(|b| b / 1e9),
-        "os": std::env::consts::OS,
-        "os_version": os_version,
-    })
+    Machine {
+        hostname: cmd("hostname", &["-s"]).or_else(|| cmd("hostname", &[])),
+        cpu,
+        arch: std::env::consts::ARCH.into(),
+        features: cpu_features().into_iter().map(String::from).collect(),
+        logical_cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        physical_cores: physical.and_then(|s| s.parse::<u64>().ok()),
+        memory_gb: memory.map(|b| b / 1e9),
+        os: std::env::consts::OS.into(),
+        os_version,
+    }
 }
 
-fn build() -> Value {
+fn build() -> Build {
     let (a, b, c) = quicken_h5io::hdf5::library_version();
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "git": env!("QUICKEN_GIT"),
-        "rustc": env!("QUICKEN_RUSTC"),
-        "target": env!("QUICKEN_TARGET"),
-        "profile": env!("QUICKEN_PROFILE"),
-        "debug_assertions": cfg!(debug_assertions),
-        "hdf5": format!("{a}.{b}.{c}"),
-    })
+    Build {
+        version: env!("CARGO_PKG_VERSION").into(),
+        git: env!("QUICKEN_GIT").into(),
+        rustc: env!("QUICKEN_RUSTC").into(),
+        target: env!("QUICKEN_TARGET").into(),
+        profile: env!("QUICKEN_PROFILE").into(),
+        debug_assertions: cfg!(debug_assertions),
+        hdf5: format!("{a}.{b}.{c}"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -579,9 +584,9 @@ fn compare(files: &[&PathBuf]) -> CommandResult {
         })
         .collect::<Result<_, _>>()?;
     for (r, p) in runs.iter().zip(files) {
-        if r["schema"].as_u64() != Some(u64::from(SCHEMA)) {
+        if r["schema"].as_u64() != Some(u64::from(SCHEMA_VERSION)) {
             return Err(format!(
-                "{}: not a quicken bench results file (schema {SCHEMA})",
+                "{}: not a quicken bench results file (schema {SCHEMA_VERSION})",
                 p.display()
             ));
         }
@@ -701,19 +706,30 @@ mod tests {
             let p = params(pt);
             let job = synthetic_job(&p.synthetic).unwrap();
             let (kernels, check, bytes) = bench_kernels(&job, &p).unwrap();
-            assert_eq!(check["identical"], 2);
+            assert_eq!(check.identical, 2);
             assert!(bytes > 0.0);
-            let names: Vec<&str> = kernels
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|k| k["name"].as_str().unwrap())
-                .collect();
+            let names: Vec<&str> = kernels.iter().map(|k| k.name.as_str()).collect();
             assert!(names.contains(&"decode") && names.contains(&"fused.poisson_local"));
             let runs = bench_pipeline(&job, &p, None).unwrap();
-            assert_eq!(runs.as_array().unwrap().len(), 2);
-            assert_eq!(runs[1]["frames"], 12);
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[1].frames, 12);
         }
+    }
+
+    /// The results file validates against its schema, and compare reads it.
+    #[test]
+    fn results_file_validates() {
+        let dir = std::env::temp_dir().join(format!("quicken-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("r.json");
+        let mut p = params(bp::PixelType::U16);
+        p.threads = Some(vec![2]);
+        p.output.json = Some(path.display().to_string());
+        run(&p, &[], None).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        crate::schemas::tests::check(&crate::schemas::tests::validator("bench", "results"), &v);
+        compare(&[&path]).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

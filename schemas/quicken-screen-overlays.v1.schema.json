@@ -1,0 +1,320 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-screen-overlays.v1.schema.json",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Dataset",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "dataset"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "$ref": "#/$defs/Frame",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "frame"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    }
+  ],
+  "title": "quicken screen output.overlays record",
+  "description": "One line of `quicken screen output.overlays` (JSON Lines): what `output.images`\ndraws, for another viewer. A `dataset` record comes before each input file's\n`frame` records. Coordinates are full-resolution pixels (fast, slow), pixel i\nspanning [i, i+1). New fields may be added without a version bump.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ResolutionRing": {
+      "type": "object",
+      "properties": {
+        "d": {
+          "type": "number",
+          "format": "double",
+          "description": "Å."
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "A closed polyline: the last point joins the first."
+        }
+      },
+      "required": [
+        "d",
+        "points"
+      ],
+      "description": "Where the detector sees resolution `d`."
+    },
+    "Dataset": {
+      "type": "object",
+      "properties": {
+        "$schema": {
+          "type": "string",
+          "description": "The `$id` of the overlay records' JSON Schema.",
+          "const": "https://github.com/ndevenish/quickening/schemas/quicken-screen-overlays.v1.schema.json"
+        },
+        "source": {
+          "type": "string",
+          "description": "The data file."
+        },
+        "file": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The input's 1-based position on the command line; only with several inputs."
+        },
+        "coordinates": {
+          "type": "string",
+          "const": "pixels (fast, slow), pixel i spanning [i, i+1); bbox [x0, x1, y0, y1] with exclusive upper bounds"
+        },
+        "image_size": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "(fast, slow) pixels."
+        },
+        "beam_centre": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The header beam centre."
+        },
+        "resolution_rings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResolutionRing"
+          }
+        }
+      },
+      "required": [
+        "$schema",
+        "source",
+        "coordinates",
+        "image_size",
+        "beam_centre",
+        "resolution_rings"
+      ],
+      "description": "Before each input file's frames."
+    },
+    "Spot": {
+      "type": "object",
+      "properties": {
+        "bbox": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "`[x0, x1, y0, y1]`, upper bounds exclusive."
+        },
+        "centroid": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Null when not measurable."
+        }
+      },
+      "required": [
+        "bbox",
+        "centroid"
+      ]
+    },
+    "Ring": {
+      "type": "object",
+      "properties": {
+        "centre": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The circle's centre: the fitted beam centre, else the header's."
+        },
+        "radius": {
+          "type": "number",
+          "format": "double",
+          "description": "px."
+        },
+        "d": {
+          "type": "number",
+          "format": "double",
+          "description": "Å."
+        },
+        "z": {
+          "type": "number",
+          "format": "double",
+          "description": "Significance of the detection."
+        },
+        "coverage": {
+          "type": "number",
+          "format": "double",
+          "description": "Fraction of the possible sectors (profile) or φ bins (spots) showing it."
+        },
+        "from_profile": {
+          "type": "boolean"
+        },
+        "from_spots": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "centre",
+        "radius",
+        "d",
+        "z",
+        "coverage",
+        "from_profile",
+        "from_spots"
+      ]
+    },
+    "BeamCentreFit": {
+      "type": "object",
+      "properties": {
+        "centre": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "dx": {
+          "type": "number",
+          "format": "double",
+          "description": "Offset from the header centre (px)."
+        },
+        "dy": {
+          "type": "number",
+          "format": "double"
+        },
+        "sigma": {
+          "type": "number",
+          "format": "double",
+          "description": "Standard error of the offset (px)."
+        },
+        "rms": {
+          "type": "number",
+          "format": "double",
+          "description": "RMS residual (px) of the observations used."
+        },
+        "n": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Observations used."
+        }
+      },
+      "required": [
+        "centre",
+        "dx",
+        "dy",
+        "sigma",
+        "rms",
+        "n"
+      ]
+    },
+    "Frame": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The DIALS image number (1-based)."
+        },
+        "file": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The input's 1-based position on the command line; only with several inputs."
+        },
+        "image_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The annotated image written for this frame (`output.images`), if any."
+        },
+        "spots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Spot"
+          },
+          "description": "The filtered spots."
+        },
+        "rings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ring"
+          },
+          "description": "The powder rings found."
+        },
+        "beam_centre_fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeamCentreFit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The beam centre fitted to this frame's rings; null without a fit."
+        }
+      },
+      "required": [
+        "image",
+        "image_file",
+        "spots",
+        "rings",
+        "beam_centre_fit"
+      ],
+      "description": "One frame, in image order."
+    }
+  }
+}

@@ -6,6 +6,7 @@
 *.refl
 *.log
 *.json
+!schemas/*.json
 !crates/*/tests/data/*.expt
 !crates/*/tests/data/*.refl
 

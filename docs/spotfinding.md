@@ -492,9 +492,10 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   farthest corner, d rounded, traced through the panel geometry) and the rings found
   (orange, dashed, about the fitted centre when there is one), each labelled with d.
   `images.which=selected` draws only frames passing `select`.
-- `output.overlays=FILE` (JSON Lines): the same overlays for an external viewer. A
-  `dataset` record (source, `image_size`, `beam_centre`, `resolution_rings` as
-  360-point polylines), then one `frame` record per frame in image order: `image`,
+- `output.overlays=FILE` (JSON Lines; schema in
+  [formats §6](formats.md#6-quickens-own-json-outputs-and-their-schemas)): the same
+  overlays for an external viewer. A `dataset` record (`$schema`, source,
+  `image_size`, `beam_centre`, `resolution_rings` as 360-point polylines), then one `frame` record per frame in image order: `image`,
   `image_file` (if drawn), `spots` (`bbox` `[x0, x1, y0, y1]`, upper bounds
   exclusive, and `centroid`), `rings` (`centre`, `radius`, `d`, `z`, `coverage`,
   `from_profile`, `from_spots`) and `beam_centre_fit` (`centre`, `dx`, `dy`, `sigma`,

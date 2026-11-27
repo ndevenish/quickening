@@ -1,0 +1,126 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-screen-table.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "quicken screen output.table (.json)",
+  "description": "The per-frame screening table (docs/spotfinding.md §4), one object per frame in image order. `file` (the input's 1-based position) only with several inputs.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "image": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "n_spots": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "n_strong": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "strong_fraction": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "total_intensity": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "d_min": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "fwhm_med": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "fwhm_radial_med": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "fwhm_tangential_med": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "ellipticity_med": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "hfr_med": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "background": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "n_rings": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "ice_score": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "beam_dx": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "beam_dy": {
+        "type": [
+          "number",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "image",
+      "n_spots",
+      "n_strong",
+      "strong_fraction",
+      "total_intensity",
+      "d_min",
+      "fwhm_med",
+      "fwhm_radial_med",
+      "fwhm_tangential_med",
+      "ellipticity_med",
+      "hfr_med",
+      "background",
+      "n_rings",
+      "ice_score",
+      "beam_dx",
+      "beam_dy"
+    ]
+  }
+}

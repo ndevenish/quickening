@@ -1,7 +1,6 @@
-//! The `output.cells` file of `screen` (docs/indexing.md §2.4): its types and its JSON
-//! Schema, checked in at `schemas/quicken-screen-cells.v1.schema.json`.
-//!
-//! Doc comments on these types are the schema's descriptions.
+//! The `output.cells` file of `screen` (docs/indexing.md §2.4). Its JSON Schema
+//! ([`crate::schemas`]) is generated from these types; their doc comments are its
+//! descriptions.
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -9,8 +8,7 @@ use serde::Serialize;
 use crate::params::screen::{Cell, Uncertainty};
 
 /// The schema's `$id`, also written as `$schema` in every file.
-pub const SCHEMA_ID: &str =
-    "https://github.com/ndevenish/quickening/schemas/quicken-screen-cells.v1.schema.json";
+pub const SCHEMA_ID: &str = crate::schemas::schema_id!("screen", "cells", "1");
 
 /// `schema_version`: bump on an incompatible change (and the schema file's name).
 pub const SCHEMA_VERSION: u32 = 1;
@@ -21,10 +19,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// analysis stopped before that stage (see `status`). New fields may be added without a
 /// version bump.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(
-    title = "quicken screen output.cells",
-    extend("$id" = SCHEMA_ID)
-)]
+#[schemars(title = "quicken screen output.cells")]
 pub struct CellsFile {
     /// The `$id` of this file's JSON Schema.
     #[serde(rename = "$schema")]
@@ -201,48 +196,15 @@ pub struct Lines {
     pub multiplicity: Vec<u32>,
 }
 
-/// The JSON Schema of `output.cells` (draft 2020-12), pretty-printed with a final
-/// newline.
-pub fn schema() -> String {
-    let generator = schemars::generate::SchemaSettings::draft2020_12()
-        .for_serialize()
-        .into_generator();
-    let schema = generator.into_root_schema_for::<CellsFile>();
-    serde_json::to_string_pretty(&schema).expect("a schema serialises") + "\n"
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const CHECKED_IN: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../schemas/quicken-screen-cells.v1.schema.json"
-    );
-
-    /// The checked-in schema matches the types, so output changes show up as schema
-    /// diffs. `QUICKEN_UPDATE_SCHEMAS=1 cargo test` rewrites it.
-    #[test]
-    fn schema_is_checked_in() {
-        let now = schema();
-        if std::env::var_os("QUICKEN_UPDATE_SCHEMAS").is_some() {
-            std::fs::write(CHECKED_IN, &now).unwrap();
-            return;
-        }
-        let old = std::fs::read_to_string(CHECKED_IN).unwrap_or_default();
-        assert!(
-            old == now,
-            "{CHECKED_IN} is out of date: if the output change is intended, rerun with \
-             QUICKEN_UPDATE_SCHEMAS=1 (and bump the schema version if it is incompatible)"
-        );
-    }
 
     /// Files as written at each stage, from early stop to a full fit with the
     /// histogram, validate against the schema.
     #[test]
     fn files_validate() {
-        let schema: serde_json::Value = serde_json::from_str(&schema()).unwrap();
-        let validator = jsonschema::validator_for(&schema).unwrap();
+        let validator = crate::schemas::tests::validator("screen", "cells");
         let params = crate::params::screen::MASTER
             .resolve(&[], &["cell.candidate=\"a: 10 20 30 90 90 90 P1\"".into()])
             .unwrap();
@@ -278,9 +240,7 @@ mod tests {
             histogram: None,
         };
         let check = |f: &CellsFile| {
-            let v = serde_json::to_value(f).unwrap();
-            let errors: Vec<String> = validator.iter_errors(&v).map(|e| e.to_string()).collect();
-            assert!(errors.is_empty(), "{errors:#?}");
+            crate::schemas::tests::check(&validator, &serde_json::to_value(f).unwrap());
         };
         check(&f);
         f.status = Status::Decisive;
@@ -332,13 +292,6 @@ mod tests {
             }],
         });
         check(&f);
-        // A real file to check too, e.g. from a run on data.
-        if let Some(path) = std::env::var_os("QUICKEN_VALIDATE_CELLS") {
-            let v: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-            let errors: Vec<String> = validator.iter_errors(&v).map(|e| e.to_string()).collect();
-            assert!(errors.is_empty(), "{errors:#?}");
-        }
         // And the schema is not vacuous.
         let mut v = serde_json::to_value(&f).unwrap();
         v["status"] = "maybe".into();
@@ -357,16 +310,5 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), c.as_str());
         }
-    }
-
-    #[test]
-    fn schema_has_id_and_version() {
-        let v: serde_json::Value = serde_json::from_str(&schema()).unwrap();
-        assert_eq!(v["$id"], SCHEMA_ID);
-        assert_eq!(v["$schema"], "https://json-schema.org/draft/2020-12/schema");
-        assert!(
-            SCHEMA_ID.contains(&format!(".v{SCHEMA_VERSION}.")),
-            "the schema's file name carries the version"
-        );
     }
 }

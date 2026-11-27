@@ -296,7 +296,7 @@ data files and screens them in turn into one table
 ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)).
 
 **Argument classification** (as in DIALS): clap owns program-level flags (`-v`, `--nproc`,
-`-c/--show-config`, `-e/--expert-level`, `-a/--attributes-level`, `--help`, `--show-schema=<output>` (an output file's JSON Schema, e.g. `screen --show-schema=cells`);
+`-c/--show-config`, `-e/--expert-level`, `-a/--attributes-level`, `--help`, `--show-schema=<output>` (a JSON output's schema, [formats §6](docs/formats.md#6-quickens-own-json-outputs-and-their-schemas));
 `find_spots` also reads DIALS' `nproc=` (`spotfinder.mp.nproc`), and `--nproc` wins). Every
 positional argument is then classified:
 

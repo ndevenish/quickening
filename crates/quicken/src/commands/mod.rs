@@ -1,10 +1,12 @@
 //! Subcommand implementations.
 
 pub mod bench;
+pub mod bench_file;
 pub mod cells;
 pub mod cells_file;
 pub mod find_spots;
 pub mod import;
+pub mod overlays_file;
 pub mod screen;
 
 use std::path::{Path, PathBuf};

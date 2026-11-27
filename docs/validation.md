@@ -209,7 +209,7 @@ quicken bench a.json b.json c.json           # compare results side by side
 - **Results JSON** (default `quicken-bench-<host>-<UTC>.json`): machine (CPU model,
   detected SIMD features, cores, memory, OS), build (git commit, rustc, target, profile,
   HDF5), backend and SIMD level, data, kernels, pipeline. `schema` is bumped on
-  incompatible changes. GPU backends will add their device and driver here.
+  incompatible changes; JSON Schema in [formats §6](formats.md#6-quickens-own-json-outputs-and-their-schemas). GPU backends will add their device and driver here.
 - Synthetic frames (`synthetic.size`, `.pixel_type`, `.spots`) are generated in memory
   and encoded with bitshuffle/LZ4, so machines without the data can run it. `read_raw`
   is then a memory copy.

@@ -1,0 +1,679 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-screen-cells.v1.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The `$id` of this file's JSON Schema.",
+      "const": "https://github.com/ndevenish/quickening/schemas/quicken-screen-cells.v1.schema.json"
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "description": "Bumped on an incompatible change.",
+      "const": 1
+    },
+    "program": {
+      "type": "string",
+      "const": "quicken screen"
+    },
+    "quicken_version": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/Status"
+    },
+    "summary": {
+      "type": "string",
+      "description": "One line for a person; also the last `Cell:` log line."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "decisive_threshold": {
+      "type": "number",
+      "format": "double",
+      "description": "`cell.decisive`: the ln Bayes factor the best candidate must beat the runner-up\nby in 95% of the frame bootstrap."
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The input files, in order."
+    },
+    "header_beam_centre_px": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "number",
+        "format": "double"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "The first file's header beam centre (fast, slow pixels)."
+    },
+    "frames_screened": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "frames_with_min_spots": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "description": "Frames sampled with at least `cell.min_spots` spots, before the filters."
+    },
+    "parameters": {
+      "$ref": "#/$defs/Parameters"
+    },
+    "spots_left_out": {
+      "$ref": "#/$defs/SpotsLeftOut",
+      "description": "Spots removed by the ring, hot-pixel and recurrence filters."
+    },
+    "frames": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "description": "Frames still with at least `cell.min_spots` spots after the filters."
+    },
+    "rings_found_d": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "double"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "description": "Rings found across the dataset, as `[d_min, d_max]` (Å). Null with status\n`too_few_frames`."
+    },
+    "d_range": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "number",
+        "format": "double"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "The resolution window used, `[d_max, d_min]` (Å)."
+    },
+    "d_excluded": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "double"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "description": "Every excluded d range, `[d_min, d_max]` (Å): given, ice and found."
+    },
+    "spots": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint",
+      "minimum": 0,
+      "description": "Spots in the window, over `frames`. Null with status `too_few_frames` or\n`no_spots`."
+    },
+    "best": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The best candidate's name. Null unless the candidates were fitted (status\n`decisive`, `not_decisive` or `no_fit`)."
+    },
+    "runner_up": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The runner-up's name; null if not fitted or with one candidate."
+    },
+    "ln_bayes_factor": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double",
+      "description": "ln Bayes factor of the best candidate over the runner-up; null if no runner-up."
+    },
+    "ln_bayes_factor_bootstrap_5pct": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double",
+      "description": "Its frame-bootstrap 5th percentile; null if no runner-up."
+    },
+    "candidates": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/CandidateFit"
+      },
+      "description": "Every candidate as given, then the decoy (if `cell.decoy`). Null if not fitted."
+    },
+    "histogram": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Histogram"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Only with `cell.histogram=True` (MBs), for `tools/plot_cells.py`."
+    }
+  },
+  "required": [
+    "$schema",
+    "schema_version",
+    "program",
+    "quicken_version",
+    "status",
+    "summary",
+    "warnings",
+    "decisive_threshold",
+    "inputs",
+    "header_beam_centre_px",
+    "frames_screened",
+    "frames_with_min_spots",
+    "parameters",
+    "spots_left_out",
+    "frames",
+    "rings_found_d",
+    "d_range",
+    "d_excluded",
+    "spots",
+    "best",
+    "runner_up",
+    "ln_bayes_factor",
+    "ln_bayes_factor_bootstrap_5pct",
+    "candidates"
+  ],
+  "title": "quicken screen output.cells",
+  "description": "The result of choosing between candidate unit cells (`quicken screen\ncell.candidate=… output.cells=…`). Written whatever the outcome; `status` says which.\nFields after `frames` belong to stages of the analysis and are `null` when the\nanalysis stopped before that stage (see `status`). New fields may be added without a\nversion bump.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Status": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "decisive",
+          "description": "The best candidate beats the runner-up by `cell.decisive` in 95% of a frame\nbootstrap, fits better than no lattice, and beats the decoy."
+        },
+        {
+          "type": "string",
+          "const": "not_decisive",
+          "description": "The candidates were fitted, but the best is not decisive."
+        },
+        {
+          "type": "string",
+          "const": "no_fit",
+          "description": "No candidate fits better than no lattice."
+        },
+        {
+          "type": "string",
+          "const": "too_few_frames",
+          "description": "Too few frames with enough spots to compare cells."
+        },
+        {
+          "type": "string",
+          "const": "no_spots",
+          "description": "No spots in the resolution window."
+        }
+      ],
+      "description": "The outcome."
+    },
+    "Warning": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/WarningCode"
+        },
+        "message": {
+          "type": "string",
+          "description": "For a person."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "A warning, also logged."
+    },
+    "WarningCode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "similar_lines",
+          "description": "Two candidates have similar lines, so this test may not tell them apart."
+        },
+        {
+          "type": "string",
+          "const": "no_candidate_fits",
+          "description": "The best candidate fits no better than no lattice."
+        },
+        {
+          "type": "string",
+          "const": "decoy_competitive",
+          "description": "The decoy (a wrong cell) scores as well as a candidate."
+        }
+      ]
+    },
+    "Parameters": {
+      "type": "object",
+      "properties": {
+        "cell": {
+          "$ref": "#/$defs/Cell",
+          "description": "The `cell` PHIL scope."
+        },
+        "geometry_uncertainty": {
+          "$ref": "#/$defs/Uncertainty",
+          "description": "The `geometry.uncertainty` PHIL scope."
+        }
+      },
+      "required": [
+        "cell",
+        "geometry_uncertainty"
+      ],
+      "description": "The parameters that affect the result."
+    },
+    "Cell": {
+      "type": "object",
+      "properties": {
+        "candidate": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "d_max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "d_min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "scale_uncertainty": {
+          "type": "number",
+          "format": "double"
+        },
+        "exclude_resolution_range": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "exclude_ice": {
+          "type": "boolean"
+        },
+        "min_spots": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_recurrence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "ring_spots": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "min_ring_frames": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "max_frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "search_frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "decisive": {
+          "type": "number",
+          "format": "double"
+        },
+        "decoy": {
+          "type": "boolean"
+        },
+        "histogram": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidate",
+        "d_max",
+        "d_min",
+        "scale_uncertainty",
+        "exclude_resolution_range",
+        "exclude_ice",
+        "min_spots",
+        "max_recurrence",
+        "ring_spots",
+        "min_ring_frames",
+        "max_frames",
+        "search_frames",
+        "decisive",
+        "decoy",
+        "histogram"
+      ],
+      "description": "`cell`: the candidate-cell likelihood (docs/indexing.md §2)."
+    },
+    "Uncertainty": {
+      "type": "object",
+      "properties": {
+        "beam_centre": {
+          "type": "number",
+          "format": "double"
+        },
+        "distance": {
+          "type": "number",
+          "format": "double"
+        },
+        "wavelength": {
+          "type": "number",
+          "format": "double"
+        },
+        "wavelength_jitter": {
+          "type": "number",
+          "format": "double"
+        },
+        "bandwidth": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "beam_centre",
+        "distance",
+        "wavelength",
+        "wavelength_jitter",
+        "bandwidth"
+      ],
+      "description": "`geometry.uncertainty` (1σ)."
+    },
+    "SpotsLeftOut": {
+      "type": "object",
+      "properties": {
+        "rings": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "hot_pixels": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "recurring": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "rings",
+        "hot_pixels",
+        "recurring"
+      ]
+    },
+    "CandidateFit": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "unit_cell": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "As given: a, b, c (Å), α, β, γ (°)."
+        },
+        "space_group": {
+          "type": "string",
+          "description": "Hermann–Mauguin symbol."
+        },
+        "decoy": {
+          "type": "boolean",
+          "description": "The decoy: a perturbed copy of a candidate, which should not fit."
+        },
+        "ln_lr": {
+          "type": "number",
+          "format": "double",
+          "description": "Log-likelihood ratio against no lattice, at the best fit."
+        },
+        "log_prior": {
+          "type": "number",
+          "format": "double",
+          "description": "The log prior of the fitted geometry."
+        },
+        "posterior": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Posterior probability among the candidates; null for the decoy."
+        },
+        "implied_unit_cell": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "`unit_cell` edges × `scale`, which also carries any distance or mean-wavelength\nerror."
+        },
+        "beam_offset_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The fitted beam-centre offset from the header (fast, slow pixels)."
+        },
+        "beam_centre_px": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The fitted beam centre (fast, slow pixels) on the first file; null without a\nheader beam centre."
+        },
+        "scale": {
+          "type": "number",
+          "format": "double",
+          "description": "The fitted q scale."
+        },
+        "w": {
+          "type": "number",
+          "format": "double",
+          "description": "The fitted fraction of spots on lines."
+        },
+        "sigma": {
+          "type": "number",
+          "format": "double",
+          "description": "The fitted line width (1/Å)."
+        }
+      },
+      "required": [
+        "name",
+        "unit_cell",
+        "space_group",
+        "decoy",
+        "ln_lr",
+        "log_prior",
+        "posterior",
+        "implied_unit_cell",
+        "beam_offset_px",
+        "beam_centre_px",
+        "scale",
+        "w",
+        "sigma"
+      ],
+      "description": "One candidate's fit."
+    },
+    "Histogram": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "description": "Bin centres (1/Å)."
+        },
+        "count": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "background": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "description": "The smooth background, in spots per bin."
+        },
+        "q_range": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "`[q_min, q_max]` (1/Å)."
+        },
+        "q_excluded": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Excluded q ranges, `[q_min, q_max]` (1/Å)."
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Lines"
+          }
+        }
+      },
+      "required": [
+        "q",
+        "count",
+        "background",
+        "q_range",
+        "q_excluded",
+        "lines"
+      ],
+      "description": "The pooled q histogram at the best fit's geometry, its background, the exclusions\nand each candidate's lines."
+    },
+    "Lines": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "q": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "description": "(1/Å)."
+        },
+        "multiplicity": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        }
+      },
+      "required": [
+        "name",
+        "q",
+        "multiplicity"
+      ],
+      "description": "One candidate's lines."
+    }
+  }
+}

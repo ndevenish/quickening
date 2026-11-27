@@ -1,0 +1,356 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-bench-results.v1.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The `$id` of this file's JSON Schema.",
+      "const": "https://github.com/ndevenish/quickening/schemas/quicken-bench-results.v1.schema.json"
+    },
+    "schema": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "description": "The layout version, bumped on an incompatible change.",
+      "const": 1
+    },
+    "timestamp": {
+      "type": "string",
+      "description": "UTC, ISO 8601."
+    },
+    "machine": {
+      "$ref": "#/$defs/Machine"
+    },
+    "build": {
+      "$ref": "#/$defs/Build"
+    },
+    "backend": {
+      "type": "string",
+      "description": "`cpu` (GPU backends later)."
+    },
+    "simd": {
+      "type": "string",
+      "description": "The SIMD level used."
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    },
+    "kernels": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/Timing"
+      },
+      "description": "Single-thread kernel timings (`kernels=True`)."
+    },
+    "kernel_check": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KernelCheck"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The check of the fused kernel against the staged reference (`kernels=True`)."
+    },
+    "pipeline": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/PipelineRun"
+      },
+      "description": "The `screen` pipeline at each thread count (`pipeline=True`)."
+    }
+  },
+  "required": [
+    "$schema",
+    "schema",
+    "timestamp",
+    "machine",
+    "build",
+    "backend",
+    "simd",
+    "data"
+  ],
+  "title": "quicken bench results",
+  "description": "One `quicken bench` run: machine, build, data, and the kernel and pipeline timings.\n`quicken bench a.json b.json …` compares them. New fields may be added without a\nversion bump.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Machine": {
+      "type": "object",
+      "properties": {
+        "hostname": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cpu": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CPU model."
+        },
+        "arch": {
+          "type": "string"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "SIMD features detected at run time."
+        },
+        "logical_cores": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "physical_cores": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "memory_gb": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "os": {
+          "type": "string"
+        },
+        "os_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "hostname",
+        "cpu",
+        "arch",
+        "features",
+        "logical_cores",
+        "physical_cores",
+        "memory_gb",
+        "os",
+        "os_version"
+      ],
+      "description": "Null where it could not be found."
+    },
+    "Build": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "quicken's version."
+        },
+        "git": {
+          "type": "string",
+          "description": "The git commit."
+        },
+        "rustc": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string",
+          "description": "The target triple."
+        },
+        "profile": {
+          "type": "string"
+        },
+        "debug_assertions": {
+          "type": "boolean"
+        },
+        "hdf5": {
+          "type": "string",
+          "description": "The HDF5 library version."
+        }
+      },
+      "required": [
+        "version",
+        "git",
+        "rustc",
+        "target",
+        "profile",
+        "debug_assertions",
+        "hdf5"
+      ]
+    },
+    "Data": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "The data file, or a description of the synthetic frames."
+        },
+        "shape": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "(slow, fast) pixels."
+        },
+        "pixel_type": {
+          "type": "string"
+        },
+        "n_images": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "compressed_mb_per_frame": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Mean compressed size of the timed frames (`kernels=True`)."
+        }
+      },
+      "required": [
+        "source",
+        "shape",
+        "pixel_type",
+        "n_images"
+      ]
+    },
+    "Timing": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "median_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "min_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "mean_ms": {
+          "type": "number",
+          "format": "double"
+        },
+        "mpix_per_s": {
+          "type": "number",
+          "format": "double",
+          "description": "Megapixels per second at the median."
+        }
+      },
+      "required": [
+        "name",
+        "frames",
+        "median_ms",
+        "min_ms",
+        "mean_ms",
+        "mpix_per_s"
+      ],
+      "description": "One kernel or stage over the timed frames."
+    },
+    "KernelCheck": {
+      "type": "object",
+      "properties": {
+        "frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Frames checked (0 with `reference=False`)."
+        },
+        "identical": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Frames on which the fused kernel equalled the reference (a difference stops\nthe run, so all of them)."
+        }
+      },
+      "required": [
+        "frames",
+        "identical"
+      ]
+    },
+    "PipelineRun": {
+      "type": "object",
+      "properties": {
+        "threads": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "wall_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "frames_per_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "cpu_ms_per_frame": {
+          "$ref": "#/$defs/CpuPerFrame",
+          "description": "CPU time per frame in each stage (ms)."
+        }
+      },
+      "required": [
+        "threads",
+        "frames",
+        "wall_s",
+        "frames_per_s",
+        "cpu_ms_per_frame"
+      ]
+    },
+    "CpuPerFrame": {
+      "type": "object",
+      "properties": {
+        "read": {
+          "type": "number",
+          "format": "double"
+        },
+        "decode": {
+          "type": "number",
+          "format": "double"
+        },
+        "kernel": {
+          "type": "number",
+          "format": "double"
+        },
+        "post": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "read",
+        "decode",
+        "kernel",
+        "post"
+      ]
+    }
+  }
+}

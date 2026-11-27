@@ -1,0 +1,129 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-find_spots-spots.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "quicken find_spots output.spots (.json)",
+  "description": "The spots as a flat table with the .refl column names, vectors split (docs/spotfinding.md §2), one object per spot.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "image": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "id": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "panel": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "bbox.x0": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "bbox.x1": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "bbox.y0": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "bbox.y1": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "bbox.z0": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "bbox.z1": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "n_signal": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+      },
+      "intensity.sum.value": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "intensity.sum.variance": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "xyzobs.px.value.x": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "xyzobs.px.value.y": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "xyzobs.px.value.z": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "xyzobs.px.variance.x": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "xyzobs.px.variance.y": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "xyzobs.px.variance.z": {
+        "type": [
+          "number",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "image",
+      "id",
+      "panel",
+      "bbox.x0",
+      "bbox.x1",
+      "bbox.y0",
+      "bbox.y1",
+      "bbox.z0",
+      "bbox.z1",
+      "n_signal",
+      "intensity.sum.value",
+      "intensity.sum.variance",
+      "xyzobs.px.value.x",
+      "xyzobs.px.value.y",
+      "xyzobs.px.value.z",
+      "xyzobs.px.variance.x",
+      "xyzobs.px.variance.y",
+      "xyzobs.px.variance.z"
+    ]
+  }
+}
