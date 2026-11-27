@@ -382,7 +382,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M4c ✅ | Benchmark app (`quicken bench`, a subcommand: PLAN §3 keeps one binary): each kernel (decode, staged and fused thresholds, labelling) and whole-pipeline runs on real or synthetic data, JSON results with machine and build details, and a compare tool, to run across targets, drivers and backends | Runs on this machine; results from two machines compare side by side |
 | M4b (done except beam-shift recovery on real data: none suitable yet, validation §3) | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
 | M4d ✅ | `screen` writes a NeXus file of the selected frames (`output.nxs`): a copy of the input whose `data` is a VDS over only the selected images, serial and grid data first ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)) | `dials.import` on the output gives the same models as on the input, and pixel-identical images at the selected frames; rotation input is refused |
-| M5 (started: threshold and measurement references at parity, spotfinding §1; `.refl` writer, formats §2.1) | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |
+| M5 (started: `fs` serial at parity with `dials.find_spots`, validation §2; hit summary and `--spots` to do) | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |
 | M6 | Rotation 3D merge | Rotation spots match DIALS on `thaumatin_i03_rotation` |
 | M7 (started: aarch64 kernel and bitshuffle, validation §4) | Performance: pipeline, fused SIMD kernels (multiversion) for all algorithms, buffer pools, benchmarks; decide fusion granularity | Documented frames/s for `screen` and `fs`; fused paths bit-identical to staged references |
 | M8 | GPU backend (`wgpu` first; [spotfinding §3.3](docs/spotfinding.md#33-gpu-not-in-the-initial-pass-behind-a-backend-trait)) | Bit-identical to the staged references on macOS and Linux; throughput numbers |
@@ -429,12 +429,11 @@ Decided (2026-11-27):
 27. **Parity criterion:** exact parity with `dials.find_spots` (spot counts per image and spots); revisit only if a big problem turns up. Decision 16's rounding flips are the one known exception class.
 28. **`output.shoeboxes`:** default `False` in quicken (DIALS defaults `True`; the parity harness sets it explicitly on both sides).
 29. **`-o`:** kept as a quicken alias of `output.reflections`.
+30. **`/nx_reflections`:** not written; `dials.ssx_index` runs on quicken's `.refl` without it ([validation §2](docs/validation.md#2-parity-harness)).
 
 Open:
 
 - **CLI `--serial`/`--rotation` override (§4.3):** not implemented yet in `quicken
   import`; detection is automatic from the scan.
-- **`/nx_reflections` in the v0 `.refl` writer:** skipping it is fine for DIALS' decoder;
-  confirm `dials.index`/`dials.ssx_index` also read only `/dials` (M5 will check).
 
 New questions go here as they come up.

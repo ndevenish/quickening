@@ -70,6 +70,9 @@ struct CommonArgs {
     /// Number of worker threads (default: all cores).
     #[arg(long)]
     nproc: Option<usize>,
+    /// find_spots: the output reflection file (shorthand for output.reflections=PATH).
+    #[arg(short = 'o', value_name = "PATH")]
+    output: Option<String>,
     /// Print the effective parameters as PHIL and exit.
     #[arg(short = 'c', long)]
     show_config: bool,
@@ -230,7 +233,7 @@ fn main() -> ExitCode {
     }
     init_tracing(common.verbose);
 
-    let classified = match cli::classify_all(&common.args) {
+    let mut classified = match cli::classify_all(&common.args) {
         Ok(c) => c,
         Err(errors) => {
             for e in errors {
@@ -239,6 +242,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(out) = &common.output {
+        if !matches!(cli.command, Command::FindSpots(_)) {
+            error!("-o is only for find_spots");
+            return ExitCode::from(2);
+        }
+        // Last, so it overrides output.reflections from PHIL files and assignments.
+        classified
+            .assignments
+            .push(format!("output.reflections={out}"));
+    }
     debug!(
         command = cli.command.name(),
         ?classified,
@@ -276,7 +289,7 @@ fn main() -> ExitCode {
             .and_then(|p| commands::import::run(&p, &classified.inputs)),
         Command::FindSpots(_) => params::find_spots::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
-            .and_then(|_| Err("find_spots is not implemented yet".to_string())),
+            .and_then(|p| commands::find_spots::run(&p, &classified.inputs, common.nproc)),
         Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),

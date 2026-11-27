@@ -1,6 +1,7 @@
 //! Subcommand implementations.
 
 pub mod bench;
+pub mod find_spots;
 pub mod import;
 pub mod screen;
 

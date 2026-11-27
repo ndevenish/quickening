@@ -47,6 +47,20 @@ large ones skip when the directory is absent.
   references to give the same spots, in order, with identical columns. **2026-11-27:**
   albion (`quicken_ref/albion_ssx/strong.refl`, default parameters), the 10 frames above:
   258 spots identical.
+- `quicken fs` end to end (M5): `compare_refl.py` reads quicken's and DIALS'
+  `strong.refl` through DIALS' decoder and requires the same columns, types and values,
+  row for row. **2026-11-27**, default parameters, the `.expt` files from
+  `make_references.sh` as input:
+  - albion: all 44012 spots on 1600 images identical (and the identifier maps);
+    `dials.ssx_index` on quicken's file indexes the same 268 images as on DIALS'.
+  - grid scans 113/114 (16M): 27581 and 36630 spots identical except
+    `xyzobs.px.variance` on 2 and 1 spots, each with a pixel above 4096: the arm64 FMA
+    difference in `sum_sq` (spotfinding §1 step 5), with the larger variance on DIALS'
+    side as the fused sum predicts.
+
+  Speed with the staged references (not the fused kernels, M7), 12 threads on the M3
+  Pro: albion 29 images/s (DIALS 3 min 50 s with `nproc=8`, ~7 images/s), grid scans 16
+  images/s at 5.8 GB peak memory.
 - `.refl`: match spots per image by centroid, then compare all columns.
 - `screen output.nxs` subsets (M4d): `check_subset.py INPUT SUBSET` compares dxtbx's
   beam, detector, goniometer and scan at the selected frames, and raw pixels (every

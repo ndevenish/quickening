@@ -122,7 +122,12 @@ Steps:
    centroid (first in raster order on equal distance). Spots are ordered by their first
    pixel, which is DIALS' file order on one image. **Parity (2026-11-27):** all 258
    spots on 10 albion frames identical to `dials.find_spots`' `strong.refl` in every
-   column and in order (`crates/quicken/tests/spot_parity.rs`). No `xyzobs.mm.*` (`dials.find_spots`
+   column and in order (`crates/quicken/tests/spot_parity.rs`); for whole-dataset
+   results see [validation §2](validation.md#2-parity-harness).
+   **FMA, again:** `scitbx`'s `sum_sq` (`result += a[i]*a[i]` in `float`) is fused on
+   DIALS' arm64 build. Once a pixel exceeds 4096, v² is not exact in `f32` and the fused
+   sum differs, which changes `xyzobs.px.variance` in about the 8th significant digit.
+   The reference stays unfused (DIALS on x86-64); this is an explained difference. No `xyzobs.mm.*` (`dials.find_spots`
    doesn't write it either). Shoeboxes are optional and off by default (`output.shoeboxes = False`, PLAN §10 decision 28: they dominate output size).
 
 ---

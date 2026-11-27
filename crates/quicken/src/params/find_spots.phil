@@ -6,8 +6,9 @@ output {
   reflections = 'strong.refl'
     .help = "The output filename"
     .type = str
-  shoeboxes = True
-    .help = "Save the raw pixel values inside the reflection shoeboxes."
+  shoeboxes = False
+    .help = "Save the raw pixel values inside the reflection shoeboxes. (quicken:"
+            "default False; dials.find_spots defaults to True)"
     .type = bool
   experiments = None
     .help = "Save the modified experiments. (usually only modified with hot"

@@ -92,59 +92,78 @@ pub struct Moments {
 
 /// Window moments over the pixels with `include` set and a value below [`BIG`] (DIALS'
 /// `mask[k] && src[k] < BIG`), in `(2·kx+1) × (2·ky+1)` windows clipped to the image.
+/// `y` (Σv²) is only computed when `squares` is set; otherwise it is empty.
 ///
-/// Computed from integer summed-area tables with wrapping arithmetic: each window's
-/// true sum fits in `i64` (see [`Dispersion::MAX_KERNEL`]), so the wrapped
-/// differences are exact even where the whole-image tables overflow.
+/// Exact integer sums from a vertical sliding window: per-column sums over the window's
+/// rows (add the row entering, subtract the row leaving), then a horizontal prefix sum
+/// per row. Working memory is O(width); each window's Σv² fits in `i64` (see
+/// [`Dispersion::MAX_KERNEL`]).
 pub fn window_moments(
     values: &[i32],
     include: &[bool],
     width: usize,
     kernel: (usize, usize),
+    squares: bool,
 ) -> Moments {
     let height = values.len() / width;
     let (kx, ky) = kernel;
-    let w1 = width + 1;
-    let mut tn = vec![0u32; w1 * (height + 1)];
-    let mut tx = vec![0i64; w1 * (height + 1)];
-    let mut ty = vec![0i64; w1 * (height + 1)];
-    for r in 0..height {
-        let (mut rn, mut rx, mut ry) = (0u32, 0i64, 0i64);
+    let mut m = Moments {
+        n: vec![0; values.len()],
+        x: vec![0; values.len()],
+        y: if squares {
+            vec![0; values.len()]
+        } else {
+            Vec::new()
+        },
+    };
+    // Column sums over rows [lo, hi).
+    let (mut cn, mut cx, mut cy) = (vec![0u32; width], vec![0i64; width], vec![0i64; width]);
+    let (mut lo, mut hi) = (0, 0);
+    let row = |r: usize, sign: i64, cn: &mut [u32], cx: &mut [i64], cy: &mut [i64]| {
         for c in 0..width {
             let i = r * width + c;
             let v = values[i];
             if include[i] && v < BIG {
                 let v = i64::from(v);
-                rn += 1;
-                rx = rx.wrapping_add(v);
-                ry = ry.wrapping_add(v * v);
+                if sign > 0 {
+                    cn[c] += 1;
+                } else {
+                    cn[c] -= 1;
+                }
+                cx[c] += sign * v;
+                cy[c] += sign * v * v;
             }
-            let t = (r + 1) * w1 + c + 1;
-            tn[t] = tn[t - w1] + rn;
-            tx[t] = tx[t - w1].wrapping_add(rx);
-            ty[t] = ty[t - w1].wrapping_add(ry);
         }
-    }
-    let mut m = Moments {
-        n: vec![0; values.len()],
-        x: vec![0; values.len()],
-        y: vec![0; values.len()],
     };
+    // Horizontal prefix sums of the column sums.
+    let (mut pn, mut px, mut py) = (
+        vec![0u32; width + 1],
+        vec![0i64; width + 1],
+        vec![0i64; width + 1],
+    );
     for r in 0..height {
         let (r0, r1) = (r.saturating_sub(ky), (r + ky + 1).min(height));
+        while hi < r1 {
+            row(hi, 1, &mut cn, &mut cx, &mut cy);
+            hi += 1;
+        }
+        while lo < r0 {
+            row(lo, -1, &mut cn, &mut cx, &mut cy);
+            lo += 1;
+        }
+        for c in 0..width {
+            pn[c + 1] = pn[c] + cn[c];
+            px[c + 1] = px[c] + cx[c];
+            py[c + 1] = py[c] + cy[c];
+        }
         for c in 0..width {
             let (c0, c1) = (c.saturating_sub(kx), (c + kx + 1).min(width));
-            let (a, b, d, e) = (r0 * w1 + c0, r0 * w1 + c1, r1 * w1 + c0, r1 * w1 + c1);
             let i = r * width + c;
-            m.n[i] = tn[e] + tn[a] - tn[b] - tn[d];
-            m.x[i] = tx[e]
-                .wrapping_sub(tx[b])
-                .wrapping_sub(tx[d])
-                .wrapping_add(tx[a]);
-            m.y[i] = ty[e]
-                .wrapping_sub(ty[b])
-                .wrapping_sub(ty[d])
-                .wrapping_add(ty[a]);
+            m.n[i] = pn[c1] - pn[c0];
+            m.x[i] = px[c1] - px[c0];
+            if squares {
+                m.y[i] = py[c1] - py[c0];
+            }
         }
     }
     m
@@ -235,7 +254,7 @@ pub fn dispersion_mask(
     p: &Dispersion,
 ) -> Vec<bool> {
     let valid = valid_mask(values, mask);
-    let m = window_moments(values, &valid, width, p.kernel_size);
+    let m = window_moments(values, &valid, width, p.kernel_size, true);
     dispersion_strong(values, &valid, &m, p)
 }
 
@@ -248,11 +267,11 @@ pub fn dispersion_extended_mask(
     p: &Dispersion,
 ) -> Vec<bool> {
     let valid = valid_mask(values, mask);
-    let m = window_moments(values, &valid, width, p.kernel_size);
+    let m = window_moments(values, &valid, width, p.kernel_size, true);
     let nonbg = dispersion_nonbackground(&valid, &m, p);
     drop(m);
     let background = erode(&valid, &nonbg, width, p.erosion_distance());
-    let mb = window_moments(values, &background, width, p.mean_kernel());
+    let mb = window_moments(values, &background, width, p.mean_kernel(), false);
     dispersion_extended_strong(values, &valid, &background, &mb, p)
 }
 
@@ -379,10 +398,12 @@ mod tests {
             .collect();
         for k in [(1, 1), (3, 3), (5, 2), (2, 6), (30, 30)] {
             assert_eq!(
-                window_moments(&values, &include, w, k),
+                window_moments(&values, &include, w, k, true),
                 brute_moments(&values, &include, w, k),
                 "kernel {k:?}"
             );
+            let m = window_moments(&values, &include, w, k, false);
+            assert!(m.y.is_empty());
         }
     }
 
