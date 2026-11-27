@@ -1,0 +1,122 @@
+//! A columnar reflection table with DIALS' column types and the experiment identifier
+//! map (PLAN §6.2).
+
+use std::collections::BTreeMap;
+
+/// One column. The variants are the flex types quicken writes; each maps to one HDF5
+/// shape and dtype (docs/formats.md §2.1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Column {
+    /// `flex.int`: `(N,)` int32.
+    Int(Vec<i32>),
+    /// `flex.size_t`: `(N,)` uint64.
+    SizeT(Vec<u64>),
+    /// `flex.double`: `(N,)` float64.
+    Double(Vec<f64>),
+    /// `flex.vec3_double`: `(N, 3)` float64.
+    Vec3Double(Vec<[f64; 3]>),
+    /// `flex.int6`: `(N, 6)` int32.
+    Int6(Vec<[i32; 6]>),
+}
+
+impl Column {
+    pub fn len(&self) -> usize {
+        match self {
+            Column::Int(v) => v.len(),
+            Column::SizeT(v) => v.len(),
+            Column::Double(v) => v.len(),
+            Column::Vec3Double(v) => v.len(),
+            Column::Int6(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The flex type name, for messages.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Column::Int(_) => "int",
+            Column::SizeT(_) => "size_t",
+            Column::Double(_) => "double",
+            Column::Vec3Double(_) => "vec3_double",
+            Column::Int6(_) => "int6",
+        }
+    }
+}
+
+/// Reflection flags (`flex.reflection_table.flags`).
+pub mod flags {
+    /// `strong`: found by spotfinding.
+    pub const STRONG: u64 = 1 << 5;
+}
+
+/// A reflection table: named columns of equal length, and the map from experiment id
+/// (the `id` column's values) to experiment identifier. Columns iterate in name order,
+/// as in DIALS' `std::map`-backed table.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReflectionTable {
+    columns: BTreeMap<String, Column>,
+    /// Experiment id → identifier (`experiment_identifiers()`).
+    pub identifiers: BTreeMap<u64, String>,
+}
+
+impl ReflectionTable {
+    pub fn new() -> ReflectionTable {
+        ReflectionTable::default()
+    }
+
+    /// Number of rows (0 for a table without columns).
+    pub fn nrows(&self) -> usize {
+        self.columns.values().next().map_or(0, Column::len)
+    }
+
+    /// Add or replace a column. Errors if its length differs from the table's.
+    pub fn insert(&mut self, name: impl Into<String>, column: Column) -> Result<(), String> {
+        let name = name.into();
+        let others = self.columns.iter().find(|(k, _)| **k != name);
+        if let Some((k, c)) = others
+            && c.len() != column.len()
+        {
+            return Err(format!(
+                "column {name} has {} rows but {k} has {}",
+                column.len(),
+                c.len()
+            ));
+        }
+        self.columns.insert(name, column);
+        Ok(())
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Column> {
+        self.columns.get(name)
+    }
+
+    pub fn remove(&mut self, name: &str) -> Option<Column> {
+        self.columns.remove(name)
+    }
+
+    /// The columns in name order.
+    pub fn columns(&self) -> impl Iterator<Item = (&str, &Column)> {
+        self.columns.iter().map(|(k, v)| (k.as_str(), v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_must_have_equal_lengths() {
+        let mut t = ReflectionTable::new();
+        t.insert("id", Column::Int(vec![0, 0])).unwrap();
+        assert!(t.insert("panel", Column::SizeT(vec![0])).is_err());
+        t.insert("panel", Column::SizeT(vec![0, 0])).unwrap();
+        // Replacing a column may change nothing else.
+        t.insert("id", Column::Int(vec![1, 1])).unwrap();
+        assert_eq!(t.nrows(), 2);
+        let names: Vec<_> = t.columns().map(|(k, _)| k).collect();
+        assert_eq!(names, ["id", "panel"]);
+    }
+}

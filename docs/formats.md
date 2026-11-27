@@ -157,22 +157,33 @@ produce exactly these:
 
 | Shape / dtype | flex type | Typical columns |
 |---|---|---|
-| `(N,)` int32 | `int` | `id` |
-| `(N,)` uint64 | `size_t` | `flags`, `panel`, `n_signal` |
-| `(N,)` float64 | `double` | `d`, `partiality` |
+| `(N,)` int32 | `int` | `id`, `n_signal` |
+| `(N,)` uint64 | `size_t` | `flags`, `panel` |
+| `(N,)` float64 | `double` | `intensity.sum.value/variance`, `d`, `partiality` |
 | `(N,)` bool | `bool` | `entering` |
 | `(N,)` vlen str (object) | `std_string` | |
 | `(N,3)` integer | `miller_index` | `miller_index` |
 | `(N,3)` float64 | `vec3_double` | `xyzobs.px.value`, `xyzobs.px.variance`, `xyzobs.mm.*`, `s1` |
 | `(N,2)` float64 | `vec2_double` | |
-| `(N,6)` integer | `int6` | `bbox` |
+| `(N,6)` int32 | `int6` | `bbox` |
 | `(N,3,3)` float64 | `mat3_double` | |
-| group with `shoebox_*` | `shoebox` | `shoebox` |
+| group with `shoebox_*` | `shoebox` | `shoebox` (`shoebox_data`/`_background` f32, `_mask` u8, flat; `bbox` (N,6) i32, `panel` u64) |
 | group with `num_frames` | `frame_sliced_shoebox` | |
 
-Check the exact dtypes against a file written by the installed DIALS before relying on
-this table. For example, run `dials.find_spots` on a reference set and `h5dump -H` the
-output. That check is the first job in milestone M5 (`fs` serial).
+**Checked 2026-11-27** with `h5dump -H -p` on `dials.find_spots`' albion `strong.refl`:
+root attrs `file_type` (scalar vlen UTF-8) and `file_version` (scalar i64); `group_0`
+attrs `identifiers` (vlen UTF-8 array) and `experiment_ids` (u64 array); every dataset
+chunked (h5py's automatic sizes, e.g. `(5502, 1)` for `bbox`, `(1376,)` for `flags`)
+with bitshuffle/LZ4, filter 32008 params `{0, 4, elem_size, 0, 2}`. `n_signal` is int32
+(`count_mask_values` returns `flex.int`).
+
+**quicken's writer** (`quicken-reflection` `refl`): the same groups, attributes, dtypes
+and filter; chunks of whole rows (~1 MiB), written pre-compressed with `H5Dwrite_chunk`;
+empty columns are contiguous (a chunk may not exceed a fixed empty extent); file
+format bounds `V110`–latest (readable by HDF5 ≥ 1.10; DIALS uses `libver="latest"`);
+no `/nx_reflections` (below). Column types so far: `int`, `size_t`, `double`,
+`vec3_double`, `int6`. Checked 2026-11-27: DIALS' decoder reads quicken's albion spots
+with identical types and values to `strong.refl` (`tools/parity/compare_refl.py`).
 
 **Gotchas for the Rust writer:**
 - `/nx_reflections` uses HDF5 **region references**. quicken requires HDF5 ≥ 2.0, so

@@ -974,6 +974,7 @@ dependencies = [
  "quicken-codecs",
  "quicken-h5io",
  "quicken-nxsubset",
+ "quicken-reflection",
  "quicken-screen",
  "quicken-spotfinder",
  "rayon",
@@ -1016,6 +1017,10 @@ dependencies = [
 [[package]]
 name = "quicken-reflection"
 version = "0.1.0"
+dependencies = [
+ "quicken-codecs",
+ "quicken-h5io",
+]
 
 [[package]]
 name = "quicken-screen"
