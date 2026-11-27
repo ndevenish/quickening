@@ -435,8 +435,13 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             .collect();
     }
     if let Some(out) = &params.output.experiments {
-        dx2rs::serialize::write(&mut list, Path::new(out), "quicken.find_spots")
-            .map_err(|e| format!("{out}: {e}"))?;
+        dx2rs::serialize::write(
+            &mut list,
+            Path::new(out),
+            "quicken.find_spots",
+            crate::VERSION,
+        )
+        .map_err(|e| format!("{out}: {e}"))?;
         info!("Saved {} experiments to {out}", list.len());
     }
     let out = params

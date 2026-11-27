@@ -2,9 +2,6 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The quicken version written into history entries.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
 /// Format seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn iso8601(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
@@ -27,18 +24,18 @@ pub fn iso8601(secs: i64) -> String {
     )
 }
 
-/// A history entry for `program` now.
-pub fn entry(program: &str) -> String {
+/// A history entry for `program` at `version` (without the `v`), now.
+pub fn entry(program: &str, version: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    format!("{}|{program}|v{VERSION}", iso8601(now))
+    format!("{}|{program}|v{version}", iso8601(now))
 }
 
-/// Append an entry for `program` (e.g. `quicken.find_spots`).
-pub fn append(history: &mut Vec<String>, program: &str) {
-    history.push(entry(program));
+/// Append an entry for `program` (e.g. `quicken.find_spots`) at `version`.
+pub fn append(history: &mut Vec<String>, program: &str, version: &str) {
+    history.push(entry(program, version));
 }
 
 #[cfg(test)]

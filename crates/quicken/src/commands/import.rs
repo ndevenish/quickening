@@ -27,7 +27,7 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     let Some(out) = &params.output.experiments else {
         return Ok(());
     };
-    dx2rs::serialize::write(&mut list, Path::new(out), "quicken.import")
+    dx2rs::serialize::write(&mut list, Path::new(out), "quicken.import", crate::VERSION)
         .map_err(|e| format!("{out}: {e}"))?;
     info!("Saved {} experiments to {out}", list.len());
     Ok(())

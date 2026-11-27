@@ -28,7 +28,7 @@ fn round_trip(path: &Path) -> dx2rs::ExperimentList {
     let original: Value = serde_json::from_str(&original_text).unwrap();
     let mut list = serialize::from_str(&original_text, None).unwrap();
     let parsed = list.clone();
-    serialize::history::append(&mut list.history, "quicken.test");
+    serialize::history::append(&mut list.history, "quicken.test", "0.0.0");
     let written = serialize::to_string(&list).unwrap();
     let mut ours: Value = serde_json::from_str(&written).unwrap();
 

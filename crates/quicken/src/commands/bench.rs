@@ -562,7 +562,7 @@ fn machine() -> Machine {
 fn build() -> Build {
     let (a, b, c) = quicken_h5io::hdf5::library_version();
     Build {
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: crate::VERSION.into(),
         git: env!("QUICKEN_GIT").into(),
         rustc: env!("QUICKEN_RUSTC").into(),
         target: env!("QUICKEN_TARGET").into(),

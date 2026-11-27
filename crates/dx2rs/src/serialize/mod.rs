@@ -266,9 +266,14 @@ pub fn to_writer<W: Write>(list: &ExperimentList, w: W) -> Result<(), ExptError>
 }
 
 /// Write `list` to `path`, appending the history entry for `program` (e.g.
-/// `quicken.import`).
-pub fn write(list: &mut ExperimentList, path: &Path, program: &str) -> Result<(), ExptError> {
-    history::append(&mut list.history, program);
+/// `quicken.import`) at `version`.
+pub fn write(
+    list: &mut ExperimentList,
+    path: &Path,
+    program: &str,
+    version: &str,
+) -> Result<(), ExptError> {
+    history::append(&mut list.history, program, version);
     let f = std::fs::File::create(path)?;
     to_writer(list, f)
 }

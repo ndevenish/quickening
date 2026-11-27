@@ -12,9 +12,12 @@ use tracing::{debug, error};
 
 use cli::CommandName;
 
+/// The version: Cargo's, with git build metadata (see `build.rs`).
+pub const VERSION: &str = env!("QUICKEN_VERSION");
+
 /// Fast DIALS-compatible processing.
 #[derive(Debug, Parser)]
-#[command(name = "quicken", version, about, propagate_version = true)]
+#[command(name = "quicken", version = VERSION, about, propagate_version = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

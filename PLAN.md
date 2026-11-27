@@ -178,6 +178,8 @@ and ice-ring filtering).
   axes exactly as dxtbx's `MultiAxisGoniometer` (in dxtbx `format/nexus.py`) does.
 - `ExperimentList` history: quicken preserves the history it reads and appends its own
   entry, `<UTC>Z|quicken.<cmd>|v<version>`, on every write, as dxtbx does (formats.md §1).
+  `<version>` is the Cargo version plus git build metadata, e.g. `0.1.0+gabcdef123456.dirty`
+  (`crates/quicken/build.rs`); `quicken --version` and the JSON outputs report the same.
 - `Scan`: `image_range`, `oscillation`, per-image `exposure_time` / `epochs`, `batch_offset`,
   `valid_image_ranges`, extensible `properties`.
 - `Crystal`: storage and JSON round-trip only in Phase 1.

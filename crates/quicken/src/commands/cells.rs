@@ -313,7 +313,7 @@ impl Collector {
             schema: SCHEMA_ID,
             schema_version: SCHEMA_VERSION,
             program: "quicken screen",
-            quicken_version: env!("CARGO_PKG_VERSION"),
+            quicken_version: crate::VERSION,
             status: Status::TooFewFrames,
             summary: String::new(),
             warnings: Vec::new(),
