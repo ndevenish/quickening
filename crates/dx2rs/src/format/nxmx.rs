@@ -1150,3 +1150,136 @@ fn median(v: &[f64]) -> f64 {
         (s[n / 2 - 1] + s[n / 2]) / 2.0
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Writing a masked copy
+
+/// NXdetector `pixel_mask` bit 3: over-responding (hot) pixel.
+pub const PIXEL_MASK_OVER_RESPONDING: u32 = 1 << 3;
+
+/// Copy the NeXus master file `input` to `output` and set `bit` in its detector
+/// `pixel_mask` at the pixels where `extra` is `true` (`shape` = `(slow, fast)`, one
+/// panel), creating the mask if there is none. dxtbx and quicken read a nonzero
+/// `pixel_mask` value as a masked pixel. Relative external links are made absolute so
+/// that the copy reads the same data from another directory; a VDS with relative source
+/// file names is refused there. Returns the number of masked pixels in the result.
+pub fn write_masked_copy(
+    input: &Path,
+    output: &Path,
+    extra: &[bool],
+    shape: (usize, usize),
+    bit: u32,
+) -> Result<usize> {
+    let (h, w) = shape;
+    if extra.len() != h * w {
+        return Err(ferr(format!(
+            "mask of {} pixels for a {w} × {h} detector",
+            extra.len()
+        )));
+    }
+    let input =
+        std::fs::canonicalize(input).map_err(|e| ferr(format!("{}: {e}", input.display())))?;
+    let in_dir = input.parent().unwrap_or(Path::new("/")).to_path_buf();
+    if std::fs::canonicalize(output).is_ok_and(|o| o == input) {
+        return Err(ferr("the output would overwrite the input"));
+    }
+    let detector = Nxmx::open(&input)?.detector;
+    std::fs::copy(&input, output).map_err(|e| ferr(format!("{}: {e}", output.display())))?;
+    let out_dir = std::fs::canonicalize(output)
+        .map_err(|e| ferr(format!("{}: {e}", output.display())))?
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .to_path_buf();
+    let result = (|| -> Result<usize> {
+        let f = hdf5::File::open_rw(output).map_err(|e| ferr(e.to_string()))?;
+        let file = File {
+            inner: f.clone(),
+            path: output.to_path_buf(),
+        };
+        if out_dir != in_dir {
+            check_vds_sources(&file.root(), 0)?;
+            for (group, name, target) in h5::external_links(&file) {
+                if Path::new(&target).is_absolute() {
+                    continue;
+                }
+                let g = file.group(&group)?;
+                let (_, obj) = h5::external_link(&g, &name)
+                    .ok_or_else(|| ferr(format!("{group}/{name}: unreadable external link")))?;
+                let abs = in_dir.join(&target);
+                let he = |e: hdf5::Error| ferr(format!("{group}/{name}: {e}"));
+                g.unlink(&name).map_err(he)?;
+                g.link_external(&abs.to_string_lossy(), &obj, &name)
+                    .map_err(he)?;
+            }
+        }
+        let path = format!("{detector}/pixel_mask");
+        let (dims, mut values): (Vec<usize>, Vec<u32>) = if h5::exists(&file.root(), &path) {
+            let ds = file.dataset(&path)?;
+            let dims = ds.shape();
+            if dims.iter().product::<usize>() != h * w || !dims.ends_with(&[h, w]) {
+                return Err(ferr(format!(
+                    "{path}: shape {dims:?} is not the {w} × {h} detector"
+                )));
+            }
+            let v = h5::read_i64(&ds)?;
+            (dims, v.into_iter().map(|x| x as u32).collect())
+        } else {
+            (vec![h, w], vec![0; h * w])
+        };
+        for (v, &e) in values.iter_mut().zip(extra) {
+            if e {
+                *v |= bit;
+            }
+        }
+        let g = file.group(&detector)?;
+        let he = |e: hdf5::Error| ferr(format!("{path}: {e}"));
+        if g.link_exists("pixel_mask") {
+            g.unlink("pixel_mask").map_err(he)?;
+        }
+        let mut b = g.new_dataset::<u32>().shape(dims.clone());
+        if hdf5::filters::deflate_available() {
+            let mut chunk = dims.clone();
+            if let Some(c) = chunk.first_mut().filter(|_| dims.len() > 2) {
+                *c = 1;
+            }
+            b = b.chunk(chunk).deflate(4);
+        }
+        let ds = b.create("pixel_mask").map_err(he)?;
+        ds.write_raw(&values).map_err(he)?;
+        Ok(values.iter().filter(|&&v| v != 0).count())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    result
+}
+
+/// Refuse VDS datasets whose source file names are relative (other than the VDS's own
+/// file, `.`): a copy in another directory would not find them.
+fn check_vds_sources(g: &hdf5::Group, depth: usize) -> Result<()> {
+    if depth > 16 {
+        return Ok(());
+    }
+    for n in g.member_names().map_err(|e| ferr(e.to_string()))? {
+        if h5::external_link(g, &n).is_some() {
+            continue;
+        }
+        if let Ok(child) = g.group(&n) {
+            check_vds_sources(&child, depth + 1)?;
+        } else if let Ok(ds) = g.dataset(&n)
+            && h5::chunk::layout(&ds)? == h5::chunk::Layout::Virtual
+        {
+            for m in h5::chunk::virtual_mappings(&ds)? {
+                if m.file != "." && Path::new(&m.file).is_relative() {
+                    return Err(ferr(format!(
+                        "{}: a VDS with relative source file {:?}; write the copy beside \
+                         the input",
+                        ds.name(),
+                        m.file
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}

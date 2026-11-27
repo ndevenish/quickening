@@ -17,7 +17,15 @@ pub struct Params {
     pub select: Option<String>,
     pub geometry: Geometry,
     pub beam_centre: BeamCentre,
+    pub hot_pixels: HotPixels,
     pub spotfinder: Spotfinder,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct HotPixels {
+    /// `None`: don't count.
+    pub fraction: Option<f64>,
+    pub min_frames: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -38,6 +46,8 @@ pub struct Output {
     pub print_table: Option<PrintTable>,
     pub selected: Option<String>,
     pub log: Option<String>,
+    pub hot_pixel_mask: Option<String>,
+    pub masked_nxs: Option<String>,
 }
 
 /// `output.print_table`.
@@ -137,6 +147,14 @@ mod tests {
         );
         assert_eq!(p.spotfinder.filter.min_spot_size, Some(Auto::Auto));
         assert_eq!(p.geometry.fast_slow_beam_centre, None);
+        assert_eq!(
+            p.hot_pixels,
+            HotPixels {
+                fraction: Some(0.5),
+                min_frames: 50
+            }
+        );
+        assert_eq!((p.output.hot_pixel_mask, p.output.masked_nxs), (None, None));
         assert_eq!(
             (p.beam_centre.max_offset, p.beam_centre.estimate),
             (16.0, true)

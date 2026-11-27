@@ -281,3 +281,26 @@ block  = u32 BE  compressed size n
 - fast-feedback-service skips the 12-byte header and calls `bshuf_decompress_lz4(...,
   block_size = 0)` (`spotfinder/spotfinder.cc` ~L817), i.e. it assumes the default block
   size. quicken should take the block size from the header.
+
+---
+
+## 5. DIALS external masks (pickled `flex.bool`)
+
+`dials.generate_mask` writes, and `dials.import lookup.mask=` and an `.expt` imageset's
+`"mask"` field load (`pickle.load(fh, encoding="bytes")`), a pickled **tuple of
+`flex.bool`**, one per panel, each with grid `(slow, fast)` and `True` = usable. DIALS has
+no other external mask format; the alternative is the NXmx `pixel_mask` in the master
+file (nonzero = masked), which dxtbx reads as the static mask
+(`dxtbx/nexus/__init__.py` `get_static_mask`) and quicken does too.
+
+A `flex.bool` reduces to `bool()` plus `__setstate__((grid, state))`:
+
+- `grid` = `flex.grid((0, 0), (slow, fast), True)` with `__setstate__((slow, fast))`.
+- `state` = the element count in scitbx base-256 (`scitbx/serialization/base_256.h`:
+  a byte `1 + len`, or 0 for zero, then `len` little-endian bytes; `1200` →
+  `03 b0 04`), then one ASCII `'0'`/`'1'` per element, row-major
+  (`flex_pickle_single_buffered.h`).
+
+quicken writes it with pickle protocol 3 and no memo (`dx2rs::serialize::mask`); the
+bytes load in DIALS 2026.10 and convert to `ImageBool`.
+

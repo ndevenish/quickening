@@ -17,6 +17,7 @@ use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, PixelType, RawChunk,
 use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use quicken_screen::beam::{self, SpotCloud};
+use quicken_screen::hot::{self, StrongCounts};
 use quicken_screen::rings::{Profile, RingGeometry, RingParams};
 use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
 use quicken_spotfinder::cpu::Values;
@@ -130,6 +131,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     if let Some(c) = &cloud {
         report_beam_centre(&job, c, params.beam_centre.max_offset);
     }
+    report_hot_pixels(&job, params, stats.frames)?;
     if let Some(w) = writer {
         let n = w.finish()?;
         info!(
@@ -138,6 +140,67 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         );
     }
     report_selection(params, select.as_ref(), &selected, stats.frames)
+}
+
+/// Log the hot pixels and write the masks asked for.
+fn report_hot_pixels(job: &Job, params: &Params, n_frames: usize) -> Result<(), String> {
+    let out = &params.output;
+    let wants_output = out.hot_pixel_mask.is_some() || out.masked_nxs.is_some();
+    let (Some(counts), Some(fraction)) = (&job.strong_counts, params.hot_pixels.fraction) else {
+        if wants_output {
+            return Err("hot-pixel outputs need hot_pixels.fraction".into());
+        }
+        return Ok(());
+    };
+    if n_frames < params.hot_pixels.min_frames {
+        let msg = format!(
+            "Hot pixels: {n_frames} frames screened, fewer than hot_pixels.min_frames={}",
+            params.hot_pixels.min_frames
+        );
+        if wants_output {
+            return Err(format!("{msg}; no hot-pixel mask written"));
+        }
+        info!("{msg}; not estimated");
+        return Ok(());
+    }
+    let counts = counts.counts();
+    const CENSUS: [f64; 5] = [0.1, 0.25, 0.5, 0.75, 0.99];
+    let census = hot::census(&counts, n_frames, &CENSUS);
+    let hot = hot::hot_pixels(&counts, n_frames, fraction);
+    let n_hot = hot.iter().filter(|&&h| h).count();
+    info!(
+        "Hot pixels: {n_hot} strong on ≥ {:.0}% of {n_frames} frames (strong on ≥ {}: {})",
+        100.0 * fraction,
+        CENSUS
+            .iter()
+            .map(|f| format!("{:.0}%", 100.0 * f))
+            .collect::<Vec<_>>()
+            .join("/"),
+        census
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("/"),
+    );
+    let (h, w) = job.source.shape();
+    if let Some(p) = &out.hot_pixel_mask {
+        let good: Vec<bool> = hot.iter().map(|&h| !h).collect();
+        let bytes = dx2rs::serialize::mask::dials_mask_pickle(&[(&good, w, h)]);
+        std::fs::write(p, bytes).map_err(|e| format!("{p}: {e}"))?;
+        info!("Wrote the hot-pixel mask ({n_hot} pixels) to {p}");
+    }
+    if let Some(p) = &out.masked_nxs {
+        let n = dx2rs::format::nxmx::write_masked_copy(
+            Path::new(&job.name),
+            Path::new(p),
+            &hot,
+            (h, w),
+            dx2rs::format::nxmx::PIXEL_MASK_OVER_RESPONDING,
+        )
+        .map_err(|e| format!("{p}: {e}"))?;
+        info!("Wrote {p}: {n_hot} hot pixels added to the pixel_mask ({n} masked in all)");
+    }
+    Ok(())
 }
 
 /// Spots kept for the dataset beam-centre estimates.
@@ -477,6 +540,8 @@ pub struct Job {
     pub rings: Option<RingGeometry>,
     /// Rotation data (one crystal), rather than serial stills.
     pub rotation: bool,
+    /// Per-pixel strong-frame counts, for hot pixels; `None`: not counted.
+    pub strong_counts: Option<StrongCounts>,
 }
 
 thread_local! {
@@ -580,6 +645,7 @@ impl Job {
             beam_centre,
             rings,
             rotation,
+            strong_counts: params.hot_pixels.fraction.map(|_| StrongCounts::new(w * h)),
             geometry: Some((detector.clone(), beam.s0())),
             source: Box::new(source),
         })
@@ -603,8 +669,14 @@ impl Job {
                 trusted_range: self.trusted_range,
             };
             let map = self.map;
+            if self.strong_counts.is_some() != scratch.strong_pixels.is_some() {
+                scratch.strong_pixels = self.strong_counts.as_ref().map(|_| Vec::new());
+            }
             let result = self.kernel(buf, &mask, scratch);
             lap(&mut t, &clock.kernel);
+            if let (Some(c), Some(s)) = (&self.strong_counts, &scratch.strong_pixels) {
+                c.add(s);
+            }
             let (height, _) = self.source.shape();
             let pixel = |x: i64, y: i64| -> Option<f64> {
                 if x < 0 || y < 0 || x as usize >= width || y as usize >= height {

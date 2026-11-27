@@ -1,6 +1,7 @@
 //! `.expt` JSON (dxtbx `ExperimentList.to_dict` / `as_json`), docs/formats.md §1.
 
 pub mod history;
+pub mod mask;
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};

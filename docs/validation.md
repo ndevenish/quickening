@@ -89,6 +89,16 @@ For `screen` and non-DIALS algorithms:
   1.43 Å; up to 170× the background in some sectors, ~1.2× in others); `screen` finds
   rings on 294 frames, none on the low-background ones. Why large spots index better
   here is still open.
+
+  **PAL run 15** (`ue_261126_SFX`, 10 000 stills, 1440 × 1440 u16, unfiltered chunks,
+  2026-11-27): median 558 spots per frame, background ≈ 1300 counts/px. Strong on
+  ≥ 10/25/50/75/99% of frames: 25 327/19 240/11 785/8 536/572 pixels; 99% of the ≥ 50%
+  set touch another, along the detector edges and a vertical stripe from the top edge
+  to the beam centre (a beamstop-arm shadow edge?). They are intensity steps, not
+  isolated hot pixels. Masking them halves `n_strong` (frame 1: 17 688 → 10 269) but
+  hardly moves `n_spots` (median 558 → 575; the filter already rejected those
+  components), and a second pass flags 4 347 more, the next layer in from the same
+  edges.
 - **Spot recall and precision** against DIALS `dispersion_extended`, matching spots by
   centroid within 1.5 px, plus a rank correlation of per-frame spot counts.
 - **Beam centre:** truth is the centre after `dials.refine` on the reference sets. Shift

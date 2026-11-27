@@ -255,6 +255,20 @@ approximations are fine as long as they give useful results
 - **Background and detector:** background (beam off, empty jet, shutter; done as the
   mean of the ring profile's sampled pixels), number of saturated/overloaded pixels
   (to do: it needs a count in the fused kernel), total intensity (done).
+- **Hot pixels (dataset, done):** the fused kernel can record each frame's strong
+  pixels (`Scratch::strong_pixels`, off by default), and `screen` counts per pixel the
+  frames on which it is strong. Pixels strong on ≥ `hot_pixels.fraction` (0.5) of the
+  frames are logged (with the counts at 10/25/50/75/99%) and optionally written as a
+  DIALS mask pickle (`output.hot_pixel_mask`, [formats §5](formats.md#5-dials-external-masks-pickled-flexbool))
+  and as a copy of the master `.nxs` with them ORed into `pixel_mask` as bit 3,
+  over-responding (`output.masked_nxs`), which dials.import and quicken both apply.
+  The copy is a byte copy with relative external links made absolute (a VDS with
+  relative source files is refused outside the input's directory). Bragg spots recur at
+  a pixel on a few percent of frames at most, even with preferred orientation
+  ([validation §3](validation.md#3-usefulness-metrics)),
+  so a high fraction separates them. A mask from the frames it is applied to is not
+  independent of them; that is fine for a detector defect, not for a feature of
+  the sample.
 
 **Beam-centre offset** (per frame where rings allow, and per dataset with an
 uncertainty; `quicken-screen` `rings` and `beam`):

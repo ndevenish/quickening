@@ -34,6 +34,9 @@ pub struct Scratch {
     pow_s: [Vec<i32>; 3],
     strong: Vec<u8>,
     labeller: RowLabeller,
+    /// When `Some`, [`poisson_local`] fills it with the raster indices (`y·width + x`)
+    /// of the image's strong pixels, in order; `None` (the default) records nothing.
+    pub strong_pixels: Option<Vec<u32>>,
 }
 
 /// How stored pixels become values: the general map, or a [`Classifier`] for it.
@@ -214,7 +217,11 @@ pub fn poisson_local<T: Pixel, F: Fn(T) -> i32>(
         pow_s,
         strong,
         labeller,
+        strong_pixels,
     } = scratch;
+    if let Some(v) = strong_pixels.as_mut() {
+        v.clear();
+    }
     ring_v.resize(ring * width, 0);
     ring_ok.resize(ring * width, 0);
     col_n.clear();
@@ -268,7 +275,18 @@ pub fn poisson_local<T: Pixel, F: Fn(T) -> i32>(
         window(col_s, kx, pow_s, win_s);
         let r = slot(yo);
         let row_v = &ring_v[r.clone()];
-        n_strong += strong_row(row_v, &ring_ok[r], win_n, win_s, p, k2g, strong);
+        let n = strong_row(row_v, &ring_ok[r], win_n, win_s, p, k2g, strong);
+        n_strong += n;
+        if n > 0
+            && let Some(v) = strong_pixels.as_mut()
+        {
+            let base = (yo * width) as u32;
+            v.extend(
+                (0..width)
+                    .filter(|&x| strong[x] != 0)
+                    .map(|x| base + x as u32),
+            );
+        }
         labeller.push_row_flags(strong, |x| row_v[x]);
     }
     ImageSpots {
@@ -336,6 +354,20 @@ mod tests {
         // Reusing the scratch for another image gives the same result again.
         let again = poisson_local(&f, w, Values::Map(map), &mask, p, &mut scratch);
         assert_eq!(again, want);
+        // Recording the strong pixels gives the reference's strong mask, and leaves the
+        // result unchanged.
+        let valid = reference::valid_mask(&values, &mask);
+        let (n, s) = reference::window_sums(&values, &valid, w, p.kernel_size);
+        let strong: Vec<u32> = reference::poisson_strong(&values, &valid, &n, &s, p)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &b)| b.then_some(i as u32))
+            .collect();
+        scratch.strong_pixels = Some(vec![7]); // stale content is cleared
+        let recorded = poisson_local(&f, w, Values::Map(map), &mask, p, &mut scratch);
+        assert_eq!(recorded, want);
+        assert_eq!(scratch.strong_pixels.as_deref(), Some(&strong[..]));
+        scratch.strong_pixels = None;
         // Through a classifier of the map.
         let c = Classifier::new(|r| map(r as u16), u16::MAX.into(), mask.trusted_range)
             .expect("the map has the classifier shape");
