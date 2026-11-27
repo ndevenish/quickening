@@ -155,16 +155,17 @@ fn poisson_benches(c: &mut Criterion, name: &str, ing: &Ingested) {
     g.finish();
 }
 
-fn dispersion_benches(c: &mut Criterion, name: &str, ing: &Ingested) {
+/// The `dispersion` row passes with Σv sums of type `S` (`i32` or `i64`).
+fn dispersion_benches<S: passes::Sum>(c: &mut Criterion, name: &str, ing: &Ingested) {
     let p = Dispersion::default();
     let (kx, ky) = p.kernel_size;
-    let mut g = c.benchmark_group(format!("dispersion/{name}"));
+    let mut g = c.benchmark_group(format!("dispersion/{name}/{}", std::any::type_name::<S>()));
     g.throughput(Throughput::Elements(WIDTH as u64));
     let rows = |y: usize| {
         let r = y * WIDTH..(y + 1) * WIDTH;
         (&ing.values[r.clone()], &ing.ok[r])
     };
-    let mut m = passes::Moments::default();
+    let mut m = passes::Moments::<S>::default();
     m.reset(WIDTH, kx, true);
     for y in ROW - ky..=ROW + ky {
         m.slide(kx, Some(rows(y)), None, true);
@@ -266,7 +267,8 @@ fn benches(c: &mut Criterion) {
     ingest_benches(c, &b, u32_value);
     for (name, ing) in [("u16", ingest(&a)), ("u32", ingest(&b))] {
         poisson_benches(c, name, &ing);
-        dispersion_benches(c, name, &ing);
+        dispersion_benches::<i32>(c, name, &ing);
+        dispersion_benches::<i64>(c, name, &ing);
         label_benches(c, name, &ing);
     }
     fused_benches(c, &a);

@@ -20,7 +20,8 @@ pub mod dispersion;
 #[doc(hidden)]
 pub mod passes {
     pub use super::dispersion::{
-        Moments, and_along, nonbackground_row, strong_row as dispersion_strong_row,
+        Moments, Sum, and_along, narrow_sums, nonbackground_row,
+        strong_row as dispersion_strong_row,
     };
     pub use super::{column_update, ingest_row, strong_row, window};
 }

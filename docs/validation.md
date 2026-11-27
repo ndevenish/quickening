@@ -245,9 +245,16 @@ a table for `√(2(n−1))` (no gain once vectorised).
 `quicken fs`, 12 threads, default parameters, before → after the fused kernels:
 thaumatin rotation 7 → 50 images/s, 5 GB → 670 MB peak (one thread: 3 → 7 images/s);
 albion 40 → 92 images/s, 610 MB; grid scan 114 16 → 59 images/s, 5.8 GB → 670 MB.
-`dials.find_spots` (`nproc=8`): thaumatin ~3 images/s, albion ~7. Next for `fs`:
-`i32` Σv where the window allows (≤ 128 pixels), the `i64` Σv² chain, and splitting
-16M frames into row bands across threads when there are few images.
+`dials.find_spots` (`nproc=8`): thaumatin ~3 images/s, albion ~7.
+
+`i32` Σv in the fused DIALS thresholds where the window allows (spotfinding §1 step 2;
+M3 Pro, 2026-11-27): on a 4148 × 256 band, `dispersion` 5.4 → 4.5 ms and
+`dispersion_extended` 7.3 → 5.8 ms, from the column slides (Σv² slide 5.0 → 2.8 µs a
+row); the running-sum windows are unchanged (serial chains, not bandwidth). `quicken
+fs`, 12 threads: thaumatin 50 → 66 images/s, albion 92 → 108, grid scan 113 59 → 69,
+outputs unchanged against DIALS. Next for `fs`: the strong test (the largest pass,
+6.6 µs a row), and splitting 16M frames into row bands across threads when there are
+few images.
 
 `criterion` micro-benchmarks (M7), for kernel development, on synthetic data (the
 `quicken-spotfinder` `synthetic` frames `quicken bench` also uses):
@@ -269,6 +276,7 @@ cargo bench -p quicken-spotfinder --bench kernels [-- <filter>]
 Baseline (M3 Pro, 2026-11-27), u16: unshuffle 6.8 µs scalar / 1.3 µs NEON per 8 KiB
 block; band decode 1.0 ms (LZ4 0.63). Per row: ingest 2.0 µs (map 5.1), `poisson_local`
 column update pair 2.4, each window 1.6, strong test 3.8; `dispersion` strong test 6.7,
-Σv² slide pair 5.0, Σv² window 4.6. Band: labelling 0.19 ms, fused `poisson_local`
-3.4 ms, `dispersion` 5.4, `dispersion_extended` 7.3. u32 is within a few per cent,
+Σv² slide pair 5.0, Σv² window 4.6 (`i64` Σv; the `dispersion` passes run at both
+widths). Band: labelling 0.19 ms, fused `poisson_local` 3.4 ms, `dispersion` 5.4,
+`dispersion_extended` 7.3 (before `i32` Σv, below). u32 is within a few per cent,
 except decode (1.8 ms).

@@ -81,7 +81,10 @@ Steps:
    sums like masked pixels. So with the default kernel the 7×7 Σ is < 2³⁰ (`u32`), Σ² is
    < 2⁵⁴ (`u64`), and the 11×11 mean's Σ is < 2³¹ (`u32`). These widths hold up to
    `kernel_size = 5`; larger user kernels take a wider, slower path chosen at setup,
-   off the fast path.
+   off the fast path. In the fused DIALS thresholds (`cpu::dispersion::narrow_sums`),
+   Σ is `i32` when the widest window (the mean window for `dispersion_extended`) has
+   ≤ 127 pixels and the trusted range starts at ≥ −2²⁴, so every partial sum fits;
+   otherwise `i64`. Σ² is `i64`.
    `dispersion_extended` (`dials/algorithms/image/threshold/local.h`) is three windowed
    steps:
    1. masked count, Σ, Σ² over the 7×7 kernel (`kernel_size=3,3`) → dispersion test →

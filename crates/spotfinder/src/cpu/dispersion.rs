@@ -20,7 +20,8 @@
 //! horizontal windows are running sums. Every row pass re-slices its inputs to one
 //! length, so the loops carry no bounds checks and vectorise.
 //! The sums are exact integers and the tests are the shared [`Dispersion`] methods, so
-//! the result equals the staged reference exactly. The strong pixels are returned as a
+//! the result equals the staged reference exactly. Σv is `i32` where it cannot overflow
+//! ([`narrow_sums`]), else `i64`; Σv² is always `i64`. The strong pixels are returned as a
 //! list in raster order, ready for labelling.
 
 use super::{Values, ingest_row};
@@ -28,14 +29,61 @@ use crate::measure::Pixel as SpotPixel;
 use crate::values::Pixel;
 use crate::{BIG, Dispersion, PixelMask};
 
+/// Whether Σv fits `i32` for windows of `pixels` pixels when the values summed are at
+/// least `lo` (the trusted range's lower bound). Summed values are below [`BIG`] = 2²⁴,
+/// so with `lo ≥ −2²⁴` and at most 127 pixels (a column sum plus the row entering it is
+/// at most 128) every partial sum lies in `[−2³¹, 2³¹)`.
+pub fn narrow_sums(pixels: usize, lo: f64) -> bool {
+    pixels <= 127 && lo >= -f64::from(BIG)
+}
+
+/// The type of the Σv sums: `i32` ([`narrow_sums`]) or `i64`.
+pub trait Sum:
+    Copy
+    + Default
+    + PartialOrd
+    + From<i32>
+    + Into<i64>
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::AddAssign
+    + std::ops::SubAssign
+    + std::fmt::Debug
+{
+    /// This type's stage A and C moments in `s`.
+    fn moments(s: &mut Sums) -> (&mut Moments<Self>, &mut Moments<Self>);
+}
+
+impl Sum for i32 {
+    fn moments(s: &mut Sums) -> (&mut Moments<i32>, &mut Moments<i32>) {
+        (&mut s.a32, &mut s.c32)
+    }
+}
+
+impl Sum for i64 {
+    fn moments(s: &mut Sums) -> (&mut Moments<i64>, &mut Moments<i64>) {
+        (&mut s.a64, &mut s.c64)
+    }
+}
+
+/// Stage A and C moments of each Σv width.
+#[derive(Debug, Default)]
+pub struct Sums {
+    a32: Moments<i32>,
+    c32: Moments<i32>,
+    a64: Moments<i64>,
+    c64: Moments<i64>,
+}
+
 /// Reusable buffers (no allocation per image once warm).
 #[derive(Debug, Default)]
 pub struct Scratch {
     /// Ring of ingested rows: values and usability (0/1).
     values: Vec<i32>,
     valid: Vec<u8>,
-    /// Stage A: column and window sums.
-    a: Moments,
+    /// Stage A (column and window sums of the count, Σv and Σv²) and stage C (the
+    /// count and Σv of the background over the mean window).
+    sums: Sums,
     /// Stage A's per-row strong flags (`dispersion`).
     flag: Vec<u8>,
     /// Ring of non-background rows, and of their AND along the row over `x ± r`.
@@ -45,32 +93,29 @@ pub struct Scratch {
     col_and: Vec<u8>,
     /// Ring of background rows (stage B → C).
     background: Vec<u8>,
-    /// Stage C: the count and Σv of the background over the mean window.
-    c: Moments,
 }
 
 /// Count, Σv and (optionally) Σv² column and window sums of one stage; column sums are
 /// padded by the window half-width on both sides.
 #[derive(Debug, Default)]
-pub struct Moments {
+pub struct Moments<S> {
     col_n: Vec<u32>,
-    col_x: Vec<i64>,
+    col_x: Vec<S>,
     col_y: Vec<i64>,
     n: Vec<u32>,
-    x: Vec<i64>,
+    x: Vec<S>,
     y: Vec<i64>,
 }
 
-impl Moments {
+impl<S: Sum> Moments<S> {
     pub fn reset(&mut self, width: usize, k: usize, squares: bool) {
-        for c in [&mut self.col_x, &mut self.col_y] {
-            c.clear();
-        }
         self.col_n.clear();
+        self.col_x.clear();
+        self.col_y.clear();
         self.col_n.resize(width + 2 * k, 0);
-        self.col_x.resize(width + 2 * k, 0);
+        self.col_x.resize(width + 2 * k, S::default());
         self.n.resize(width, 0);
-        self.x.resize(width, 0);
+        self.x.resize(width, S::default());
         if squares {
             self.col_y.resize(width + 2 * k, 0);
             self.y.resize(width, 0);
@@ -97,26 +142,31 @@ impl Moments {
         let (sv, si) = sub.unwrap_or(empty);
         // Contribution of one pixel: (count, v), both 0 unless summed.
         #[inline(always)]
-        fn term(v: i32, include: u8) -> (u32, i64) {
+        fn term<S: Sum>(v: i32, include: u8) -> (u32, S) {
             let summed = (include != 0) & (v < BIG);
-            (u32::from(summed), if summed { i64::from(v) } else { 0 })
+            (u32::from(summed), S::from(if summed { v } else { 0 }))
+        }
+        #[inline(always)]
+        fn sq<S: Sum>(x: S) -> i64 {
+            let x: i64 = x.into();
+            x * x
         }
         match (add.is_some(), sub.is_some(), squares) {
             (true, true, true) => {
                 let (av, ai, sv, si, y) = (&av[..w], &ai[..w], &sv[..w], &si[..w], &mut y[..w]);
                 for i in 0..w {
-                    let (an, ax) = term(av[i], ai[i]);
-                    let (sn, sx) = term(sv[i], si[i]);
+                    let (an, ax) = term::<S>(av[i], ai[i]);
+                    let (sn, sx) = term::<S>(sv[i], si[i]);
                     n[i] = n[i] + an - sn;
                     x[i] = x[i] + ax - sx;
-                    y[i] = y[i] + ax * ax - sx * sx;
+                    y[i] = y[i] + sq(ax) - sq(sx);
                 }
             }
             (true, true, false) => {
                 let (av, ai, sv, si) = (&av[..w], &ai[..w], &sv[..w], &si[..w]);
                 for i in 0..w {
-                    let (an, ax) = term(av[i], ai[i]);
-                    let (sn, sx) = term(sv[i], si[i]);
+                    let (an, ax) = term::<S>(av[i], ai[i]);
+                    let (sn, sx) = term::<S>(sv[i], si[i]);
                     n[i] = n[i] + an - sn;
                     x[i] = x[i] + ax - sx;
                 }
@@ -126,18 +176,18 @@ impl Moments {
                 let (v, inc, sign) = if add { (av, ai, 1) } else { (sv, si, -1) };
                 let (v, inc) = (&v[..w], &inc[..w]);
                 for i in 0..w {
-                    let (dn, dx) = term(v[i], inc[i]);
+                    let (dn, dx) = term::<S>(v[i], inc[i]);
                     if sign > 0 {
                         n[i] += dn;
                         x[i] += dx;
                         if squares {
-                            y[i] += dx * dx;
+                            y[i] += sq(dx);
                         }
                     } else {
                         n[i] -= dn;
                         x[i] -= dx;
                         if squares {
-                            y[i] -= dx * dx;
+                            y[i] -= sq(dx);
                         }
                     }
                 }
@@ -154,7 +204,7 @@ impl Moments {
         let len = self.n.len();
         let (cn, cx) = (&self.col_n[..len + w - 1], &self.col_x[..len + w - 1]);
         let (on, ox) = (&mut self.n[..len], &mut self.x[..len]);
-        let (mut an, mut ax) = (0u32, 0i64);
+        let (mut an, mut ax) = (0u32, S::default());
         if squares {
             let (cy, oy) = (&self.col_y[..len + w - 1], &mut self.y[..len]);
             let mut ay = 0i64;
@@ -212,7 +262,13 @@ fn with_gain<R>(p: &Dispersion, mut f: impl FnMut(&Dispersion) -> R) -> R {
 /// `dispersion`'s strong test on one row. (Inputs are re-sliced to one length so the
 /// loops have no bounds checks and vectorise.)
 #[inline(never)]
-pub fn strong_row(values: &[i32], ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
+pub fn strong_row<S: Sum>(
+    values: &[i32],
+    ok: &[u8],
+    m: &Moments<S>,
+    p: &Dispersion,
+    out: &mut [u8],
+) {
     let len = values.len();
     let (ok, mn, mx, my, out) = (
         &ok[..len],
@@ -225,9 +281,11 @@ pub fn strong_row(values: &[i32], ok: &[u8], m: &Moments, p: &Dispersion, out: &
     with_gain(p, |p| {
         for i in 0..len {
             let (v, n, x, y) = (values[i], mn[i], mx[i], my[i]);
+            let x0 = x >= S::default();
+            let x: i64 = x.into();
             let s = (ok[i] != 0)
                 & (n >= min)
-                & (x >= 0)
+                & x0
                 & p.above_global(v)
                 & p.is_dispersed(n, x, y)
                 & p.is_above_window(v, n, x);
@@ -238,14 +296,14 @@ pub fn strong_row(values: &[i32], ok: &[u8], m: &Moments, p: &Dispersion, out: &
 
 /// `dispersion_extended` stage A: non-background flags of one row.
 #[inline(never)]
-pub fn nonbackground_row(ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
+pub fn nonbackground_row<S: Sum>(ok: &[u8], m: &Moments<S>, p: &Dispersion, out: &mut [u8]) {
     let len = ok.len();
     let (mn, mx, my, out) = (&m.n[..len], &m.x[..len], &m.y[..len], &mut out[..len]);
     let min = p.min_count();
     with_gain(p, |p| {
         for i in 0..len {
             let (n, x, y) = (mn[i], mx[i], my[i]);
-            let dispersed = (n >= min) & (x >= 0) & p.is_dispersed(n, x, y);
+            let dispersed = (n >= min) & (x >= S::default()) & p.is_dispersed(n, x.into(), y);
             out[i] = u8::from((ok[i] == 0) | dispersed);
         }
     })
@@ -271,11 +329,11 @@ pub fn and_along(row: &[u8], r: usize, out: &mut [u8]) {
 /// Returns how many.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn extended_strong_row(
+fn extended_strong_row<S: Sum>(
     values: &[i32],
     ok: &[u8],
     background: &[u8],
-    m: &Moments,
+    m: &Moments<S>,
     p: &Dispersion,
     y: usize,
     z: u32,
@@ -285,7 +343,7 @@ fn extended_strong_row(
     for i in 0..values.len() {
         if (ok[i] != 0) & (background[i] == 0) {
             let (v, n, x) = (values[i], m.n[i], m.x[i]);
-            if x >= 0 && p.above_global(v) && p.is_above_mean(v, n, x) {
+            if x >= S::default() && p.above_global(v) && p.is_above_mean(v, n, x.into()) {
                 out.push((i as u32, y as u32, z, v));
             }
         }
@@ -327,6 +385,32 @@ pub fn dispersion<T: Pixel, F: Fn(T) -> i32>(
     scratch: &mut Scratch,
     out: &mut Vec<SpotPixel>,
 ) -> Counts {
+    // The widest window: the mean window is larger than the kernel.
+    let (wx, wy) = if extended {
+        p.mean_kernel()
+    } else {
+        p.kernel_size
+    };
+    if narrow_sums((2 * wx + 1) * (2 * wy + 1), mask.trusted_range.0) {
+        dispersion_with::<T, F, i32>(raw, width, z, values, mask, p, extended, scratch, out)
+    } else {
+        dispersion_with::<T, F, i64>(raw, width, z, values, mask, p, extended, scratch, out)
+    }
+}
+
+/// [`dispersion`] with Σv sums of type `S`.
+#[allow(clippy::too_many_arguments)]
+fn dispersion_with<T: Pixel, F: Fn(T) -> i32, S: Sum>(
+    raw: &[T],
+    width: usize,
+    z: u32,
+    values: Values<F>,
+    mask: &PixelMask,
+    p: &Dispersion,
+    extended: bool,
+    scratch: &mut Scratch,
+    out: &mut Vec<SpotPixel>,
+) -> Counts {
     let height = raw.len() / width;
     let (kx, ky) = p.kernel_size;
     let r = p.erosion_distance() - 1;
@@ -337,14 +421,14 @@ pub fn dispersion<T: Pixel, F: Fn(T) -> i32>(
     let Scratch {
         values: ring_v,
         valid: ring_ok,
-        a,
+        sums,
         flag,
         nonbg,
         row_and,
         col_and,
         background,
-        c,
     } = scratch;
+    let (a, c) = S::moments(sums);
     ring_v.resize(ring * width, 0);
     ring_ok.resize(ring * width, 0);
     a.reset(width, kx, true);
@@ -510,8 +594,20 @@ mod tests {
         trusted: (f64, f64),
         with_static: bool,
     ) -> usize {
+        check_frame(&frame(w, h, seed), w, seed, p, trusted, with_static)
+    }
+
+    /// [`check`] on frame `f`.
+    fn check_frame(
+        f: &[u32],
+        w: usize,
+        seed: u64,
+        p: &Dispersion,
+        trusted: (f64, f64),
+        with_static: bool,
+    ) -> usize {
+        let h = f.len() / w;
         let mut total = 0;
-        let f = frame(w, h, seed);
         let mut r = rng(seed ^ 7);
         let sm: Vec<bool> = (0..w * h).map(|_| !r().is_multiple_of(40)).collect();
         let mask = PixelMask {
@@ -537,7 +633,7 @@ mod tests {
                 // Twice: a reused scratch gives the same result.
                 let mut got = Vec::new();
                 let counts = dispersion(
-                    &f,
+                    f,
                     w,
                     7,
                     Values::Map(map),
@@ -574,6 +670,51 @@ mod tests {
             check(w, h, seed, &p, (-1.0, 1e9), false);
             assert!(w * h < 1000 || n > 50, "{w}×{h}: {n} strong pixels");
         }
+    }
+
+    /// A frame of 8×8 blocks, each uniform at one of `levels` (stored values) or
+    /// background with spots, so whole windows sit at the extremes.
+    fn blocks(w: usize, h: usize, seed: u64, levels: &[u32]) -> Vec<u32> {
+        let mut f = frame(w, h, seed);
+        let mut r = rng(seed ^ 3);
+        let bw = w.div_ceil(8);
+        let choice: Vec<u32> = (0..bw * h.div_ceil(8)).map(|_| r()).collect();
+        for y in 0..h {
+            for x in 0..w {
+                let c = choice[(y / 8) * bw + x / 8] as usize % (levels.len() + 1);
+                if c < levels.len() {
+                    f[y * w + x] = levels[c];
+                }
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn i32_sums_at_their_limits() {
+        // Summed values span [−2²⁴, 2²⁴): the most an `i32` window can take.
+        let lo = -(1i32 << 24);
+        let f = blocks(97, 83, 21, &[(1 << 24) - 1, lo as u32, (1 << 24) - 2]);
+        let trusted = (f64::from(lo), 1e9);
+        for kernel_size in [(3, 3), (1, 20), (20, 1), (4, 4)] {
+            let p = Dispersion {
+                kernel_size,
+                ..Default::default()
+            };
+            check_frame(&f, 97, 21, &p, trusted, false);
+        }
+        assert!(narrow_sums(121, trusted.0) && narrow_sums(123, trusted.0));
+        assert!(!narrow_sums(169, trusted.0) && !narrow_sums(49, trusted.0 - 1.0));
+    }
+
+    #[test]
+    fn wide_sums_when_the_trusted_range_allows_large_negatives() {
+        // 11×11 windows of −2²⁵ sum below −2³¹: only `i64` holds them.
+        let v = -(1i32 << 25);
+        let f = blocks(64, 64, 22, &[v as u32]);
+        let trusted = (f64::from(v), 1e9);
+        assert!(!narrow_sums(49, trusted.0));
+        check_frame(&f, 64, 22, &Dispersion::default(), trusted, false);
     }
 
     #[test]
