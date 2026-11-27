@@ -76,8 +76,8 @@ steps below describe `fs`.
 Success criteria for Phase 1:
 
 - Spot lists match `dials.find_spots` on the reference datasets
-  ([validation](docs/validation.md)), with centroids within 1e-3 px. How strictly spot
-  counts per image must match is an open question (§10, "Parity criterion strength").
+  ([validation](docs/validation.md)), with centroids within 1e-3 px. Spot counts per image
+  match exactly (§10, decision 27).
 - `dials.index` / `dials.ssx_index` accept quicken's `imported.expt` + `strong.refl`
   unchanged.
 - A sustained rate of at least the detector frame rate (Eiger2 16M, 500+ Hz) on a
@@ -426,17 +426,14 @@ Decided (2026-11-27):
 24. **`force_2d`:** not supported ([phil §6](docs/phil.md#6-unsupported-dials-parameters-and-provenance)).
 25. **Pixel storage:** pixels stay in their stored type; wide sums only off the fast path ([ingest §4](docs/ingest.md#4-pixel-type-and-bit-depth), [spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 26. **DIALS bugs:** not reproduced bug for bug where a correct version is simpler or faster ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
+27. **Parity criterion:** exact parity with `dials.find_spots` (spot counts per image and spots); revisit only if a big problem turns up. Decision 16's rounding flips are the one known exception class.
+28. **`output.shoeboxes`:** default `False` in quicken (DIALS defaults `True`; the parity harness sets it explicitly on both sides).
+29. **`-o`:** kept as a quicken alias of `output.reflections`.
 
 Open:
 
-- **Parity criterion strength:** exact spot counts per image, or an explicit
-  divergence-exception clause? Decision 16 already admits one exception class (rounding
-  flips from DIALS' double accumulation; [spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 - **CLI `--serial`/`--rotation` override (§4.3):** not implemented yet in `quicken
   import`; detection is automatic from the scan.
-- **`output.shoeboxes` default:** `True` as in DIALS (hit-finding sets it off), or `False`
-  as spotfinding §1 step 5 implies (the parity harness then overrides both sides)?
-- **`-o` flag:** keep as a quicken-specific alias of DIALS' `output.reflections`?
 - **`/nx_reflections` in the v0 `.refl` writer:** skipping it is fine for DIALS' decoder;
   confirm `dials.index`/`dials.ssx_index` also read only `/dials` (M5 will check).
 

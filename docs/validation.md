@@ -1,7 +1,7 @@
 # Validation and benchmarking
 
 How quicken is checked against DIALS and against usefulness metrics. The top-level plan is
-[PLAN.md](../PLAN.md); the open question on how strict parity must be is in PLAN §10.
+[PLAN.md](../PLAN.md); parity is exact (PLAN §10, decision 27).
 
 ---
 

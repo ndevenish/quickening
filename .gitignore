@@ -5,6 +5,7 @@
 *.expt
 *.refl
 *.log
+*.json
 !crates/*/tests/data/*.expt
 !crates/*/tests/data/*.refl
 

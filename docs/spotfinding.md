@@ -88,7 +88,7 @@ Steps:
    mainly reject rings; `screen` measures rings directly instead (§4).
 5. **Measure:** `bbox`, `xyzobs.px.value/variance`, `intensity.sum.value/variance`,
    `n_signal`, `panel`, `flags` (strong), `id`. No `xyzobs.mm.*` (`dials.find_spots`
-   doesn't write it either). Shoeboxes are optional (off for hit-finding: they dominate output size).
+   doesn't write it either). Shoeboxes are optional and off by default (`output.shoeboxes = False`, PLAN §10 decision 28: they dominate output size).
 
 ---
 
