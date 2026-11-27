@@ -139,10 +139,18 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let mut hot: Option<HotCounts> = None;
     let mut n_frames = 0usize;
     let start = Instant::now();
-    for (k, input) in inputs.iter().enumerate() {
+    // All the models first, so a file that can't be screened with the others is refused
+    // before any screening.
+    let lists = inputs
+        .iter()
+        .map(|i| super::load_experiments(std::slice::from_ref(i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    if params.hot_pixels.fraction.is_some() {
+        check_same_size(inputs, &lists)?;
+    }
+    for (k, list) in lists.iter().enumerate() {
         let file = multi.then_some(k as u32 + 1);
-        let list = super::load_experiments(std::slice::from_ref(input))?;
-        let mut job = Job::for_file(&list, params, file)?;
+        let mut job = Job::for_file(list, params, file)?;
         if params.output.nxs.is_some() && job.rotation {
             return Err(
                 "output.nxs: a subset of a rotation sweep is not a valid sweep; \
@@ -150,7 +158,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                     .into(),
             );
         }
-        // One count over all the files.
+        // One count over all the files (the same size: check_same_size).
         if let Some(c) = &job.strong_counts {
             let shape = job.source.shape();
             match &hot {
@@ -293,6 +301,40 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     // Refused with several files (check_multi).
     if let (Some(out), [(input, hits)]) = (&params.output.nxs, &selected[..]) {
         write_nxs(Path::new(input), Path::new(out), hits)?;
+    }
+    Ok(())
+}
+
+/// Hot pixels are counted over all the files, into one mask: refuse files whose
+/// detectors differ in size.
+fn check_same_size(inputs: &[PathBuf], lists: &[ExperimentList]) -> CommandResult {
+    let size = |l: &ExperimentList| -> Vec<[usize; 2]> {
+        l.experiments
+            .first()
+            .and_then(|e| e.detector)
+            .map(|d| l.detectors[d].panels.iter().map(|p| p.image_size).collect())
+            .unwrap_or_default()
+    };
+    let first = size(&lists[0]);
+    for (input, list) in inputs.iter().zip(lists).skip(1) {
+        let this = size(list);
+        if this != first {
+            let show = |s: &[[usize; 2]]| {
+                s.iter()
+                    .map(|[w, h]| format!("{w}×{h}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            return Err(format!(
+                "{}: {} pixels, but {} is {}; hot pixels are counted over all the files \
+                 into one mask, so they must be the same size (hot_pixels.fraction=None \
+                 to screen them together without)",
+                input.display(),
+                show(&this),
+                inputs[0].display(),
+                show(&first)
+            ));
+        }
     }
     Ok(())
 }

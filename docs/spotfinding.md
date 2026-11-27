@@ -509,9 +509,14 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   `output.selected` writes a `path:` line before each file's ranges (files with no
   selected images are left out); from a table with a `file` column, the files are named
   `file N:`. `output.overlays` writes a `dataset` record before each file's frames, and
-  every record carries `file`. Hot pixels are counted over all the files (all must have
-  the same image size, or `hot_pixels.fraction=None`). The dataset beam-centre
-  estimates are per file, since each file has its own header centre. **No NeXus file is
+  every record carries `file`. Hot pixels are pooled (decided 2026-11-27): one count
+  over all the files, so a pixel is hot if strong on `hot_pixels.fraction` of all the
+  frames screened, and `output.hot_pixel_mask` is one mask for them all. The files'
+  detectors must then be the same size, checked from the models before any screening
+  (`hot_pixels.fraction=None` screens different sizes together). The dataset
+  beam-centre estimates are per file, since each file has its own header centre; the
+  average-background one leaves out the hot pixels counted so far (this file and those
+  before it). **No NeXus file is
   written:** `output.nxs` and `output.masked_nxs` copy one input, so they are refused
   rather than guessing which. A file given twice is refused, and so are two inputs with
   the same name with `output.images` (the PNGs are named after the input).

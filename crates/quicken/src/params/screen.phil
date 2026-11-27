@@ -22,7 +22,9 @@ output {
     .type = str
   hot_pixel_mask = None
     .help = "Write the hot pixels (hot_pixels.fraction) here as a DIALS mask: a"
-            "pickled tuple of flex.bool, for dials.import lookup.mask=..."
+            "pickled tuple of flex.bool, for dials.import lookup.mask=... With"
+            "several input files, one mask counted over all their frames (they"
+            "must be the same size)."
     .type = str
   masked_nxs = None
     .help = "Write a copy of the input NeXus master file here with the hot pixels"
@@ -69,7 +71,8 @@ images
 }
 hot_pixels {
   fraction = 0.5
-    .help = "A pixel strong on at least this fraction of the screened frames is hot."
+    .help = "A pixel strong on at least this fraction of the screened frames (of all"
+            "the input files) is hot."
             "Bragg spots recur at a pixel on a few percent of frames at most, even"
             "with preferred orientation. None: don't count hot pixels."
     .type = float(value_min=0, value_max=1, allow_none=True)
