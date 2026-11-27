@@ -63,10 +63,7 @@ large ones skip when the directory is absent.
     with `dispersion_extended`, 1161 with `dispersion`, many over several images)
     against `dials.find_spots scan_range=1,12` through quicken's own `.refl` reader.
 
-  Speed with the staged references (not the fused kernels, M7), 12 threads on the M3
-  Pro: thaumatin rotation 7–8 images/s at 5 GB peak memory (3 images/s on one thread;
-  DIALS 37 s with `nproc=8`, ~3 images/s); albion 29 images/s (DIALS 3 min 50 s with `nproc=8`, ~7 images/s), grid scans 16
-  images/s at 5.8 GB peak memory.
+  These comparisons were rerun after the fused kernels (M7): unchanged. Speed: §4.
 - `.refl`: match spots per image by centroid, then compare all columns.
 - `screen output.nxs` subsets (M4d): `check_subset.py INPUT SUBSET` compares dxtbx's
   beam, detector, goniometer and scan at the selected frames, and raw pixels (every
@@ -231,5 +228,25 @@ slower: worse vectorisation) and a per-16-pixel candidate pre-check before the f
 strong test (albion 22 → 28 ms, synthetic 45 → 72 ms). Next: LZ4 (≈ 8 ms), `u16`
 window counts, the f64 strong test (largest pass), fusing ingest with the column
 update, and the post-processing.
+
+M7, `fs` (M3 Pro, 2026-11-27): fused `dispersion` and `dispersion_extended`
+(`cpu::dispersion`, docs/spotfinding.md §3.2), bit-identical to the staged references
+(unit tests; `bench` checks every timed frame). One thread, thaumatin 16M u16 frame:
+decode 21 ms, fused `dispersion` 91 ms, `dispersion_extended` 134 ms (staged
+reference 295 ms; first fused version 359 ms), labelling 0.1 ms, measurement 0.04 ms.
+What mattered: re-slicing every row pass's inputs to one length (bounds checks had
+kept the strong tests scalar: 40 → 19 ms), running-sum horizontal windows (doubling
+over three arrays, two of them `i64`, is memory-bound here: 115 → 23 ms), one fused
+add/subtract pass per column update, the erosion as byte ANDs instead of counts
+(32 → 6 ms), and evaluating stage C's test only on core pixels. Tried and dropped:
+per-row contributions computed once into a ring (more traffic than recomputing), and
+a table for `√(2(n−1))` (no gain once vectorised).
+
+`quicken fs`, 12 threads, default parameters, before → after the fused kernels:
+thaumatin rotation 7 → 50 images/s, 5 GB → 670 MB peak (one thread: 3 → 7 images/s);
+albion 40 → 92 images/s, 610 MB; grid scan 114 16 → 59 images/s, 5.8 GB → 670 MB.
+`dials.find_spots` (`nproc=8`): thaumatin ~3 images/s, albion ~7. Next for `fs`:
+`i32` Σv where the window allows (≤ 128 pixels), the `i64` Σv² chain, and splitting
+16M frames into row bands across threads when there are few images.
 
 Later (M7): `criterion` micro-benchmarks per SIMD level for kernel development.

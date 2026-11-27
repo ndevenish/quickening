@@ -1,6 +1,7 @@
-//! `quicken find_spots` (PLAN M5–M6, docs/spotfinding.md §1–2): DIALS' threshold
-//! algorithms through the staged references, spots measured as `dials.find_spots`
-//! measures them, written to a DIALS `.refl`.
+//! `quicken find_spots` (PLAN M5–M7, docs/spotfinding.md §1–3): DIALS' threshold
+//! algorithms through the fused kernels (`cpu::dispersion`, bit-identical to the staged
+//! references), spots measured as `dials.find_spots` measures them, written to a DIALS
+//! `.refl`.
 //!
 //! Each image is thresholded and labelled in 2D on its own. Serial data: spots are
 //! never merged across images. Rotation data: the 2D spots of consecutive images are
@@ -10,12 +11,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use dx2rs::ExperimentKind;
-use dx2rs::image::{ImageSource, NexusImageSource};
+use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
 use quicken_reflection::{Column, ReflectionTable, flags, refl};
 use quicken_screen::{ColType, TableWriter};
+use quicken_spotfinder::cpu::{self, Values};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::measure::{DialsFilter, Measured, Pixel, measure, raster_key};
 use quicken_spotfinder::merge::Merger;
+use quicken_spotfinder::values::Classifier;
 use quicken_spotfinder::{Dispersion, PixelMask, reference};
 use rayon::prelude::*;
 use tracing::info;
@@ -214,18 +217,33 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .as_deref()
         .map(|p| TableWriter::with_columns(Path::new(p), spot_columns()))
         .transpose()?;
+    let classifier = super::screen::classifier(&source, trusted);
+    let (extended, p) = match &threshold {
+        Threshold::Dispersion(p) => (false, p),
+        Threshold::DispersionExtended(p) => (true, p),
+    };
     let process = |experiment: usize, frame: usize| -> Result<ImageResult, String> {
-        let buf = source
-            .image(frame)
-            .map_err(|e| format!("image {}: {e}", frame + 1))?;
-        let values = map.values(&buf);
-        let strong = match &threshold {
-            Threshold::Dispersion(p) => reference::dispersion_mask(&values, w, &mask, p),
-            Threshold::DispersionExtended(p) => {
-                reference::dispersion_extended_mask(&values, w, &mask, p)
-            }
-        };
-        let n_strong = strong.iter().filter(|&&s| s).count();
+        let z = frame as u32;
+        let (pixels, n_strong) = BUFFERS.with_borrow_mut(|b| -> Result<_, String> {
+            let err = |e: dx2rs::image::ImageError| format!("image {}: {e}", frame + 1);
+            source.read_raw(frame, &mut b.raw).map_err(err)?;
+            source.decode_into(&b.raw, &mut b.image).map_err(err)?;
+            let mut pixels = Vec::new();
+            let counts = strong_pixels(
+                &b.image,
+                &map,
+                classifier.as_ref(),
+                w,
+                z,
+                &mask,
+                p,
+                extended,
+                &mut b.scratch,
+                &mut pixels,
+            );
+            Ok((pixels, counts.n_strong))
+        })?;
+
         if let Some(max) = max_strong
             && n_strong > max
         {
@@ -235,11 +253,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 frame + 1
             ));
         }
-        let z = frame as u32;
+        let spots = reference::label_3d(&pixels);
         let found = if rotation {
-            Found::Pixels(reference::label_pixels(&strong, &values, w, z))
+            Found::Pixels(spots)
         } else {
-            Found::Spots(reference::dials_spots(&strong, &values, w, z, &filter))
+            Found::Spots(reference::dials_measure(&spots, &filter))
         };
         Ok(ImageResult {
             frame,
@@ -395,6 +413,84 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     refl::write(Path::new(out), &[table]).map_err(|e| e.to_string())?;
     info!("Saved {n_spots} reflections to {out}");
     Ok(())
+}
+
+/// Per-thread buffers, reused from image to image (`decode_into` sets the image type).
+struct Buffers {
+    raw: RawChunk,
+    image: ImageBuf,
+    scratch: cpu::dispersion::Scratch,
+}
+
+thread_local! {
+    static BUFFERS: std::cell::RefCell<Buffers> = std::cell::RefCell::new(Buffers {
+        raw: RawChunk::default(),
+        image: ImageBuf::U16(Vec::new()),
+        scratch: cpu::dispersion::Scratch::default(),
+    });
+}
+
+/// The fused DIALS threshold on a decoded image: its strong pixels, in raster order.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn strong_pixels(
+    image: &ImageBuf,
+    map: &ValueMap,
+    classifier: Option<&Classifier>,
+    width: usize,
+    z: u32,
+    mask: &PixelMask,
+    p: &Dispersion,
+    extended: bool,
+    scratch: &mut cpu::dispersion::Scratch,
+    out: &mut Vec<Pixel>,
+) -> cpu::dispersion::Counts {
+    use cpu::dispersion::dispersion;
+    match (image, classifier) {
+        (ImageBuf::U16(v), Some(c)) => dispersion(
+            v,
+            width,
+            z,
+            Values::<fn(u16) -> i32>::Classified(c),
+            mask,
+            p,
+            extended,
+            scratch,
+            out,
+        ),
+        (ImageBuf::U16(v), None) => dispersion(
+            v,
+            width,
+            z,
+            Values::Map(|x: u16| map.value(u32::from(x))),
+            mask,
+            p,
+            extended,
+            scratch,
+            out,
+        ),
+        (ImageBuf::U32(v), Some(c)) => dispersion(
+            v,
+            width,
+            z,
+            Values::<fn(u32) -> i32>::Classified(c),
+            mask,
+            p,
+            extended,
+            scratch,
+            out,
+        ),
+        (ImageBuf::U32(v), None) => dispersion(
+            v,
+            width,
+            z,
+            Values::Map(|x: u32| map.value(x)),
+            mask,
+            p,
+            extended,
+            scratch,
+            out,
+        ),
+    }
 }
 
 /// The reflection table `dials.find_spots` writes (without shoeboxes).

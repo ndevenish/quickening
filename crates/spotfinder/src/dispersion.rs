@@ -117,8 +117,20 @@ impl Dispersion {
     /// `x ≥ 0` first.
     #[inline]
     pub fn is_dispersed(&self, n: u32, x: i64, y: i64) -> bool {
+        self.is_dispersed_root(n, x, y, Self::dispersion_root(n))
+    }
+
+    /// `√(2(m − 1))` for a window of `n` pixels, the root in [`Self::is_dispersed`]
+    /// (kernels may tabulate it by `n`).
+    #[inline]
+    pub fn dispersion_root(n: u32) -> f64 {
+        (2.0 * (f64::from(n) - 1.0)).sqrt()
+    }
+
+    /// [`Self::is_dispersed`] with its root `s` = [`Self::dispersion_root`]`(n)` given.
+    #[inline]
+    pub fn is_dispersed_root(&self, n: u32, x: i64, y: i64, s: f64) -> bool {
         let (m, x, y) = (f64::from(n), x as f64, y as f64);
-        let s = (2.0 * (m - 1.0)).sqrt();
         match self.gain {
             None => {
                 let a = m * y - x * x - x * (m - 1.0);

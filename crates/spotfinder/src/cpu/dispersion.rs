@@ -1,0 +1,615 @@
+//! Fused `dispersion` and `dispersion_extended` (docs/spotfinding.md §1 step 2): one
+//! band-streaming pass per image, bit-identical to [`crate::reference::dispersion_mask`]
+//! and [`crate::reference::dispersion_extended_mask`].
+//!
+//! `dispersion` is one windowed stage: column sums of the count, Σv and Σv² over a ring
+//! of rows, a horizontal window, then the strong test of [`Dispersion`]. The extended
+//! algorithm chains three stages, each a few rows behind the one before:
+//!
+//! - **A**, row `a`: moments over the `kernel_size` window → non-background flags;
+//! - **B**, row `b = a − r` (`r = erosion_distance − 1`): the erosion. A non-background
+//!   pixel is *core* when every pixel of its `(2r+1)²` window (clipped to the image) is
+//!   non-background: an AND along each row, then down the columns, on byte flags. The
+//!   background mask is valid ∧ ¬core;
+//! - **C**, row `c = b − ky − 2`: count and Σv of the background over the widened mean
+//!   window → the strong test, evaluated only where it can pass (valid core pixels,
+//!   which are few).
+//!
+//! Only `O(width × rows)` is held: rings of rows and per-stage column sums. Column sums
+//! slide (add the row entering and subtract the row leaving in one pass), and the
+//! horizontal windows are running sums. Every row pass re-slices its inputs to one
+//! length, so the loops carry no bounds checks and vectorise.
+//! The sums are exact integers and the tests are the shared [`Dispersion`] methods, so
+//! the result equals the staged reference exactly. The strong pixels are returned as a
+//! list in raster order, ready for labelling.
+
+use super::{Values, ingest_row};
+use crate::measure::Pixel as SpotPixel;
+use crate::values::Pixel;
+use crate::{BIG, Dispersion, PixelMask};
+
+/// Reusable buffers (no allocation per image once warm).
+#[derive(Debug, Default)]
+pub struct Scratch {
+    /// Ring of ingested rows: values and usability (0/1).
+    values: Vec<i32>,
+    valid: Vec<u8>,
+    /// Stage A: column and window sums.
+    a: Moments,
+    /// Stage A's per-row strong flags (`dispersion`).
+    flag: Vec<u8>,
+    /// Ring of non-background rows, and of their AND along the row over `x ± r`.
+    nonbg: Vec<u8>,
+    row_and: Vec<u8>,
+    /// Stage B scratch: the AND down the columns.
+    col_and: Vec<u8>,
+    /// Ring of background rows (stage B → C).
+    background: Vec<u8>,
+    /// Stage C: the count and Σv of the background over the mean window.
+    c: Moments,
+}
+
+/// Count, Σv and (optionally) Σv² column and window sums of one stage; column sums are
+/// padded by the window half-width on both sides.
+#[derive(Debug, Default)]
+struct Moments {
+    col_n: Vec<u32>,
+    col_x: Vec<i64>,
+    col_y: Vec<i64>,
+    n: Vec<u32>,
+    x: Vec<i64>,
+    y: Vec<i64>,
+}
+
+impl Moments {
+    fn reset(&mut self, width: usize, k: usize, squares: bool) {
+        for c in [&mut self.col_x, &mut self.col_y] {
+            c.clear();
+        }
+        self.col_n.clear();
+        self.col_n.resize(width + 2 * k, 0);
+        self.col_x.resize(width + 2 * k, 0);
+        self.n.resize(width, 0);
+        self.x.resize(width, 0);
+        if squares {
+            self.col_y.resize(width + 2 * k, 0);
+            self.y.resize(width, 0);
+        }
+    }
+
+    /// Slide the column sums: add the pixels of row `add` and subtract those of row
+    /// `sub` (each `(values, include)`), in one pass. Pixels with `include` set and below
+    /// [`BIG`] are summed; Σv² only with `squares`.
+    #[inline(never)]
+    fn slide(&mut self, k: usize, add: Option<Row>, sub: Option<Row>, squares: bool) {
+        if add.is_none() && sub.is_none() {
+            return;
+        }
+        let w = self.n.len();
+        let (n, x) = (&mut self.col_n[k..k + w], &mut self.col_x[k..k + w]);
+        let y: &mut [i64] = if squares {
+            &mut self.col_y[k..k + w]
+        } else {
+            &mut []
+        };
+        let empty: (&[i32], &[u8]) = (&[], &[]);
+        let (av, ai) = add.unwrap_or(empty);
+        let (sv, si) = sub.unwrap_or(empty);
+        // Contribution of one pixel: (count, v), both 0 unless summed.
+        #[inline(always)]
+        fn term(v: i32, include: u8) -> (u32, i64) {
+            let summed = (include != 0) & (v < BIG);
+            (u32::from(summed), if summed { i64::from(v) } else { 0 })
+        }
+        match (add.is_some(), sub.is_some(), squares) {
+            (true, true, true) => {
+                let (av, ai, sv, si, y) = (&av[..w], &ai[..w], &sv[..w], &si[..w], &mut y[..w]);
+                for i in 0..w {
+                    let (an, ax) = term(av[i], ai[i]);
+                    let (sn, sx) = term(sv[i], si[i]);
+                    n[i] = n[i] + an - sn;
+                    x[i] = x[i] + ax - sx;
+                    y[i] = y[i] + ax * ax - sx * sx;
+                }
+            }
+            (true, true, false) => {
+                let (av, ai, sv, si) = (&av[..w], &ai[..w], &sv[..w], &si[..w]);
+                for i in 0..w {
+                    let (an, ax) = term(av[i], ai[i]);
+                    let (sn, sx) = term(sv[i], si[i]);
+                    n[i] = n[i] + an - sn;
+                    x[i] = x[i] + ax - sx;
+                }
+            }
+            (add, _, squares) => {
+                // Only one row: the first and last rows of the image.
+                let (v, inc, sign) = if add { (av, ai, 1) } else { (sv, si, -1) };
+                let (v, inc) = (&v[..w], &inc[..w]);
+                for i in 0..w {
+                    let (dn, dx) = term(v[i], inc[i]);
+                    if sign > 0 {
+                        n[i] += dn;
+                        x[i] += dx;
+                        if squares {
+                            y[i] += dx * dx;
+                        }
+                    } else {
+                        n[i] -= dn;
+                        x[i] -= dx;
+                        if squares {
+                            y[i] -= dx * dx;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Horizontal window sums of the column sums: running sums (add the column
+    /// entering, subtract the one leaving), the count, Σv and Σv² chains interleaved in
+    /// one loop. (Doubling, as in `poisson_local`, measured slower here: 2026-11-27.)
+    #[inline(never)]
+    fn window(&mut self, k: usize, squares: bool) {
+        let w = 2 * k + 1;
+        let len = self.n.len();
+        let (cn, cx) = (&self.col_n[..len + w - 1], &self.col_x[..len + w - 1]);
+        let (on, ox) = (&mut self.n[..len], &mut self.x[..len]);
+        let (mut an, mut ax) = (0u32, 0i64);
+        if squares {
+            let (cy, oy) = (&self.col_y[..len + w - 1], &mut self.y[..len]);
+            let mut ay = 0i64;
+            for j in 0..w - 1 {
+                an += cn[j];
+                ax += cx[j];
+                ay += cy[j];
+            }
+            for i in 0..len {
+                let j = i + w - 1;
+                an += cn[j];
+                ax += cx[j];
+                ay += cy[j];
+                on[i] = an;
+                ox[i] = ax;
+                oy[i] = ay;
+                an -= cn[i];
+                ax -= cx[i];
+                ay -= cy[i];
+            }
+        } else {
+            for j in 0..w - 1 {
+                an += cn[j];
+                ax += cx[j];
+            }
+            for i in 0..len {
+                let j = i + w - 1;
+                an += cn[j];
+                ax += cx[j];
+                on[i] = an;
+                ox[i] = ax;
+                an -= cn[i];
+                ax -= cx[i];
+            }
+        }
+    }
+}
+
+/// One row's values and inclusion flags.
+type Row<'a> = (&'a [i32], &'a [u8]);
+
+/// Run `f` with a copy of `p` whose `gain` is a constant in each arm, so the per-pixel
+/// `match` on it folds away.
+#[inline(always)]
+fn with_gain<R>(p: &Dispersion, mut f: impl FnMut(&Dispersion) -> R) -> R {
+    match p.gain {
+        None => f(&Dispersion { gain: None, ..*p }),
+        Some(g) => f(&Dispersion {
+            gain: Some(g),
+            ..*p
+        }),
+    }
+}
+
+/// `dispersion`'s strong test on one row. (Inputs are re-sliced to one length so the
+/// loops have no bounds checks and vectorise.)
+#[inline(never)]
+fn strong_row(values: &[i32], ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
+    let len = values.len();
+    let (ok, mn, mx, my, out) = (
+        &ok[..len],
+        &m.n[..len],
+        &m.x[..len],
+        &m.y[..len],
+        &mut out[..len],
+    );
+    let min = p.min_count();
+    with_gain(p, |p| {
+        for i in 0..len {
+            let (v, n, x, y) = (values[i], mn[i], mx[i], my[i]);
+            let s = (ok[i] != 0)
+                & (n >= min)
+                & (x >= 0)
+                & p.above_global(v)
+                & p.is_dispersed(n, x, y)
+                & p.is_above_window(v, n, x);
+            out[i] = u8::from(s);
+        }
+    })
+}
+
+/// `dispersion_extended` stage A: non-background flags of one row.
+#[inline(never)]
+fn nonbackground_row(ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
+    let len = ok.len();
+    let (mn, mx, my, out) = (&m.n[..len], &m.x[..len], &m.y[..len], &mut out[..len]);
+    let min = p.min_count();
+    with_gain(p, |p| {
+        for i in 0..len {
+            let (n, x, y) = (mn[i], mx[i], my[i]);
+            let dispersed = (n >= min) & (x >= 0) & p.is_dispersed(n, x, y);
+            out[i] = u8::from((ok[i] == 0) | dispersed);
+        }
+    })
+}
+
+/// AND of `row` over `x ± r`, clipped to the row.
+#[inline(never)]
+fn and_along(row: &[u8], r: usize, out: &mut [u8]) {
+    out.copy_from_slice(row);
+    let n = row.len();
+    for d in 1..=r.min(n.saturating_sub(1)) {
+        for (o, &f) in out[..n - d].iter_mut().zip(&row[d..]) {
+            *o &= f;
+        }
+        for (o, &f) in out[d..].iter_mut().zip(&row[..n - d]) {
+            *o &= f;
+        }
+    }
+}
+
+/// Stage C, fused with collecting: the strong test where it can pass (valid core
+/// pixels: valid and not background), appending strong pixels of row `y` to `out`.
+/// Returns how many.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn extended_strong_row(
+    values: &[i32],
+    ok: &[u8],
+    background: &[u8],
+    m: &Moments,
+    p: &Dispersion,
+    y: usize,
+    z: u32,
+    out: &mut Vec<SpotPixel>,
+) -> usize {
+    let before = out.len();
+    for i in 0..values.len() {
+        if (ok[i] != 0) & (background[i] == 0) {
+            let (v, n, x) = (values[i], m.n[i], m.x[i]);
+            if x >= 0 && p.above_global(v) && p.is_above_mean(v, n, x) {
+                out.push((i as u32, y as u32, z, v));
+            }
+        }
+    }
+    out.len() - before
+}
+
+/// Append the strong pixels of row `y` (image `z`) to `out`; returns how many.
+fn collect(flags: &[u8], values: &[i32], y: usize, z: u32, out: &mut Vec<SpotPixel>) -> usize {
+    let before = out.len();
+    for (x, (&f, &v)) in flags.iter().zip(values).enumerate() {
+        if f != 0 {
+            out.push((x as u32, y as u32, z, v));
+        }
+    }
+    out.len() - before
+}
+
+/// Counts from one image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub n_strong: usize,
+    pub n_valid: usize,
+}
+
+/// `dispersion` (`extended = false`) or `dispersion_extended` on one image of stored
+/// pixels `raw` (row-major, `width` wide), with `values` giving their dxtbx values.
+/// Appends the strong pixels `(x, y, z, value)` to `out` in raster order: the pixels of
+/// the reference's strong mask.
+#[allow(clippy::too_many_arguments)]
+pub fn dispersion<T: Pixel, F: Fn(T) -> i32>(
+    raw: &[T],
+    width: usize,
+    z: u32,
+    values: Values<F>,
+    mask: &PixelMask,
+    p: &Dispersion,
+    extended: bool,
+    scratch: &mut Scratch,
+    out: &mut Vec<SpotPixel>,
+) -> Counts {
+    let height = raw.len() / width;
+    let (kx, ky) = p.kernel_size;
+    let r = p.erosion_distance() - 1;
+    let (mx, my) = p.mean_kernel();
+    // Rows held: from stage C's leaving row (or A's) to the newest.
+    let (lag_b, lag_c) = if extended { (r, r + my) } else { (0, 0) };
+    let ring = 2 * ky + lag_c + my + 2;
+    let Scratch {
+        values: ring_v,
+        valid: ring_ok,
+        a,
+        flag,
+        nonbg,
+        row_and,
+        col_and,
+        background,
+        c,
+    } = scratch;
+    ring_v.resize(ring * width, 0);
+    ring_ok.resize(ring * width, 0);
+    a.reset(width, kx, true);
+    flag.resize(width, 0);
+    let (ring_nb, ring_bg) = (2 * r + 1, 2 * my + 2);
+    if extended {
+        nonbg.resize(ring_nb * width, 0);
+        row_and.resize(ring_nb * width, 0);
+        col_and.resize(width, 0);
+        background.resize(ring_bg * width, 0);
+        c.reset(width, mx, false);
+    }
+    let rows = |ring: usize, y: usize| (y % ring) * width..(y % ring + 1) * width;
+    let mut counts = Counts::default();
+    let (mut next_a, mut next_c) = (0, 0);
+    for t in 0..height + ky + lag_c {
+        if t < height {
+            let px = t * width..(t + 1) * width;
+            let slot = rows(ring, t);
+            counts.n_valid += ingest_row(
+                &raw[px.clone()],
+                mask.static_mask.map(|m| &m[px]),
+                &values,
+                mask.trusted_range,
+                &mut ring_v[slot.clone()],
+                &mut ring_ok[slot.clone()],
+            );
+        }
+        // Each stage's row, when it is inside the image.
+        let row = |lag: usize| t.checked_sub(lag).filter(|&y| y < height);
+        if let Some(ya) = row(ky) {
+            let row_a = |y: usize| {
+                let s = rows(ring, y);
+                (&ring_v[s.clone()], &ring_ok[s])
+            };
+            while next_a < height && next_a < ya + ky {
+                a.slide(kx, Some(row_a(next_a)), None, true);
+                next_a += 1;
+            }
+            let add = (next_a < height && next_a == ya + ky).then(|| row_a(next_a));
+            if add.is_some() {
+                next_a += 1;
+            }
+            let sub = (ya > ky).then(|| row_a(ya - ky - 1));
+            a.slide(kx, add, sub, true);
+            a.window(kx, true);
+            let s = rows(ring, ya);
+            if extended {
+                nonbackground_row(&ring_ok[s], a, p, &mut nonbg[rows(ring_nb, ya)]);
+                let nb = rows(ring_nb, ya);
+                and_along(&nonbg[nb.clone()], r, &mut row_and[nb]);
+            } else {
+                strong_row(&ring_v[s.clone()], &ring_ok[s.clone()], a, p, flag);
+                counts.n_strong += collect(flag, &ring_v[s], ya, z, out);
+            }
+        }
+        if !extended {
+            continue;
+        }
+        if let Some(yb) = row(ky + lag_b) {
+            // AND of the row ANDs over yb ± r, clipped to the image.
+            let (y0, y1) = (yb.saturating_sub(r), (yb + r).min(height - 1));
+            {
+                col_and.copy_from_slice(&row_and[rows(ring_nb, y0)]);
+                for y in y0 + 1..=y1 {
+                    for (o, &f) in col_and.iter_mut().zip(&row_and[rows(ring_nb, y)]) {
+                        *o &= f;
+                    }
+                }
+                let (ok, nb) = (&ring_ok[rows(ring, yb)], &nonbg[rows(ring_nb, yb)]);
+                let bg = &mut background[rows(ring_bg, yb)];
+                let (ok, nb, ca, bg) = (
+                    &ok[..width],
+                    &nb[..width],
+                    &col_and[..width],
+                    &mut bg[..width],
+                );
+                for i in 0..width {
+                    let core = nb[i] & ca[i];
+                    bg[i] = ok[i] & (core ^ 1);
+                }
+            };
+        }
+        if let Some(yc) = row(ky + lag_c) {
+            let row_c = |y: usize| (&ring_v[rows(ring, y)], &background[rows(ring_bg, y)]);
+            while next_c < height && next_c < yc + my {
+                c.slide(mx, Some(row_c(next_c)), None, false);
+                next_c += 1;
+            }
+            let add = (next_c < height && next_c == yc + my).then(|| row_c(next_c));
+            if add.is_some() {
+                next_c += 1;
+            }
+            let sub = (yc > my).then(|| row_c(yc - my - 1));
+            c.slide(mx, add, sub, false);
+            c.window(mx, false);
+            let s = rows(ring, yc);
+            counts.n_strong += extended_strong_row(
+                &ring_v[s.clone()],
+                &ring_ok[s],
+                &background[rows(ring_bg, yc)],
+                c,
+                p,
+                yc,
+                z,
+                out,
+            );
+        }
+    }
+    counts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reference;
+
+    fn rng(seed: u64) -> impl FnMut() -> u32 {
+        let mut s = seed;
+        move || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 33) as u32
+        }
+    }
+
+    /// A frame with background, spots, a gap row, hot and huge (≥ 2²⁴) pixels.
+    fn frame(w: usize, h: usize, seed: u64) -> Vec<u32> {
+        let mut r = rng(seed);
+        let mut f: Vec<u32> = (0..w * h).map(|_| r() % 6).collect();
+        for _ in 0..(w * h / 30) {
+            let (x, y) = (r() as usize % w, r() as usize % h);
+            let peak = 5 + r() % 3000;
+            for (dx, dy, d) in [(0, 0, 1), (1, 0, 2), (0, 1, 2), (1, 1, 3), (2, 1, 5)] {
+                if x + dx < w && y + dy < h {
+                    f[(y + dy) * w + x + dx] += peak / d;
+                }
+            }
+        }
+        if h > 3 {
+            for x in 0..w {
+                f[(h / 3) * w + x] = u32::MAX; // gap → −1
+            }
+        }
+        for _ in 0..4 {
+            let i = r() as usize % (w * h);
+            f[i] = 1 << 25; // above BIG, left out of the sums
+        }
+        f
+    }
+
+    fn map(v: u32) -> i32 {
+        v as i32
+    }
+
+    /// Returns the number of strong pixels (both algorithms).
+    fn check(
+        w: usize,
+        h: usize,
+        seed: u64,
+        p: &Dispersion,
+        trusted: (f64, f64),
+        with_static: bool,
+    ) -> usize {
+        let mut total = 0;
+        let f = frame(w, h, seed);
+        let mut r = rng(seed ^ 7);
+        let sm: Vec<bool> = (0..w * h).map(|_| !r().is_multiple_of(40)).collect();
+        let mask = PixelMask {
+            static_mask: with_static.then_some(&sm[..]),
+            trusted_range: trusted,
+        };
+        let values: Vec<i32> = f.iter().map(|&v| map(v)).collect();
+        let mut scratch = Scratch::default();
+        for extended in [false, true] {
+            let want_mask = if extended {
+                reference::dispersion_extended_mask(&values, w, &mask, p)
+            } else {
+                reference::dispersion_mask(&values, w, &mask, p)
+            };
+            let want: Vec<SpotPixel> = want_mask
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| **s)
+                .map(|(i, _)| ((i % w) as u32, (i / w) as u32, 7, values[i]))
+                .collect();
+            total += want.len();
+            for _ in 0..2 {
+                // Twice: a reused scratch gives the same result.
+                let mut got = Vec::new();
+                let counts = dispersion(
+                    &f,
+                    w,
+                    7,
+                    Values::Map(map),
+                    &mask,
+                    p,
+                    extended,
+                    &mut scratch,
+                    &mut got,
+                );
+                assert_eq!(got, want, "{w}×{h} seed {seed} extended {extended} {p:?}");
+                assert_eq!(counts.n_strong, want.len());
+                let n_valid = reference::valid_mask(&values, &mask)
+                    .iter()
+                    .filter(|&&v| v)
+                    .count();
+                assert_eq!(counts.n_valid, n_valid);
+            }
+        }
+        total
+    }
+
+    #[test]
+    fn matches_reference() {
+        let p = Dispersion::default();
+        for (w, h, seed) in [
+            (64, 48, 1),
+            (37, 29, 2),
+            (5, 70, 3),
+            (90, 4, 4),
+            (1, 9, 5),
+            (3, 1, 6),
+        ] {
+            let n = check(w, h, seed, &p, (0.0, 1e6), true);
+            check(w, h, seed, &p, (-1.0, 1e9), false);
+            assert!(w * h < 1000 || n > 50, "{w}×{h}: {n} strong pixels");
+        }
+    }
+
+    #[test]
+    fn matches_reference_other_parameters() {
+        let variants = [
+            Dispersion {
+                kernel_size: (1, 1),
+                ..Default::default()
+            },
+            Dispersion {
+                kernel_size: (2, 4),
+                min_local: 0,
+                ..Default::default()
+            },
+            Dispersion {
+                kernel_size: (9, 6),
+                sigma_background: 3.0,
+                sigma_strong: 2.0,
+                ..Default::default()
+            },
+            Dispersion {
+                global_threshold: 40.0,
+                gain: Some(1.5),
+                ..Default::default()
+            },
+            Dispersion {
+                gain: Some(1.0),
+                min_local: 30,
+                ..Default::default()
+            },
+        ];
+        for p in &variants {
+            p.validate().unwrap();
+            let n =
+                check(53, 41, 11, p, (0.0, 1e6), true) + check(23, 61, 12, p, (-1.0, 1e9), false);
+            assert!(n > 20, "{p:?}: {n} strong pixels");
+        }
+    }
+}

@@ -13,7 +13,8 @@ use dx2rs::image::{
 };
 use quicken_codecs::{bitshuffle, bslz4};
 use quicken_spotfinder::filter::SpotFilter;
-use quicken_spotfinder::{PixelMask, PoissonLocal, cpu, label, reference};
+use quicken_spotfinder::measure::DialsFilter;
+use quicken_spotfinder::{Dispersion, PixelMask, PoissonLocal, cpu, label, reference};
 use serde_json::{Value, json};
 use tracing::info;
 
@@ -160,6 +161,12 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), Stri
     let mut raw = RawChunk::default();
     let mut buf = ImageBuf::U16(Vec::new());
     let mut scratch = cpu::Scratch::default();
+    let mut dscratch = cpu::dispersion::Scratch::default();
+    let dials_filter = DialsFilter {
+        min_spot_size: 3,
+        max_spot_size: 1000,
+        max_separation: Some(2.0),
+    };
     let mut identical = 0;
     let mut bytes = 0.0;
     for (k, &frame) in picks.iter().enumerate() {
@@ -218,6 +225,55 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), Stri
                     spots.len(),
                     got.n_strong
                 ));
+            }
+        }
+        // The DIALS algorithms (find_spots), default parameters.
+        let dp = Dispersion::default();
+        let z = frame as u32;
+        for (name, extended) in [
+            ("fused.dispersion", false),
+            ("fused.dispersion_extended", true),
+        ] {
+            let mut pixels = Vec::new();
+            t.time(name, || {
+                super::find_spots::strong_pixels(
+                    &buf,
+                    &job.map,
+                    job.classifier.as_ref(),
+                    w,
+                    z,
+                    &mask,
+                    &dp,
+                    extended,
+                    &mut dscratch,
+                    &mut pixels,
+                )
+            });
+            if !extended {
+                continue;
+            }
+            let spots = t.time("dials.label", || reference::label_3d(&pixels));
+            t.time("dials.measure", || {
+                reference::dials_measure(&spots, &dials_filter)
+            });
+            if params.reference {
+                let v = values(&buf, &job.map);
+                let want = t.time("reference.dispersion_extended", || {
+                    reference::dispersion_extended_mask(&v, w, &mask, &dp)
+                });
+                let want: Vec<usize> = (0..want.len()).filter(|&i| want[i]).collect();
+                let got: Vec<usize> = pixels
+                    .iter()
+                    .map(|p| p.1 as usize * w + p.0 as usize)
+                    .collect();
+                if got != want {
+                    return Err(format!(
+                        "frame {frame}: fused dispersion_extended differs from the staged \
+                         reference ({} vs {} strong pixels)",
+                        got.len(),
+                        want.len()
+                    ));
+                }
             }
         }
         let filter = job.filter;

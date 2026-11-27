@@ -223,6 +223,12 @@ Output options (PHIL, like `screen`'s `output.table`):
     then goes through separate passes (ingest, column update, doubling window sums,
     branchless f64 strong test) that auto-vectorise, and the labeller visits only
     strong pixels.
+  - The fused DIALS thresholds (`cpu::dispersion`) stream rows the same way, with
+    `dispersion_extended`'s three windowed stages a few rows apart (moments, erosion as
+    byte ANDs, the mean window), so an image needs ~20 rows of buffers rather than
+    whole-image intermediates. They return the strong pixels as a raster-ordered list,
+    which `reference::label_3d` labels directly (one image is the 2D case), so `fs`
+    never builds a full-image mask. Measurements: [validation §4](validation.md#4-benchmarks).
   - `accel::cpu_features()` logs the selected path at startup so benchmarks are
     reproducible. `QUICKEN_SIMD=scalar|avx2|…` forces a level, for testing each path
     against the scalar reference.

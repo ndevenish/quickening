@@ -589,4 +589,25 @@ mod tests {
         let p1 = PoissonLocal { min_count: 1, ..p };
         assert_eq!(poisson_local(&v, w, &mask, &p1).n_strong, 1);
     }
+
+    /// On one image, DIALS' 3D labelling of the strong pixels is the 2D labelling.
+    #[test]
+    fn label_3d_on_one_image_is_2d() {
+        let (w, h) = (31, 27);
+        let mut state = 99u64;
+        for density in [20, 45, 60] {
+            let strong: Vec<bool> = (0..w * h)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (state >> 33) % 100 < density
+                })
+                .collect();
+            let values: Vec<i32> = (0..w * h).map(|i| (i % 17) as i32).collect();
+            let spots = label_pixels(&strong, &values, w, 4);
+            let pixels: Vec<Pixel> = spots.iter().flatten().copied().collect::<Vec<_>>();
+            let mut sorted = pixels.clone();
+            sorted.sort_unstable_by_key(raster_key);
+            assert_eq!(label_3d(&sorted), spots);
+        }
+    }
 }

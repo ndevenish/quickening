@@ -13,6 +13,8 @@
 //! Stored values are mapped by a [`Classifier`] (comparisons) where the value map
 //! allows, else by calling the map per pixel.
 
+pub mod dispersion;
+
 use crate::label::RowLabeller;
 use crate::values::{Classifier, Pixel};
 use crate::{BIG, ImageSpots, PixelMask, PoissonLocal};
@@ -49,7 +51,7 @@ pub enum Values<'a, F> {
 /// Ingest one row: values and usability (static mask and trusted range). Returns the
 /// number of usable pixels.
 #[inline(never)]
-fn ingest_row<T: Pixel, F: Fn(T) -> i32>(
+pub(crate) fn ingest_row<T: Pixel, F: Fn(T) -> i32>(
     row: &[T],
     static_mask: Option<&[bool]>,
     values: &Values<F>,
