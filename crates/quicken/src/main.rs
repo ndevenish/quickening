@@ -215,7 +215,12 @@ fn print_help(command: &Command) {
 
 fn main() -> ExitCode {
     let argv = match cli::rewrite_subcommand(std::env::args().collect(), COMMANDS) {
-        Ok(a) => a,
+        Ok((a, note)) => {
+            if let Some(n) = note {
+                eprintln!("quicken: {n}");
+            }
+            a
+        }
         Err(e) => {
             eprintln!("quicken: {e}");
             return ExitCode::from(2);
@@ -354,7 +359,11 @@ mod tests {
             ("screen", "screen"),
             ("bench", "bench"),
         ] {
-            assert_eq!(cli::resolve(input, COMMANDS), Ok(expected), "{input}");
+            assert_eq!(
+                cli::resolve_typo(input, COMMANDS),
+                Ok((expected, false)),
+                "{input}"
+            );
         }
     }
 }

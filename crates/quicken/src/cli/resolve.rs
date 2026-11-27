@@ -10,7 +10,10 @@
 //!    contribute a prefix rather than only its initial (`ssxi` → `ssx_index`).
 //! 4. Unique prefix (`imp` → `import`).
 //! 5. Unique per-word prefix (`fi_sp` → `find_spots`).
-//! 6. More than one candidate is an error listing them; no candidate is an error naming the
+//! 6. Typo: a unique name or alias at edit distance 1 (one character inserted, deleted,
+//!    replaced, or two adjacent ones swapped: `scren` → `screen`), for inputs of at least
+//!    [`MIN_TYPO_LEN`] characters. The caller reports the correction ([`resolve_typo`]).
+//! 7. More than one candidate is an error listing them; no candidate is an error naming the
 //!    closest names by edit distance. Nothing is guessed silently.
 //!
 //! This module has no quicken-specific dependencies, so it can move into a shared crate
@@ -105,8 +108,33 @@ fn decide(
     }
 }
 
+/// Shortest input corrected as a typo (rule 6): shorter words are too close to too
+/// many names.
+pub const MIN_TYPO_LEN: usize = 4;
+
 /// Resolve `input` against `table`, returning the canonical command name.
+#[cfg(test)]
 pub fn resolve(input: &str, table: &[CommandName]) -> Result<&'static str, ResolveError> {
+    resolve_typo(input, table).map(|(name, _)| name)
+}
+
+/// [`resolve`], also saying whether the name was corrected as a typo (rule 6), which the
+/// caller should report.
+pub fn resolve_typo(
+    input: &str,
+    table: &[CommandName],
+) -> Result<(&'static str, bool), ResolveError> {
+    match resolve_by_rules(input, table) {
+        Some(r) => r.map(|name| (name, false)),
+        None => typo(input, table),
+    }
+}
+
+/// Rules 2–5; `None`: nothing matched.
+fn resolve_by_rules(
+    input: &str,
+    table: &[CommandName],
+) -> Option<Result<&'static str, ResolveError>> {
     let norm = normalise(input);
     let all = spellings(table);
 
@@ -117,7 +145,7 @@ pub fn resolve(input: &str, table: &[CommandName]) -> Result<&'static str, Resol
         .map(|(_, c)| *c)
         .collect();
     if let Some(r) = decide(input, exact) {
-        return r;
+        return Some(r);
     }
 
     // 3. Word initials, for multi-word names, when the input is a single word.
@@ -131,7 +159,7 @@ pub fn resolve(input: &str, table: &[CommandName]) -> Result<&'static str, Resol
             .map(|(_, c)| *c)
             .collect();
         if let Some(r) = decide(input, initials) {
-            return r;
+            return Some(r);
         }
     }
 
@@ -143,7 +171,7 @@ pub fn resolve(input: &str, table: &[CommandName]) -> Result<&'static str, Resol
             .map(|(_, c)| *c)
             .collect();
         if let Some(r) = decide(input, prefix) {
-            return r;
+            return Some(r);
         }
     }
 
@@ -159,32 +187,42 @@ pub fn resolve(input: &str, table: &[CommandName]) -> Result<&'static str, Resol
             .map(|(_, c)| *c)
             .collect();
         if let Some(r) = decide(input, per_word) {
-            return r;
+            return Some(r);
         }
     }
 
-    // 6. No match: suggest the closest names.
+    None
+}
+
+/// Rules 6 and 7: a typo of exactly one name, else an error with suggestions.
+fn typo(input: &str, table: &[CommandName]) -> Result<(&'static str, bool), ResolveError> {
+    let norm = normalise(input);
+    let all = spellings(table);
     let mut scored: Vec<(usize, &'static str)> = all
         .iter()
         .map(|(s, c)| (edit_distance(&norm, s), *c))
         .collect();
     scored.sort();
     let best = scored.first().map(|(d, _)| *d).unwrap_or(usize::MAX);
+    let nearest = unique_targets(
+        scored
+            .iter()
+            .filter(|(d, _)| *d == best)
+            .map(|(_, c)| *c)
+            .collect(),
+    );
+    // 6. Typo.
+    if best == 1
+        && norm.len() >= MIN_TYPO_LEN
+        && let [only] = nearest[..]
+    {
+        return Ok((only, true));
+    }
+    // 7. No match: suggest the closest names.
     let limit = (norm.len() / 2).max(2);
-    let suggestions = if best <= limit {
-        unique_targets(
-            scored
-                .iter()
-                .filter(|(d, _)| *d == best)
-                .map(|(_, c)| *c)
-                .collect(),
-        )
-    } else {
-        Vec::new()
-    };
     Err(ResolveError::NoMatch {
         input: input.to_string(),
-        suggestions,
+        suggestions: if best <= limit { nearest } else { Vec::new() },
     })
 }
 
@@ -199,20 +237,29 @@ fn concatenated_prefixes(input: &str, words: &[&str]) -> bool {
     }
 }
 
-/// Levenshtein distance over bytes (command names are ASCII).
+/// Edit distance over bytes (command names are ASCII): insertions, deletions,
+/// substitutions and swaps of adjacent characters (optimal string alignment).
 fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0; b.len() + 1];
-    for (i, &ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
-        for (j, &cb) in b.iter().enumerate() {
-            let sub = prev[j] + usize::from(ca != cb);
-            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
-        }
-        std::mem::swap(&mut prev, &mut cur);
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    prev[b.len()]
+    for (j, v) in d[0].iter_mut().enumerate() {
+        *v = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let mut v = (d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]))
+                .min(d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 #[cfg(test)]
@@ -273,7 +320,7 @@ mod tests {
             }
             other => panic!("expected ambiguity, got {other:?}"),
         }
-        match resolve("fnd_spots", TABLE) {
+        match resolve("fnd_spts", TABLE) {
             Err(ResolveError::NoMatch { suggestions, .. }) => {
                 assert_eq!(suggestions, vec!["find_spots"])
             }
@@ -283,5 +330,63 @@ mod tests {
             resolve("zzzzzzzzz", TABLE),
             Err(ResolveError::NoMatch { suggestions, .. }) if suggestions.is_empty()
         ));
+    }
+
+    /// Rule 6: one edit from exactly one name resolves, and says so.
+    #[test]
+    fn typos() {
+        let r = |s| resolve_typo(s, TABLE);
+        assert_eq!(r("scren"), Ok(("screen", true)));
+        assert_eq!(r("screeen"), Ok(("screen", true)));
+        assert_eq!(r("sceren"), Ok(("screen", true)));
+        assert_eq!(r("fnd_spots"), Ok(("find_spots", true)));
+        assert_eq!(r("dials.imoprt"), Ok(("import", true)));
+        // The earlier rules win and are not typos.
+        assert_eq!(r("scr"), Ok(("screen", false)));
+        // `indx` is a typo of `index` only (`ssx_index` is further).
+        assert_eq!(r("indx"), Ok(("index", true)));
+        // Two edits: not corrected.
+        assert!(matches!(r("scrn"), Err(ResolveError::NoMatch { .. })));
+        assert!(matches!(r("fnd_spts"), Err(ResolveError::NoMatch { .. })));
+        // Words shorter than MIN_TYPO_LEN are not corrected, only suggested.
+        assert_eq!(r("ndex"), Ok(("index", true)));
+        const SHORT: &[CommandName] = &[CommandName {
+            name: "dump",
+            aliases: &[],
+        }];
+        match resolve_typo("dmp", SHORT) {
+            Err(ResolveError::NoMatch { suggestions, .. }) => assert_eq!(suggestions, ["dump"]),
+            other => panic!("expected no match, got {other:?}"),
+        }
+    }
+
+    /// Two names one edit away: no guess.
+    #[test]
+    fn ambiguous_typo() {
+        const T: &[CommandName] = &[
+            CommandName {
+                name: "scale",
+                aliases: &[],
+            },
+            CommandName {
+                name: "scalx",
+                aliases: &[],
+            },
+        ];
+        match resolve("scalz", T) {
+            Err(ResolveError::NoMatch { suggestions, .. }) => {
+                assert_eq!(suggestions, vec!["scale", "scalx"])
+            }
+            other => panic!("expected no match, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn edit_distances() {
+        assert_eq!(edit_distance("scren", "screen"), 1);
+        assert_eq!(edit_distance("sceren", "screen"), 1);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("", "abc"), 3);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
     }
 }

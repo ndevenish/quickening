@@ -274,7 +274,10 @@ in order:
    its initial, so `ssxi` → `ssx_index` later.
 4. **Unique prefix:** `imp` → `import`; `find` → `find_spots`.
 5. **Unique per-word prefix:** `fi_sp` → `find_spots`.
-6. **Ambiguous** → error listing the candidates. **No match** → error with the closest
+6. **Typo:** a unique name or alias one edit away (insert, delete, replace, or swap two
+   adjacent characters) for inputs of ≥ 4 characters: `scren` → `screen`. The
+   correction is reported on stderr (`'scren' taken as 'screen'`).
+7. **Ambiguous** → error listing the candidates. **No match** → error with the closest
    names by edit distance. Never guess silently.
 
 Resolve against an explicit table so that adding a subcommand later can't silently change
