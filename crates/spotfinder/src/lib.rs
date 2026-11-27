@@ -15,6 +15,7 @@ pub mod label;
 pub mod measure;
 pub mod merge;
 pub mod reference;
+pub mod synthetic;
 pub mod values;
 
 pub use dispersion::Dispersion;

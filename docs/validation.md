@@ -249,4 +249,26 @@ albion 40 → 92 images/s, 610 MB; grid scan 114 16 → 59 images/s, 5.8 GB → 
 `i32` Σv where the window allows (≤ 128 pixels), the `i64` Σv² chain, and splitting
 16M frames into row bands across threads when there are few images.
 
-Later (M7): `criterion` micro-benchmarks per SIMD level for kernel development.
+`criterion` micro-benchmarks (M7), for kernel development, on synthetic data (the
+`quicken-spotfinder` `synthetic` frames `quicken bench` also uses):
+
+```
+cargo bench -p quicken-codecs --bench codecs [-- <filter>]
+cargo bench -p quicken-spotfinder --bench kernels [-- <filter>]
+```
+
+- `codecs`: the unshuffle of one bitshuffle block at each SIMD level (`scalar`, `neon`;
+  x86 levels join as they are written), and LZ4 alone, the block index and the whole
+  decode of a 4148 × 256 band, for u16 and u32.
+- `kernels`: each fused row pass on one 4148-pixel row (cache-resident, as inside the
+  fused kernels): `ingest` (classifier and map), the `poisson_local` and `dispersion`
+  column updates, windows and strong tests, the erosion's `and_along`, then the
+  labeller and the whole fused kernels on a 4148 × 256 band. The row passes are
+  reached through `cpu::passes` (hidden, not a stable API).
+
+Baseline (M3 Pro, 2026-11-27), u16: unshuffle 6.8 µs scalar / 1.3 µs NEON per 8 KiB
+block; band decode 1.0 ms (LZ4 0.63). Per row: ingest 2.0 µs (map 5.1), `poisson_local`
+column update pair 2.4, each window 1.6, strong test 3.8; `dispersion` strong test 6.7,
+Σv² slide pair 5.0, Σv² window 4.6. Band: labelling 0.19 ms, fused `poisson_local`
+3.4 ms, `dispersion` 5.4, `dispersion_extended` 7.3. u32 is within a few per cent,
+except decode (1.8 ms).

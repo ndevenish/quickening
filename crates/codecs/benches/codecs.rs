@@ -1,0 +1,93 @@
+//! `criterion` micro-benchmarks of the codecs (docs/validation.md §4), with each SIMD
+//! level of the bit transpose benchmarked separately: one bitshuffle block (cache-
+//! resident, as in decode), LZ4 alone, and the whole decode of a band of an Eiger 16M
+//! frame. For kernel development; `quicken bench` is the cross-machine benchmark.
+//!
+//! `cargo bench -p quicken-codecs --bench codecs [-- <filter>]`. Synthetic data, so no files needed.
+
+use std::hint::black_box;
+
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use quicken_codecs::{bitshuffle, bslz4};
+use quicken_spotfinder::synthetic;
+
+/// Eiger2 16M width, and the rows of the band.
+const WIDTH: usize = 4148;
+const BAND: usize = 256;
+
+/// The band's little-endian bytes for `elem_size` 2 or 4.
+fn band(elem_size: usize) -> Vec<u8> {
+    let gap = if elem_size == 2 {
+        u16::MAX.into()
+    } else {
+        u32::MAX
+    };
+    let px = synthetic::eiger_frame(WIDTH, BAND, gap, 200, 1);
+    if elem_size == 2 {
+        px.iter().flat_map(|&v| (v as u16).to_le_bytes()).collect()
+    } else {
+        px.iter().flat_map(|&v| v.to_le_bytes()).collect()
+    }
+}
+
+fn benches(c: &mut Criterion) {
+    for es in [2, 4] {
+        let name = format!("u{}", 8 * es);
+        let data = band(es);
+        let chunk = bslz4::encode(&data, es, 0);
+        let index = bslz4::BlockIndex::build(&chunk, es).unwrap();
+
+        // One block, shuffled, then each unshuffle level.
+        let n = bslz4::default_block_size(es);
+        let mut shuffled = vec![0u8; n * es];
+        bitshuffle::shuffle(&data[..n * es], &mut shuffled, n, es);
+        let (mut out, mut tmp) = (vec![0u8; n * es], vec![0u8; n * es]);
+        let mut g = c.benchmark_group(format!("unshuffle/{name}"));
+        g.throughput(Throughput::Bytes((n * es) as u64));
+        g.bench_function("scalar", |b| {
+            b.iter(|| bitshuffle::unshuffle_scalar(black_box(&shuffled), &mut out, &mut tmp, n, es))
+        });
+        #[cfg(target_arch = "aarch64")]
+        g.bench_function("neon", |b| {
+            b.iter(|| bitshuffle::neon::unshuffle(black_box(&shuffled), &mut out, n, es))
+        });
+        g.finish();
+
+        c.bench_function(&format!("bslz4/{name}/block_index"), |b| {
+            b.iter(|| bslz4::BlockIndex::build(black_box(&chunk), es))
+        });
+        let mut g = c.benchmark_group(format!("bslz4/{name}"));
+        g.throughput(Throughput::Bytes(data.len() as u64));
+        let mut lz = vec![0u8; n * es];
+        g.bench_function("lz4_only", |b| {
+            b.iter(|| {
+                for blk in &index.blocks {
+                    let m = blk.elems.len() * es;
+                    lz4_flex::block::decompress_into(
+                        black_box(&chunk[blk.bytes.clone()]),
+                        &mut lz[..m],
+                    )
+                    .unwrap();
+                }
+            })
+        });
+        let mut out = vec![0u8; data.len()];
+        let mut scratch = vec![0u8; index.scratch_len()];
+        g.bench_function("decode", |b| {
+            b.iter(|| {
+                bslz4::decode_blocks(
+                    black_box(&chunk),
+                    &index,
+                    0..index.blocks.len() + 1,
+                    &mut out,
+                    &mut scratch,
+                )
+            })
+        });
+        g.finish();
+        assert_eq!(out, data);
+    }
+}
+
+criterion_group!(codecs, benches);
+criterion_main!(codecs);

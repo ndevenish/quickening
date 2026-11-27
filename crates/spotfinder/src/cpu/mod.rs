@@ -15,6 +15,16 @@
 
 pub mod dispersion;
 
+/// The row passes of the fused kernels, public only for the `criterion` benches
+/// (`benches/kernels.rs`); not a stable API.
+#[doc(hidden)]
+pub mod passes {
+    pub use super::dispersion::{
+        Moments, and_along, nonbackground_row, strong_row as dispersion_strong_row,
+    };
+    pub use super::{column_update, ingest_row, strong_row, window};
+}
+
 use crate::label::RowLabeller;
 use crate::values::{Classifier, Pixel};
 use crate::{BIG, ImageSpots, PixelMask, PoissonLocal};
@@ -51,7 +61,7 @@ pub enum Values<'a, F> {
 /// Ingest one row: values and usability (static mask and trusted range). Returns the
 /// number of usable pixels.
 #[inline(never)]
-pub(crate) fn ingest_row<T: Pixel, F: Fn(T) -> i32>(
+pub fn ingest_row<T: Pixel, F: Fn(T) -> i32>(
     row: &[T],
     static_mask: Option<&[bool]>,
     values: &Values<F>,
@@ -98,7 +108,7 @@ pub(crate) fn ingest_row<T: Pixel, F: Fn(T) -> i32>(
 /// Add (`sign = 1`) or remove (`sign = −1`) a row's summed pixels (usable and below
 /// [`BIG`]) to the column sums.
 #[inline(never)]
-fn column_update(values: &[i32], ok: &[u8], col_n: &mut [u32], col_s: &mut [i32], add: bool) {
+pub fn column_update(values: &[i32], ok: &[u8], col_n: &mut [u32], col_s: &mut [i32], add: bool) {
     for x in 0..values.len() {
         let v = values[x];
         let summed = (ok[x] != 0) & (v < BIG);
@@ -117,7 +127,7 @@ fn column_update(values: &[i32], ok: &[u8], col_n: &mut [u32], col_s: &mut [i32]
 /// doubling: sums of 2, 4 and 8 neighbours (`pow`, reused), then one term per set bit of
 /// `2k + 1`. Every pass is a plain vector add; a running sum would be a serial chain.
 #[inline(never)]
-fn window<S: Copy + Default + std::ops::Add<Output = S> + std::ops::AddAssign>(
+pub fn window<S: Copy + Default + std::ops::Add<Output = S> + std::ops::AddAssign>(
     col: &[S],
     k: usize,
     pow: &mut [Vec<S>; 3],
@@ -168,7 +178,7 @@ fn window<S: Copy + Default + std::ops::Add<Output = S> + std::ops::AddAssign>(
 /// [`PoissonLocal::is_strong`], in `f64` where every intermediate is exact up to the
 /// final products). Returns the number of strong pixels.
 #[inline(never)]
-fn strong_row(
+pub fn strong_row(
     values: &[i32],
     ok: &[u8],
     n: &[u32],

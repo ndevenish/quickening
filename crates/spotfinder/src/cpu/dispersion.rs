@@ -52,7 +52,7 @@ pub struct Scratch {
 /// Count, Σv and (optionally) Σv² column and window sums of one stage; column sums are
 /// padded by the window half-width on both sides.
 #[derive(Debug, Default)]
-struct Moments {
+pub struct Moments {
     col_n: Vec<u32>,
     col_x: Vec<i64>,
     col_y: Vec<i64>,
@@ -62,7 +62,7 @@ struct Moments {
 }
 
 impl Moments {
-    fn reset(&mut self, width: usize, k: usize, squares: bool) {
+    pub fn reset(&mut self, width: usize, k: usize, squares: bool) {
         for c in [&mut self.col_x, &mut self.col_y] {
             c.clear();
         }
@@ -81,7 +81,7 @@ impl Moments {
     /// `sub` (each `(values, include)`), in one pass. Pixels with `include` set and below
     /// [`BIG`] are summed; Σv² only with `squares`.
     #[inline(never)]
-    fn slide(&mut self, k: usize, add: Option<Row>, sub: Option<Row>, squares: bool) {
+    pub fn slide(&mut self, k: usize, add: Option<Row>, sub: Option<Row>, squares: bool) {
         if add.is_none() && sub.is_none() {
             return;
         }
@@ -149,7 +149,7 @@ impl Moments {
     /// entering, subtract the one leaving), the count, Σv and Σv² chains interleaved in
     /// one loop. (Doubling, as in `poisson_local`, measured slower here: 2026-11-27.)
     #[inline(never)]
-    fn window(&mut self, k: usize, squares: bool) {
+    pub fn window(&mut self, k: usize, squares: bool) {
         let w = 2 * k + 1;
         let len = self.n.len();
         let (cn, cx) = (&self.col_n[..len + w - 1], &self.col_x[..len + w - 1]);
@@ -194,7 +194,7 @@ impl Moments {
 }
 
 /// One row's values and inclusion flags.
-type Row<'a> = (&'a [i32], &'a [u8]);
+pub type Row<'a> = (&'a [i32], &'a [u8]);
 
 /// Run `f` with a copy of `p` whose `gain` is a constant in each arm, so the per-pixel
 /// `match` on it folds away.
@@ -212,7 +212,7 @@ fn with_gain<R>(p: &Dispersion, mut f: impl FnMut(&Dispersion) -> R) -> R {
 /// `dispersion`'s strong test on one row. (Inputs are re-sliced to one length so the
 /// loops have no bounds checks and vectorise.)
 #[inline(never)]
-fn strong_row(values: &[i32], ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
+pub fn strong_row(values: &[i32], ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
     let len = values.len();
     let (ok, mn, mx, my, out) = (
         &ok[..len],
@@ -238,7 +238,7 @@ fn strong_row(values: &[i32], ok: &[u8], m: &Moments, p: &Dispersion, out: &mut 
 
 /// `dispersion_extended` stage A: non-background flags of one row.
 #[inline(never)]
-fn nonbackground_row(ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
+pub fn nonbackground_row(ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
     let len = ok.len();
     let (mn, mx, my, out) = (&m.n[..len], &m.x[..len], &m.y[..len], &mut out[..len]);
     let min = p.min_count();
@@ -253,7 +253,7 @@ fn nonbackground_row(ok: &[u8], m: &Moments, p: &Dispersion, out: &mut [u8]) {
 
 /// AND of `row` over `x ± r`, clipped to the row.
 #[inline(never)]
-fn and_along(row: &[u8], r: usize, out: &mut [u8]) {
+pub fn and_along(row: &[u8], r: usize, out: &mut [u8]) {
     out.copy_from_slice(row);
     let n = row.len();
     for d in 1..=r.min(n.saturating_sub(1)) {

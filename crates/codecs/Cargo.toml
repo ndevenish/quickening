@@ -10,5 +10,13 @@ publish.workspace = true
 [dependencies]
 lz4_flex.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+quicken-spotfinder.workspace = true
+
+[[bench]]
+name = "codecs"
+harness = false
+
 [lints]
 workspace = true

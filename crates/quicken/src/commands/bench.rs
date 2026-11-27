@@ -14,7 +14,7 @@ use dx2rs::image::{
 use quicken_codecs::{bitshuffle, bslz4};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::measure::DialsFilter;
-use quicken_spotfinder::{Dispersion, PixelMask, PoissonLocal, cpu, label, reference};
+use quicken_spotfinder::{Dispersion, PixelMask, PoissonLocal, cpu, label, reference, synthetic};
 use serde_json::{Value, json};
 use tracing::info;
 
@@ -362,45 +362,9 @@ impl SyntheticSource {
         };
         let chunks = (0..DISTINCT)
             .map(|f| {
-                let mut s = 0x9E37_79B9_7F4A_7C15u64 ^ f as u64;
-                let mut rnd = || {
-                    s = s
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    (s >> 33) as u32
-                };
-                let mut px: Vec<u32> = (0..fast * slow)
-                    .map(|_| match rnd() % 16 {
-                        0..=10 => 0,
-                        11..=14 => 1,
-                        _ => 2,
-                    })
-                    .collect();
-                for _ in 0..spots {
-                    let (x, y) = (rnd() as usize % fast, rnd() as usize % slow);
-                    let peak = 20 + rnd() % 2000;
-                    for dy in 0..3usize {
-                        for dx in 0..3usize {
-                            if x + dx < fast && y + dy < slow {
-                                let d = 1 + (dx as u32).abs_diff(1) + (dy as u32).abs_diff(1);
-                                px[(y + dy) * fast + x + dx] += peak / (d * d);
-                            }
-                        }
-                    }
-                }
-                // Eiger 16M-like module gaps: 38 rows every 551, 12 columns every 1040.
-                for y in 0..slow {
-                    let row_gap = y % 551 >= 513;
-                    for x in 0..fast {
-                        if row_gap || x % 1040 >= 1028 {
-                            px[y * fast + x] = gap;
-                        }
-                    }
-                }
+                let px = synthetic::eiger_frame(fast, slow, gap, spots, f as u64);
                 let bytes: Vec<u8> = if es == 2 {
-                    px.iter()
-                        .flat_map(|&v| (v.min(gap) as u16).to_le_bytes())
-                        .collect()
+                    px.iter().flat_map(|&v| (v as u16).to_le_bytes()).collect()
                 } else {
                     px.iter().flat_map(|&v| v.to_le_bytes()).collect()
                 };
