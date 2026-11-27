@@ -252,9 +252,15 @@ M3 Pro, 2026-11-27): on a 4148 × 256 band, `dispersion` 5.4 → 4.5 ms and
 `dispersion_extended` 7.3 → 5.8 ms, from the column slides (Σv² slide 5.0 → 2.8 µs a
 row); the running-sum windows are unchanged (serial chains, not bandwidth). `quicken
 fs`, 12 threads: thaumatin 50 → 66 images/s, albion 92 → 108, grid scan 113 59 → 69,
-outputs unchanged against DIALS. Next for `fs`: the strong test (the largest pass,
-6.6 µs a row), and splitting 16M frames into row bands across threads when there are
-few images.
+outputs unchanged against DIALS. Tried and dropped: root-free strong tests (compare
+squares with a 2⁻⁴⁰ margin, the exact test only near the threshold; strong test 6.6 →
+10.5 µs a row): the NEON `fsqrt.2d` is cheap, the extra multiplies are not.
+
+Single images split across threads (row bands and parallel decode, spotfinding
+§3.2; M3 Pro, 12 threads, 2026-11-27), thaumatin sub-sweeps (`dials.import
+image_range=1,n`), images/s before → after, `dispersion_extended` / `dispersion`:
+1 image 8 → 45 / 10 → 57; 4 images 30 → 56 / 37 → 62; 12 and 100 images unchanged
+(one band). Outputs identical to the unsplit runs and, for the full sweep, to DIALS.
 
 `criterion` micro-benchmarks (M7), for kernel development, on synthetic data (the
 `quicken-spotfinder` `synthetic` frames `quicken bench` also uses):

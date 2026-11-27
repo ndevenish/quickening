@@ -443,6 +443,10 @@ impl ImageSource for NexusImageSource {
     }
 
     fn decode_into(&self, raw: &RawChunk, out: &mut ImageBuf) -> Result<()> {
+        self.decode_into_parts(raw, out, 1)
+    }
+
+    fn decode_into_parts(&self, raw: &RawChunk, out: &mut ImageBuf, parts: usize) -> Result<()> {
         let es = self.chunk_elem_size(raw)?;
         if es != self.pixel_type.size() {
             return Err(ierr(format!(
@@ -453,7 +457,10 @@ impl ImageSource for NexusImageSource {
         }
         out.reset(self.pixel_type, self.frame_pixels());
         let bytes = out.as_bytes_mut();
-        if raw.compressed {
+        if raw.compressed && parts > 1 {
+            decode_parallel(&raw.bytes, es, bytes, parts)
+                .map_err(|e| ierr(format!("frame {}: {e}", raw.index)))?;
+        } else if raw.compressed {
             bslz4::decode(&raw.bytes, es, bytes)
                 .map_err(|e| ierr(format!("frame {}: {e}", raw.index)))?;
         } else {
@@ -463,5 +470,83 @@ impl ImageSource for NexusImageSource {
             return Err(ierr("big-endian hosts are not supported"));
         }
         Ok(())
+    }
+}
+
+/// [`bslz4::decode`] as up to `parts` runs of whole blocks, decoded in parallel on the
+/// current rayon pool; the same bytes.
+fn decode_parallel(chunk: &[u8], es: usize, out: &mut [u8], parts: usize) -> bslz4::Result<()> {
+    use rayon::prelude::*;
+    let index = bslz4::BlockIndex::build(chunk, es)?;
+    if out.len() != index.n_elems * es {
+        return Err(bslz4::Error(format!(
+            "output is {} bytes, chunk holds {}",
+            out.len(),
+            index.n_elems * es
+        )));
+    }
+    // Runs of blocks (the last also copies the raw leftover), and their output bytes.
+    let nb = index.blocks.len();
+    let mut jobs = Vec::with_capacity(parts);
+    let mut rest = out;
+    let mut start = 0;
+    for p in 0..parts {
+        let end = if p + 1 == parts {
+            nb + 1
+        } else {
+            (p + 1) * nb / parts
+        };
+        if end <= start {
+            continue;
+        }
+        let elems = |b: usize| {
+            if b < nb {
+                index.blocks[b].elems.start
+            } else {
+                index.leftover.elems.start
+            }
+        };
+        let len = if end > nb {
+            index.n_elems - elems(start)
+        } else {
+            elems(end) - elems(start)
+        };
+        let (dst, tail) = rest.split_at_mut(len * es);
+        rest = tail;
+        jobs.push((start..end, dst));
+        start = end;
+    }
+    jobs.into_par_iter().try_for_each(|(blocks, dst)| {
+        let mut scratch = vec![0u8; index.scratch_len()];
+        bslz4::decode_blocks(chunk, &index, blocks, dst, &mut scratch)
+    })
+}
+
+#[cfg(test)]
+mod decode_parallel_tests {
+    use super::*;
+
+    #[test]
+    fn equals_the_serial_decode() {
+        for (es, n) in [
+            (2, 3 * 4096 + 1000 + 5),
+            (4, 2 * 2048 + 3),
+            (2, 13),
+            (4, 4096),
+        ] {
+            let data: Vec<u8> = (0..n * es)
+                .map(|i| (i * 7 % 251) as u8 & if i % 5 == 0 { 0xff } else { 0x03 })
+                .collect();
+            let chunk = bslz4::encode(&data, es, 0);
+            let mut want = vec![0u8; n * es];
+            bslz4::decode(&chunk, es, &mut want).unwrap();
+            assert_eq!(want, data);
+            for parts in [2, 3, 4, 7, 64] {
+                let mut got = vec![0u8; n * es];
+                decode_parallel(&chunk, es, &mut got, parts).unwrap();
+                assert_eq!(got, want, "es {es} n {n} parts {parts}");
+            }
+            assert!(decode_parallel(&chunk, es, &mut vec![0u8; n * es - es], 3).is_err());
+        }
     }
 }

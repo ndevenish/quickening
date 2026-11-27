@@ -513,6 +513,7 @@ dependencies = [
  "ndarray",
  "quicken-codecs",
  "quicken-h5io",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

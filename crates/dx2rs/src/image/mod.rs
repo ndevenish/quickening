@@ -199,6 +199,14 @@ pub trait ImageSource: Send + Sync + fmt::Debug {
     /// Decode a chunk read by [`ImageSource::read_raw`] into `out`.
     fn decode_into(&self, chunk: &RawChunk, out: &mut ImageBuf) -> Result<()>;
 
+    /// [`ImageSource::decode_into`], split into up to `parts` jobs on the current rayon
+    /// pool where the format allows (for single images on many threads). The default
+    /// decodes in one piece.
+    fn decode_into_parts(&self, chunk: &RawChunk, out: &mut ImageBuf, parts: usize) -> Result<()> {
+        let _ = parts;
+        self.decode_into(chunk, out)
+    }
+
     /// Read and decode one frame (convenience; allocates).
     fn image(&self, index: usize) -> Result<ImageBuf> {
         let mut raw = RawChunk::default();

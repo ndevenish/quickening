@@ -241,6 +241,7 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), Stri
                     &job.map,
                     job.classifier.as_ref(),
                     w,
+                    0..buf.len() / w,
                     z,
                     &mask,
                     &dp,

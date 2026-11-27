@@ -208,8 +208,15 @@ Output options (PHIL, like `screen`'s `output.table`):
 ### 3.2 CPU, first and always available
 
 - Parallelism across images via rayon, plus parallel decompression
-  ([ingest §1](ingest.md#1-pipeline)). For a 16M detector a single image is already big
-  enough to also split by row-blocks when the image count is small.
+  ([ingest §1](ingest.md#1-pipeline)). When there are too few images to fill the
+  threads, `fs` also splits each image: `ImageSource::decode_into_parts` decodes runs
+  of bitshuffle/LZ4 blocks in parallel, and `cpu::dispersion::dispersion_rows`
+  thresholds row bands, each streaming `halo` extra rows of context per side (`ky`, or
+  `ky + r + my` = 10 rows for `dispersion_extended` by default), so a band's strong
+  pixels are exactly the whole image's in those rows and the bands concatenate in
+  raster order. Bands per image: `2 × threads / images` in a scheduling block, at
+  least `max(64, 4·halo)` rows each. `screen` does not split images yet: its kernel
+  labels while it streams, so bands would need their labels merged.
 - SIMD with runtime dispatch: the hot kernels are bitshuffle, LZ4 decode, the
   sliding-window box sums, the dispersion compare and mask/threshold packing.
   - First tool: `#[multiversion(targets(...))]`. It compiles each kernel for x86-64-v3

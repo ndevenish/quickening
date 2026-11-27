@@ -24,6 +24,8 @@
 //! ([`narrow_sums`]), else `i64`; Σv² is always `i64`. The strong pixels are returned as a
 //! list in raster order, ready for labelling.
 
+use std::ops::Range;
+
 use super::{Values, ingest_row};
 use crate::measure::Pixel as SpotPixel;
 use crate::values::Pixel;
@@ -385,6 +387,69 @@ pub fn dispersion<T: Pixel, F: Fn(T) -> i32>(
     scratch: &mut Scratch,
     out: &mut Vec<SpotPixel>,
 ) -> Counts {
+    let height = raw.len() / width;
+    dispersion_rows(
+        raw,
+        width,
+        0..height,
+        z,
+        values,
+        mask,
+        p,
+        extended,
+        scratch,
+        out,
+    )
+}
+
+/// Rows of context a band needs on each side so that its rows come out as in the
+/// whole image: the kernel's half-height, plus for `dispersion_extended` the erosion
+/// radius and the mean window's half-height (stage A must be right over the erosion's
+/// rows, and the erosion over the mean window's).
+pub fn halo(p: &Dispersion, extended: bool) -> usize {
+    let ky = p.kernel_size.1;
+    if extended {
+        ky + (p.erosion_distance() - 1) + p.mean_kernel().1
+    } else {
+        ky
+    }
+}
+
+/// [`dispersion`] on the rows `rows` of the image only: the strong pixels of those rows
+/// (with image `y`) and their counts, exactly as [`dispersion`] gives them for the
+/// whole image. The kernel streams `rows` plus [`halo`] rows of context on each side,
+/// so bands can run in parallel; their outputs, in band order, concatenate to the
+/// whole image's.
+#[allow(clippy::too_many_arguments)]
+pub fn dispersion_rows<T: Pixel, F: Fn(T) -> i32>(
+    raw: &[T],
+    width: usize,
+    rows: Range<usize>,
+    z: u32,
+    values: Values<F>,
+    mask: &PixelMask,
+    p: &Dispersion,
+    extended: bool,
+    scratch: &mut Scratch,
+    out: &mut Vec<SpotPixel>,
+) -> Counts {
+    let height = raw.len() / width;
+    assert!(
+        rows.start <= rows.end && rows.end <= height,
+        "rows {rows:?} of {height}"
+    );
+    let h = halo(p, extended);
+    let sub = rows.start.saturating_sub(h)..(rows.end + h).min(height);
+    let px = sub.start * width..sub.end * width;
+    let mask = PixelMask {
+        static_mask: mask.static_mask.map(|m| &m[px.clone()]),
+        trusted_range: mask.trusted_range,
+    };
+    let band = Band {
+        rows: rows.start - sub.start..rows.end - sub.start,
+        y0: sub.start,
+    };
+    let raw = &raw[px];
     // The widest window: the mean window is larger than the kernel.
     let (wx, wy) = if extended {
         p.mean_kernel()
@@ -392,17 +457,30 @@ pub fn dispersion<T: Pixel, F: Fn(T) -> i32>(
         p.kernel_size
     };
     if narrow_sums((2 * wx + 1) * (2 * wy + 1), mask.trusted_range.0) {
-        dispersion_with::<T, F, i32>(raw, width, z, values, mask, p, extended, scratch, out)
+        dispersion_with::<T, F, i32>(
+            raw, width, &band, z, values, &mask, p, extended, scratch, out,
+        )
     } else {
-        dispersion_with::<T, F, i64>(raw, width, z, values, mask, p, extended, scratch, out)
+        dispersion_with::<T, F, i64>(
+            raw, width, &band, z, values, &mask, p, extended, scratch, out,
+        )
     }
 }
 
-/// [`dispersion`] with Σv sums of type `S`.
+/// The rows of a sub-image [`dispersion_with`] outputs, and the image `y` of its row 0.
+#[derive(Debug)]
+struct Band {
+    rows: Range<usize>,
+    y0: usize,
+}
+
+/// [`dispersion`] on the sub-image `raw`, with Σv sums of type `S`, counting and
+/// returning only the rows `band.rows`.
 #[allow(clippy::too_many_arguments)]
 fn dispersion_with<T: Pixel, F: Fn(T) -> i32, S: Sum>(
     raw: &[T],
     width: usize,
+    band: &Band,
     z: u32,
     values: Values<F>,
     mask: &PixelMask,
@@ -448,7 +526,7 @@ fn dispersion_with<T: Pixel, F: Fn(T) -> i32, S: Sum>(
         if t < height {
             let px = t * width..(t + 1) * width;
             let slot = rows(ring, t);
-            counts.n_valid += ingest_row(
+            let n = ingest_row(
                 &raw[px.clone()],
                 mask.static_mask.map(|m| &m[px]),
                 &values,
@@ -456,6 +534,9 @@ fn dispersion_with<T: Pixel, F: Fn(T) -> i32, S: Sum>(
                 &mut ring_v[slot.clone()],
                 &mut ring_ok[slot.clone()],
             );
+            if band.rows.contains(&t) {
+                counts.n_valid += n;
+            }
         }
         // Each stage's row, when it is inside the image.
         let row = |lag: usize| t.checked_sub(lag).filter(|&y| y < height);
@@ -480,9 +561,9 @@ fn dispersion_with<T: Pixel, F: Fn(T) -> i32, S: Sum>(
                 nonbackground_row(&ring_ok[s], a, p, &mut nonbg[rows(ring_nb, ya)]);
                 let nb = rows(ring_nb, ya);
                 and_along(&nonbg[nb.clone()], r, &mut row_and[nb]);
-            } else {
+            } else if band.rows.contains(&ya) {
                 strong_row(&ring_v[s.clone()], &ring_ok[s.clone()], a, p, flag);
-                counts.n_strong += collect(flag, &ring_v[s], ya, z, out);
+                counts.n_strong += collect(flag, &ring_v[s], band.y0 + ya, z, out);
             }
         }
         if !extended {
@@ -525,17 +606,19 @@ fn dispersion_with<T: Pixel, F: Fn(T) -> i32, S: Sum>(
             let sub = (yc > my).then(|| row_c(yc - my - 1));
             c.slide(mx, add, sub, false);
             c.window(mx, false);
-            let s = rows(ring, yc);
-            counts.n_strong += extended_strong_row(
-                &ring_v[s.clone()],
-                &ring_ok[s],
-                &background[rows(ring_bg, yc)],
-                c,
-                p,
-                yc,
-                z,
-                out,
-            );
+            if band.rows.contains(&yc) {
+                let s = rows(ring, yc);
+                counts.n_strong += extended_strong_row(
+                    &ring_v[s.clone()],
+                    &ring_ok[s],
+                    &background[rows(ring_bg, yc)],
+                    c,
+                    p,
+                    band.y0 + yc,
+                    z,
+                    out,
+                );
+            }
         }
     }
     counts
@@ -715,6 +798,61 @@ mod tests {
         let trusted = (f64::from(v), 1e9);
         assert!(!narrow_sums(49, trusted.0));
         check_frame(&f, 64, 22, &Dispersion::default(), trusted, false);
+    }
+
+    #[test]
+    fn bands_concatenate_to_the_whole_image() {
+        let (w, h) = (41, 67);
+        let f = frame(w, h, 31);
+        let mut r = rng(32);
+        let sm: Vec<bool> = (0..w * h).map(|_| !r().is_multiple_of(40)).collect();
+        let mask = PixelMask {
+            static_mask: Some(&sm),
+            trusted_range: (-1.0, 1e9),
+        };
+        let mut scratch = Scratch::default();
+        for p in [
+            Dispersion::default(),
+            Dispersion {
+                kernel_size: (2, 4),
+                gain: Some(1.5),
+                ..Default::default()
+            },
+        ] {
+            for extended in [false, true] {
+                let run = |rows: Range<usize>, scratch: &mut Scratch| {
+                    let mut out = Vec::new();
+                    let c = dispersion_rows(
+                        &f,
+                        w,
+                        rows,
+                        3,
+                        Values::Map(map),
+                        &mask,
+                        &p,
+                        extended,
+                        scratch,
+                        &mut out,
+                    );
+                    (out, c)
+                };
+                let (want, want_c) = run(0..h, &mut scratch);
+                assert!(want.len() > 20);
+                // Bands of 1 row, shorter and longer than the halo, and uneven splits.
+                for step in [1, 3, 7, 10, 25, 40, 66] {
+                    let (mut got, mut got_c) = (Vec::new(), Counts::default());
+                    for y in (0..h).step_by(step) {
+                        let (o, c) = run(y..(y + step).min(h), &mut scratch);
+                        got.extend(o);
+                        got_c.n_strong += c.n_strong;
+                        got_c.n_valid += c.n_valid;
+                    }
+                    assert_eq!(got, want, "{p:?} extended {extended} step {step}");
+                    assert_eq!(got_c, want_c);
+                }
+                assert_eq!(run(5..5, &mut scratch), (vec![], Counts::default()));
+            }
+        }
     }
 
     #[test]

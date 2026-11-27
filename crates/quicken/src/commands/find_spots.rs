@@ -222,27 +222,60 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         Threshold::Dispersion(p) => (false, p),
         Threshold::DispersionExtended(p) => (true, p),
     };
-    let process = |experiment: usize, frame: usize| -> Result<ImageResult, String> {
+    // Images are split into this many row bands, thresholded in parallel, when there
+    // are too few images to keep every thread busy (docs/spotfinding.md §3.2).
+    let threads = pool.current_num_threads();
+    let min_band = (4 * cpu::dispersion::halo(p, extended)).max(64);
+    let bands_for = |n_images: usize| {
+        (2 * threads)
+            .div_ceil(n_images)
+            .clamp(1, (h / min_band).max(1))
+    };
+    let process = |experiment: usize, frame: usize, bands: usize| -> Result<ImageResult, String> {
         let z = frame as u32;
-        let (pixels, n_strong) = BUFFERS.with_borrow_mut(|b| -> Result<_, String> {
-            let err = |e: dx2rs::image::ImageError| format!("image {}: {e}", frame + 1);
-            source.read_raw(frame, &mut b.raw).map_err(err)?;
-            source.decode_into(&b.raw, &mut b.image).map_err(err)?;
+        // Buffers taken from this thread's pool and returned at the end: the decode and
+        // the bands run parallel jobs, and a thread may pick up another image while it
+        // waits for them.
+        let (mut raw, mut image) = BUFFERS.with_borrow_mut(|b| {
+            let image = std::mem::replace(&mut b.image, ImageBuf::U16(Vec::new()));
+            (std::mem::take(&mut b.raw), image)
+        });
+        let err = |e: dx2rs::image::ImageError| format!("image {}: {e}", frame + 1);
+        source.read_raw(frame, &mut raw).map_err(err)?;
+        source
+            .decode_into_parts(&raw, &mut image, bands)
+            .map_err(err)?;
+        let band = |rows: std::ops::Range<usize>| {
             let mut pixels = Vec::new();
-            let counts = strong_pixels(
-                &b.image,
-                &map,
-                classifier.as_ref(),
-                w,
-                z,
-                &mask,
-                p,
-                extended,
-                &mut b.scratch,
-                &mut pixels,
-            );
-            Ok((pixels, counts.n_strong))
-        })?;
+            let counts = SCRATCH.with_borrow_mut(|scratch| {
+                strong_pixels(
+                    &image,
+                    &map,
+                    classifier.as_ref(),
+                    w,
+                    rows,
+                    z,
+                    &mask,
+                    p,
+                    extended,
+                    scratch,
+                    &mut pixels,
+                )
+            });
+            (pixels, counts.n_strong)
+        };
+        let (pixels, n_strong) = if bands == 1 {
+            band(0..h)
+        } else {
+            // Bands in order: their pixels concatenate in raster order.
+            let parts: Vec<_> = (0..bands)
+                .into_par_iter()
+                .map(|i| band(i * h / bands..(i + 1) * h / bands))
+                .collect();
+            let n = parts.iter().map(|(_, n)| n).sum();
+            (parts.into_iter().flat_map(|(px, _)| px).collect(), n)
+        };
+        BUFFERS.with_borrow_mut(|b| *b = Buffers { raw, image });
 
         if let Some(max) = max_strong
             && n_strong > max
@@ -311,10 +344,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let chunk = 4 * pool.current_num_threads();
     let mut last_report = Instant::now();
     for block in images.chunks(chunk) {
+        let bands = bands_for(block.len());
         let mut block_results = pool.install(|| {
             block
                 .par_iter()
-                .map(|&(experiment, frame)| process(experiment, frame))
+                .map(|&(experiment, frame)| process(experiment, frame, bands))
                 .collect::<Result<Vec<_>, String>>()
         })?;
         block_results.sort_by_key(|r| r.frame);
@@ -416,27 +450,31 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
 }
 
 /// Per-thread buffers, reused from image to image (`decode_into` sets the image type).
+/// Taken out for the duration of an image, never held borrowed across parallel jobs (a
+/// thread that picks up another image while waiting would find them borrowed);
+/// `SCRATCH` is borrowed only inside a band's kernel.
 struct Buffers {
     raw: RawChunk,
     image: ImageBuf,
-    scratch: cpu::dispersion::Scratch,
 }
 
 thread_local! {
     static BUFFERS: std::cell::RefCell<Buffers> = std::cell::RefCell::new(Buffers {
         raw: RawChunk::default(),
         image: ImageBuf::U16(Vec::new()),
-        scratch: cpu::dispersion::Scratch::default(),
     });
+    static SCRATCH: std::cell::RefCell<cpu::dispersion::Scratch> = Default::default();
 }
 
-/// The fused DIALS threshold on a decoded image: its strong pixels, in raster order.
+/// The fused DIALS threshold on the rows `rows` of a decoded image: their strong
+/// pixels, in raster order.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn strong_pixels(
     image: &ImageBuf,
     map: &ValueMap,
     classifier: Option<&Classifier>,
     width: usize,
+    rows: std::ops::Range<usize>,
     z: u32,
     mask: &PixelMask,
     p: &Dispersion,
@@ -444,11 +482,12 @@ pub(crate) fn strong_pixels(
     scratch: &mut cpu::dispersion::Scratch,
     out: &mut Vec<Pixel>,
 ) -> cpu::dispersion::Counts {
-    use cpu::dispersion::dispersion;
+    use cpu::dispersion::dispersion_rows as dispersion;
     match (image, classifier) {
         (ImageBuf::U16(v), Some(c)) => dispersion(
             v,
             width,
+            rows.clone(),
             z,
             Values::<fn(u16) -> i32>::Classified(c),
             mask,
@@ -460,6 +499,7 @@ pub(crate) fn strong_pixels(
         (ImageBuf::U16(v), None) => dispersion(
             v,
             width,
+            rows.clone(),
             z,
             Values::Map(|x: u16| map.value(u32::from(x))),
             mask,
@@ -471,6 +511,7 @@ pub(crate) fn strong_pixels(
         (ImageBuf::U32(v), Some(c)) => dispersion(
             v,
             width,
+            rows.clone(),
             z,
             Values::<fn(u32) -> i32>::Classified(c),
             mask,
@@ -482,6 +523,7 @@ pub(crate) fn strong_pixels(
         (ImageBuf::U32(v), None) => dispersion(
             v,
             width,
+            rows.clone(),
             z,
             Values::Map(|x: u32| map.value(x)),
             mask,
