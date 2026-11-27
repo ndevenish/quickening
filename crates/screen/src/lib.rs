@@ -2,6 +2,7 @@
 //! beam-centre offset), dataset beam-centre estimates, the per-frame table, selection
 //! expressions over it, frame lists, hot pixels, and annotated frame images.
 
+pub mod background;
 pub mod beam;
 pub mod expr;
 pub mod frames;

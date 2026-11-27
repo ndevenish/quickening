@@ -576,6 +576,24 @@ impl RingGeometry {
         (rings, members, centre)
     }
 
+    /// The profile's rings at radius ≥ `min_radius` and the concentric-circle fit
+    /// through their per-sector peaks, without the per-frame acceptance limits: the
+    /// fitted centre (absolute, px), its standard error and RMS.
+    pub fn fit_profile(&self, profile: &Profile, min_radius: f64) -> (Vec<Ring>, Option<Offset>) {
+        let (rings, obs) = self.profile_rings(profile);
+        let (rings, obs): (Vec<Ring>, Vec<Vec<Obs>>) = rings
+            .into_iter()
+            .zip(obs)
+            .filter(|(r, _)| r.radius >= min_radius)
+            .unzip();
+        let mut all = Vec::new();
+        for (k, ring) in obs.into_iter().enumerate() {
+            all.extend(ring.into_iter().map(|o| Obs { ring: k, ..o }));
+        }
+        let fit = fit_centre(&all, rings.len(), self.centre);
+        (rings, fit)
+    }
+
     /// Ring analysis of one frame: its profile and its spot centroids.
     pub fn analyse(&self, profile: &Profile, points: &[(f64, f64)]) -> FrameRings {
         let (prings, pobs) = self.profile_rings(profile);

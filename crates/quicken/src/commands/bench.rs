@@ -451,6 +451,7 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
         draw: None,
         keep_overlay: false,
         resolution_rings: Vec::new(),
+        background: None,
         source: Box::new(source),
     })
 }

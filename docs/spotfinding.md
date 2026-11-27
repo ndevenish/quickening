@@ -377,7 +377,33 @@ uncertainty; `quicken-screen` `rings` and `beam`):
    on the edge of the search is no estimate. Pairing Friedel mates within one still
    doesn't work: an exact h, −h pair can't both be in diffraction on the same still.
 
-Both dataset estimates are logged with an uncertainty (half the distance between the
+4. **Median of the per-frame ring fits (dataset):** the median of step 1's offsets,
+   with the standard error of the median from the MAD. Free, but limited to
+   `max_offset` like step 1.
+5. **Average background (dataset, `quicken-screen` `background`):** solvent and water
+   rings are in nearly every frame whatever the crystals do, so this needs neither hits
+   nor random orientations. During screening, `beam_centre.background_frames` (200)
+   evenly spaced frames are summed per pixel, in even and odd halves, leaving out
+   values ≥ 65536 (spots, overloads) and, at the end, the hot pixels (12 bytes per
+   pixel). The profile-ring detector of step 1 finds the average's rings within
+   `beam_centre.background_search` (64 px) of the header centre, rings inside 8% of the
+   detector's smaller side (and 40 px) are dropped (beam-stop shadow, the edge of the
+   central scatter), the circle fit gives a centre, and the profile is re-binned about
+   it and refitted in an 8 px window until it settles (σ ≤ 0.5 px, RMS ≤ 2 px). The
+   three fits (all, each half) run in parallel; about 1 s at the end for a 1440² frame.
+   The uncertainty is the larger of the fit's standard error and half the even/odd
+   distance. **2026-11-27, PAL runs 0000023 and 0000150** (1440², a thin 4.5 Å solvent
+   ring on a broad off-centre central scatter): 0000150's header centre is 25 px off,
+   so no frame fits within 16 px; the background gives (719.32, 723.01) ± 0.12, and on
+   0000023 (header corrected) (719.69, 723.14) ± 0.29 against the per-frame median
+   (719.85, 723.10) ± 0.02. Both spot-based estimates on 0000150 were wrong
+   ((741.0, 739.3), (739.6, 719.9)); on 0000023 they refuse (46% recurrent spots, 51%
+   with the hot pixels masked). A first version searched for the centre maximising
+   the radial profile's sharpness; the central scatter and detector edges outweighed
+   the thin ring and it failed on both runs.
+
+Each estimate's log line gives the `fast_slow_beam_centre=` to rerun with. The
+spot-based dataset estimates (2, 3) are logged with an uncertainty (half the distance between the
 even- and odd-frame estimates). They need randomly oriented crystals, so they are not
 attempted on rotation data, nor when over 30% of the spots recur at the same 2×2-pixel
 cell (≥ 5 spots and > 20× the cell's 8 px-annulus mean; preferred orientation or

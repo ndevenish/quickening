@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, PixelType, RawChunk, ValueMap};
 use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
+use quicken_screen::background::{self, BackgroundSum};
 use quicken_screen::beam::{self, SpotCloud};
 use quicken_screen::hot::{self, StrongCounts};
 use quicken_screen::render::{self, ResolutionRing};
@@ -111,10 +112,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     };
     if params.beam_centre.estimate && job.rotation {
         info!(
-            "Beam centre: no dataset estimate for rotation data (it needs many randomly \
-             oriented crystals)"
+            "Beam centre: no spot-based dataset estimate for rotation data (it needs many \
+             randomly oriented crystals)"
         );
     }
+    // The per-frame ring fits, for their median.
+    let mut fits: Vec<(f64, f64)> = Vec::new();
     let mut cloud = (params.beam_centre.estimate && job.rings.is_some() && !job.rotation)
         .then(|| SpotCloud::new(CLOUD_CAP));
     if let Some(d) = &job.draw {
@@ -138,6 +141,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         } = frame;
         if let Some(c) = &mut cloud {
             c.add(row.image as usize, &spots);
+        }
+        if row.beam_dx.is_finite() && row.beam_dy.is_finite() {
+            fits.push((row.beam_dx, row.beam_dy));
         }
         if let (Some(w), Some(o)) = (&mut overlays, &overlay) {
             w.push(&job, row.image, o)?;
@@ -174,8 +180,8 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         stats.wall,
         stats.frames as f64 / stats.wall
     );
-    if let Some(c) = &cloud {
-        report_beam_centre(&job, c, params.beam_centre.max_offset);
+    if params.beam_centre.estimate {
+        report_beam_centre(&job, params, cloud.as_ref(), &mut fits, stats.frames);
     }
     report_hot_pixels(&job, params, stats.frames)?;
     if let Some(w) = overlays {
@@ -293,11 +299,93 @@ const CLOUD_CAP: usize = 200_000;
 /// estimates are not attempted.
 const MAX_RECURRENCE: f64 = 0.3;
 
-/// Log the dataset beam-centre estimates from the accumulated spots.
-fn report_beam_centre(job: &Job, cloud: &SpotCloud, max_offset: f64) {
-    let (Some(rings), Some(centre)) = (&job.rings, job.beam_centre) else {
+/// Log the dataset beam-centre estimates: the median of the per-frame ring fits, the
+/// average background's rings, and (when the spots allow) the spot-based estimates.
+fn report_beam_centre(
+    job: &Job,
+    params: &Params,
+    cloud: Option<&SpotCloud>,
+    fits: &mut [(f64, f64)],
+    n_frames: usize,
+) {
+    let Some(centre) = job.beam_centre else {
         return;
     };
+    let rerun = |dx: f64, dy: f64| {
+        format!(
+            "→ ({:.2}, {:.2}); to use it: fast_slow_beam_centre={:.2},{:.2}",
+            centre.0 + dx,
+            centre.1 + dy,
+            centre.0 + dx,
+            centre.1 + dy
+        )
+    };
+    if fits.len() >= 3 {
+        let mut x: Vec<f64> = fits.iter().map(|f| f.0).collect();
+        let mut y: Vec<f64> = fits.iter().map(|f| f.1).collect();
+        let (mx, my) = (shape::median(&mut x), shape::median(&mut y));
+        // Standard error of the median from the MAD (normal errors).
+        let spread = |v: &[f64], m: f64| {
+            let mut d: Vec<f64> = v.iter().map(|a| (a - m).abs()).collect();
+            1.4826 * shape::median(&mut d) * 1.2533 / (v.len() as f64).sqrt()
+        };
+        info!(
+            "Beam centre offset (median of {} per-frame ring fits within {} px): \
+             {mx:+.2}, {my:+.2} px (± {:.2}) {}",
+            fits.len(),
+            params.beam_centre.max_offset,
+            spread(&x, mx).hypot(spread(&y, my)),
+            rerun(mx, my)
+        );
+    } else {
+        info!(
+            "Beam centre: {} of {n_frames} frames have a ring fit within {} px",
+            fits.len(),
+            params.beam_centre.max_offset
+        );
+    }
+    if let (Some(sum), Some((detector, s0))) = (&job.background, &job.geometry) {
+        // Hot pixels are not background.
+        let hot = match (&job.strong_counts, params.hot_pixels.fraction) {
+            (Some(c), Some(f)) if n_frames >= params.hot_pixels.min_frames => {
+                Some(hot::hot_pixels(&c.counts(), n_frames, f))
+            }
+            _ => None,
+        };
+        let panel = detector.panel(0);
+        let s0 = *s0;
+        match background::estimate(
+            sum,
+            centre,
+            params.beam_centre.background_search,
+            hot.as_deref(),
+            |x, y| panel.resolution_at_pixel(s0, [x, y]),
+        ) {
+            Some(e) => info!(
+                "Beam centre offset (average background of {} frames, rings at {} Å): \
+                 {:+.2}, {:+.2} px (± {:.2}, RMS {:.2} px) {}",
+                e.frames,
+                e.rings
+                    .iter()
+                    .map(|r| format!("{:.2}", r.1))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                e.dx,
+                e.dy,
+                e.sigma,
+                e.rms,
+                rerun(e.dx, e.dy)
+            ),
+            None => info!(
+                "Beam centre offset (average background of {} frames): no rings, no estimate",
+                sum.frames_summed()
+            ),
+        }
+    }
+    let (Some(rings), Some(cloud)) = (&job.rings, cloud) else {
+        return;
+    };
+    let max_offset = params.beam_centre.max_offset;
     if cloud.len() < 1000 {
         info!(
             "Beam centre: too few spots ({}) for a dataset estimate",
@@ -308,7 +396,7 @@ fn report_beam_centre(job: &Job, cloud: &SpotCloud, max_offset: f64) {
     let recurrence = cloud.recurrence(centre);
     if recurrence > MAX_RECURRENCE {
         info!(
-            "Beam centre: no dataset estimate: {:.0}% of the spots recur at the same \
+            "Beam centre: no spot-based dataset estimate: {:.0}% of the spots recur at the same \
              pixels (preferred orientation?), so the spot distribution is not \
              rotationally symmetric",
             100.0 * recurrence
@@ -836,6 +924,9 @@ pub struct Job {
     pub keep_overlay: bool,
     /// Resolution rings drawn on the images and written to the overlays.
     pub resolution_rings: Vec<ResolutionRing>,
+    /// A sample of frames summed for the background beam-centre estimate; `None`: not
+    /// estimated.
+    pub background: Option<BackgroundSum>,
 }
 
 /// The threshold `screen` runs.
@@ -962,7 +1053,11 @@ impl Job {
             ),
             _ => Vec::new(),
         };
+        let bc = &params.beam_centre;
+        let background = (bc.estimate && bc.background_frames > 0 && beam_centre.is_some())
+            .then(|| BackgroundSum::new(w, h, frames.len(), bc.background_frames));
         Ok(Job {
+            background,
             draw,
             keep_overlay,
             resolution_rings,
@@ -1009,6 +1104,14 @@ impl Job {
             lap(&mut t, &clock.kernel);
             if let (Some(c), Some(s)) = (&self.strong_counts, &scratch.poisson.strong_pixels) {
                 c.add(s);
+            }
+            if let Some(b) = &self.background
+                && b.wants(raw.index)
+            {
+                b.add(raw.index, |i| {
+                    let v = map.value(buf.get(i));
+                    mask.valid(i, v).then_some(v)
+                });
             }
             let (height, _) = self.source.shape();
             let pixel = |x: i64, y: i64| -> Option<f64> {

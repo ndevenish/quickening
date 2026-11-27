@@ -38,6 +38,8 @@ pub struct Geometry {
 pub struct BeamCentre {
     pub max_offset: f64,
     pub estimate: bool,
+    pub background_frames: usize,
+    pub background_search: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -205,8 +207,13 @@ mod tests {
             }
         );
         assert_eq!(
-            (p.beam_centre.max_offset, p.beam_centre.estimate),
-            (16.0, true)
+            (
+                p.beam_centre.max_offset,
+                p.beam_centre.estimate,
+                p.beam_centre.background_frames,
+                p.beam_centre.background_search
+            ),
+            (16.0, true, 200, 64.0)
         );
         let r = MASTER
             .resolve(&[], &["fast_slow_beam_centre=1000.5,1100".into()])

@@ -98,9 +98,20 @@ beam_centre {
     .type = float(value_min=1)
     .expert_level = 1
   estimate = True
-    .help = "Estimate the dataset's beam centre from the spots of all frames"
-            "(virtual powder and point symmetry), and log it."
+    .help = "Estimate the dataset's beam centre and log it: the median of the"
+            "per-frame ring fits, the rings of the average background (solvent,"
+            "water), and from the spots of all frames (virtual powder and point"
+            "symmetry, when the crystals are randomly oriented)."
     .type = bool
+  background_frames = 200
+    .help = "Frames (evenly spaced) summed for the average-background estimate. 0:"
+            "not made."
+    .type = int(value_min=0)
+    .expert_level = 1
+  background_search = 64
+    .help = "The largest offset (px) of the average-background estimate."
+    .type = float(value_min=1)
+    .expert_level = 1
 }
 spotfinder {
   lookup {
