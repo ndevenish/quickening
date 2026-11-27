@@ -1,7 +1,7 @@
 //! `screen` parameters.
 
 use phil_rs::Auto;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::Master;
 
@@ -24,7 +24,7 @@ pub struct Params {
 }
 
 /// `cell`: the candidate-cell likelihood (docs/indexing.md §2).
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Cell {
     pub candidate: Vec<String>,
     pub d_max: Option<f64>,
@@ -40,10 +40,11 @@ pub struct Cell {
     pub search_frames: usize,
     pub decisive: f64,
     pub decoy: bool,
+    pub histogram: bool,
 }
 
 /// `geometry.uncertainty` (1σ).
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Uncertainty {
     pub beam_centre: f64,
     pub distance: f64,

@@ -54,6 +54,10 @@ pub struct Collector {
     ring_q: Vec<f32>,
     screened: usize,
     min_ring_frames: Option<f64>,
+    /// The input files, for `output.cells`.
+    inputs: Vec<String>,
+    /// The first file's header beam centre (px).
+    beam_centre: Option<[f64; 2]>,
 }
 
 impl Collector {
@@ -61,6 +65,9 @@ impl Collector {
     pub fn new(params: &Params) -> Result<Option<Collector>, String> {
         let c = &params.cell;
         if c.candidate.is_empty() {
+            if params.output.cells.is_some() {
+                return Err("output.cells needs at least one cell.candidate".into());
+            }
             return Ok(None);
         }
         let mut candidates = c
@@ -89,12 +96,20 @@ impl Collector {
             ring_q: Vec::new(),
             screened: 0,
             min_ring_frames: c.min_ring_frames,
+            inputs: Vec::new(),
+            beam_centre: None,
         }))
     }
 
     /// The next file's geometry (`None`: no geometry, its frames are not used).
-    pub fn start_file(&mut self, geometry: Option<&(Detector, [f64; 3])>, rotation: bool) {
+    pub fn start_file(
+        &mut self,
+        name: &str,
+        geometry: Option<&(Detector, [f64; 3])>,
+        rotation: bool,
+    ) {
         self.panel = None;
+        self.inputs.push(name.to_string());
         if rotation {
             info!(
                 "Cell candidates: rotation data is not used (it needs many randomly oriented crystals)"
@@ -120,6 +135,9 @@ impl Collector {
         ];
         let d = (0..3).map(|i| n[i] * p.origin[i]).sum::<f64>().abs();
         self.distance.get_or_insert(d);
+        if self.beam_centre.is_none() {
+            self.beam_centre = p.beam_centre_px(*s0);
+        }
         self.panel = Some(panel);
     }
 
@@ -282,9 +300,39 @@ impl Collector {
         (n_hot, n_recur)
     }
 
-    /// Fit every candidate, log the comparison, and write `output.cells`.
-    /// `hot`: the hot-pixel mask (`true` = hot) and its width, when counted.
+    /// Fit every candidate, log the comparison, and write `output.cells`
+    /// (docs/indexing.md §2.4). The file is written whatever the outcome; its
+    /// `status` says which. `hot`: the hot-pixel mask (`true` = hot) and its width,
+    /// when counted.
     pub fn report(mut self, params: &Params, hot: Option<(&[bool], usize)>) -> Result<(), String> {
+        let header = Header {
+            inputs: std::mem::take(&mut self.inputs),
+            beam_centre: self.beam_centre,
+            screened: self.screened,
+            seen: self.seen,
+        };
+        let outcome = self.analyse(params, hot)?;
+        for (code, message) in &outcome.warnings {
+            warn!("Cell candidates ({code}): {message}");
+        }
+        info!("Cell: {}", outcome.summary);
+        if let Some(out) = &params.output.cells {
+            let json = header.json(params, outcome);
+            std::fs::write(
+                out,
+                serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n",
+            )
+            .map_err(|e| format!("{out}: {e}"))?;
+            info!("Wrote the cell result to {out}");
+        }
+        Ok(())
+    }
+
+    fn analyse(
+        mut self,
+        params: &Params,
+        hot: Option<(&[bool], usize)>,
+    ) -> Result<Outcome, String> {
         let c = &params.cell;
         let u = &params.geometry.uncertainty;
         let n_spots: usize = self.frames.iter().map(Vec::len).sum();
@@ -301,13 +349,25 @@ impl Collector {
             self.frames.len(),
             c.min_spots
         );
-        if self.frames.len() < 20 {
-            info!(
-                "Cell candidates: {} frames with ≥ {} spots, too few to compare cells",
-                self.frames.len(),
-                c.min_spots
-            );
-            return Ok(());
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "spots_left_out".into(),
+            serde_json::json!({"rings": self.n_ring, "hot_pixels": n_hot, "recurring": n_recur}),
+        );
+        fields.insert("frames".into(), self.frames.len().into());
+        if self.frames.len() < MIN_FRAMES {
+            return Ok(Outcome {
+                status: Status::TooFewFrames,
+                summary: format!(
+                    "too few frames to compare cells: {} with ≥ {} spots (after leaving out \
+                     rings and hot pixels) of {} screened, at least {MIN_FRAMES} needed",
+                    self.frames.len(),
+                    c.min_spots,
+                    self.screened
+                ),
+                warnings: Vec::new(),
+                fields,
+            });
         }
         // The q window: given, or from the spots.
         let mut all: Vec<f64> = self
@@ -347,6 +407,7 @@ impl Collector {
             }));
         }
         // Rings across the dataset, from the per-frame ring finder over all frames.
+        let mut dataset_rings = Vec::new();
         {
             let mut g: Vec<f64> = self
                 .frames
@@ -357,23 +418,31 @@ impl Collector {
             if !g.is_empty() {
                 let m = g.len() / 2;
                 let grad = *g.select_nth_unstable_by(m, f64::total_cmp).1;
-                let rings = self.dataset_rings(DATASET_RING_WIDTH_PX * grad);
-                if !rings.is_empty() {
+                dataset_rings = self.dataset_rings(DATASET_RING_WIDTH_PX * grad);
+                if !dataset_rings.is_empty() {
                     info!(
                         "Cell candidates: leaving out rings found on ≥ {:.1}% of {} frames, \
                          d {}",
                         100.0 * c.min_ring_frames.unwrap_or(0.0),
                         self.screened,
-                        rings
+                        dataset_rings
                             .iter()
-                            .map(|(lo, hi)| format!("{:.2}–{:.2} Å", 1.0 / hi, 1.0 / lo))
+                            .map(|&r| d_range(r))
                             .collect::<Vec<_>>()
                             .join(", ")
                     );
                 }
-                exclude.extend(rings);
+                exclude.extend(dataset_rings.iter().copied());
             }
         }
+        fields.insert(
+            "rings_found_d".into(),
+            dataset_rings
+                .iter()
+                .map(|&(lo, hi)| [1.0 / hi, 1.0 / lo])
+                .collect::<Vec<_>>()
+                .into(),
+        );
         let mut pool = Pool {
             frames: self.frames,
         };
@@ -392,6 +461,19 @@ impl Collector {
         for f in &mut pool.frames {
             f.retain(|s| settings.keeps(f64::from(s.q)));
         }
+        fields.insert(
+            "d_range".into(),
+            serde_json::json!([1.0 / q_min, 1.0 / q_max]),
+        );
+        fields.insert(
+            "d_excluded".into(),
+            settings
+                .exclude
+                .iter()
+                .map(|&(lo, hi)| [1.0 / hi, 1.0 / lo])
+                .collect::<Vec<_>>()
+                .into(),
+        );
         // Starting line width: 0.3 px of centroid error.
         let mut g: Vec<f64> = pool
             .frames
@@ -400,11 +482,20 @@ impl Collector {
             .map(|s| f64::from(s.gx).hypot(f64::from(s.gy)))
             .collect();
         if g.is_empty() {
-            info!("Cell candidates: no spots in the resolution window");
-            return Ok(());
+            return Ok(Outcome {
+                status: Status::NoSpots,
+                summary: format!(
+                    "no spots at d {:.1}–{:.2} Å to compare cells",
+                    1.0 / q_min,
+                    1.0 / q_max
+                ),
+                warnings: Vec::new(),
+                fields,
+            });
         }
         let m = g.len() / 2;
         settings.sigma_q = 0.3 * *g.select_nth_unstable_by(m, f64::total_cmp).1;
+        fields.insert("spots".into(), pool.n_spots().into());
         info!(
             "Cell candidates: {} frames with ≥ {} spots ({} seen), {} spots at d {:.1}–{:.2} Å; \
              fitting the beam centre (±{} px), scale (±{:.2}%) and line width, with ±{:.2}% \
@@ -433,15 +524,21 @@ impl Collector {
             .map(|cand| Model::new(cand, &settings, &bg))
             .collect();
         let n_real = self.candidates.len() - usize::from(c.decoy);
+        let name = |i: usize| self.candidates[i].name.as_str();
+        let mut warnings: Vec<(&'static str, String)> = Vec::new();
         for i in 0..n_real {
             for j in i + 1..n_real {
                 let s = powder::similarity(&models[i], &models[j]);
                 if s > 0.5 {
-                    warn!(
-                        "Cell candidates {} and {} have similar lines (correlation {s:.2} \
-                         within the scale uncertainty): this test may not tell them apart",
-                        self.candidates[i].name, self.candidates[j].name
-                    );
+                    warnings.push((
+                        "similar_lines",
+                        format!(
+                            "{} and {} have similar lines (correlation {s:.2} within the scale \
+                             uncertainty): this test may not tell them apart",
+                            name(i),
+                            name(j)
+                        ),
+                    ));
                 }
             }
         }
@@ -484,32 +581,22 @@ impl Collector {
             );
         }
         // ln LR against no lattice is a profile likelihood over 5 fitted parameters.
-        let bic = 2.5 * (pool.frames.len() as f64).ln();
+        let fit_threshold = 2.5 * (pool.frames.len() as f64).ln();
         let best = cmp.order[0];
-        let name = |i: usize| self.candidates[i].name.as_str();
-        if fits[best].llr < bic {
-            warn!(
-                "Cell candidates: none fits clearly (best ln LR {:.1} against no lattice, \
-                 below {bic:.1} for 5 fitted parameters)",
-                fits[best].llr
-            );
+        let second = cmp.order.get(1).copied();
+        let fits_at_all = fits[best].llr >= fit_threshold;
+        if !fits_at_all {
+            warnings.push((
+                "no_candidate_fits",
+                format!(
+                    "no candidate fits clearly: the best, {}, has ln LR {:.1} against no \
+                     lattice, below {fit_threshold:.1} for 5 fitted parameters",
+                    name(best),
+                    fits[best].llr
+                ),
+            ));
         }
-        if let Some(&second) = cmp.order.get(1) {
-            let verdict = if cmp.delta_low > c.decisive {
-                "decisive"
-            } else {
-                "not decisive"
-            };
-            info!(
-                "Cell: {} (ln Bayes factor {:.1} over {}; bootstrap 5th percentile {:.1}): {verdict}",
-                name(best),
-                cmp.delta,
-                name(second),
-                cmp.delta_low
-            );
-        } else {
-            info!("Cell: {} (the only candidate)", name(best));
-        }
+        let decoy_beats_best = c.decoy && fits[n_real].llr >= fits[best].llr;
         if c.decoy {
             let d = &fits[n_real];
             let beaten: Vec<&str> = (0..n_real)
@@ -517,43 +604,253 @@ impl Collector {
                 .map(name)
                 .collect();
             if !beaten.is_empty() {
-                warn!(
-                    "Cell candidates: the decoy scores as well as {}: they don't fit",
-                    beaten.join(", ")
-                );
+                warnings.push((
+                    "decoy_competitive",
+                    format!(
+                        "the decoy (a wrong cell) scores as well as {}: {}",
+                        beaten.join(", "),
+                        if decoy_beats_best {
+                            "no candidate can be trusted"
+                        } else {
+                            "they don't fit"
+                        }
+                    ),
+                ));
             }
         }
-        if let Some(out) = &params.output.cells {
-            let json = report_json(
-                &self.candidates,
-                &models,
-                &fits,
-                &cmp,
-                &pool,
-                &settings,
-                n_real,
-            );
-            std::fs::write(
-                out,
-                serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?,
+        let status = if !fits_at_all {
+            Status::NoFit
+        } else if decoy_beats_best || second.is_some_and(|_| cmp.delta_low <= c.decisive) {
+            Status::NotDecisive
+        } else {
+            Status::Decisive
+        };
+        let bc = self.beam_centre;
+        let cand_json = |k: usize| {
+            let (cand, f) = (&self.candidates[k], &fits[k]);
+            let p = f.params;
+            let mut implied = cand.cell.params;
+            for v in &mut implied[..3] {
+                *v *= p.scale;
+            }
+            serde_json::json!({
+                "name": cand.name,
+                "unit_cell": cand.cell.params,
+                "space_group": cand.group.xhm,
+                "decoy": k >= n_real,
+                "ln_lr": f.llr,
+                "log_prior": f.log_prior,
+                "posterior": cmp.posterior.get(k),
+                "implied_unit_cell": implied,
+                "beam_offset_px": [p.dx, p.dy],
+                "beam_centre_px": bc.map(|b| [b[0] + p.dx, b[1] + p.dy]),
+                "scale": p.scale,
+                "w": p.w,
+                "sigma": p.sigma,
+            })
+        };
+        let cell_text = |k: usize| {
+            let cand = &self.candidates[k];
+            let s = fits[k].params.scale;
+            let [a, b, cc, al, be, ga] = cand.cell.params;
+            format!(
+                "{} ({}, ≈ {:.1} {:.1} {:.1} {} {} {})",
+                cand.name,
+                cand.group.xhm,
+                a * s,
+                b * s,
+                cc * s,
+                al,
+                be,
+                ga
             )
-            .map_err(|e| format!("{out}: {e}"))?;
-            info!("Wrote the cell comparison to {out}");
+        };
+        let versus = |s: usize| {
+            format!(
+                "ln B {:.0} over {} (bootstrap 5%: {:.0})",
+                cmp.delta,
+                name(s),
+                cmp.delta_low
+            )
+        };
+        let n_frames = pool.frames.len();
+        let summary = match (status, second) {
+            (Status::Decisive, Some(s)) => {
+                format!(
+                    "{}: decisive, {}; {n_frames} frames",
+                    cell_text(best),
+                    versus(s)
+                )
+            }
+            (Status::Decisive, None) => {
+                format!(
+                    "{}: fits (the only candidate); {n_frames} frames",
+                    cell_text(best)
+                )
+            }
+            (Status::NotDecisive, Some(s)) => format!(
+                "not decisive: best {}, {}{}; {n_frames} frames",
+                cell_text(best),
+                versus(s),
+                if decoy_beats_best {
+                    ", and a decoy cell scores as well"
+                } else {
+                    ""
+                }
+            ),
+            (Status::NotDecisive, None) => format!(
+                "not decisive: {} fits no better than a decoy cell; {n_frames} frames",
+                cell_text(best)
+            ),
+            _ => format!(
+                "no candidate fits: best {} with ln LR {:.0} against no lattice; {n_frames} frames",
+                name(best),
+                fits[best].llr
+            ),
+        };
+        fields.insert("best".into(), self.candidates[best].name.clone().into());
+        fields.insert(
+            "runner_up".into(),
+            second.map(|s| name(s).to_string()).into(),
+        );
+        fields.insert("ln_bayes_factor".into(), finite(cmp.delta));
+        fields.insert(
+            "ln_bayes_factor_bootstrap_5pct".into(),
+            finite(cmp.delta_low),
+        );
+        fields.insert(
+            "candidates".into(),
+            (0..self.candidates.len())
+                .map(cand_json)
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        if c.histogram {
+            fields.insert(
+                "histogram".into(),
+                histogram(&self.candidates, &models, &fits, &cmp, &pool, &settings),
+            );
         }
-        Ok(())
+        Ok(Outcome {
+            status,
+            summary,
+            warnings,
+            fields,
+        })
     }
 }
 
-/// `output.cells`: the fits, and for plotting, the pooled q histogram at the best fit's
-/// geometry (counts and the smooth background per bin) and each candidate's lines.
-fn report_json(
+/// Fewer usable frames than this: no comparison.
+const MIN_FRAMES: usize = 20;
+
+fn d_range((lo, hi): (f64, f64)) -> String {
+    format!("{:.2}–{:.2} Å", 1.0 / hi, 1.0 / lo)
+}
+
+/// JSON has no infinity (one candidate: no runner-up).
+fn finite(v: f64) -> serde_json::Value {
+    if v.is_finite() {
+        v.into()
+    } else {
+        serde_json::Value::Null
+    }
+}
+
+/// `output.cells` `status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    /// The best candidate beats the runner-up by `cell.decisive` in 95% of a frame
+    /// bootstrap, fits better than no lattice, and beats the decoy.
+    Decisive,
+    NotDecisive,
+    /// No candidate fits better than no lattice.
+    NoFit,
+    TooFewFrames,
+    NoSpots,
+}
+
+impl Status {
+    fn as_str(self) -> &'static str {
+        match self {
+            Status::Decisive => "decisive",
+            Status::NotDecisive => "not_decisive",
+            Status::NoFit => "no_fit",
+            Status::TooFewFrames => "too_few_frames",
+            Status::NoSpots => "no_spots",
+        }
+    }
+}
+
+/// What the comparison found.
+#[derive(Debug)]
+struct Outcome {
+    status: Status,
+    /// One line for a person.
+    summary: String,
+    /// `(code, message)`.
+    warnings: Vec<(&'static str, String)>,
+    /// The rest of the result (frames, spots, fits, …).
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What `output.cells` records about the run itself.
+#[derive(Debug)]
+struct Header {
+    inputs: Vec<String>,
+    beam_centre: Option<[f64; 2]>,
+    screened: usize,
+    seen: usize,
+}
+
+/// `output.cells` schema version: bump on an incompatible change.
+const SCHEMA_VERSION: u32 = 1;
+
+impl Header {
+    fn json(self, params: &Params, o: Outcome) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        m.insert("schema_version".into(), SCHEMA_VERSION.into());
+        m.insert("program".into(), "quicken screen".into());
+        m.insert("quicken_version".into(), env!("CARGO_PKG_VERSION").into());
+        m.insert("status".into(), o.status.as_str().into());
+        m.insert("summary".into(), o.summary.into());
+        m.insert("decisive_threshold".into(), params.cell.decisive.into());
+        m.insert(
+            "warnings".into(),
+            o.warnings
+                .iter()
+                .map(|(code, message)| serde_json::json!({"code": code, "message": message}))
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        m.insert("inputs".into(), self.inputs.into());
+        m.insert(
+            "header_beam_centre_px".into(),
+            self.beam_centre.map(|b| b.to_vec()).into(),
+        );
+        m.insert("frames_screened".into(), self.screened.into());
+        m.insert("frames_with_min_spots".into(), self.seen.into());
+        m.insert(
+            "parameters".into(),
+            serde_json::json!({
+                "cell": serde_json::to_value(&params.cell).unwrap_or_default(),
+                "geometry_uncertainty":
+                    serde_json::to_value(&params.geometry.uncertainty).unwrap_or_default(),
+            }),
+        );
+        m.extend(o.fields);
+        serde_json::Value::Object(m)
+    }
+}
+
+/// `cell.histogram`: the pooled q histogram at the best fit's geometry (counts and the
+/// smooth background per bin) and each candidate's lines, for `tools/plot_cells.py`.
+fn histogram(
     candidates: &[Candidate],
     models: &[Model],
     fits: &[Fit],
     cmp: &powder::Comparison,
     pool: &Pool,
     s: &Settings,
-    n_real: usize,
 ) -> serde_json::Value {
     use serde_json::json;
     let best = fits[cmp.order[0]].params;
@@ -571,13 +868,10 @@ fn report_json(
     let centres: Vec<f64> = (0..n_bins)
         .map(|i| s.q_min + (i as f64 + 0.5) * step)
         .collect();
-    let cands: Vec<serde_json::Value> = candidates
+    let lines: Vec<serde_json::Value> = candidates
         .iter()
         .zip(models)
-        .zip(fits)
-        .enumerate()
-        .map(|(k, ((c, m), f))| {
-            let p = f.params;
+        .map(|(c, m)| {
             let (q, mult): (Vec<f64>, Vec<u32>) = m
                 .lines
                 .q
@@ -586,39 +880,15 @@ fn report_json(
                 .filter(|(q, _)| **q <= s.q_max)
                 .map(|(q, m)| (*q, *m))
                 .unzip();
-            json!({
-                "name": c.name,
-                "unit_cell": c.cell.params,
-                "space_group": c.group.xhm,
-                "decoy": k >= n_real,
-                "ln_lr": f.llr,
-                "log_prior": f.log_prior,
-                "posterior": cmp.posterior.get(k),
-                "beam_offset_px": [p.dx, p.dy],
-                "scale": p.scale,
-                "w": p.w,
-                "sigma": p.sigma,
-                "lines": {"q": q, "multiplicity": mult},
-            })
+            json!({"name": c.name, "q": q, "multiplicity": mult})
         })
         .collect();
     json!({
-        "frames": pool.frames.len(),
-        "spots": pool.n_spots(),
+        "q": centres,
+        "count": counts,
+        "background": centres.iter().map(|&q| bg.at(q) * step).collect::<Vec<_>>(),
         "q_range": [s.q_min, s.q_max],
-        "exclude": s.exclude,
-        "beam_centre_sigma_px": s.beam_centre_sigma,
-        "scale_sigma": s.scale_sigma,
-        "wavelength_jitter": s.jitter,
-        "bandwidth": s.bandwidth,
-        "best": candidates[cmp.order[0]].name,
-        "ln_bayes_factor": cmp.delta,
-        "ln_bayes_factor_bootstrap_5pct": cmp.delta_low,
-        "candidates": cands,
-        "histogram": {
-            "q": centres,
-            "count": counts,
-            "background": centres.iter().map(|&q| bg.at(q) * step).collect::<Vec<_>>(),
-        },
+        "q_excluded": s.exclude,
+        "lines": lines,
     })
 }

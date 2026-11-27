@@ -11,3 +11,4 @@
 
 # pixi environment (pixi.toml)
 .pixi/
+__pycache__/

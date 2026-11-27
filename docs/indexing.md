@@ -136,13 +136,31 @@ combs widen their lines over clusters of spots (§5).
 - Per frame (table columns, *not yet*): `cell_llr_<k>`, the log-likelihood ratio of each
   candidate against the null. That's the per-frame cell assignment if a dataset ever
   turns out to be a mixture, at no extra cost.
-- `output.cells` (JSON): the fits, the comparison, and for plotting the pooled q
-  histogram (2000 bins, at the best candidate's fitted geometry) with its smooth
-  background and each candidate's lines. `tools/plot_cells.py` draws it: histogram ÷
-  background over each candidate's lines.
+- **`output.cells` (JSON) is how a calling program gets the result** (decided
+  2026-11-28). It is written whenever it is asked for, whatever the outcome; it needs at
+  least one `cell.candidate`. Schema version 1 (`schema_version`, bumped on an
+  incompatible change):
+
+  | Field | Meaning |
+  |---|---|
+  | `status` | `decisive`, `not_decisive`, `no_fit`, `too_few_frames` or `no_spots` |
+  | `summary` | one line for a person, e.g. `TDO_31 (P 31 2 1, ≈ 117.2 117.2 100.6 90 90 120): decisive, ln B 1291 over hewl (bootstrap 5%: 1205); 4622 frames`; also the last `Cell:` log line |
+  | `warnings` | `[{code, message}]`: `similar_lines`, `no_candidate_fits`, `decoy_competitive` |
+  | `best`, `runner_up` | candidate names (absent before fitting; `runner_up` null with one candidate) |
+  | `ln_bayes_factor`, `ln_bayes_factor_bootstrap_5pct`, `decisive_threshold` | best over runner-up, its frame-bootstrap 5th percentile, and `cell.decisive` |
+  | `candidates[]` | per candidate (the decoy last, `decoy: true`): `name`, `unit_cell`, `space_group`, `ln_lr` (against no lattice), `log_prior`, `posterior` (null for the decoy), `implied_unit_cell` (edges × the fitted scale, which also carries any distance or mean-wavelength error), `beam_offset_px`, `beam_centre_px` (absolute, first file), `scale`, `w`, `sigma` |
+  | `frames_screened`, `frames_with_min_spots`, `frames`, `spots`, `spots_left_out` | how much data went in, and what the ring, hot-pixel and recurrence filters removed |
+  | `d_range`, `d_excluded`, `rings_found_d` | the window, every excluded d range (given, ice, found), and the dataset rings found (§2.5) |
+  | `inputs`, `header_beam_centre_px`, `parameters`, `program`, `quicken_version` | provenance: the files, the `cell` and `geometry.uncertainty` parameters |
+  | `histogram` | only with `cell.histogram=True` (MBs): the pooled q histogram at the best fit's geometry, its background, the exclusions and each candidate's lines, for `tools/plot_cells.py` |
+
+  `decisive` needs all of: a runner-up beaten by `cell.decisive` in 95% of the frame
+  bootstrap, a best candidate that fits better than no lattice (ln LR ≥ (5/2)·ln
+  frames), and, with `cell.decoy`, a best candidate that beats the decoy. The exit
+  code is 0 for every status; an error (an unreadable candidate, an empty resolution
+  window from `cell.d_min`/`d_max`) stops `screen` as any parameter error does.
 - Log lines at the end of screening (a running total during screening: *not yet*): a
-  table of the candidates and "decisive" when the bootstrap 5th percentile of the best
-  log Bayes factor over the runner-up passes `cell.decisive` (default ln 100).
+  table of the candidates, the warnings, and `Cell: <summary>`.
 
 ### 2.5 Streaming, independence and failure modes
 

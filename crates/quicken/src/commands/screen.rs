@@ -193,7 +193,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             job.source.pixel_type()
         );
         if let Some(c) = &mut cells {
-            c.start_file(job.geometry.as_ref(), job.rotation);
+            c.start_file(&job.name, job.geometry.as_ref(), job.rotation);
         }
         if params.beam_centre.estimate && job.rotation {
             info!(

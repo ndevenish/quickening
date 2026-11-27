@@ -1,5 +1,5 @@
-"""Plot `quicken screen output.cells=...`: the pooled 1/d histogram over its smooth
-background, with each candidate's powder lines (docs/indexing.md §2.4).
+"""Plot `quicken screen output.cells=... cell.histogram=True`: the pooled 1/d histogram
+over its smooth background, with each candidate's powder lines (docs/indexing.md §2.4).
 
     python tools/plot_cells.py cells.json [-o cells.png] [--d-min 4]
 
@@ -23,8 +23,14 @@ def main():
     ap.add_argument("--rebin", type=int, default=4, help="merge this many histogram bins")
     a = ap.parse_args()
     r = json.load(open(a.cells))
-    h = r["histogram"]
-    q_hi = 1 / a.d_min if a.d_min else r["q_range"][1]
+    h = r.get("histogram")
+    if h is None:
+        raise SystemExit(
+            f"{a.cells}: no histogram (status {r['status']}); "
+            "rerun screen with cell.histogram=True"
+        )
+    lines = {x["name"]: x for x in h["lines"]}
+    q_hi = 1 / a.d_min if a.d_min else h["q_range"][1]
     keep = [i for i, q in enumerate(h["q"]) if q <= q_hi]
     q, ratio = [], []
     for k in range(0, len(keep) - a.rebin + 1, a.rebin):
@@ -43,18 +49,14 @@ def main():
     axes[0].plot(q, ratio, lw=0.6, color="k")
     axes[0].axhline(1, color="0.6", lw=0.5)
     axes[0].set_ylabel("spots / background")
-    axes[0].set_title(
-        f"{r['frames']} frames, {r['spots']} spots; best {r['best']} "
-        f"(ln B {r['ln_bayes_factor']:.1f}, bootstrap 5% "
-        f"{r['ln_bayes_factor_bootstrap_5pct']:.1f})"
-    )
-    for lo, hi in r["exclude"]:
+    axes[0].set_title(r["summary"], fontsize=9)
+    for lo, hi in h["q_excluded"]:
         if lo < q_hi:
             for ax in axes:
                 ax.axvspan(lo, min(hi, q_hi), color="0.9", lw=0)
-    axes[0].set_xlim(r["q_range"][0], q_hi)
+    axes[0].set_xlim(h["q_range"][0], q_hi)
     for ax, c in zip(axes[1:], cands):
-        lq = [x for x in c["lines"]["q"] if x <= q_hi]
+        lq = [x for x in lines[c["name"]]["q"] if x <= q_hi]
         ax.vlines(
             lq, 0, 1, lw=0.3, alpha=0.6, color="tab:red" if c["decoy"] else "tab:blue"
         )

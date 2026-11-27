@@ -49,9 +49,10 @@ output {
             "[i, i+1)."
     .type = str
   cells = None
-    .help = "Write the candidate-cell result (cell.candidate) here as JSON: each"
-            "candidate's fit and score, and the pooled 1/d histogram with each"
-            "candidate's lines, for tools/plot_cells.py."
+    .help = "Write the candidate-cell result (cell.candidate) here as JSON, whatever"
+            "the outcome: 'status' (decisive, not_decisive, no_fit, too_few_frames,"
+            "no_spots), a one-line 'summary', 'warnings', and each candidate's fit"
+            "(docs/indexing.md §2.4)."
     .type = str
 }
 images
@@ -199,6 +200,10 @@ cell
   decoy = True
     .help = "Also fit a decoy (the first candidate's cell with its edges 8-12%"
             "off), to show what a wrong cell scores."
+    .type = bool
+  histogram = False
+    .help = "Also write the pooled 1/d histogram and each candidate's lines into"
+            "output.cells, for tools/plot_cells.py (large)."
     .type = bool
 }
 beam_centre {
