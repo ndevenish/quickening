@@ -13,6 +13,8 @@ arrow-array.workspace = true
 arrow-schema.workspace = true
 parquet.workspace = true
 comfy-table.workspace = true
+png.workspace = true
+jpeg-encoder.workspace = true
 
 [lints]
 workspace = true

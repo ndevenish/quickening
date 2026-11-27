@@ -18,6 +18,7 @@ pub struct Params {
     pub geometry: Geometry,
     pub beam_centre: BeamCentre,
     pub hot_pixels: HotPixels,
+    pub images: Images,
     pub spotfinder: Spotfinder,
 }
 
@@ -49,6 +50,32 @@ pub struct Output {
     pub log: Option<String>,
     pub hot_pixel_mask: Option<String>,
     pub masked_nxs: Option<String>,
+    pub images: Option<String>,
+    pub overlays: Option<String>,
+}
+
+/// `images`: how `output.images` draws the frames.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Images {
+    pub which: ImagesWhich,
+    pub format: ImageFormat,
+    pub binning: usize,
+    pub max_value: Option<f64>,
+    pub resolution_rings: usize,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImagesWhich {
+    All,
+    Selected,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
 }
 
 /// `output.print_table`.
@@ -166,6 +193,17 @@ mod tests {
             }
         );
         assert_eq!((p.output.hot_pixel_mask, p.output.masked_nxs), (None, None));
+        assert_eq!((p.output.images, p.output.overlays), (None, None));
+        assert_eq!(
+            p.images,
+            Images {
+                which: ImagesWhich::All,
+                format: ImageFormat::Png,
+                binning: 1,
+                max_value: None,
+                resolution_rings: 5
+            }
+        );
         assert_eq!(
             (p.beam_centre.max_offset, p.beam_centre.estimate),
             (16.0, true)

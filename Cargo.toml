@@ -44,6 +44,8 @@ rayon = "1.12"
 crossbeam-channel = "0.5"
 comfy-table = { version = "8.0", default-features = false }
 indicatif = "0.18"
+png = "0.18"
+jpeg-encoder = "0.7"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 #
 # External projects

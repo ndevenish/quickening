@@ -455,6 +455,27 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   (the legend gives the full name for `select`), and a `sel` column marks frames that
   pass `select`. `selected` prints only those frames (no `sel` column) and needs
   `select`. With a table as input, it prints that table.
+- `output.images=DIR` (slow; `images.*` settings): an annotated PNG (or JPEG) per
+  frame, `<input stem>_<image:06>.png`, drawn in the worker threads
+  (`quicken-screen` `render`). The frame is in inverted grey (0 white, `images.max_value`
+  black; default the frame's 99.9th percentile, at least 4), masked pixels pale blue,
+  `images.binning` takes the maximum per bin. Drawn over it: a green box around each
+  filtered spot (bbox + 2 px + line width), the header beam centre (blue +), the
+  centre fitted to this frame's rings (magenta ×, arrow from the header centre),
+  `images.resolution_rings` resolution rings (blue, evenly spaced in 1/d² to the
+  farthest corner, d rounded, traced through the panel geometry) and the rings found
+  (orange, dashed, about the fitted centre when there is one), each labelled with d.
+  `images.which=selected` draws only frames passing `select`.
+- `output.overlays=FILE` (JSON Lines): the same overlays for an external viewer. A
+  `dataset` record (source, `image_size`, `beam_centre`, `resolution_rings` as
+  360-point polylines), then one `frame` record per frame in image order: `image`,
+  `image_file` (if drawn), `spots` (`bbox` `[x0, x1, y0, y1]`, upper bounds
+  exclusive, and `centroid`), `rings` (`centre`, `radius`, `d`, `z`, `coverage`,
+  `from_profile`, `from_spots`) and `beam_centre_fit` (`centre`, `dx`, `dy`, `sigma`,
+  `rms`, `n`, or null). Coordinates are full-resolution pixels (fast, slow), pixel
+  `i` spanning `[i, i + 1)`, rounded to 0.01 px. With both outputs off, the worker
+  collects nothing extra: 1000 frames of a 1440² run at the same rate and with an
+  identical table as before (2026-11-27).
 - Live progress on stderr: a progress bar (indicatif, cleared when done) when stderr is a terminal,
   otherwise a log line every 2 s, with frames/s and the running count and fraction of
   frames passing `select`.

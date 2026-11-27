@@ -30,6 +30,42 @@ output {
             "and quicken apply as the static mask. Relative external links are made"
             "absolute."
     .type = str
+  images = None
+    .help = "Write an annotated image of each frame into this directory (created if"
+            "needed), named <input>_<image>.png: the frame in grey, with a box"
+            "around each spot, the header beam centre (blue +), the centre fitted"
+            "to this frame's rings (magenta x, arrow from the header centre),"
+            "resolution rings (blue) and the rings found (orange, dashed). Slow:"
+            "settings in 'images'."
+    .type = str
+  overlays = None
+    .help = "Write what output.images draws as JSON Lines here: a first 'dataset'"
+            "record (image size, header beam centre, resolution rings as"
+            "polylines), then one 'frame' record per frame (spot boxes and"
+            "centroids, rings found, fitted beam centre), to draw the same overlays"
+            "in another viewer. Pixel coordinates (fast, slow), pixel i spanning"
+            "[i, i+1)."
+    .type = str
+}
+images
+  .help = "How output.images draws the frames."
+{
+  which = *all selected
+    .help = "Draw every frame, or only those passing 'select'."
+    .type = choice
+  format = *png jpeg
+    .type = choice
+  binning = 1
+    .help = "Draw the maximum over binning x binning pixels: smaller files, spots"
+            "still visible."
+    .type = int(value_min=1)
+  max_value = None
+    .help = "The pixel value drawn black (0 is white). None: per frame, the 99.9th"
+            "percentile of the usable pixels, at least 4."
+    .type = float(value_min=0, allow_none=True)
+  resolution_rings = 5
+    .help = "Number of resolution rings, evenly spaced in 1/d^2 out to the corners."
+    .type = int(value_min=0)
 }
 hot_pixels {
   fraction = 0.5

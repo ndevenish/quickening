@@ -18,7 +18,8 @@ use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use quicken_screen::beam::{self, SpotCloud};
 use quicken_screen::hot::{self, StrongCounts};
-use quicken_screen::rings::{Profile, RingGeometry, RingParams};
+use quicken_screen::render::{self, ResolutionRing};
+use quicken_screen::rings::{FrameRings, Profile, RingGeometry, RingParams};
 use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
 use quicken_spotfinder::cpu::Values;
 use quicken_spotfinder::filter::SpotFilter;
@@ -28,7 +29,7 @@ use rayon::prelude::*;
 use tracing::{info, warn};
 
 use super::CommandResult;
-use crate::params::screen::{Algorithm, Params, PrintTable};
+use crate::params::screen::{Algorithm, ImageFormat, ImagesWhich, Params, PrintTable};
 
 fn is_table(p: &Path) -> bool {
     p.extension()
@@ -51,11 +52,23 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     if params.output.print_table == Some(PrintTable::Selected) && select.is_none() {
         return Err("print_table=selected needs a 'select' expression".into());
     }
+    if params.output.images.is_some()
+        && params.images.which == ImagesWhich::Selected
+        && select.is_none()
+    {
+        return Err("images.which=selected needs a 'select' expression".into());
+    }
     if let [one] = inputs
         && is_table(one)
     {
-        if params.output.nxs.is_some() {
-            return Err("output.nxs needs the image data as input, not a table".into());
+        for (name, set) in [
+            ("output.nxs", params.output.nxs.is_some()),
+            ("output.images", params.output.images.is_some()),
+            ("output.overlays", params.output.overlays.is_some()),
+        ] {
+            if set {
+                return Err(format!("{name} needs the image data as input, not a table"));
+            }
         }
         return select_from_table(one, params, select.as_ref());
     }
@@ -104,10 +117,30 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     }
     let mut cloud = (params.beam_centre.estimate && job.rings.is_some() && !job.rotation)
         .then(|| SpotCloud::new(CLOUD_CAP));
+    if let Some(d) = &job.draw {
+        info!(
+            "Drawing {} frames into {} (slow)",
+            if d.only.is_some() { "selected" } else { "all" },
+            d.dir.display()
+        );
+    }
+    let mut overlays = params
+        .output
+        .overlays
+        .as_deref()
+        .map(|p| OverlayWriter::create(Path::new(p), &job))
+        .transpose()?;
     let stats = run_pipeline(&job, &job.frames, threads, progress, |frame| {
-        let Frame { row, spots } = frame;
+        let Frame {
+            row,
+            spots,
+            overlay,
+        } = frame;
         if let Some(c) = &mut cloud {
             c.add(row.image as usize, &spots);
+        }
+        if let (Some(w), Some(o)) = (&mut overlays, &overlay) {
+            w.push(&job, row.image, o)?;
         }
         let hit = select.as_ref().is_some_and(|e| e.matches(&|i| row.get(i)));
         if hit {
@@ -145,6 +178,13 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         report_beam_centre(&job, c, params.beam_centre.max_offset);
     }
     report_hot_pixels(&job, params, stats.frames)?;
+    if let Some(w) = overlays {
+        w.finish()?;
+        info!(
+            "Wrote the overlays to {}",
+            params.output.overlays.as_deref().unwrap_or("")
+        );
+    }
     if let Some(w) = writer {
         let n = w.finish()?;
         info!(
@@ -558,6 +598,210 @@ fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> Com
 pub struct Frame {
     pub row: FrameRow,
     pub spots: Vec<(f32, f32)>,
+    /// What `output.overlays` records; only when it or `output.images` is asked for.
+    pub overlay: Option<FrameOverlay>,
+}
+
+/// A filtered spot: bounding box `[x0, x1, y0, y1]` (upper bounds exclusive) and
+/// centroid.
+pub type OverlaySpot = ([u32; 4], Option<(f64, f64)>);
+
+/// One frame's overlays: what `output.images` draws over it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameOverlay {
+    pub spots: Vec<OverlaySpot>,
+    pub rings: Option<FrameRings>,
+    /// The image file drawn, if any.
+    pub image_file: Option<PathBuf>,
+}
+
+impl FrameOverlay {
+    /// The centre from this frame's ring fit, px.
+    fn fitted_centre(&self, header: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let o = self.rings.as_ref()?.offset?;
+        header.map(|c| (c.0 + o.dx, c.1 + o.dy))
+    }
+
+    /// The rings found, as circles about the fitted centre (else the header centre):
+    /// `r(φ) ≈ R + dx·cos φ + dy·sin φ` is a circle of radius R about the fitted one.
+    fn found_rings(&self, header: Option<(f64, f64)>) -> Vec<render::FoundRing> {
+        let (Some(rings), Some(h)) = (&self.rings, header) else {
+            return Vec::new();
+        };
+        let centre = self.fitted_centre(header).unwrap_or(h);
+        rings
+            .rings
+            .iter()
+            .map(|r| render::FoundRing {
+                centre,
+                radius: r.radius,
+                d: r.d,
+            })
+            .collect()
+    }
+}
+
+/// `output.images`: where and how frames are drawn.
+#[derive(Debug)]
+pub struct Draw {
+    pub dir: PathBuf,
+    /// File names are `<stem>_<image>.<ext>`.
+    pub stem: String,
+    pub format: render::Format,
+    pub style: render::Style,
+    /// Draw only the frames passing this (`images.which=selected`).
+    pub only: Option<Expr>,
+}
+
+impl Draw {
+    fn new(params: &Params, input: &Path) -> Result<Option<Draw>, String> {
+        let Some(dir) = &params.output.images else {
+            return Ok(None);
+        };
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let im = &params.images;
+        let only = match (im.which, params.select.as_deref()) {
+            (ImagesWhich::Selected, Some(s)) => {
+                Some(Expr::parse(s, &COLUMNS).map_err(|e| format!("select: {e}"))?)
+            }
+            (ImagesWhich::Selected, None) => {
+                return Err("images.which=selected needs a 'select' expression".into());
+            }
+            (ImagesWhich::All, _) => None,
+        };
+        Ok(Some(Draw {
+            dir,
+            stem: input
+                .file_stem()
+                .map_or("image".into(), |s| s.to_string_lossy().into_owned()),
+            format: match im.format {
+                ImageFormat::Png => render::Format::Png,
+                ImageFormat::Jpeg => render::Format::Jpeg,
+            },
+            style: render::Style {
+                binning: im.binning,
+                max_value: im.max_value,
+            },
+            only,
+        }))
+    }
+
+    fn path(&self, image: u32) -> PathBuf {
+        self.dir.join(format!(
+            "{}_{image:06}.{}",
+            self.stem,
+            self.format.extension()
+        ))
+    }
+}
+
+/// `output.overlays`: JSON Lines, a `dataset` record then one `frame` record per frame.
+struct OverlayWriter {
+    out: io::BufWriter<std::fs::File>,
+    path: PathBuf,
+}
+
+/// Rounded to 0.01 px: plenty for drawing, and a compact file.
+fn r2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn xy(p: (f64, f64)) -> serde_json::Value {
+    serde_json::json!([r2(p.0), r2(p.1)])
+}
+
+impl OverlayWriter {
+    fn create(path: &Path, job: &Job) -> Result<OverlayWriter, String> {
+        let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut w = OverlayWriter {
+            out: io::BufWriter::new(file),
+            path: path.to_path_buf(),
+        };
+        let (h, wd) = job.source.shape();
+        let rings: Vec<_> = job
+            .resolution_rings
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "d": r.d,
+                    "points": r.points.iter().map(|&p| xy(p)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        w.line(&serde_json::json!({
+            "type": "dataset",
+            "source": job.name,
+            "coordinates": "pixels (fast, slow), pixel i spanning [i, i+1); \
+                            bbox [x0, x1, y0, y1] with exclusive upper bounds",
+            "image_size": [wd, h],
+            "beam_centre": job.beam_centre.map(xy),
+            "resolution_rings": rings,
+        }))?;
+        Ok(w)
+    }
+
+    fn line(&mut self, v: &serde_json::Value) -> Result<(), String> {
+        serde_json::to_writer(&mut self.out, v)
+            .map_err(io::Error::from)
+            .and_then(|()| self.out.write_all(b"\n"))
+            .map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    fn push(&mut self, job: &Job, image: u32, o: &FrameOverlay) -> Result<(), String> {
+        let spots: Vec<_> = o
+            .spots
+            .iter()
+            .map(|(b, c)| serde_json::json!({ "bbox": b, "centroid": c.map(xy) }))
+            .collect();
+        let centre = o.fitted_centre(job.beam_centre);
+        let rings: Vec<_> = o
+            .rings
+            .iter()
+            .flat_map(|r| &r.rings)
+            .zip(o.found_rings(job.beam_centre))
+            .map(|(r, f)| {
+                serde_json::json!({
+                    "centre": xy(f.centre),
+                    "radius": r2(r.radius),
+                    "d": r.d,
+                    "z": r.z,
+                    "coverage": r.coverage,
+                    "from_profile": r.from_profile,
+                    "from_spots": r.from_spots,
+                })
+            })
+            .collect();
+        let fit = o
+            .rings
+            .as_ref()
+            .and_then(|r| r.offset)
+            .zip(centre)
+            .map(|(f, c)| {
+                serde_json::json!({
+                    "centre": xy(c),
+                    "dx": f.dx,
+                    "dy": f.dy,
+                    "sigma": f.sigma,
+                    "rms": f.rms,
+                    "n": f.n,
+                })
+            });
+        self.line(&serde_json::json!({
+            "type": "frame",
+            "image": image,
+            "image_file": o.image_file.as_ref().map(|p| p.display().to_string()),
+            "spots": spots,
+            "rings": rings,
+            "beam_centre_fit": fit,
+        }))
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        self.out
+            .flush()
+            .map_err(|e| format!("{}: {e}", self.path.display()))
+    }
 }
 
 /// Everything a worker needs to process a frame.
@@ -586,6 +830,12 @@ pub struct Job {
     pub rotation: bool,
     /// Per-pixel strong-frame counts, for hot pixels; `None`: not counted.
     pub strong_counts: Option<StrongCounts>,
+    /// Annotated images (`output.images`); `None`: not drawn.
+    pub draw: Option<Draw>,
+    /// Keep each frame's [`FrameOverlay`] (`output.overlays`).
+    pub keep_overlay: bool,
+    /// Resolution rings drawn on the images and written to the overlays.
+    pub resolution_rings: Vec<ResolutionRing>,
 }
 
 /// The threshold `screen` runs.
@@ -700,7 +950,22 @@ impl Job {
                 },
             )
         });
+        let draw = Draw::new(params, path)?;
+        let keep_overlay = params.output.overlays.is_some();
+        let resolution_rings = match beam_centre {
+            Some(c) if draw.is_some() || keep_overlay => render::resolution_rings(
+                w,
+                h,
+                c,
+                |x, y| panel.resolution_at_pixel(s0, [x, y]),
+                params.images.resolution_rings,
+            ),
+            _ => Vec::new(),
+        };
         Ok(Job {
+            draw,
+            keep_overlay,
+            resolution_rings,
             name: path.display().to_string(),
             map: source.value_map(),
             classifier: classifier(&source, (panel.trusted_range[0], panel.trusted_range[1])),
@@ -762,6 +1027,8 @@ impl Job {
             // peak–centroid filter), and of the filtered spots.
             let mut ring_points = Vec::new();
             let mut spots = Vec::new();
+            let want_overlay = self.keep_overlay || self.draw.is_some();
+            let mut boxes = Vec::new();
             for spot in &result.spots {
                 if spot.n >= self.filter.min_spot_size
                     && let Some(c) = spot.centroid()
@@ -771,6 +1038,9 @@ impl Job {
             }
             for spot in result.spots.iter().filter(|s| self.filter.accepts(s)) {
                 n_spots += 1;
+                if want_overlay {
+                    boxes.push((spot.bbox, spot.centroid()));
+                }
                 if let Some((x, y)) = spot.centroid() {
                     spots.push((x as f32, y as f32));
                 }
@@ -835,7 +1105,45 @@ impl Job {
                     .and_then(|r| r.offset)
                     .map_or(f64::NAN, |o| o.dy),
             };
-            Ok(Frame { row, spots })
+            let mut overlay = want_overlay.then_some(FrameOverlay {
+                spots: boxes,
+                rings,
+                image_file: None,
+            });
+            if let (Some(d), Some(o)) = (&self.draw, &mut overlay)
+                && d.only.as_ref().is_none_or(|e| e.matches(&|i| row.get(i)))
+            {
+                let path = d.path(row.image);
+                let found = o.found_rings(self.beam_centre);
+                let bboxes: Vec<[u32; 4]> = o.spots.iter().map(|s| s.0).collect();
+                let (height, width) = self.source.shape();
+                let canvas = render::render(
+                    width,
+                    height,
+                    |i| {
+                        let v = map.value(buf.get(i));
+                        mask.valid(i, v).then_some(v)
+                    },
+                    &render::Overlay {
+                        beam_centre: self.beam_centre,
+                        fitted_centre: o.fitted_centre(self.beam_centre),
+                        resolution_rings: &self.resolution_rings,
+                        spots: &bboxes,
+                        rings: &found,
+                    },
+                    &d.style,
+                );
+                canvas.write(&path, d.format)?;
+                o.image_file = Some(path);
+            }
+            if !self.keep_overlay {
+                overlay = None;
+            }
+            Ok(Frame {
+                row,
+                spots,
+                overlay,
+            })
         })
     }
 }
@@ -862,7 +1170,7 @@ impl Job {
         mask: &PixelMask,
         scratch: &mut KernelScratch,
     ) -> ImageSpots {
-        let (_, width) = self.source.shape();
+        let (height, width) = self.source.shape();
         match &self.threshold {
             Threshold::PoissonLocal(p) => self.poisson_local(buf, mask, p, &mut scratch.poisson),
             Threshold::Dispersion { p, extended } => {
@@ -877,6 +1185,7 @@ impl Job {
                     &self.map,
                     self.classifier.as_ref(),
                     width,
+                    0..height,
                     0,
                     mask,
                     p,

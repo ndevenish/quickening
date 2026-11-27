@@ -448,6 +448,9 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
         rings: None,
         rotation: false,
         strong_counts: None,
+        draw: None,
+        keep_overlay: false,
+        resolution_rings: Vec::new(),
         source: Box::new(source),
     })
 }

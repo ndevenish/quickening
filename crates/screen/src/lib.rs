@@ -1,11 +1,12 @@
 //! `quicken screen` (docs/spotfinding.md §4): per-frame features (spot shape, rings,
 //! beam-centre offset), dataset beam-centre estimates, the per-frame table, selection
-//! expressions over it, frame lists, and hot pixels.
+//! expressions over it, frame lists, hot pixels, and annotated frame images.
 
 pub mod beam;
 pub mod expr;
 pub mod frames;
 pub mod hot;
+pub mod render;
 pub mod rings;
 pub mod shape;
 pub mod table;
