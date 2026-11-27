@@ -2,6 +2,7 @@
 //! materialising whole-image intermediates. These are the specification the fused
 //! kernels ([`crate::cpu`]) must match bit for bit.
 
+use crate::dispersion::Dispersion;
 use crate::label::label_image;
 use crate::{BIG, ImageSpots, PixelMask, PoissonLocal};
 
@@ -79,9 +80,309 @@ pub fn poisson_local(
     }
 }
 
+/// Window moments: per pixel, the count `n`, sum `x` and sum of squares `y` of the
+/// summed pixels in its window, clipped to the image.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Moments {
+    pub n: Vec<u32>,
+    pub x: Vec<i64>,
+    pub y: Vec<i64>,
+}
+
+/// Window moments over the pixels with `include` set and a value below [`BIG`] (DIALS'
+/// `mask[k] && src[k] < BIG`), in `(2·kx+1) × (2·ky+1)` windows clipped to the image.
+///
+/// Computed from integer summed-area tables with wrapping arithmetic: each window's
+/// true sum fits in `i64` (see [`Dispersion::MAX_KERNEL`]), so the wrapped
+/// differences are exact even where the whole-image tables overflow.
+pub fn window_moments(
+    values: &[i32],
+    include: &[bool],
+    width: usize,
+    kernel: (usize, usize),
+) -> Moments {
+    let height = values.len() / width;
+    let (kx, ky) = kernel;
+    let w1 = width + 1;
+    let mut tn = vec![0u32; w1 * (height + 1)];
+    let mut tx = vec![0i64; w1 * (height + 1)];
+    let mut ty = vec![0i64; w1 * (height + 1)];
+    for r in 0..height {
+        let (mut rn, mut rx, mut ry) = (0u32, 0i64, 0i64);
+        for c in 0..width {
+            let i = r * width + c;
+            let v = values[i];
+            if include[i] && v < BIG {
+                let v = i64::from(v);
+                rn += 1;
+                rx = rx.wrapping_add(v);
+                ry = ry.wrapping_add(v * v);
+            }
+            let t = (r + 1) * w1 + c + 1;
+            tn[t] = tn[t - w1] + rn;
+            tx[t] = tx[t - w1].wrapping_add(rx);
+            ty[t] = ty[t - w1].wrapping_add(ry);
+        }
+    }
+    let mut m = Moments {
+        n: vec![0; values.len()],
+        x: vec![0; values.len()],
+        y: vec![0; values.len()],
+    };
+    for r in 0..height {
+        let (r0, r1) = (r.saturating_sub(ky), (r + ky + 1).min(height));
+        for c in 0..width {
+            let (c0, c1) = (c.saturating_sub(kx), (c + kx + 1).min(width));
+            let (a, b, d, e) = (r0 * w1 + c0, r0 * w1 + c1, r1 * w1 + c0, r1 * w1 + c1);
+            let i = r * width + c;
+            m.n[i] = tn[e] + tn[a] - tn[b] - tn[d];
+            m.x[i] = tx[e]
+                .wrapping_sub(tx[b])
+                .wrapping_sub(tx[d])
+                .wrapping_add(tx[a]);
+            m.y[i] = ty[e]
+                .wrapping_sub(ty[b])
+                .wrapping_sub(ty[d])
+                .wrapping_add(ty[a]);
+        }
+    }
+    m
+}
+
+/// `dispersion`: valid ∧ `n ≥ min_count` ∧ `x ≥ 0` ∧ above the global threshold ∧
+/// dispersed ∧ above the window (`DispersionThreshold::compute_threshold`).
+pub fn dispersion_strong(values: &[i32], valid: &[bool], m: &Moments, p: &Dispersion) -> Vec<bool> {
+    let min = p.min_count();
+    (0..values.len())
+        .map(|i| {
+            valid[i]
+                && m.n[i] >= min
+                && m.x[i] >= 0
+                && p.above_global(values[i])
+                && p.is_dispersed(m.n[i], m.x[i], m.y[i])
+                && p.is_above_window(values[i], m.n[i], m.x[i])
+        })
+        .collect()
+}
+
+/// `dispersion_extended` step 1: non-background pixels, i.e. invalid pixels and
+/// dispersed ones (`compute_dispersion_threshold`).
+pub fn dispersion_nonbackground(valid: &[bool], m: &Moments, p: &Dispersion) -> Vec<bool> {
+    let min = p.min_count();
+    (0..valid.len())
+        .map(|i| {
+            !valid[i] || (m.n[i] >= min && m.x[i] >= 0 && p.is_dispersed(m.n[i], m.x[i], m.y[i]))
+        })
+        .collect()
+}
+
+/// `dispersion_extended` step 2 (`erode_dispersion_mask`): the background pixels used
+/// for the mean, which are the valid pixels except the *core* non-background ones. A
+/// pixel is core when no background pixel lies within Chebyshev distance
+/// `distance − 1` (DIALS: Chebyshev distance to the nearest background pixel
+/// ≥ `distance`; pixels outside the image are not background).
+pub fn erode(valid: &[bool], nonbackground: &[bool], width: usize, distance: usize) -> Vec<bool> {
+    let height = valid.len() / width;
+    let r = distance - 1;
+    // Summed-area table of background pixels.
+    let w1 = width + 1;
+    let mut t = vec![0u32; w1 * (height + 1)];
+    for y in 0..height {
+        let mut row = 0;
+        for x in 0..width {
+            row += u32::from(!nonbackground[y * width + x]);
+            t[(y + 1) * w1 + x + 1] = t[y * w1 + x + 1] + row;
+        }
+    }
+    (0..valid.len())
+        .map(|i| {
+            let (y, x) = (i / width, i % width);
+            let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(height));
+            let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(width));
+            let n_bg = t[y1 * w1 + x1] + t[y0 * w1 + x0] - t[y0 * w1 + x1] - t[y1 * w1 + x0];
+            let core = nonbackground[i] && n_bg == 0;
+            valid[i] && !core
+        })
+        .collect()
+}
+
+/// `dispersion_extended` step 3 (`compute_final_threshold`): valid ∧ `x ≥ 0` ∧ core
+/// (not background) ∧ above the global threshold ∧ above the background mean.
+pub fn dispersion_extended_strong(
+    values: &[i32],
+    valid: &[bool],
+    background: &[bool],
+    m: &Moments,
+    p: &Dispersion,
+) -> Vec<bool> {
+    (0..values.len())
+        .map(|i| {
+            valid[i]
+                && m.x[i] >= 0
+                && !background[i]
+                && p.above_global(values[i])
+                && p.is_above_mean(values[i], m.n[i], m.x[i])
+        })
+        .collect()
+}
+
+/// `dispersion` on one image: valid mask → moments → strong mask.
+pub fn dispersion_mask(
+    values: &[i32],
+    width: usize,
+    mask: &PixelMask,
+    p: &Dispersion,
+) -> Vec<bool> {
+    let valid = valid_mask(values, mask);
+    let m = window_moments(values, &valid, width, p.kernel_size);
+    dispersion_strong(values, &valid, &m, p)
+}
+
+/// `dispersion_extended` on one image: valid mask → moments → non-background →
+/// erosion → background moments over the wider window → strong mask.
+pub fn dispersion_extended_mask(
+    values: &[i32],
+    width: usize,
+    mask: &PixelMask,
+    p: &Dispersion,
+) -> Vec<bool> {
+    let valid = valid_mask(values, mask);
+    let m = window_moments(values, &valid, width, p.kernel_size);
+    let nonbg = dispersion_nonbackground(&valid, &m, p);
+    drop(m);
+    let background = erode(&valid, &nonbg, width, p.erosion_distance());
+    let mb = window_moments(values, &background, width, p.mean_kernel());
+    dispersion_extended_strong(values, &valid, &background, &mb, p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Brute-force window moments, to check the summed-area tables.
+    fn brute_moments(
+        values: &[i32],
+        include: &[bool],
+        width: usize,
+        (kx, ky): (usize, usize),
+    ) -> Moments {
+        let height = values.len() / width;
+        let mut m = Moments::default();
+        for y in 0..height {
+            for x in 0..width {
+                let (mut n, mut s, mut q) = (0u32, 0i64, 0i64);
+                for yy in y.saturating_sub(ky)..(y + ky + 1).min(height) {
+                    for xx in x.saturating_sub(kx)..(x + kx + 1).min(width) {
+                        let i = yy * width + xx;
+                        if include[i] && values[i] < BIG {
+                            let v = i64::from(values[i]);
+                            n += 1;
+                            s += v;
+                            q += v * v;
+                        }
+                    }
+                }
+                m.n.push(n);
+                m.x.push(s);
+                m.y.push(q);
+            }
+        }
+        m
+    }
+
+    /// Small deterministic pseudo-random generator for test images.
+    fn lcg(seed: &mut u64) -> u64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *seed >> 33
+    }
+
+    #[test]
+    fn window_moments_match_brute_force() {
+        let (w, h) = (23, 17);
+        let mut seed = 1;
+        let values: Vec<i32> = (0..w * h)
+            .map(|i| match i % 37 {
+                0 => BIG + 5,
+                1 => -1,
+                5 => BIG - 1,
+                _ => (lcg(&mut seed) % 20) as i32,
+            })
+            .collect();
+        let include: Vec<bool> = (0..w * h)
+            .map(|_| !lcg(&mut seed).is_multiple_of(7))
+            .collect();
+        for k in [(1, 1), (3, 3), (5, 2), (2, 6), (30, 30)] {
+            assert_eq!(
+                window_moments(&values, &include, w, k),
+                brute_moments(&values, &include, w, k),
+                "kernel {k:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn erosion_keeps_only_deep_nonbackground() {
+        // A 7×7 block of non-background in a 15×15 image: with distance 3, only its
+        // central 3×3 is more than 2 pixels from background.
+        let w = 15;
+        let mut nonbg = vec![false; w * w];
+        for y in 4..11 {
+            for x in 4..11 {
+                nonbg[y * w + x] = true;
+            }
+        }
+        let valid = vec![true; w * w];
+        let bg = erode(&valid, &nonbg, w, 3);
+        let core: Vec<usize> = (0..w * w).filter(|&i| !bg[i]).collect();
+        let want: Vec<usize> = (6..9)
+            .flat_map(|y| (6..9).map(move |x| y * w + x))
+            .collect();
+        assert_eq!(core, want);
+        // Outside the image is not background: a block in the corner keeps a larger core.
+        let mut nonbg = vec![false; w * w];
+        for y in 0..5 {
+            for x in 0..5 {
+                nonbg[y * w + x] = true;
+            }
+        }
+        let bg = erode(&valid, &nonbg, w, 3);
+        assert_eq!((0..w * w).filter(|&i| !bg[i]).count(), 9);
+        // Invalid pixels are never background.
+        let mut valid = vec![true; w * w];
+        valid[0] = false;
+        assert!(!erode(&valid, &nonbg, w, 3)[0]);
+    }
+
+    #[test]
+    fn dispersion_algorithms_find_a_peak() {
+        let w = 31;
+        let mut seed = 7;
+        let mut v: Vec<i32> = (0..w * w).map(|_| (lcg(&mut seed) % 3) as i32).collect();
+        for (dy, dx, a) in [
+            (0, 0, 200),
+            (0, 1, 120),
+            (1, 0, 120),
+            (1, 1, 80),
+            (-1, 0, 60),
+        ] {
+            v[(15 + dy) as usize * w + (15 + dx) as usize] = a;
+        }
+        let mask = PixelMask {
+            static_mask: None,
+            trusted_range: (0.0, 1e6),
+        };
+        let p = Dispersion::default();
+        for strong in [
+            dispersion_mask(&v, w, &mask, &p),
+            dispersion_extended_mask(&v, w, &mask, &p),
+        ] {
+            assert!(strong[15 * w + 15] && strong[15 * w + 16] && strong[16 * w + 15]);
+            let n = strong.iter().filter(|&&s| s).count();
+            assert!((4..=8).contains(&n), "{n} strong pixels");
+        }
+    }
 
     #[test]
     fn isolated_peak_on_flat_background() {

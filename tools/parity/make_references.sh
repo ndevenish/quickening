@@ -46,4 +46,11 @@ if [ -e "$albion/albion_3055.nxs" ]; then
   hashes "$albion/albion_3055.nxs" albion_image_hashes.json \
       0 1 2 100 250 500 750 998 999 1000 1001 1200 1400 1598 1599
 fi
+
+# Threshold parity (M5): DIALS' strong-pixel masks for the dispersion algorithms.
+libtbx.python "$here/threshold_masks.py" thaumatin_threshold_masks.json "$thau" 0 1 50 99 > /dev/null
+if [ -e "$albion/albion_3055.nxs" ]; then
+  libtbx.python "$here/threshold_masks.py" albion_threshold_masks.json "$albion/albion_3055.nxs" \
+      0 1 100 250 500 750 999 1000 1200 1599 > /dev/null
+fi
 echo "references written to $out"

@@ -65,6 +65,31 @@ pub struct Detector {
 }
 
 impl PanelData {
+    /// The panel's static mask, as dxtbx's `ImageSet.get_mask` builds it before the
+    /// per-image trusted-range test: `format_mask` (the file's pixel mask for this
+    /// panel, row-major; `None` = all valid) with the `mask` rectangles cleared. `None`
+    /// when neither masks anything. Errors if `format_mask` is not the panel's size.
+    pub fn static_mask(&self, format_mask: Option<Vec<bool>>) -> Result<Option<Vec<bool>>, String> {
+        let [w, h] = self.image_size;
+        if format_mask.as_ref().is_some_and(|m| m.len() != w * h) {
+            return Err(format!(
+                "the pixel mask has {} pixels but the panel is {w}×{h}",
+                format_mask.map_or(0, |m| m.len())
+            ));
+        }
+        let mut mask = format_mask;
+        if !self.mask.is_empty() {
+            let m = mask.get_or_insert_with(|| vec![true; w * h]);
+            let clamp = |v: i64, n: usize| v.clamp(0, n as i64) as usize;
+            for &[x0, y0, x1, y1] in &self.mask {
+                for y in clamp(y0, h)..clamp(y1, h) {
+                    m[y * w + clamp(x0, w)..y * w + clamp(x1, w).max(clamp(x0, w))].fill(false);
+                }
+            }
+        }
+        Ok(mask)
+    }
+
     pub fn normal(&self) -> Vec3 {
         normalize(cross(self.fast_axis, self.slow_axis))
     }

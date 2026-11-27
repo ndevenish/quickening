@@ -75,7 +75,8 @@ spotfinder {
       .help = "A pixel is strong if v >= m + k*sqrt(g*m), m the window mean."
     {
       kernel_size = 3 3
-        .help = "Half-sizes of the window, (2*nx+1) x (2*ny+1) pixels; at most 5 5."
+        .help = "Half-sizes (slow, fast) of the window, as in DIALS: (2*ny+1) x (2*nx+1)"
+                "pixels for kernel_size = ny nx; at most 5 5."
         .type = ints(size=2, value_min=0, value_max=5)
         .expert_level = 1
       sigma_strong = 3

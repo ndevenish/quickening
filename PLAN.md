@@ -382,7 +382,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M4c ✅ | Benchmark app (`quicken bench`, a subcommand: PLAN §3 keeps one binary): each kernel (decode, staged and fused thresholds, labelling) and whole-pipeline runs on real or synthetic data, JSON results with machine and build details, and a compare tool, to run across targets, drivers and backends | Runs on this machine; results from two machines compare side by side |
 | M4b (done except beam-shift recovery on real data: none suitable yet, validation §3) | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
 | M4d ✅ | `screen` writes a NeXus file of the selected frames (`output.nxs`): a copy of the input whose `data` is a VDS over only the selected images, serial and grid data first ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)) | `dials.import` on the output gives the same models as on the input, and pixel-identical images at the selected frames; rotation input is refused |
-| M5 | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |
+| M5 (started: threshold references at mask parity, spotfinding §1) | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary + optional `--spots` Parquet | Serial spots match DIALS; `dials.ssx_index` runs on output |
 | M6 | Rotation 3D merge | Rotation spots match DIALS on `thaumatin_i03_rotation` |
 | M7 (started: aarch64 kernel and bitshuffle, validation §4) | Performance: pipeline, fused SIMD kernels (multiversion) for all algorithms, buffer pools, benchmarks; decide fusion granularity | Documented frames/s for `screen` and `fs`; fused paths bit-identical to staged references |
 | M8 | GPU backend (`wgpu` first; [spotfinding §3.3](docs/spotfinding.md#33-gpu-not-in-the-initial-pass-behind-a-backend-trait)) | Bit-identical to the staged references on macOS and Linux; throughput numbers |
@@ -420,7 +420,7 @@ Decided (2026-11-26). One line each; the detail lives where linked.
 
 Decided (2026-11-27):
 
-21. **Gain:** default `None`; `gain = 1` is treated as no gain ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
+21. **Gain:** default `None`; `gain = 1` is treated as no gain in `poisson_local`, while the DIALS algorithms keep DIALS' gain formulas for exact parity ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 22. **`screen` kernel:** fixed 7×7, possibly compile-time; `kernel_size` stays user-adjustable in `fs` ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)).
 23. **`fs` output:** no `xyzobs.mm.*` ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 24. **`force_2d`:** not supported ([phil §6](docs/phil.md#6-unsupported-dials-parameters-and-provenance)).

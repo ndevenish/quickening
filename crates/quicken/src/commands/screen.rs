@@ -644,23 +644,15 @@ impl Job {
         }
         // Static mask: the file's pixel mask and the panel's mask rectangles.
         let nx = dx2rs::format::nxmx::Nxmx::open(path).map_err(|e| e.to_string())?;
-        let mut static_mask = nx
+        let mut pixel_mask = nx
             .static_mask()
             .map_err(|e| e.to_string())?
             .and_then(|mut m| (!m.is_empty()).then(|| m.swap_remove(0)));
-        if !panel.mask.is_empty() {
-            let m = static_mask.get_or_insert_with(|| vec![true; w * h]);
-            for &[x0, y0, x1, y1] in &panel.mask {
-                let clamp = |v: i64, n: usize| v.clamp(0, n as i64) as usize;
-                for y in clamp(y0, h)..clamp(y1, h) {
-                    m[y * w + clamp(x0, w)..y * w + clamp(x1, w)].fill(false);
-                }
-            }
-        }
-        if static_mask.as_ref().is_some_and(|m| m.len() != w * h) {
+        if pixel_mask.as_ref().is_some_and(|m| m.len() != w * h) {
             warn!("the static mask does not match the image size; ignoring it");
-            static_mask = None;
+            pixel_mask = None;
         }
+        let static_mask = panel.static_mask(pixel_mask)?;
         let (algorithm, filter) = algorithm_and_filter(params, &panel.kind)?;
         let beam_centre = panel.beam_centre_px(beam.s0()).map(|c| (c[0], c[1]));
         let s0 = beam.s0();
@@ -904,7 +896,8 @@ pub fn algorithm_and_filter(
 ) -> Result<(PoissonLocal, SpotFilter), String> {
     let pl = &params.spotfinder.threshold.poisson_local;
     let algorithm = PoissonLocal {
-        kernel_size: (pl.kernel_size[0] as usize, pl.kernel_size[1] as usize),
+        // PHIL kernel_size is (slow, fast), as in DIALS (`local.h`).
+        kernel_size: (pl.kernel_size[1] as usize, pl.kernel_size[0] as usize),
         sigma_strong: pl.sigma_strong,
         gain: pl.gain.unwrap_or(1.0),
         min_local: pl.min_local,

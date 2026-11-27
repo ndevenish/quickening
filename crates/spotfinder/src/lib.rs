@@ -9,11 +9,13 @@
 //! match it bit for bit (docs/spotfinding.md §3.1).
 
 pub mod cpu;
+pub mod dispersion;
 pub mod filter;
 pub mod label;
 pub mod reference;
 pub mod values;
 
+pub use dispersion::Dispersion;
 pub use label::Spot;
 
 /// Pixels at or above this are left out of window sums, as in DIALS (`local.h`).

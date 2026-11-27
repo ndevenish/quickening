@@ -69,3 +69,7 @@ opt-level = 2
 [profile.dev.package.quicken-codecs]
 # The decode loops, likewise (the image parity tests decode full Eiger frames).
 opt-level = 2
+
+[profile.dev.package.quicken-spotfinder]
+# The threshold references, likewise (the threshold parity tests run on full frames).
+opt-level = 2

@@ -36,6 +36,12 @@ large ones skip when the directory is absent.
   quicken's values the same way. References: all 100 thaumatin frames (the test checks 5,
   or all with `QUICKEN_ALL_FRAMES=1`), 15 albion frames, and the two VDS/source
   dtype-mismatch fixtures (`vds_mismatch/`).
+- Threshold masks (M5): `threshold_masks.py` records DIALS' strong-pixel masks
+  (`DispersionThresholdStrategy` / `DispersionExtendedThresholdStrategy` on
+  `get_corrected_data` with `get_mask`, as `dials.find_spots` calls them) for six
+  parameter variants; `crates/quicken/tests/threshold_parity.rs` requires identical
+  masks from the staged references. **2026-11-27:** identical on thaumatin frames 0, 1,
+  50, 99 and albion frames 0, 1, 100, 250, 500, 750, 999, 1000, 1200, 1599.
 - `.refl`: match spots per image by centroid, then compare all columns.
 - `screen output.nxs` subsets (M4d): `check_subset.py INPUT SUBSET` compares dxtbx's
   beam, detector, goniometer and scan at the selected frames, and raw pixels (every

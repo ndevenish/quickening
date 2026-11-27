@@ -32,9 +32,24 @@ Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:
 `sigma_strong = 3`, `min_local = 2`, `global_threshold = 0`.
 
 **Gain:** DIALS' gain path (`local.h`) tests `m·y − x² > g·x·(m−1 + σ_b·√(2(m−1)))` and
-`I ≥ m̄ + σ_s·√(g·m̄)`. At g = 1 these rearrange exactly to the no-gain tests, so quicken
-treats `gain = 1` as no gain and skips the per-pixel multiplication. Any other value uses
-the gain formulas.
+`I ≥ m̄ + σ_s·√(g·m̄)`. At g = 1 these rearrange exactly to the no-gain tests, but they
+round differently in floating point, so the DIALS algorithms' reference evaluates a set
+`gain` (even 1) with DIALS' gain formulas and `gain = None` with the no-gain ones
+(`quicken-spotfinder` `Dispersion`), as exact parity requires (PLAN §10 decision 27). On
+the reference frames the two give identical masks at g = 1. `poisson_local` and `screen`
+treat `gain = 1` as no gain (decision 21).
+
+**Reference implementation** (`quicken-spotfinder` `dispersion` and `reference`):
+window count, Σ and Σ² are exact integers (wrapping `i64` summed-area tables, exact per
+window); the tests convert them to `f64` and evaluate DIALS' expressions in DIALS' order
+of operations, so they reproduce DIALS' `double` summed-area tables exactly while those
+stay below 2⁵³. The erosion is a box check (no background pixel within Chebyshev distance
+`min(kernel_size) − 1`), equivalent to DIALS' two-pass Chebyshev transform. PHIL
+`kernel_size = a b` is `(slow, fast)`: DIALS reads `kernel_size[1]` as the x half-size.
+**Parity (2026-11-27):** strong-pixel masks identical to DIALS' on 4 thaumatin and 10
+albion frames for six parameter variants (both algorithms; gain None, 1 and 1.7;
+kernel 2×4 and 4×2; `min_local` 0 and 5; global threshold 2), checked by
+`crates/quicken/tests/threshold_parity.rs` against `tools/parity/threshold_masks.py`.
 
 Steps:
 
