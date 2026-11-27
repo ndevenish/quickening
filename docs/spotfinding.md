@@ -244,6 +244,13 @@ Output options (PHIL, like `screen`'s `output.table`):
       (`strong_row_root_free`: the full window's `√(2(n−1))` as a constant, `b > σ√q` as
       `b² > σ²q` outside a 2⁻⁴⁰ margin, the few pixels left undecided by the direct
       test); `vsqrtpd` is slow there, the NEON `fsqrt` is not.
+    - `dispersion_extended`'s non-background flags: x86-64 looks `√(2(n−1))` up in a
+      per-image table (`Moments::set_roots`) instead of taking a root per pixel. (In
+      `dispersion`'s strong test the lookup stops the loop vectorising, so that keeps the
+      full window's constant root.)
+    - ingest: x86-64 takes runs of 16 pixels that all lie inside the classifier's
+      interval as their own values without testing the special values (none lies
+      inside the interval); the check must be branch-free to vectorise.
   - The fused `poisson_local` kernel never calls the value map per pixel: a
     `Classifier` (`quicken-spotfinder` `values`) describes usable stored values as an
     interval plus up to four special values (sentinels, wrapped negatives), found

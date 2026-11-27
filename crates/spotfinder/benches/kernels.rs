@@ -167,6 +167,7 @@ fn dispersion_benches<S: passes::Sum>(c: &mut Criterion, name: &str, ing: &Inges
     };
     let mut m = passes::Moments::<S>::default();
     m.reset(WIDTH, kx, true);
+    m.set_roots(p.window_pixels());
     for y in ROW - ky..=ROW + ky {
         m.slide(kx, Some(rows(y)), None, true);
     }

@@ -303,3 +303,13 @@ algorithm changes. Criterion, per 8 KiB block: unshuffle 11.1 µs scalar → 1.9
 `dispersion_extended`'s non-background flags (no gain). Measuring here: pin criterion
 to one core (`taskset`) and compare whole fused kernels over alternating runs; single
 row passes vary by up to 30% between processes.
+
+Second x86 pass, guided by `perf` (same machine, 2026-11-28): ingest runs of in-interval
+pixels skip the special values (3.7 → 1.5 µs a row), and a root table for the
+non-background flags (8.6 → 6.4 µs a row). Pinned to one core, `quicken bench`:
+`poisson_local` 70 → 54 ms, `dispersion` 127 → 120, `dispersion_extended` 155 → 138;
+pipeline 280 frames/s on 72 threads. Outputs unchanged (PAL run 200, both levels).
+Tried and dropped: the root table in `dispersion`'s strong test (the loop no longer
+vectorised: 17 → 27 µs a row). Remaining profile (one thread, synthetic 16M u16) is
+flat: the dispersion windows, strong test, ingest and slides at 7–11% each; the
+windows are fully vectorised (W − 1 adds a value); unshuffle 4%, LZ4 3%.

@@ -54,6 +54,10 @@ pub struct Scratch {
     pub strong_pixels: Option<Vec<u32>>,
 }
 
+/// Whether [`ingest_row`] takes runs of in-interval pixels without testing the special
+/// values. x86-64 only: measured on Broadwell (2026-11-28); not yet on aarch64.
+const INGEST_RUNS: bool = cfg!(target_arch = "x86_64");
+
 /// How stored pixels become values: the general map, or a [`Classifier`] for it.
 #[derive(Debug, Clone, Copy)]
 pub enum Values<'a, F> {
@@ -86,21 +90,67 @@ quicken_accel::multiversion! {
                 }
             }
             Values::Classified(c) => {
-                let (lo, span) = (c.lo, c.hi.wrapping_sub(c.lo));
-                let (empty, specials) = (c.lo > c.hi, c.specials);
-                for x in 0..len {
-                    let r = row[x].get();
-                    let mut v = r as i32;
-                    let mut ok = !empty & (r.wrapping_sub(lo) <= span);
-                    // All slots: unused ones repeat a real entry, so the loop has a fixed
-                    // length and vectorises.
-                    for &(sr, sv) in &specials {
-                        let hit = r == sr;
-                        v = if hit { sv } else { v };
-                        ok |= hit;
+                let (lo, span, empty) = (c.lo, c.hi.wrapping_sub(c.lo), c.lo > c.hi);
+                // Classify the pixels `range` one by one.
+                #[inline(always)]
+                fn each<T: Pixel>(
+                    row: &[T],
+                    range: std::ops::Range<usize>,
+                    c: &Classifier,
+                    out_v: &mut [i32],
+                    out_ok: &mut [u8],
+                ) {
+                    let (lo, span) = (c.lo, c.hi.wrapping_sub(c.lo));
+                    let (empty, specials) = (c.lo > c.hi, c.specials);
+                    let (row, out_v, out_ok) = (
+                        &row[range.clone()],
+                        &mut out_v[range.clone()],
+                        &mut out_ok[range],
+                    );
+                    for x in 0..row.len() {
+                        let r = row[x].get();
+                        let mut v = r as i32;
+                        let mut ok = !empty & (r.wrapping_sub(lo) <= span);
+                        // All slots: unused ones repeat a real entry, so the loop has a
+                        // fixed length and vectorises.
+                        for &(sr, sv) in &specials {
+                            let hit = r == sr;
+                            v = if hit { sv } else { v };
+                            ok |= hit;
+                        }
+                        out_v[x] = v;
+                        out_ok[x] = u8::from(ok);
                     }
-                    out_v[x] = v;
-                    out_ok[x] = u8::from(ok);
+                }
+                if INGEST_RUNS && !empty {
+                    // Runs of pixels all inside the interval are their own values and
+                    // usable: no special value lies inside it.
+                    const RUN: usize = 16;
+                    let mut x = 0;
+                    while x + RUN <= len {
+                        let (r, v, o) = (
+                            &row[x..x + RUN],
+                            &mut out_v[x..x + RUN],
+                            &mut out_ok[x..x + RUN],
+                        );
+                        let r: [u32; RUN] = std::array::from_fn(|i| r[i].get());
+                        // Branch-free (no early exit), so it vectorises.
+                        let inside = r
+                            .iter()
+                            .fold(true, |a, &r| a & (r.wrapping_sub(lo) <= span));
+                        if inside {
+                            for i in 0..RUN {
+                                v[i] = r[i] as i32;
+                                o[i] = 1;
+                            }
+                        } else {
+                            each(row, x..x + RUN, c, out_v, out_ok);
+                        }
+                        x += RUN;
+                    }
+                    each(row, x..len, c, out_v, out_ok);
+                } else {
+                    each(row, 0..len, c, out_v, out_ok);
                 }
             }
         }
@@ -109,7 +159,8 @@ quicken_accel::multiversion! {
                 *o &= u8::from(m);
             }
         }
-        out_ok.iter().map(|&o| usize::from(o)).sum()
+        // Summed in u32 lanes (u64 lanes are half as wide); a row has < 2³² pixels.
+        out_ok.iter().map(|&o| u32::from(o)).sum::<u32>() as usize
     }
 }
 
@@ -422,6 +473,51 @@ mod tests {
         assert_eq!(got, want, "classified {w}×{h} seed {seed} {p:?}");
     }
 
+    /// Classified ingest equals ingest through the map: special values, pixels outside
+    /// the trusted range, runs of usable pixels and ragged row ends.
+    #[test]
+    fn ingest_classified_matches_map() {
+        // 65535 → −1, 65534 → −2 (sentinels), others themselves; trusted [−2, 60000].
+        fn map(r: u16) -> i32 {
+            match r {
+                65535 => -1,
+                65534 => -2,
+                r => i32::from(r),
+            }
+        }
+        let trusted = (-2.0, 60000.0);
+        let c = Classifier::new(|r| map(r as u16), u16::MAX.into(), trusted).unwrap();
+        assert_eq!(c.n_specials, 2);
+        let mut r = rng(3);
+        for len in [1, 15, 16, 17, 100, 1000, 4148] {
+            for odd in [0, 2, 50] {
+                let row: Vec<u16> = (0..len)
+                    .map(|_| match r() % 100 {
+                        k if k < odd / 2 => [65535, 65534, 60001, 65000][r() as usize % 4],
+                        k if k < odd => 60000,
+                        _ => (r() % 200) as u16,
+                    })
+                    .collect();
+                let (mut v1, mut o1) = (vec![0; len], vec![0; len]);
+                let (mut v2, mut o2) = (vec![0; len], vec![0; len]);
+                let n1 = ingest_row(&row, None, &Values::Map(map), trusted, &mut v1, &mut o1);
+                let n2 = ingest_row(
+                    &row,
+                    None,
+                    &Values::<fn(u16) -> i32>::Classified(&c),
+                    trusted,
+                    &mut v2,
+                    &mut o2,
+                );
+                assert_eq!((n1, &o1), (n2, &o2), "len {len} odd {odd}");
+                for x in 0..len {
+                    if o1[x] != 0 {
+                        assert_eq!(v1[x], v2[x], "len {len} odd {odd} x {x}");
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn matches_reference() {
         let p = PoissonLocal::default();

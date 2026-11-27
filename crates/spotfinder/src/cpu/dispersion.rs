@@ -107,9 +107,28 @@ pub struct Moments<S> {
     n: Vec<u32>,
     x: Vec<S>,
     y: Vec<i64>,
+    /// `roots[n]` = [`Dispersion::dispersion_root`]`(n)` for every count up to the full
+    /// window ([`Moments::set_roots`]; the same values, without a root per pixel).
+    roots: Vec<f64>,
 }
 
 impl<S: Sum> Moments<S> {
+    /// Tabulate the dispersion test's roots for windows of up to `pixels` pixels, for
+    /// [`nonbackground_row`] on x86-64 (`ROOT_FREE`); without them it takes a root per
+    /// pixel.
+    pub fn set_roots(&mut self, pixels: u32) {
+        let n = pixels as usize + 1;
+        if ROOT_FREE && self.roots.len() != n {
+            self.roots = (0..n as u32).map(Dispersion::dispersion_root).collect();
+        }
+    }
+
+    /// The root table, if it covers windows of `pixels` pixels.
+    #[inline(always)]
+    fn roots_for(&self, pixels: u32) -> Option<&[f64]> {
+        (ROOT_FREE && self.roots.len() == pixels as usize + 1).then_some(&self.roots[..])
+    }
+
     pub fn reset(&mut self, width: usize, k: usize, squares: bool) {
         self.col_n.clear();
         self.col_x.clear();
@@ -357,6 +376,24 @@ quicken_accel::multiversion! {
         let len = ok.len();
         let (mn, mx, my, out) = (&m.n[..len], &m.x[..len], &m.y[..len], &mut out[..len]);
         let min = p.min_count();
+        if let Some(roots) = m.roots_for(p.window_pixels()) {
+            // The root from the table (n ≤ the full window, so the index is in range).
+            let last = roots.len() - 1;
+            return with_gain(
+                p,
+                #[inline(always)]
+                |p| {
+                    for i in 0..len {
+                        let (n, x, y) = (mn[i], mx[i], my[i]);
+                        let root = roots[(n as usize).min(last)];
+                        let dispersed = (n >= min)
+                            & (x >= S::default())
+                            & p.is_dispersed_root(n, x.into(), y, root);
+                        out[i] = u8::from((ok[i] == 0) | dispersed);
+                    }
+                },
+            );
+        }
         with_gain(
             p,
             #[inline(always)]
@@ -417,7 +454,8 @@ const MARGIN: f64 = 1.0 / (1u64 << 40) as f64;
 /// [`strong_row`] without square roots, bit-identical to [`strong_row_direct`]:
 ///
 /// - the dispersion test's root `√(2(n − 1))` is the full window's, a constant, and
-///   pixels with fewer summed pixels (borders, masked neighbours) are left undecided;
+///   pixels with fewer summed pixels (borders, masked neighbours) are left undecided
+///   (a table lookup instead, as in [`nonbackground_row`], stops the loop vectorising);
 /// - `b > σ·√q` ([`Dispersion::is_above_window`], `b` exact) becomes `b > 0 ∧ b² > σ²q`,
 ///   decided only when the two sides differ by more than `MARGIN` (2⁻⁴⁰); otherwise (and for
 ///   non-finite values) undecided.
@@ -689,6 +727,7 @@ fn dispersion_with<T: Pixel, F: Fn(T) -> i32, S: Sum>(
     ring_v.resize(ring * width, 0);
     ring_ok.resize(ring * width, 0);
     a.reset(width, kx, true);
+    a.set_roots(p.window_pixels());
     flag.resize(width, 0);
     let (ring_nb, ring_bg) = (2 * r + 1, 2 * my + 2);
     if extended {
@@ -917,8 +956,9 @@ mod tests {
         total
     }
 
-    /// The root-free strong tests equal the direct ones, including exact ties of
-    /// `b² = σ²q` (small integers, integral σ) and windows short of full.
+    /// The root-free strong test equals the direct one, including exact ties of
+    /// `b² = σ²q` (small integers, integral σ) and windows short of full; so do the
+    /// non-background flags.
     #[test]
     fn root_free_matches_direct() {
         fn run<S: Sum>(seed: u64) {
@@ -948,6 +988,7 @@ mod tests {
                 let full = p.window_pixels();
                 let mut m = Moments::<S>::default();
                 m.reset(w, 0, true);
+                m.set_roots(full);
                 let values: Vec<i32> = (0..w).map(|_| (r() % 24) as i32 - 2).collect();
                 let ok: Vec<u8> = (0..w).map(|_| u8::from(!r().is_multiple_of(16))).collect();
                 for i in 0..w {
@@ -965,6 +1006,18 @@ mod tests {
                 strong_row_direct(&values, &ok, &m, &p, &mut a);
                 strong_row_root_free(&values, &ok, &m, &p, &mut b);
                 assert_eq!(a, b, "{p:?}");
+                // The non-background flags, with the root table (x86-64) and without.
+                for table in [true, false] {
+                    if !table {
+                        m.roots.clear();
+                    }
+                    nonbackground_row(&ok, &m, &p, &mut b);
+                    for i in 0..w {
+                        let (n, x, y) = (m.n[i], m.x[i].into(), m.y[i]);
+                        let d = (n >= p.min_count()) & (x >= 0) && p.is_dispersed(n, x, y);
+                        assert_eq!(b[i], u8::from((ok[i] == 0) | d), "{p:?} {i} {table}");
+                    }
+                }
                 assert!(a.contains(&1));
             }
         }
