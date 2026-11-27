@@ -24,6 +24,8 @@ pub struct Output {
     pub reflections: Option<String>,
     pub shoeboxes: bool,
     pub experiments: Option<String>,
+    pub hits: Option<String>,
+    pub spots: Option<String>,
     pub log: Option<String>,
 }
 

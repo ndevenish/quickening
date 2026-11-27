@@ -14,6 +14,16 @@ output {
     .help = "Save the modified experiments. (usually only modified with hot"
             "pixel mask)"
     .type = str
+  hits = None
+    .help = "(quicken) Write a per-image table here (.parquet, .csv or .json):"
+            "image, n_spots, total_intensity, d_min (smallest d of the spots, A) and"
+            "is_hit (n_spots >= hits.min_spots). Written as images finish."
+    .type = str
+  spots = None
+    .help = "(quicken) Also write the spots as a flat table here (.parquet, .csv or"
+            ".json), with the .refl column names; vector columns are split into"
+            "components (.x/.y/.z; bbox.x0 ... bbox.z1)."
+    .type = str
   log = 'quicken.find_spots.log'
     .help = "The log filename"
     .type = str

@@ -1,12 +1,14 @@
-//! The per-frame screening table (docs/spotfinding.md §4): one row per image, written
-//! incrementally as Parquet (row groups), CSV or JSON, chosen by file extension.
+//! Tables written incrementally as Parquet (row groups), CSV or JSON, chosen by file
+//! extension: the per-frame screening table (docs/spotfinding.md §4), and any table of
+//! named numeric columns ([`TableWriter::with_columns`], e.g. `find_spots`' hit and spot
+//! tables).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Float64Array, RecordBatch, UInt32Array, UInt64Array};
+use arrow_array::{ArrayRef, Float64Array, Int32Array, RecordBatch, UInt32Array, UInt64Array};
 use arrow_schema::{DataType, Field, Schema};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -70,6 +72,50 @@ pub const COLUMNS: [&str; 16] = [
     "beam_dy",
 ];
 
+/// The stored type of a column. Values pass through `f64`, which is exact for these
+/// integer types up to 2⁵³.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColType {
+    U32,
+    U64,
+    I32,
+    F64,
+}
+
+impl ColType {
+    fn arrow(self) -> DataType {
+        match self {
+            ColType::U32 => DataType::UInt32,
+            ColType::U64 => DataType::UInt64,
+            ColType::I32 => DataType::Int32,
+            ColType::F64 => DataType::Float64,
+        }
+    }
+
+    /// The value as text: integers without a fraction, non-finite floats as `null`.
+    fn text(self, v: f64) -> String {
+        match self {
+            ColType::F64 => json_num(v),
+            _ => format!("{}", v as i64),
+        }
+    }
+}
+
+/// The screening table's columns and types.
+pub fn frame_columns() -> Vec<(String, ColType)> {
+    COLUMNS
+        .iter()
+        .map(|&n| {
+            let t = match data_type(n) {
+                DataType::UInt32 => ColType::U32,
+                DataType::UInt64 => ColType::U64,
+                _ => ColType::F64,
+            };
+            (n.to_string(), t)
+        })
+        .collect()
+}
+
 /// Columns stored as integers; the rest are `f64`.
 const INT_COLUMNS: [(&str, DataType); 3] = [
     ("image", DataType::UInt32),
@@ -112,27 +158,30 @@ impl FrameRow {
     }
 }
 
-fn schema() -> Arc<Schema> {
+fn schema(columns: &[(String, ColType)]) -> Arc<Schema> {
     Arc::new(Schema::new(
-        COLUMNS
+        columns
             .iter()
-            .map(|&n| Field::new(n, data_type(n), false))
+            .map(|(n, t)| Field::new(n, t.arrow(), false))
             .collect::<Vec<_>>(),
     ))
 }
 
-fn batch(rows: &[FrameRow]) -> RecordBatch {
-    let cols: Vec<ArrayRef> = (0..COLUMNS.len())
-        .map(|i| -> ArrayRef {
-            let vals = rows.iter().map(|r| r.get(i));
-            match data_type(COLUMNS[i]) {
-                DataType::UInt32 => Arc::new(UInt32Array::from_iter_values(vals.map(|v| v as u32))),
-                DataType::UInt64 => Arc::new(UInt64Array::from_iter_values(vals.map(|v| v as u64))),
-                _ => Arc::new(Float64Array::from_iter_values(vals)),
+fn batch(columns: &[(String, ColType)], rows: &[Vec<f64>]) -> RecordBatch {
+    let cols: Vec<ArrayRef> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, (_, t))| -> ArrayRef {
+            let vals = rows.iter().map(|r| r[i]);
+            match t {
+                ColType::U32 => Arc::new(UInt32Array::from_iter_values(vals.map(|v| v as u32))),
+                ColType::U64 => Arc::new(UInt64Array::from_iter_values(vals.map(|v| v as u64))),
+                ColType::I32 => Arc::new(Int32Array::from_iter_values(vals.map(|v| v as i32))),
+                ColType::F64 => Arc::new(Float64Array::from_iter_values(vals)),
             }
         })
         .collect();
-    RecordBatch::try_new(schema(), cols).expect("columns match the schema")
+    RecordBatch::try_new(schema(columns), cols).expect("columns match the schema")
 }
 
 /// Table file formats.
@@ -172,7 +221,8 @@ pub struct TableWriter {
     path: PathBuf,
     format: Format,
     sink: Sink,
-    pending: Vec<FrameRow>,
+    columns: Vec<(String, ColType)>,
+    pending: Vec<Vec<f64>>,
     rows: usize,
 }
 
@@ -202,7 +252,16 @@ fn json_num(v: f64) -> String {
 }
 
 impl TableWriter {
+    /// A writer for the screening table ([`FrameRow`]s).
     pub fn create(path: &Path) -> Result<TableWriter, String> {
+        TableWriter::with_columns(path, frame_columns())
+    }
+
+    /// A writer for rows of the given columns ([`TableWriter::push_values`]).
+    pub fn with_columns(
+        path: &Path,
+        columns: Vec<(String, ColType)>,
+    ) -> Result<TableWriter, String> {
         let format = Format::from_path(path)?;
         let file = File::create(path).map_err(|e| ioerr(path, e))?;
         let sink = match format {
@@ -212,13 +271,14 @@ impl TableWriter {
                     .set_max_row_group_row_count(Some(ROW_GROUP))
                     .build();
                 Sink::Parquet(Box::new(
-                    ArrowWriter::try_new(file, schema(), Some(props))
+                    ArrowWriter::try_new(file, schema(&columns), Some(props))
                         .map_err(|e| ioerr(path, e))?,
                 ))
             }
             Format::Csv => {
                 let mut w = BufWriter::new(file);
-                writeln!(w, "{}", COLUMNS.join(",")).map_err(|e| ioerr(path, e))?;
+                let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+                writeln!(w, "{}", names.join(",")).map_err(|e| ioerr(path, e))?;
                 Sink::Text(w)
             }
             Format::Json => {
@@ -231,24 +291,35 @@ impl TableWriter {
             path: path.to_path_buf(),
             format,
             sink,
+            columns,
             pending: Vec::new(),
             rows: 0,
         })
     }
 
+    /// Add a screening row (a writer from [`TableWriter::create`]).
     pub fn push(&mut self, row: FrameRow) -> Result<(), String> {
+        let values: Vec<f64> = (0..COLUMNS.len()).map(|i| row.get(i)).collect();
+        self.push_values(&values)
+    }
+
+    /// Add a row: one value per column, in column order.
+    pub fn push_values(&mut self, row: &[f64]) -> Result<(), String> {
+        assert_eq!(row.len(), self.columns.len(), "one value per column");
         let path = self.path.clone();
         match &mut self.sink {
             Sink::Parquet(_) => {
-                self.pending.push(row);
+                self.pending.push(row.to_vec());
                 if self.pending.len() >= ROW_GROUP {
                     self.flush_group()?;
                 }
             }
             Sink::Text(w) => {
-                let vals: Vec<String> = (0..COLUMNS.len())
-                    .map(|i| row.get(i))
-                    .map(json_num)
+                let vals: Vec<String> = self
+                    .columns
+                    .iter()
+                    .zip(row)
+                    .map(|((_, t), &v)| t.text(v))
                     .collect();
                 let r = match self.format {
                     Format::Csv => {
@@ -259,10 +330,11 @@ impl TableWriter {
                         writeln!(w, "{}", vals.join(","))
                     }
                     _ => {
-                        let fields: Vec<String> = COLUMNS
+                        let fields: Vec<String> = self
+                            .columns
                             .iter()
                             .zip(&vals)
-                            .map(|(k, v)| format!("\"{k}\": {v}"))
+                            .map(|((k, _), v)| format!("\"{k}\": {v}"))
                             .collect();
                         let sep = if self.rows == 0 { "\n" } else { ",\n" };
                         write!(w, "{sep}{{{}}}", fields.join(", "))
@@ -279,7 +351,7 @@ impl TableWriter {
         if let Sink::Parquet(w) = &mut self.sink
             && !self.pending.is_empty()
         {
-            w.write(&batch(&self.pending))
+            w.write(&batch(&self.columns, &self.pending))
                 .and_then(|()| w.flush())
                 .map_err(|e| ioerr(&self.path, e))?;
             self.pending.clear();
@@ -389,7 +461,7 @@ impl Table {
 fn arrow_cast_f64(a: &ArrayRef) -> Result<Vec<f64>, String> {
     use arrow_array::Array;
     use arrow_array::cast::AsArray;
-    use arrow_array::types::{Float64Type, Int64Type, UInt32Type, UInt64Type};
+    use arrow_array::types::{Float64Type, Int32Type, Int64Type, UInt32Type, UInt64Type};
     Ok(match a.data_type() {
         DataType::Float64 => a.as_primitive::<Float64Type>().values().to_vec(),
         DataType::UInt32 => a
@@ -403,6 +475,12 @@ fn arrow_cast_f64(a: &ArrayRef) -> Result<Vec<f64>, String> {
             .values()
             .iter()
             .map(|&v| v as f64)
+            .collect(),
+        DataType::Int32 => a
+            .as_primitive::<Int32Type>()
+            .values()
+            .iter()
+            .map(|&v| f64::from(v))
             .collect(),
         DataType::Int64 => a
             .as_primitive::<Int64Type>()
@@ -479,6 +557,29 @@ mod tests {
     fn parquet_round_trip() {
         round_trip("parquet", 2500);
         round_trip("parquet", 0);
+    }
+
+    #[test]
+    fn generic_columns_round_trip() {
+        let dir = std::env::temp_dir().join(format!("quicken-generic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["parquet", "csv"] {
+            let p = dir.join(format!("g.{ext}"));
+            let cols = vec![
+                ("id".to_string(), ColType::I32),
+                ("n".to_string(), ColType::U64),
+                ("x".to_string(), ColType::F64),
+            ];
+            let mut w = TableWriter::with_columns(&p, cols).unwrap();
+            w.push_values(&[-1.0, 7.0, 0.125]).unwrap();
+            w.push_values(&[3.0, 0.0, f64::NAN]).unwrap();
+            assert_eq!(w.finish().unwrap(), 2);
+            let t = Table::read(&p).unwrap();
+            assert_eq!(t.names, ["id", "n", "x"]);
+            assert_eq!(t.column("id").unwrap(), [-1.0, 3.0]);
+            assert_eq!(t.column("n").unwrap(), [7.0, 0.0]);
+            assert!(t.column("x").unwrap()[1].is_nan());
+        }
     }
 
     #[test]

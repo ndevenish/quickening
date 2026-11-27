@@ -12,4 +12,4 @@ pub mod table;
 pub mod text;
 
 pub use expr::Expr;
-pub use table::{COLUMNS, FrameRow, Table, TableWriter};
+pub use table::{COLUMNS, ColType, FrameRow, Table, TableWriter};

@@ -6,12 +6,12 @@
 //! images). Rotation data needs the 3D merge (M6) and is refused.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use dx2rs::ExperimentKind;
 use dx2rs::image::{ImageSource, NexusImageSource};
 use quicken_reflection::{Column, ReflectionTable, flags, refl};
+use quicken_screen::{ColType, TableWriter};
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::measure::{DialsFilter, Measured};
 use quicken_spotfinder::{Dispersion, PixelMask, reference};
@@ -179,46 +179,93 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         pool.current_num_threads()
     );
     let map = source.value_map();
-    let done = AtomicUsize::new(0);
+    let s0: Vec<_> = list
+        .experiments
+        .iter()
+        .map(|e| list.beam(e).map(|b| b.s0()))
+        .collect();
+    let mut hits_out = params
+        .output
+        .hits
+        .as_deref()
+        .map(|p| TableWriter::with_columns(Path::new(p), hit_columns()))
+        .transpose()?;
+    let mut spots_out = params
+        .output
+        .spots
+        .as_deref()
+        .map(|p| TableWriter::with_columns(Path::new(p), spot_columns()))
+        .transpose()?;
+    let process = |experiment: usize, frame: usize| -> Result<ImageResult, String> {
+        let buf = source
+            .image(frame)
+            .map_err(|e| format!("image {}: {e}", frame + 1))?;
+        let values = map.values(&buf);
+        let strong = match &threshold {
+            Threshold::Dispersion(p) => reference::dispersion_mask(&values, w, &mask, p),
+            Threshold::DispersionExtended(p) => {
+                reference::dispersion_extended_mask(&values, w, &mask, p)
+            }
+        };
+        let n_strong = strong.iter().filter(|&&s| s).count();
+        if let Some(max) = max_strong
+            && n_strong > max
+        {
+            return Err(format!(
+                "image {}: the number of strong pixels found ({n_strong}) is greater \
+                 than the maximum allowed ({max}). Try changing spot finding parameters",
+                frame + 1
+            ));
+        }
+        Ok(ImageResult {
+            frame,
+            experiment,
+            spots: reference::dials_spots(&strong, &values, w, &filter),
+        })
+    };
     let start = Instant::now();
-    let results: Vec<ImageResult> = pool.install(|| {
-        images
-            .par_iter()
-            .enumerate()
-            .map(|(experiment, &frame)| -> Result<ImageResult, String> {
-                let buf = source
-                    .image(frame)
-                    .map_err(|e| format!("image {}: {e}", frame + 1))?;
-                let values = map.values(&buf);
-                let strong = match &threshold {
-                    Threshold::Dispersion(p) => reference::dispersion_mask(&values, w, &mask, p),
-                    Threshold::DispersionExtended(p) => {
-                        reference::dispersion_extended_mask(&values, w, &mask, p)
-                    }
-                };
-                let n_strong = strong.iter().filter(|&&s| s).count();
-                if let Some(max) = max_strong
-                    && n_strong > max
-                {
-                    return Err(format!(
-                        "image {}: the number of strong pixels found ({n_strong}) is greater \
-                         than the maximum allowed ({max}). Try changing spot finding parameters",
-                        frame + 1
-                    ));
+    let mut results: Vec<ImageResult> = Vec::with_capacity(images.len());
+    // Ordered chunks, so the tables are written in image order as images finish.
+    let chunk = 4 * pool.current_num_threads();
+    let mut last_report = Instant::now();
+    for (c, block) in images.chunks(chunk).enumerate() {
+        let mut block_results = pool.install(|| {
+            block
+                .par_iter()
+                .enumerate()
+                .map(|(k, &frame)| process(c * chunk + k, frame))
+                .collect::<Result<Vec<_>, String>>()
+        })?;
+        block_results.sort_by_key(|r| r.frame);
+        for r in &block_results {
+            let d_min = s0[r.experiment].map_or(f64::NAN, |s0| {
+                r.spots
+                    .iter()
+                    .map(|m| panel.resolution_at_pixel(s0, m.centroid))
+                    .fold(f64::NAN, f64::min)
+            });
+            if let Some(t) = &mut hits_out {
+                let n = r.spots.len();
+                t.push_values(&[
+                    (r.frame + 1) as f64,
+                    n as f64,
+                    r.spots.iter().map(|m| m.intensity).sum(),
+                    d_min,
+                    f64::from(u8::from(n >= params.hits.min_spots as usize)),
+                ])?;
+            }
+            if let Some(t) = &mut spots_out {
+                for m in &r.spots {
+                    t.push_values(&spot_row(r, m))?;
                 }
-                let spots = reference::dials_spots(&strong, &values, w, &filter);
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if n.is_multiple_of(100) {
-                    info!("{n} images");
-                }
-                Ok(ImageResult {
-                    frame,
-                    experiment,
-                    spots,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()
-    })?;
+            }
+        }
+        results.extend(block_results);
+        if last_report.elapsed().as_secs_f64() >= 5.0 {
+            last_report = Instant::now();
+            info!("{}/{} images", results.len(), images.len());
+        }
+    }
     let elapsed = start.elapsed().as_secs_f64();
     let n_spots: usize = results.iter().map(|r| r.spots.len()).sum();
     let hits = results
@@ -232,9 +279,14 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         results.len() as f64 / elapsed,
         params.hits.min_spots
     );
+    for (t, what) in [(hits_out, "hits"), (spots_out, "spots")] {
+        if let Some(t) = t {
+            let n = t.finish()?;
+            info!("Wrote {n} rows to the {what} table");
+        }
+    }
 
     // DIALS orders the table by image, then by first pixel.
-    let mut results = results;
     results.sort_by_key(|r| r.frame);
     let mut table = table(&results);
     for e in &mut list.experiments {
@@ -327,4 +379,57 @@ fn table(results: &[ImageResult]) -> ReflectionTable {
         Column::Vec3Double(rows().map(|(_, m)| m.variance).collect()),
     );
     t
+}
+
+/// Columns of the per-image hit table (`output.hits`).
+fn hit_columns() -> Vec<(String, ColType)> {
+    [
+        ("image", ColType::U32),
+        ("n_spots", ColType::U32),
+        ("total_intensity", ColType::F64),
+        ("d_min", ColType::F64),
+        ("is_hit", ColType::U32),
+    ]
+    .into_iter()
+    .map(|(n, t)| (n.to_string(), t))
+    .collect()
+}
+
+/// Columns of the flat spot table (`output.spots`): the `.refl` columns, vectors split.
+fn spot_columns() -> Vec<(String, ColType)> {
+    let mut c = vec![
+        ("image".to_string(), ColType::U32),
+        ("id".to_string(), ColType::I32),
+        ("panel".to_string(), ColType::U64),
+    ];
+    for b in ["x0", "x1", "y0", "y1", "z0", "z1"] {
+        c.push((format!("bbox.{b}"), ColType::I32));
+    }
+    c.push(("n_signal".into(), ColType::I32));
+    c.push(("intensity.sum.value".into(), ColType::F64));
+    c.push(("intensity.sum.variance".into(), ColType::F64));
+    for v in ["xyzobs.px.value", "xyzobs.px.variance"] {
+        for a in ["x", "y", "z"] {
+            c.push((format!("{v}.{a}"), ColType::F64));
+        }
+    }
+    c
+}
+
+/// One spot as a row of [`spot_columns`], with the same values as the `.refl`.
+fn spot_row(r: &ImageResult, m: &Measured) -> Vec<f64> {
+    let z = r.frame as f64;
+    let mut row = vec![z + 1.0, r.experiment as f64, 0.0];
+    row.extend(m.bbox.map(f64::from));
+    row.extend([z, z + 1.0]);
+    row.extend([
+        f64::from(m.n_signal),
+        m.intensity,
+        m.intensity_variance(),
+        m.centroid[0],
+        m.centroid[1],
+        z + 0.5,
+    ]);
+    row.extend(m.variance);
+    row
 }

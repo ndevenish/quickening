@@ -127,8 +127,10 @@ Steps:
    **FMA, again:** `scitbx`'s `sum_sq` (`result += a[i]*a[i]` in `float`) is fused on
    DIALS' arm64 build. Once a pixel exceeds 4096, v² is not exact in `f32` and the fused
    sum differs, which changes `xyzobs.px.variance` in about the 8th significant digit.
-   The reference stays unfused (DIALS on x86-64); this is an explained difference. No `xyzobs.mm.*` (`dials.find_spots`
-   doesn't write it either). Shoeboxes are optional and off by default (`output.shoeboxes = False`, PLAN §10 decision 28: they dominate output size).
+   The reference stays unfused (DIALS on x86-64); this is an explained difference
+   (PLAN §10 decision 27). No `xyzobs.mm.*` (`dials.find_spots` doesn't write it
+   either). Shoeboxes are optional and off by default (`output.shoeboxes = False`, PLAN
+   §10 decision 28: they dominate output size).
 
 ---
 
@@ -145,17 +147,22 @@ inside quicken.
 
 Per image: `n_spots`, `n_spots_no_ice` (later), `total_intensity`, an estimated
 resolution limit (min-d over the strong spots for now), and `is_hit`.
-Output options:
+Output options (PHIL, like `screen`'s `output.table`):
 
-- `--hits hits.json|.csv|.parquet`: per-image table (written incrementally, so partial
-  results survive a crash; Parquet in row groups).
-- `--spots spots.parquet` (optional): spots as a flat Arrow table with the `.refl` column
-  names, for fast inspection outside DIALS. It supplements `-o strong.refl` and doesn't
-  replace it.
-- `-o strong.refl` (+ `imported.expt`), with `--hits-only` to restrict experiments and
-  reflections to hits. **Original image indices are kept** (decided), so outputs are sparse
-  and trace back to the raw data. This is the input for `dials.ssx_index`.
-- Live progress (images/s, hit rate) on stderr.
+- `output.hits=hits.json|.csv|.parquet`: per-image table `image` (1-based),
+  `n_spots`, `total_intensity`, `d_min` (Å, smallest d of the spot centroids; NaN
+  without spots), `is_hit` (0/1). Written in image order as images finish (images are
+  processed in ordered chunks), so partial results survive a crash; Parquet in row
+  groups.
+- `output.spots=spots.parquet|.csv|.json` (optional): the spots as a flat table with the
+  `.refl` column names and values, vectors split (`xyzobs.px.value.x`, …,
+  `bbox.x0` … `bbox.z1`), plus `image`, for fast inspection outside DIALS. It
+  supplements `-o strong.refl` and doesn't replace it.
+- `-o strong.refl` (= `output.reflections`) and `output.experiments`. Later:
+  `hits_only` to restrict experiments and reflections to hits. **Original image indices
+  are kept** (decided), so outputs are sparse and trace back to the raw data. This is the
+  input for `dials.ssx_index`.
+- Progress (images done) every 5 s, and a summary (spots, images/s, hits) on stderr.
 
 ---
 
