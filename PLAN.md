@@ -400,15 +400,15 @@ Decided (2026-11-26). One line each; the detail lives where linked.
 1. **Imagesets:** `ImageSequence` only, serial as still sequences; no legacy shapes or scan JSON; msgpack `.refl` out of scope (§4.2, §6.2).
 2. **Serial vs rotation detection:** automatic from the scans (no DLS-specific metadata takes priority), with a CLI override (§4.3).
 3. **Hit:** an indexable image; proxy ≥ 30 strong spots ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
-4. **`--hits-only`:** keeps original image indices ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
+4. **`hits_only` (later):** keeps original image indices ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
 5. **`.reflex`:** not a format, only a design constraint (§6.3).
 6. **GPU:** macOS, Linux, Windows if possible; later; `wgpu` first ([spotfinding §3.3](docs/spotfinding.md#33-gpu-not-in-the-initial-pass-behind-a-backend-trait)).
 7. **License:** BSD-3-Clause.
 8. **PHIL:** phil-rs is a separate project, a submodule at `external/phil-rs` ([phil §1–2](docs/phil.md#1-phil-rs-as-an-independent-project)).
 9. **Correction:** scalar gain/pedestal now; per-pixel maps abort ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
-10. **`per_image_statistics`:** not implemented; the per-image table is `--hits` ([phil §6](docs/phil.md#6-unsupported-dials-parameters-and-provenance)).
+10. **`per_image_statistics`:** not implemented; the per-image table is `output.hits` ([phil §6](docs/phil.md#6-unsupported-dials-parameters-and-provenance)).
 11. **Inputs:** one input file per invocation in Phase 1 (§5).
-12. **`--hits` resolution limit:** min-d over the strong spots, for now ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
+12. **`output.hits` resolution limit:** min-d over the strong spots, for now ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
 13. **Multi-axis goniometer:** in M1 (§4.1).
 14. **`.expt` history:** preserve and append one quicken entry per write (§4.1).
 15. **`quicken screen` first** (M4), 2D per frame, usefulness-validated ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)).

@@ -170,7 +170,7 @@ Make help readable, not a PHIL dump:
 Ship a frozen list of DIALS parameter paths per program, so we can say "known DIALS
 parameter, not supported by quicken". That's better than "unknown parameter", and avoids
 silently ignoring a parameter the user expected to take effect. The list starts with
-`find_spots`' `per_image_statistics` — the per-image table stays quicken's own `--hits`
+`find_spots`' `per_image_statistics` — the per-image table stays quicken's own `output.hits`
 output, kept separate from the DIALS feature — and `force_2d`, which does nothing in
 `dials.find_spots` and makes little sense for rotation data.
 

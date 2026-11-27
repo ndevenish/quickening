@@ -370,7 +370,7 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   ones. With a table (`.parquet`/`.csv`) as the input, only the selection runs.
 - `output.selected`: the selected image numbers as inclusive ranges, one per line
   (`12`, `15-20`). Later: a sparse `.expt` that keeps original indices (as
-  `--hits-only`) and goes straight into `dials.ssx_index`.
+  `hits_only`) and goes straight into `dials.ssx_index`.
 - `output.nxs` (M4d, needs `select`): a NeXus file of the selected frames, the input
   unchanged except that `/entry/data/data` is a VDS over only those frames, so it is
   small, standalone and readable by any NeXus tool (the sparse `.expt` above would serve
@@ -398,7 +398,7 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
     `NXdetector_module` excepted) rather than a guess. Numeric types only.
   - **Rotation input is refused** (before screening): a subset of a sweep has omega
     gaps and is not a valid rotation `ImageSequence`.
-  - **Image numbers change** (frame 47 may become image 3), unlike `--hits-only`
+  - **Image numbers change** (frame 47 may become image 3), unlike `hits_only`
     (PLAN §10.4). `NXdata/original_image` holds each frame's 1-based image number in
     the input (attribute `original_file`); a subset of a subset keeps the first file's
     numbers.
