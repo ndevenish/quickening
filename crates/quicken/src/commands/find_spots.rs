@@ -1,9 +1,10 @@
-//! `quicken find_spots` for serial data (PLAN M5, docs/spotfinding.md §1–2): DIALS'
-//! threshold algorithms through the staged references, spots measured as
-//! `dials.find_spots` measures them, written to a DIALS `.refl`.
+//! `quicken find_spots` (PLAN M5–M6, docs/spotfinding.md §1–2): DIALS' threshold
+//! algorithms through the staged references, spots measured as `dials.find_spots`
+//! measures them, written to a DIALS `.refl`.
 //!
-//! Each image is labelled on its own (serial data: spots are never merged across
-//! images). Rotation data needs the 3D merge (M6) and is refused.
+//! Each image is thresholded and labelled in 2D on its own. Serial data: spots are
+//! never merged across images. Rotation data: the 2D spots of consecutive images are
+//! merged into 3D spots in image order ([`Merger`]), as DIALS' `PixelListLabeller`.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -13,7 +14,8 @@ use dx2rs::image::{ImageSource, NexusImageSource};
 use quicken_reflection::{Column, ReflectionTable, flags, refl};
 use quicken_screen::{ColType, TableWriter};
 use quicken_spotfinder::filter::SpotFilter;
-use quicken_spotfinder::measure::{DialsFilter, Measured};
+use quicken_spotfinder::measure::{DialsFilter, Measured, Pixel, measure, raster_key};
+use quicken_spotfinder::merge::Merger;
 use quicken_spotfinder::{Dispersion, PixelMask, reference};
 use rayon::prelude::*;
 use tracing::info;
@@ -65,14 +67,25 @@ fn check_supported(params: &Params) -> Result<(), String> {
     Ok(())
 }
 
+/// What one image gives.
+enum Found {
+    /// Serial: the image's measured, filtered spots.
+    Spots(Vec<Measured>),
+    /// Rotation: the image's 2D spots, still to be merged across images.
+    Pixels(Vec<Vec<Pixel>>),
+}
+
 /// One image's result.
 struct ImageResult {
     /// Index of the image in the master file.
     frame: usize,
     /// Index of the experiment it belongs to.
     experiment: usize,
-    spots: Vec<Measured>,
+    found: Found,
 }
+
+/// A measured spot and the experiment it belongs to.
+type Spot = (usize, Measured);
 
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
     check_supported(params)?;
@@ -83,31 +96,31 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             list.imagesets.len()
         ));
     };
-    if list
+    let rotation = list
         .experiments
         .iter()
-        .any(|e| list.kind(e) != ExperimentKind::Still)
-    {
-        return Err(
-            "rotation data needs the 3D merge, which is not implemented yet (M6); \
-                    find_spots handles serial (still) data"
-                .into(),
-        );
+        .any(|e| list.kind(e) == ExperimentKind::Rotation);
+    if rotation && list.len() != 1 {
+        return Err(format!(
+            "rotation data: find_spots handles one sweep, found {} experiments",
+            list.len()
+        ));
     }
-    // Image (index in the master file) of each experiment: still scans are [k, k].
-    let mut images = Vec::with_capacity(list.len());
+    // Images (indices in the master file) and the experiment each belongs to: a still
+    // scan is [k, k], a sweep [first, last].
+    let mut images = Vec::new();
     for (i, e) in list.experiments.iter().enumerate() {
         let scan = list
             .scan(e)
             .ok_or_else(|| format!("experiment {i} has no scan"))?;
-        let k = scan.image_range[0];
-        if k < 1 {
+        let [first, last] = scan.image_range;
+        if first < 1 || last < first {
             return Err(format!(
                 "experiment {i}: image range {:?}",
                 scan.image_range
             ));
         }
-        images.push((k - 1) as usize);
+        images.extend((first - 1..last).map(|k| (i, k as usize)));
     }
     let detector = list
         .experiments
@@ -169,6 +182,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .filter(|&x| x < 1.0)
         .map(|x| (x * (w * h) as f64).ceil() as usize);
 
+    // `--nproc`, else `spotfinder.mp.nproc` (`nproc=…` as DIALS users type it).
+    let nproc = nproc.or(match params.spotfinder.mp.nproc {
+        Some(phil_rs::Auto::Value(n)) => Some(n),
+        _ => None,
+    });
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(nproc.unwrap_or(0))
         .build()
@@ -217,66 +235,121 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 frame + 1
             ));
         }
+        let z = frame as u32;
+        let found = if rotation {
+            Found::Pixels(reference::label_pixels(&strong, &values, w, z))
+        } else {
+            Found::Spots(reference::dials_spots(&strong, &values, w, z, &filter))
+        };
         Ok(ImageResult {
             frame,
             experiment,
-            spots: reference::dials_spots(&strong, &values, w, &filter),
+            found,
         })
     };
+    // Per-image table rows; for rotation data a spot counts on the image of its centroid.
+    let mut write_rows = |frame: usize, spots: &[Spot]| -> Result<(), String> {
+        if let Some(t) = &mut hits_out {
+            let experiment = spots.first().map_or(0, |s| s.0);
+            let d_min = s0[experiment].map_or(f64::NAN, |s0| {
+                spots
+                    .iter()
+                    .map(|(_, m)| panel.resolution_at_pixel(s0, [m.centroid[0], m.centroid[1]]))
+                    .fold(f64::NAN, f64::min)
+            });
+            let n = spots.len();
+            t.push_values(&[
+                (frame + 1) as f64,
+                n as f64,
+                spots.iter().map(|(_, m)| m.intensity).sum(),
+                d_min,
+                f64::from(u8::from(n >= params.hits.min_spots as usize)),
+            ])?;
+        }
+        if let Some(t) = &mut spots_out {
+            for s in spots {
+                t.push_values(&spot_row(s))?;
+            }
+        }
+        Ok(())
+    };
     let start = Instant::now();
-    let mut results: Vec<ImageResult> = Vec::with_capacity(images.len());
+    // Spots in DIALS' order, with the first pixel of each rotation spot for sorting.
+    let mut spots: Vec<Spot> = Vec::new();
+    let mut rotation_spots: Vec<((u32, u32, u32), Spot)> = Vec::new();
+    let mut merger = Merger::new();
+    let measure_rotation = |done: Vec<Vec<Pixel>>, out: &mut Vec<_>| {
+        let measured: Vec<_> = pool.install(|| {
+            done.par_iter()
+                .filter(|p| filter.size_ok(p.len()))
+                .map(|p| (raster_key(&p[0]), measure(p)))
+                .filter(|(_, m)| filter.accepts(m))
+                .collect()
+        });
+        out.extend(measured.into_iter().map(|(k, m)| (k, (0, m))));
+    };
+    let mut n_images = 0;
     // Ordered chunks, so the tables are written in image order as images finish.
     let chunk = 4 * pool.current_num_threads();
     let mut last_report = Instant::now();
-    for (c, block) in images.chunks(chunk).enumerate() {
+    for block in images.chunks(chunk) {
         let mut block_results = pool.install(|| {
             block
                 .par_iter()
-                .enumerate()
-                .map(|(k, &frame)| process(c * chunk + k, frame))
+                .map(|&(experiment, frame)| process(experiment, frame))
                 .collect::<Result<Vec<_>, String>>()
         })?;
         block_results.sort_by_key(|r| r.frame);
-        for r in &block_results {
-            let d_min = s0[r.experiment].map_or(f64::NAN, |s0| {
-                r.spots
-                    .iter()
-                    .map(|m| panel.resolution_at_pixel(s0, m.centroid))
-                    .fold(f64::NAN, f64::min)
-            });
-            if let Some(t) = &mut hits_out {
-                let n = r.spots.len();
-                t.push_values(&[
-                    (r.frame + 1) as f64,
-                    n as f64,
-                    r.spots.iter().map(|m| m.intensity).sum(),
-                    d_min,
-                    f64::from(u8::from(n >= params.hits.min_spots as usize)),
-                ])?;
-            }
-            if let Some(t) = &mut spots_out {
-                for m in &r.spots {
-                    t.push_values(&spot_row(r, m))?;
+        for r in block_results {
+            match r.found {
+                Found::Spots(found) => {
+                    let found: Vec<Spot> = found.into_iter().map(|m| (r.experiment, m)).collect();
+                    write_rows(r.frame, &found)?;
+                    spots.extend(found);
+                }
+                Found::Pixels(found) => {
+                    let done = merger.push(r.frame as u32, found);
+                    measure_rotation(done, &mut rotation_spots);
                 }
             }
         }
-        results.extend(block_results);
+        n_images += block.len();
         if last_report.elapsed().as_secs_f64() >= 5.0 {
             last_report = Instant::now();
-            info!("{}/{} images", results.len(), images.len());
+            info!("{n_images}/{} images", images.len());
+        }
+    }
+    if rotation {
+        measure_rotation(std::mem::take(&mut merger).finish(), &mut rotation_spots);
+        // DIALS numbers 3D spots by their first pixel.
+        rotation_spots.sort_unstable_by_key(|(k, _)| *k);
+        spots = rotation_spots.into_iter().map(|(_, s)| s).collect();
+        let mut by_image = vec![Vec::new(); images.len()];
+        let first = images[0].1;
+        for s in &spots {
+            by_image[s.1.image() - first].push(*s);
+        }
+        for (k, image_spots) in by_image.iter().enumerate() {
+            write_rows(first + k, image_spots)?;
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
-    let n_spots: usize = results.iter().map(|r| r.spots.len()).sum();
-    let hits = results
+    let n_spots = spots.len();
+    let mut per_image = vec![0usize; images.len()];
+    let first = images[0].1;
+    for (_, m) in &spots {
+        if let Some(n) = per_image.get_mut(m.image().saturating_sub(first)) {
+            *n += 1;
+        }
+    }
+    let hits = per_image
         .iter()
-        .filter(|r| r.spots.len() >= params.hits.min_spots as usize)
+        .filter(|&&n| n >= params.hits.min_spots as usize)
         .count();
     info!(
-        "Found {n_spots} spots on {} images in {elapsed:.1} s ({:.0} images/s); {hits} images \
+        "Found {n_spots} spots on {n_images} images in {elapsed:.1} s ({:.0} images/s); {hits} images \
          with at least {} spots",
-        results.len(),
-        results.len() as f64 / elapsed,
+        n_images as f64 / elapsed,
         params.hits.min_spots
     );
     for (t, what) in [(hits_out, "hits"), (spots_out, "spots")] {
@@ -286,9 +359,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         }
     }
 
-    // DIALS orders the table by image, then by first pixel.
-    results.sort_by_key(|r| r.frame);
-    let mut table = table(&results);
+    let mut table = table(&spots);
     for e in &mut list.experiments {
         if e.identifier.is_empty() {
             e.identifier = dx2rs::identifier::new();
@@ -327,56 +398,44 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
 }
 
 /// The reflection table `dials.find_spots` writes (without shoeboxes).
-fn table(results: &[ImageResult]) -> ReflectionTable {
-    let rows = || {
-        results
-            .iter()
-            .flat_map(|r| r.spots.iter().map(move |m| (r, m)))
-    };
-    let n = rows().count();
+fn table(spots: &[Spot]) -> ReflectionTable {
+    let n = spots.len();
     let mut t = ReflectionTable::new();
     let mut put = |name: &str, c: Column| t.insert(name, c).expect("equal lengths");
     put(
         "bbox",
         Column::Int6(
-            rows()
-                .map(|(r, m)| {
-                    let z = r.frame as i32;
-                    let b = m.bbox.map(|v| v as i32);
-                    [b[0], b[1], b[2], b[3], z, z + 1]
-                })
+            spots
+                .iter()
+                .map(|(_, m)| m.bbox.map(|v| v as i32))
                 .collect(),
         ),
     );
     put("flags", Column::SizeT(vec![flags::STRONG; n]));
     put(
         "id",
-        Column::Int(rows().map(|(r, _)| r.experiment as i32).collect()),
+        Column::Int(spots.iter().map(|s| s.0 as i32).collect()),
     );
     put(
         "intensity.sum.value",
-        Column::Double(rows().map(|(_, m)| m.intensity).collect()),
+        Column::Double(spots.iter().map(|(_, m)| m.intensity).collect()),
     );
     put(
         "intensity.sum.variance",
-        Column::Double(rows().map(|(_, m)| m.intensity_variance()).collect()),
+        Column::Double(spots.iter().map(|(_, m)| m.intensity_variance()).collect()),
     );
     put(
         "n_signal",
-        Column::Int(rows().map(|(_, m)| m.n_signal as i32).collect()),
+        Column::Int(spots.iter().map(|(_, m)| m.n_signal as i32).collect()),
     );
     put("panel", Column::SizeT(vec![0; n]));
     put(
         "xyzobs.px.value",
-        Column::Vec3Double(
-            rows()
-                .map(|(r, m)| [m.centroid[0], m.centroid[1], r.frame as f64 + 0.5])
-                .collect(),
-        ),
+        Column::Vec3Double(spots.iter().map(|(_, m)| m.centroid).collect()),
     );
     put(
         "xyzobs.px.variance",
-        Column::Vec3Double(rows().map(|(_, m)| m.variance).collect()),
+        Column::Vec3Double(spots.iter().map(|(_, m)| m.variance).collect()),
     );
     t
 }
@@ -416,20 +475,13 @@ fn spot_columns() -> Vec<(String, ColType)> {
     c
 }
 
-/// One spot as a row of [`spot_columns`], with the same values as the `.refl`.
-fn spot_row(r: &ImageResult, m: &Measured) -> Vec<f64> {
-    let z = r.frame as f64;
-    let mut row = vec![z + 1.0, r.experiment as f64, 0.0];
+/// One spot as a row of [`spot_columns`], with the same values as the `.refl`; `image`
+/// is the image holding the centroid.
+fn spot_row((experiment, m): &Spot) -> Vec<f64> {
+    let mut row = vec![(m.image() + 1) as f64, *experiment as f64, 0.0];
     row.extend(m.bbox.map(f64::from));
-    row.extend([z, z + 1.0]);
-    row.extend([
-        f64::from(m.n_signal),
-        m.intensity,
-        m.intensity_variance(),
-        m.centroid[0],
-        m.centroid[1],
-        z + 0.5,
-    ]);
+    row.extend([f64::from(m.n_signal), m.intensity, m.intensity_variance()]);
+    row.extend(m.centroid);
     row.extend(m.variance);
     row
 }

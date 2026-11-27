@@ -103,8 +103,15 @@ Steps:
    - **Serial:** 2D connected components per image. Images are fully independent, so they
      parallelise trivially and **never merge** across images.
    - **Rotation:** 2D per image, then a 3D merge across consecutive frames, matching
-     `PixelListLabeller`. Merging is an ordered reduction over image blocks, and the
-     only stage that needs neighbouring images.
+     `PixelListLabeller` (6-connected union–find over all strong pixels, spots numbered
+     by their first pixel in `(z, y, x)` order). Merging is an ordered reduction over
+     image blocks, and the only stage that needs neighbouring images: `merge::Merger`
+     holds only the spots open on the last image, joins each new 2D spot to those it
+     overlaps, and closes the rest; closed spots are measured as they close and sorted
+     by first pixel at the end. `reference::label_3d` is the direct port of DIALS'
+     labeller; a randomised test requires the merge to give the same spots. Size
+     filters apply to the 3D pixel count, the peak–centroid distance is 3D, and
+     `id` is the sweep's experiment (one sweep per run).
 4. **Filter:** `min_spot_size` (`Auto` → 3 if the first panel's type is `SENSOR_PAD`,
    as for Eiger and Pilatus, else 6), `max_spot_size` = 1000, `max_separation` = 2 px
    (peak–centroid distance), and `max_strong_pixel_fraction` = 0.25 (an image with more
@@ -119,8 +126,11 @@ Steps:
    bbox origin; `xyzobs.px.variance` is `mean_sq_error` = unbiased variance / Σv + 1/12
    (z: 1/12), with Σv(x−x̄)² accumulated in `f64` about the rounded mean. The peak for
    `max_separation` is the highest pixel, and among tied pixels the one nearest the
-   centroid (first in raster order on equal distance). Spots are ordered by their first
-   pixel, which is DIALS' file order on one image. **Parity (2026-11-27):** all 258
+   centroid (first in raster order on equal distance; DIALS measures that distance to
+   the whole shoebox's centroid, `centroid_all`, which is the same because non-spot
+   pixels are 0). Spots are ordered by their first pixel, which is DIALS' file order.
+   Rotation spots are measured the same way over their 3D shoebox, in `(z, y, x)`
+   raster order, with z coordinates `k + 0.5` from the first image. **Parity (2026-11-27):** all 258
    spots on 10 albion frames identical to `dials.find_spots`' `strong.refl` in every
    column and in order (`crates/quicken/tests/spot_parity.rs`); for whole-dataset
    results see [validation §2](validation.md#2-parity-harness).
@@ -153,10 +163,11 @@ Output options (PHIL, like `screen`'s `output.table`):
   `n_spots`, `total_intensity`, `d_min` (Å, smallest d of the spot centroids; NaN
   without spots), `is_hit` (0/1). Written in image order as images finish (images are
   processed in ordered chunks), so partial results survive a crash; Parquet in row
-  groups.
+  groups. Rotation data: a spot counts on the image holding its centroid, and both
+  tables are written at the end, once the 3D spots are complete.
 - `output.spots=spots.parquet|.csv|.json` (optional): the spots as a flat table with the
   `.refl` column names and values, vectors split (`xyzobs.px.value.x`, …,
-  `bbox.x0` … `bbox.z1`), plus `image`, for fast inspection outside DIALS. It
+  `bbox.x0` … `bbox.z1`), plus `image` (of the centroid), for fast inspection outside DIALS. It
   supplements `-o strong.refl` and doesn't replace it.
 - `-o strong.refl` (= `output.reflections`) and `output.experiments`. Later:
   `hits_only` to restrict experiments and reflections to hits. **Original image indices

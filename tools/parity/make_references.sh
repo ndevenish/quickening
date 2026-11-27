@@ -59,3 +59,12 @@ if [ -e "$albion/albion_3055.nxs" ]; then
   fi
 fi
 echo "references written to $out"
+
+# Rotation spot parity (M6): DIALS' strong spots on the first 12 thaumatin images, for
+# crates/quicken/tests/rotation_parity.rs, and on the whole sweep for compare_refl.py.
+fs() { dials.find_spots thaumatin_rotation.expt output.shoeboxes=False output.log=/dev/null "$@" > /dev/null; }
+fs scan_range=1,12 output.reflections=thaumatin_rotation_1_12.refl
+fs scan_range=1,12 threshold.algorithm=dispersion \
+    output.reflections=thaumatin_rotation_1_12_dispersion.refl
+mkdir -p thaumatin_rotation
+fs output.reflections=thaumatin_rotation/strong.refl

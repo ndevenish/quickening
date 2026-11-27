@@ -4,7 +4,7 @@
 
 use crate::dispersion::Dispersion;
 use crate::label::label_image;
-use crate::measure::{DialsFilter, Measured, measure};
+use crate::measure::{DialsFilter, Measured, Pixel, measure, raster_key};
 use crate::{BIG, ImageSpots, PixelMask, PoissonLocal};
 
 /// Stage 1: usable pixels.
@@ -275,9 +275,9 @@ pub fn dispersion_extended_mask(
     dispersion_extended_strong(values, &valid, &background, &mb, p)
 }
 
-/// 4-connected components of the strong pixels, each as its pixels `(x, y, value)` in
+/// 4-connected components of the strong pixels of image `z`, each as its pixels in
 /// raster order; spots ordered by their first pixel.
-pub fn label_pixels(strong: &[bool], values: &[i32], width: usize) -> Vec<Vec<(u32, u32, i32)>> {
+pub fn label_pixels(strong: &[bool], values: &[i32], width: usize, z: u32) -> Vec<Vec<Pixel>> {
     let height = strong.len() / width;
     let mut seen = vec![false; strong.len()];
     let mut spots = Vec::new();
@@ -315,27 +315,93 @@ pub fn label_pixels(strong: &[bool], values: &[i32], width: usize) -> Vec<Vec<(u
         spots.push(
             pixels
                 .into_iter()
-                .map(|i| ((i % width) as u32, (i / width) as u32, values[i]))
+                .map(|i| ((i % width) as u32, (i / width) as u32, z, values[i]))
                 .collect(),
         );
     }
     spots
 }
 
-/// The spots `dials.find_spots` reports for one image's strong mask: labelled, size
-/// filtered, measured, then peak–centroid filtered; in order of their first pixel.
-pub fn dials_spots(
-    strong: &[bool],
-    values: &[i32],
-    width: usize,
-    filter: &DialsFilter,
-) -> Vec<Measured> {
-    label_pixels(strong, values, width)
+/// DIALS' 3D labelling (`PixelListLabeller::labels_3d`): 6-connected components of the
+/// strong pixels of consecutive images, given in raster order (by `(z, y, x)`), by
+/// union–find; spots numbered, and returned, in order of their first pixel.
+pub fn label_3d(pixels: &[Pixel]) -> Vec<Vec<Pixel>> {
+    assert!(pixels.is_sorted_by_key(raster_key));
+    let n = pixels.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find = |parent: &mut Vec<usize>, mut i: usize| {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    };
+    let mut join = |a: usize, b: usize| {
+        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+        parent[ra.max(rb)] = ra.min(rb);
+    };
+    // Neighbours at x + 1, y + 1 and z + 1, found by two cursors that only move forward.
+    let (mut i2, mut i3) = (0, 0);
+    for i1 in 0..n.saturating_sub(1) {
+        let (x, y, z, _) = pixels[i1];
+        let key = |p: &Pixel| raster_key(p);
+        if key(&pixels[i1 + 1]) == (z, y, x + 1) {
+            join(i1, i1 + 1);
+        }
+        let below = (z, y + 1, x);
+        while key(&pixels[i2]) < below && i2 < n - 1 {
+            i2 += 1;
+        }
+        if key(&pixels[i2]) == below {
+            join(i1, i2);
+        }
+        let next = (z + 1, y, x);
+        i3 = i3.max(i2);
+        while key(&pixels[i3]) < next && i3 < n - 1 {
+            i3 += 1;
+        }
+        if key(&pixels[i3]) == next {
+            join(i1, i3);
+        }
+    }
+    // Roots are each set's lowest element, so numbering in order of roots follows the
+    // first pixels.
+    let mut label = vec![usize::MAX; n];
+    let mut spots: Vec<Vec<Pixel>> = Vec::new();
+    for i in 0..n {
+        let r = find(&mut parent, i);
+        if r == i {
+            label[i] = spots.len();
+            spots.push(Vec::new());
+        } else {
+            label[i] = label[r];
+        }
+        spots[label[i]].push(pixels[i]);
+    }
+    spots
+}
+
+/// The spots `dials.find_spots` reports for labelled pixels: size filtered, measured,
+/// then peak–centroid filtered, keeping the order.
+pub fn dials_measure(spots: &[Vec<Pixel>], filter: &DialsFilter) -> Vec<Measured> {
+    spots
         .iter()
         .filter(|p| filter.size_ok(p.len()))
         .map(|p| measure(p))
         .filter(|m| filter.accepts(m))
         .collect()
+}
+
+/// The spots `dials.find_spots` reports for one still image's strong mask, in order of
+/// their first pixel.
+pub fn dials_spots(
+    strong: &[bool],
+    values: &[i32],
+    width: usize,
+    z: u32,
+    filter: &DialsFilter,
+) -> Vec<Measured> {
+    dials_measure(&label_pixels(strong, values, width, z), filter)
 }
 
 #[cfg(test)]

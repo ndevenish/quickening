@@ -287,7 +287,8 @@ in memory. `--write-imported <path>` saves the result. Phase 1 accepts a **singl
 file** per invocation; multiple inputs come later.
 
 **Argument classification** (as in DIALS): clap owns program-level flags (`-v`, `--nproc`,
-`-c/--show-config`, `-e/--expert-level`, `-a/--attributes-level`, `--help`). Every
+`-c/--show-config`, `-e/--expert-level`, `-a/--attributes-level`, `--help`;
+`find_spots` also reads DIALS' `nproc=` (`spotfinder.mp.nproc`), and `--nproc` wins). Every
 positional argument is then classified:
 
 - An existing file with a data or model extension → input.
@@ -383,7 +384,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M4b (done except beam-shift recovery on real data: none suitable yet, validation §3) | `screen` features: FWHM/HFR (radial/tangential), rings + ice score, beam-centre offset (ring fit, virtual powder, point symmetry) | Synthetic bias/recovery tests pass; beam-shift recovery measured on the reference sets |
 | M4d ✅ | `screen` writes a NeXus file of the selected frames (`output.nxs`): a copy of the input whose `data` is a VDS over only the selected images, serial and grid data first ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)) | `dials.import` on the output gives the same models as on the input, and pixel-identical images at the selected frames; rotation input is refused |
 | M5 ✅ | `fs` serial: DIALS algorithms (staged references) + `.refl` writer + hit summary (`output.hits`) + optional spot table (`output.spots`) | Serial spots match DIALS; `dials.ssx_index` runs on output |
-| M6 | Rotation 3D merge | Rotation spots match DIALS on `thaumatin_i03_rotation` |
+| M6 ✅ | Rotation 3D merge | Rotation spots match DIALS on `thaumatin_i03_rotation` |
 | M7 (started: aarch64 kernel and bitshuffle, validation §4) | Performance: pipeline, fused SIMD kernels (multiversion) for all algorithms, buffer pools, benchmarks; decide fusion granularity | Documented frames/s for `screen` and `fs`; fused paths bit-identical to staged references |
 | M8 | GPU backend (`wgpu` first; [spotfinding §3.3](docs/spotfinding.md#33-gpu-not-in-the-initial-pass-behind-a-backend-trait)) | Bit-identical to the staged references on macOS and Linux; throughput numbers |
 | M9 | General image layouts: split-frame VDS (e.g. Jungfrau module mosaics), sub-frame chunks, further filters ([ingest §3](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical vs dxtbx on a split-frame VDS dataset; streaming and fused paths still bit-identical |

@@ -53,3 +53,47 @@ impl Input {
         self.map.values(&self.source.image(frame).unwrap())
     }
 }
+
+/// The reflection table `dials.find_spots` writes (without shoeboxes) for measured spots
+/// `(experiment id, spot)`.
+pub fn refl_table(
+    spots: &[(i32, quicken_spotfinder::measure::Measured)],
+) -> quicken_reflection::ReflectionTable {
+    use quicken_reflection::{Column, ReflectionTable, flags};
+    let n = spots.len();
+    let mut t = ReflectionTable::new();
+    let mut put = |name: &str, c: Column| t.insert(name, c).unwrap();
+    put(
+        "bbox",
+        Column::Int6(
+            spots
+                .iter()
+                .map(|(_, m)| m.bbox.map(|v| v as i32))
+                .collect(),
+        ),
+    );
+    put("flags", Column::SizeT(vec![flags::STRONG; n]));
+    put("id", Column::Int(spots.iter().map(|s| s.0).collect()));
+    put(
+        "intensity.sum.value",
+        Column::Double(spots.iter().map(|(_, m)| m.intensity).collect()),
+    );
+    put(
+        "intensity.sum.variance",
+        Column::Double(spots.iter().map(|(_, m)| m.intensity_variance()).collect()),
+    );
+    put(
+        "n_signal",
+        Column::Int(spots.iter().map(|(_, m)| m.n_signal as i32).collect()),
+    );
+    put("panel", Column::SizeT(vec![0; n]));
+    put(
+        "xyzobs.px.value",
+        Column::Vec3Double(spots.iter().map(|(_, m)| m.centroid).collect()),
+    );
+    put(
+        "xyzobs.px.variance",
+        Column::Vec3Double(spots.iter().map(|(_, m)| m.variance).collect()),
+    );
+    t
+}

@@ -58,8 +58,14 @@ large ones skip when the directory is absent.
     difference in `sum_sq` (spotfinding §1 step 5), with the larger variance on DIALS'
     side as the fused sum predicts.
 
+  - thaumatin rotation (M6, 3D merge): all 8928 spots on 100 images identical.
+    `crates/quicken/tests/rotation_parity.rs` checks the first 12 images (1280 spots
+    with `dispersion_extended`, 1161 with `dispersion`, many over several images)
+    against `dials.find_spots scan_range=1,12` through quicken's own `.refl` reader.
+
   Speed with the staged references (not the fused kernels, M7), 12 threads on the M3
-  Pro: albion 29 images/s (DIALS 3 min 50 s with `nproc=8`, ~7 images/s), grid scans 16
+  Pro: thaumatin rotation 7–8 images/s at 5 GB peak memory (3 images/s on one thread;
+  DIALS 37 s with `nproc=8`, ~3 images/s); albion 29 images/s (DIALS 3 min 50 s with `nproc=8`, ~7 images/s), grid scans 16
   images/s at 5.8 GB peak memory.
 - `.refl`: match spots per image by centroid, then compare all columns.
 - `screen output.nxs` subsets (M4d): `check_subset.py INPUT SUBSET` compares dxtbx's

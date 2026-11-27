@@ -10,21 +10,20 @@ mod common;
 use std::path::Path;
 
 use common::{Input, ref_dir};
-use quicken_reflection::{Column, ReflectionTable, flags, refl};
+use quicken_reflection::refl;
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::measure::{DialsFilter, Measured};
 use quicken_spotfinder::{Dispersion, reference};
 use serde_json::{Value, json};
 
-/// The `.refl` columns of a quicken spot on image `frame`, as the reference file has them.
-fn columns(m: &Measured, frame: usize) -> Value {
-    let z = frame as i64;
+/// The `.refl` columns of a quicken spot, as the reference file has them.
+fn columns(m: &Measured) -> Value {
     json!({
-        "bbox": [m.bbox[0], m.bbox[1], m.bbox[2], m.bbox[3], z, z + 1],
+        "bbox": m.bbox,
         "n_signal": m.n_signal,
         "intensity": m.intensity,
         "intensity_variance": m.intensity_variance(),
-        "xyz": [m.centroid[0], m.centroid[1], frame as f64 + 0.5],
+        "xyz": m.centroid,
         "xyz_variance": m.variance,
     })
 }
@@ -51,14 +50,14 @@ fn albion() {
     let p = Dispersion::default();
     let mut failures = Vec::new();
     let mut n_spots = 0;
-    let mut all: Vec<(usize, Measured)> = Vec::new();
+    let mut all: Vec<(i32, Measured)> = Vec::new();
     for (frame, want) in reference["frames"].as_object().unwrap() {
         let frame: usize = frame.parse().unwrap();
         let values = input.values(frame);
         let strong = reference::dispersion_extended_mask(&values, input.width, &input.mask(), &p);
-        let spots = reference::dials_spots(&strong, &values, input.width, &filter);
-        all.extend(spots.iter().map(|m| (frame, *m)));
-        let got: Vec<Value> = spots.iter().map(|m| columns(m, frame)).collect();
+        let spots = reference::dials_spots(&strong, &values, input.width, frame as u32, &filter);
+        all.extend(spots.iter().map(|m| (frame as i32, *m)));
+        let got: Vec<Value> = spots.iter().map(columns).collect();
         let want: Vec<Value> = want
             .as_array()
             .unwrap()
@@ -91,69 +90,8 @@ fn albion() {
     eprintln!("{n_spots} spots identical");
     // Also as a .refl, for checking with DIALS' decoder (tools/parity/compare_refl.py).
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("albion_spots.refl");
-    refl::write(&out, &[table(&all)]).unwrap();
-    assert_eq!(refl::read(&out).unwrap(), [table(&all)]);
+    let table = common::refl_table(&all);
+    refl::write(&out, std::slice::from_ref(&table)).unwrap();
+    assert_eq!(refl::read(&out).unwrap(), [table]);
     eprintln!("wrote {}", out.display());
-}
-
-/// The spots as `dials.find_spots` writes them (without shoeboxes), `id` the image.
-fn table(spots: &[(usize, Measured)]) -> ReflectionTable {
-    let mut t = ReflectionTable::new();
-    let col = |f: &dyn Fn(usize, &Measured) -> f64| -> Vec<f64> {
-        spots.iter().map(|(z, m)| f(*z, m)).collect()
-    };
-    let z = |z: usize| z as i32;
-    t.insert(
-        "bbox",
-        Column::Int6(
-            spots
-                .iter()
-                .map(|(f, m)| {
-                    let b = m.bbox.map(|v| v as i32);
-                    [b[0], b[1], b[2], b[3], z(*f), z(*f) + 1]
-                })
-                .collect(),
-        ),
-    )
-    .unwrap();
-    t.insert("flags", Column::SizeT(vec![flags::STRONG; spots.len()]))
-        .unwrap();
-    t.insert(
-        "id",
-        Column::Int(spots.iter().map(|(f, _)| z(*f)).collect()),
-    )
-    .unwrap();
-    t.insert(
-        "intensity.sum.value",
-        Column::Double(col(&|_, m| m.intensity)),
-    )
-    .unwrap();
-    t.insert(
-        "intensity.sum.variance",
-        Column::Double(col(&|_, m| m.intensity_variance())),
-    )
-    .unwrap();
-    t.insert(
-        "n_signal",
-        Column::Int(spots.iter().map(|(_, m)| m.n_signal as i32).collect()),
-    )
-    .unwrap();
-    t.insert("panel", Column::SizeT(vec![0; spots.len()]))
-        .unwrap();
-    t.insert(
-        "xyzobs.px.value",
-        Column::Vec3Double(
-            spots
-                .iter()
-                .map(|(f, m)| [m.centroid[0], m.centroid[1], *f as f64 + 0.5])
-                .collect(),
-        ),
-    )
-    .unwrap();
-    t.insert(
-        "xyzobs.px.variance",
-        Column::Vec3Double(spots.iter().map(|(_, m)| m.variance).collect()),
-    )
-    .unwrap();
-    t
 }

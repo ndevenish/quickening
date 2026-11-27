@@ -13,6 +13,7 @@ pub mod dispersion;
 pub mod filter;
 pub mod label;
 pub mod measure;
+pub mod merge;
 pub mod reference;
 pub mod values;
 
