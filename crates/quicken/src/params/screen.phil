@@ -90,7 +90,7 @@ spotfinder {
         .help = "Minimum usable pixels in the window."
         .type = int(value_min=0)
         .expert_level = 1
-      min_count = 2
+      min_count = 3
         .help = "Minimum pixel value for a strong pixel."
         .type = int
         .expert_level = 1

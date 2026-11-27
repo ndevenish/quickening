@@ -18,12 +18,17 @@ results are validated is [validation.md](validation.md).
 
 `poisson_local` exactly (`quicken-spotfinder`, `PoissonLocal`): a pixel is strong when it
 is usable, its `(2·kx+1)×(2·ky+1)` window (default 7×7, at most 11×11) holds at least
-`min_local` (2) summed pixels, `v ≥ min_count` (2, so isolated single photons on a zero
-background are not strong), and `d = v·n − S ≥ 0 ∧ d² ≥ k²·g·S·n`, which is `v ≥ m +
+`min_local` (2) summed pixels, `v ≥ min_count` (3; see below), and `d = v·n − S ≥ 0 ∧ d² ≥ k²·g·S·n`, which is `v ≥ m +
 k·√(g·m)` with `m = S/n` the window mean *including the pixel itself*. `n` and `S` are
 integer window sums over usable pixels below 2²⁴; the final comparison is one fixed f64
 expression shared by the reference and the fused kernels. Defaults `k = 3`, `g = 1`
-are starting points to tune against the usefulness metrics.
+are starting points to tune against the usefulness metrics. **`min_count = 3`
+(2026-11-27, was 2):** at a background of ~0.1 counts/px the window test admits every
+pixel ≥ 2 (`m + 3√m ≈ 1`), and chance clusters of such pixels gave ~50 spurious
+3-pixel spots per empty 16M frame on the grid scans (none recurring between frames), so
+the ≥ 30-spot proxy called nearly every frame a hit. With 3 the proxy's precision rose
+from 0.21/0.18 to 0.50/0.58 at recall ≥ 0.97, and the albion results were unchanged
+([validation §3](validation.md#3-usefulness-metrics)).
 
 More quicken algorithms may be added on the same terms. Each algorithm has a staged scalar
 reference (§3.1). The DIALS algorithms are as follows.

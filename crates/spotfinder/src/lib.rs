@@ -66,7 +66,7 @@ impl Default for PoissonLocal {
             sigma_strong: 3.0,
             gain: 1.0,
             min_local: 2,
-            min_count: 2,
+            min_count: 3,
         }
     }
 }

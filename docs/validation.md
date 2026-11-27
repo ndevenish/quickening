@@ -12,7 +12,7 @@ How quicken is checked against DIALS and against usefulness metrics. The top-lev
 | Dataset | Use |
 |---|---|
 | `thaumatin_i03_rotation` | Rotation, Eiger2 XE 16M, 100 images. Primary rotation parity set. Downloaded (304 MB: `thau_2_1.nxs`, `_000001.h5`, `_meta.h5`). |
-| `thaumatin_i03_grid_scans` | Two orthogonal grid scans (`thau_3_113.nxs`, 420 images, omega 0°; `thau_3_114.nxs`, 810 images, omega 90°) sharing two data files. Hit/miss classification. Only the `.nxs` and `_meta.h5` files are complete (hash-checked), which is all import parity needs. The 3.6 GB of data files are partial: the download failed on 2026-11-27, and large downloads are deferred for now. `dials.import` gives each scan one shared goniometer and a scan per image, as in PLAN §4.2. |
+| `thaumatin_i03_grid_scans` | Two orthogonal grid scans (`thau_3_113.nxs`, 420 images, omega 0°; `thau_3_114.nxs`, 810 images, omega 90°) sharing two data files. Hit/miss classification. Complete and hash-checked (2026-11-27; Zenodo serves ~200 KB/s per connection, so the 3.6 GB of data files were fetched as parallel resumable ranges). One crystal at a fixed orientation, so spots recur at the same pixels between frames. `dials.import` gives each scan one shared goniometer and a scan per image, as in PLAN §4.2. |
 | `image_examples/SACLA-MPCCD-*-nexus.h5` | Serial, multi-panel Nexus. Format/import coverage. |
 | `image_examples/dectris_eiger_master.h5` | Not NXmx: DIALS reads it with `FormatHDF5EigerNearlyNexus`, and `quicken import` rejects it. Out of scope unless a non-NXmx Eiger format is added. |
 | `/Users/nickd/dials/data/i24_albion_ssx` | **Primary serial set.** A real I24 SSX collection (`albion_3055.nxs` + `albion_3055_00000N.h5` + `albion_3055_meta.h5`, 1600 frames). Serial parity, hit-rate checks and the throughput benchmark. |
@@ -70,9 +70,11 @@ For `screen` and non-DIALS algorithms:
   DIALS ≥ 30-spot proxy (this also tests the proxy itself,
   [spotfinding §2](spotfinding.md#2-hit-finding-outputs)).
 
-  Measured by `tools/parity/screen_roc.py` (truth from `dials.ssx_index` without a
+  Measured by `tools/parity/screen_roc.py`, run by `screen_refs.sh` (truth from `dials.ssx_index` without a
   cell, in `quicken_ref/albion_ssx/`). **albion, 2026-11-27**, `poisson_local` defaults
-  (7×7, k = 3, min_count = 2): 268 of 1600 images indexed.
+  (7×7, k = 3, min_count = 2): 268 of 1600 images indexed. With `min_count = 3` (the
+  default since the grid-scan results below) the AUCs are unchanged except `n_strong`
+  0.859, and the proxy agrees with DIALS' on 100% of images.
 
   | Score | AUC |
   |---|---|
@@ -117,6 +119,26 @@ For `screen` and non-DIALS algorithms:
   hardly moves `n_spots` (median 558 → 575; the filter already rejected those
   components), and a second pass flags 4 347 more, the next layer in from the same
   edges.
+
+  **Grid scans, 2026-11-27** (`quicken_ref/grid_scan_{113,114}/`: `dials.find_spots`
+  and `dials.ssx_index` with defaults, `nproc=8`; `screen` defaults with
+  `min_count = 3`): 88 of 420 and 147 of 810 images indexed.
+
+  | Score | AUC 113 | AUC 114 |
+  |---|---|---|
+  | quicken `n_spots` | 0.889 | 0.979 |
+  | DIALS `n_spots` | 0.892 | 0.978 |
+  | quicken `total_intensity` | 0.874 | 0.964 |
+  | quicken `fwhm_tangential_med` (reversed) | 0.860 | 0.918 |
+
+  ≥ 30-spot proxy: quicken recall 0.989/0.973, precision 0.500/0.579; DIALS 0.932/0.905
+  and 0.547/0.707; agreement 94%/93%, Spearman ρ 0.86/0.82. With `min_count = 2` quicken
+  found ~50 noise spots on empty frames (background ~0.1 counts/px; median 50–53 on
+  misses against DIALS' 7–8), so the proxy called 99% of frames hits (precision
+  0.21/0.18) while the ranking AUCs were barely lower (0.876/0.944); hence the new
+  default (spotfinding §1). **Spot size points the other way here:** hits have *smaller*
+  spots (FWHM AUC 0.08–0.14 unreversed), where on albion larger spots index better, so
+  spot size is not a fixed-direction hit score.
 - **Spot recall and precision** against DIALS `dispersion_extended`, matching spots by
   centroid within 1.5 px, plus a rank correlation of per-frame spot counts.
 - **Beam centre:** truth is the centre after `dials.refine` on the reference sets. Shift
@@ -131,8 +153,8 @@ For `screen` and non-DIALS algorithms:
   the detector corners that give no ring fit (a +8, −5 px shift was not recovered
   before the fit-quality limits were added), its preferred orientation rules out the
   dataset estimates (96% recurring spots), and `thaumatin_i03_rotation` is one
-  crystal. The grid scans (random orientations, once downloaded) or a serial set with
-  ice are the candidates.
+  crystal. The grid scans are one crystal too (38–45% of spots recur; `screen` declines
+  a dataset estimate), so a serial set with ice or random orientations is still needed.
 - **FWHM:** synthetic Gaussian spots with known σ, Poisson noise and random sub-pixel centres.
   Measure bias curves, especially for σ < 1 px. Measured (`quicken-screen` `shape` tests, 2026-11-27):
   strong-pixel moments are truncated by the threshold (FWHM −22% at σ = 1 px, −43% at

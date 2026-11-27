@@ -144,7 +144,7 @@ mod tests {
         let pl = &p.spotfinder.threshold.poisson_local;
         assert_eq!(
             (pl.kernel_size, pl.sigma_strong, pl.min_count),
-            ([3, 3], 4.0, 2)
+            ([3, 3], 4.0, 3)
         );
         assert_eq!(p.spotfinder.filter.min_spot_size, Some(Auto::Auto));
         assert_eq!(p.geometry.fast_slow_beam_centre, None);
