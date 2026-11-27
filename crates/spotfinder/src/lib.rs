@@ -12,6 +12,7 @@ pub mod cpu;
 pub mod dispersion;
 pub mod filter;
 pub mod label;
+pub mod measure;
 pub mod reference;
 pub mod values;
 

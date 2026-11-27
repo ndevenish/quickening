@@ -52,5 +52,10 @@ libtbx.python "$here/threshold_masks.py" thaumatin_threshold_masks.json "$thau" 
 if [ -e "$albion/albion_3055.nxs" ]; then
   libtbx.python "$here/threshold_masks.py" albion_threshold_masks.json "$albion/albion_3055.nxs" \
       0 1 100 250 500 750 999 1000 1200 1599 > /dev/null
+  # Spot parity: needs albion_ssx/strong.refl from `dials.find_spots albion_still_sequence.expt`.
+  if [ -e albion_ssx/strong.refl ]; then
+    libtbx.python "$here/strong_spots.py" albion_ssx/strong.refl albion_strong_spots.json \
+        "$albion/albion_3055.nxs" 0 1 100 250 500 750 999 1000 1200 1599 > /dev/null
+  fi
 fi
 echo "references written to $out"

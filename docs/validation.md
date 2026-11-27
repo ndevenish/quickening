@@ -42,6 +42,11 @@ large ones skip when the directory is absent.
   parameter variants; `crates/quicken/tests/threshold_parity.rs` requires identical
   masks from the staged references. **2026-11-27:** identical on thaumatin frames 0, 1,
   50, 99 and albion frames 0, 1, 100, 250, 500, 750, 999, 1000, 1200, 1599.
+- Spots (M5): `strong_spots.py` dumps a `dials.find_spots` `strong.refl` per image
+  (floats as exact reprs); `crates/quicken/tests/spot_parity.rs` requires the staged
+  references to give the same spots, in order, with identical columns. **2026-11-27:**
+  albion (`quicken_ref/albion_ssx/strong.refl`, default parameters), the 10 frames above:
+  258 spots identical.
 - `.refl`: match spots per image by centroid, then compare all columns.
 - `screen output.nxs` subsets (M4d): `check_subset.py INPUT SUBSET` compares dxtbx's
   beam, detector, goniometer and scan at the selected frames, and raw pixels (every

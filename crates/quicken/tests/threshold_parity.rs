@@ -5,19 +5,14 @@
 //! `tools/parity/threshold_masks.py` (made by `tools/parity/make_references.sh`); each
 //! case is skipped when its files are absent.
 
-use std::path::{Path, PathBuf};
+mod common;
 
-use dx2rs::format::nxmx::Nxmx;
-use dx2rs::image::{ImageSource, NexusImageSource};
-use quicken_spotfinder::{Dispersion, PixelMask, reference};
+use std::path::Path;
+
+use common::{Input, ref_dir};
+use quicken_spotfinder::{Dispersion, reference};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-
-fn ref_dir() -> PathBuf {
-    std::env::var_os("QUICKEN_REF_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/Users/nickd/dials/data/quicken_ref"))
-}
 
 /// The parameters of one variant in the reference file.
 fn params(v: &Value) -> Dispersion {
@@ -52,23 +47,14 @@ fn check(reference_file: &str) {
         eprintln!("skipping: {} not found", master.display());
         return;
     }
-    let nx = Nxmx::open(master).unwrap();
-    let list = nx.experiments().unwrap();
-    let panel = &list.detectors[0].panels[0];
-    let pixel_mask = nx.static_mask().unwrap().map(|mut m| m.swap_remove(0));
-    let static_mask = panel.static_mask(pixel_mask).unwrap();
-    let mask = PixelMask {
-        static_mask: static_mask.as_deref(),
-        trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
-    };
-    let src = NexusImageSource::open(master).unwrap();
-    let map = src.value_map();
-    let (_, width) = src.shape();
+    let input = Input::open(master);
+    let mask = input.mask();
+    let width = input.width;
     let variants = reference["variants"].as_array().unwrap();
     let mut failures = Vec::new();
     let mut checked = 0;
     for (frame, want) in reference["frames"].as_object().unwrap() {
-        let values = map.values(&src.image(frame.parse().unwrap()).unwrap());
+        let values = input.values(frame.parse().unwrap());
         for v in variants {
             let name = v["name"].as_str().unwrap();
             let p = params(v);

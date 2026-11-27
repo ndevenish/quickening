@@ -4,6 +4,7 @@
 
 use crate::dispersion::Dispersion;
 use crate::label::label_image;
+use crate::measure::{DialsFilter, Measured, measure};
 use crate::{BIG, ImageSpots, PixelMask, PoissonLocal};
 
 /// Stage 1: usable pixels.
@@ -253,6 +254,69 @@ pub fn dispersion_extended_mask(
     let background = erode(&valid, &nonbg, width, p.erosion_distance());
     let mb = window_moments(values, &background, width, p.mean_kernel());
     dispersion_extended_strong(values, &valid, &background, &mb, p)
+}
+
+/// 4-connected components of the strong pixels, each as its pixels `(x, y, value)` in
+/// raster order; spots ordered by their first pixel.
+pub fn label_pixels(strong: &[bool], values: &[i32], width: usize) -> Vec<Vec<(u32, u32, i32)>> {
+    let height = strong.len() / width;
+    let mut seen = vec![false; strong.len()];
+    let mut spots = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..strong.len() {
+        if !strong[start] || seen[start] {
+            continue;
+        }
+        let mut pixels = Vec::new();
+        seen[start] = true;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            pixels.push(i);
+            let (x, y) = (i % width, i / width);
+            let mut visit = |j: usize| {
+                if strong[j] && !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                visit(i - 1);
+            }
+            if x + 1 < width {
+                visit(i + 1);
+            }
+            if y > 0 {
+                visit(i - width);
+            }
+            if y + 1 < height {
+                visit(i + width);
+            }
+        }
+        pixels.sort_unstable();
+        spots.push(
+            pixels
+                .into_iter()
+                .map(|i| ((i % width) as u32, (i / width) as u32, values[i]))
+                .collect(),
+        );
+    }
+    spots
+}
+
+/// The spots `dials.find_spots` reports for one image's strong mask: labelled, size
+/// filtered, measured, then peak–centroid filtered; in order of their first pixel.
+pub fn dials_spots(
+    strong: &[bool],
+    values: &[i32],
+    width: usize,
+    filter: &DialsFilter,
+) -> Vec<Measured> {
+    label_pixels(strong, values, width)
+        .iter()
+        .filter(|p| filter.size_ok(p.len()))
+        .map(|p| measure(p))
+        .filter(|m| filter.accepts(m))
+        .collect()
 }
 
 #[cfg(test)]

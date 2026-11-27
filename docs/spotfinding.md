@@ -50,6 +50,10 @@ stay below 2⁵³. The erosion is a box check (no background pixel within Chebys
 albion frames for six parameter variants (both algorithms; gain None, 1 and 1.7;
 kernel 2×4 and 4×2; `min_local` 0 and 5; global threshold 2), checked by
 `crates/quicken/tests/threshold_parity.rs` against `tools/parity/threshold_masks.py`.
+**FMA:** DIALS' arm64 build (clang, `-ffp-contract=on`) fuses multiply-adds in these
+tests (e.g. `mean + σ_s·√mean`); x86-64 builds without FMA do not, so DIALS itself can
+flip a borderline pixel between platforms. The reference is unfused (DIALS on x86-64, the
+production platform); a flip from fusion is an explained difference. None has been seen.
 
 Steps:
 
@@ -102,7 +106,18 @@ Steps:
    strong pixels is an error). Later: `d_min`/`d_max` and ice rings. These filters
    mainly reject rings; `screen` measures rings directly instead (§4).
 5. **Measure:** `bbox`, `xyzobs.px.value/variance`, `intensity.sum.value/variance`,
-   `n_signal`, `panel`, `flags` (strong), `id`. No `xyzobs.mm.*` (`dials.find_spots`
+   `n_signal`, `panel`, `flags` (strong), `id`. The reference (`quicken-spotfinder`
+   `measure`) mirrors DIALS' arithmetic so the columns match bit for bit: a DIALS shoebox
+   holds `float` data with only the spot's pixels valid, so the pixel sum (intensity,
+   whose variance is its absolute value) and Σv² accumulate in `f32` in raster order;
+   Σv·(x+0.5) accumulates exactly in `f64`; the centroid is that over the sum plus the
+   bbox origin; `xyzobs.px.variance` is `mean_sq_error` = unbiased variance / Σv + 1/12
+   (z: 1/12), with Σv(x−x̄)² accumulated in `f64` about the rounded mean. The peak for
+   `max_separation` is the highest pixel, and among tied pixels the one nearest the
+   centroid (first in raster order on equal distance). Spots are ordered by their first
+   pixel, which is DIALS' file order on one image. **Parity (2026-11-27):** all 258
+   spots on 10 albion frames identical to `dials.find_spots`' `strong.refl` in every
+   column and in order (`crates/quicken/tests/spot_parity.rs`). No `xyzobs.mm.*` (`dials.find_spots`
    doesn't write it either). Shoeboxes are optional and off by default (`output.shoeboxes = False`, PLAN §10 decision 28: they dominate output size).
 
 ---
