@@ -160,7 +160,10 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), Stri
     let mut t = Timings::default();
     let mut raw = RawChunk::default();
     let mut buf = ImageBuf::U16(Vec::new());
-    let mut scratch = cpu::Scratch::default();
+    let mut scratch = super::screen::KernelScratch::default();
+    let super::screen::Threshold::PoissonLocal(pl) = &job.threshold else {
+        return Err("bench times screen's default threshold, poisson_local".into());
+    };
     let mut dscratch = cpu::dispersion::Scratch::default();
     let dials_filter = DialsFilter {
         min_spot_size: 3,
@@ -208,10 +211,10 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Value, Value, f64), Stri
             let v = t.time("reference.value_map", || values(&buf, &job.map));
             let valid = t.time("reference.valid_mask", || reference::valid_mask(&v, &mask));
             let (wn, ws) = t.time("reference.window_sums", || {
-                reference::window_sums(&v, &valid, w, job.algorithm.kernel_size)
+                reference::window_sums(&v, &valid, w, pl.kernel_size)
             });
             let strong = t.time("reference.strong", || {
-                reference::poisson_strong(&v, &valid, &wn, &ws, &job.algorithm)
+                reference::poisson_strong(&v, &valid, &wn, &ws, pl)
             });
             let spots = t.time("reference.label", || label::label_image(&strong, &v, w));
             let want_strong = strong.iter().filter(|&&b| b).count();
@@ -438,7 +441,7 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
         frames: (0..100_000).collect(),
         static_mask: None,
         trusted_range,
-        algorithm: PoissonLocal::default(),
+        threshold: super::screen::Threshold::PoissonLocal(PoissonLocal::default()),
         filter: SpotFilter::default(),
         geometry: None,
         beam_centre: Some((fast as f64 / 2.0, slow as f64 / 2.0)),

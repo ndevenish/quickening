@@ -68,6 +68,8 @@ pub struct Spotfinder {
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Algorithm {
+    Dispersion,
+    DispersionExtended,
     PoissonLocal,
 }
 
@@ -75,6 +77,8 @@ pub enum Algorithm {
 pub struct Threshold {
     pub algorithm: Algorithm,
     pub poisson_local: PoissonLocal,
+    /// DIALS' parameters, as in `find_spots`.
+    pub dispersion: super::find_spots::Dispersion,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -165,5 +169,23 @@ mod tests {
             .unwrap();
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.geometry.fast_slow_beam_centre, Some([1000.5, 1100.0]));
+    }
+
+    #[test]
+    fn dispersion_algorithms() {
+        let r = MASTER
+            .resolve(
+                &[],
+                &[
+                    "algorithm=dispersion_extended".into(),
+                    "dispersion.sigma_strong=4".into(),
+                ],
+            )
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        let t = &p.spotfinder.threshold;
+        assert_eq!(t.algorithm, Algorithm::DispersionExtended);
+        assert_eq!(t.dispersion.sigma_strong, 4.0);
+        assert_eq!(t.poisson_local.sigma_strong, 3.0);
     }
 }

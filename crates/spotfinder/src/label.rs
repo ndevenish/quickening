@@ -2,8 +2,9 @@
 //! and per-spot moments.
 //!
 //! Moments are integer sums, so they do not depend on the order pixels are added: the
-//! whole-image reference ([`label_image`]) and the row-streaming labeller
-//! ([`RowLabeller`]) give identical spots. Spots are ordered by their first pixel in
+//! whole-image reference ([`label_image`]), the row-streaming labeller
+//! ([`RowLabeller`]) and the strong-pixel-list labeller ([`label_pixel_list`]) give
+//! identical spots. Spots are ordered by their first pixel in
 //! raster order.
 
 /// A spot's pixel moments, weighted by pixel value. Coordinates are pixel indices
@@ -181,6 +182,42 @@ pub fn label_image(strong: &[bool], values: &[i32], width: usize) -> Vec<Spot> {
     sets.into_spots()
 }
 
+/// Label one image's strong pixels given as a list `(x, y, z, value)` in raster order
+/// (`z` is ignored), as the fused DIALS thresholds return them
+/// ([`crate::cpu::dispersion::dispersion`]). Visits only the listed pixels, so it costs
+/// nothing for the weak ones. Gives the same spots as [`label_image`].
+pub fn label_pixel_list(pixels: &[(u32, u32, u32, i32)], width: usize) -> Vec<Spot> {
+    let mut sets = Sets::default();
+    // The previous row's pixels (when it is the row directly above), the current row's
+    // start, and a cursor into the previous row that only moves forward.
+    let (mut above, mut row_start, mut row_y, mut j) = (0..0, 0, u32::MAX, 0);
+    for (i, &(x, y, _, v)) in pixels.iter().enumerate() {
+        if y != row_y {
+            debug_assert!(row_y == u32::MAX || y > row_y, "pixels not in raster order");
+            above = if row_y != u32::MAX && row_y + 1 == y {
+                row_start..i
+            } else {
+                i..i
+            };
+            j = above.start;
+            (row_start, row_y) = (i, y);
+        } else {
+            debug_assert!(x > pixels[i - 1].0, "pixels not in raster order");
+        }
+        let mut id = sets.add(Spot::new(x, y, v, width));
+        if i > row_start && pixels[i - 1].0 + 1 == x {
+            id = sets.join(id, (i - 1) as u32, width);
+        }
+        while j < above.end && pixels[j].0 < x {
+            j += 1;
+        }
+        if j < above.end && pixels[j].0 == x {
+            sets.join(id, j as u32, width);
+        }
+    }
+    sets.into_spots()
+}
+
 /// Labels an image row by row (for band-streaming kernels): feed each row's strong
 /// flags and values in order, then [`RowLabeller::finish`]. Gives the same spots as
 /// [`label_image`].
@@ -346,5 +383,32 @@ mod tests {
             l.push_row_flags(&flags, |x| values[r.start + x]);
         }
         assert_eq!(l.finish(), want);
+    }
+
+    #[test]
+    fn pixel_list_matches() {
+        let (w, h) = (37, 23);
+        let mut s = 7u64;
+        let mut rnd = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 33) as u32
+        };
+        // Dense, sparse, and with empty rows (a row's pixels must not join the row two
+        // above).
+        for density in [2, 3, 9] {
+            let strong: Vec<bool> = (0..w * h)
+                .map(|i| (i / w) % 5 != 2 && rnd() % density == 0)
+                .collect();
+            let values: Vec<i32> = (0..w * h).map(|_| (rnd() % 7) as i32).collect();
+            let want = label_image(&strong, &values, w);
+            let list: Vec<_> = (0..w * h)
+                .filter(|&i| strong[i])
+                .map(|i| ((i % w) as u32, (i / w) as u32, 4, values[i]))
+                .collect();
+            assert_eq!(label_pixel_list(&list, w), want, "density 1/{density}");
+        }
+        assert!(label_pixel_list(&[], w).is_empty());
     }
 }

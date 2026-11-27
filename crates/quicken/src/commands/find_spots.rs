@@ -32,9 +32,9 @@ enum Threshold {
     DispersionExtended(Dispersion),
 }
 
-/// DIALS' dispersion parameters from PHIL (`kernel_size` is `(slow, fast)`).
-fn dispersion(params: &Params) -> Result<Dispersion, String> {
-    let d = &params.spotfinder.threshold.dispersion;
+/// DIALS' dispersion parameters from PHIL (`kernel_size` is `(slow, fast)`); also used
+/// by `screen`.
+pub(crate) fn dispersion(d: &crate::params::find_spots::Dispersion) -> Result<Dispersion, String> {
     let p = Dispersion {
         kernel_size: (d.kernel_size[1] as usize, d.kernel_size[0] as usize),
         sigma_background: d.sigma_background,
@@ -162,8 +162,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         trusted_range: trusted,
     };
     let threshold = match params.spotfinder.threshold.algorithm {
-        Algorithm::Dispersion => Threshold::Dispersion(dispersion(params)?),
-        Algorithm::DispersionExtended => Threshold::DispersionExtended(dispersion(params)?),
+        Algorithm::Dispersion => {
+            Threshold::Dispersion(dispersion(&params.spotfinder.threshold.dispersion)?)
+        }
+        Algorithm::DispersionExtended => {
+            Threshold::DispersionExtended(dispersion(&params.spotfinder.threshold.dispersion)?)
+        }
         Algorithm::PoissonLocal => unreachable!("refused above"),
     };
     let f = &params.spotfinder.filter;

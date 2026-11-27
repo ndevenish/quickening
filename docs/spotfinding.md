@@ -289,12 +289,23 @@ approximations are fine as long as they give useful results
   been very robust, and fixing it lets the kernels specialise.
 - **2D only, per frame**, for serial and rotation data alike. Screening the sub-frames of a
   rotation sweep separately doesn't make sense, so there is no 3D merge.
-- Same pipeline as `fs`: direct chunk reads → decode → fused threshold+label. The default
-  threshold is `poisson_local`; any `fs` algorithm can be selected.
+- Same pipeline as `fs`: direct chunk reads → decode → threshold → label. The default
+  threshold is `poisson_local`, fused with the labelling. `algorithm=dispersion` or
+  `dispersion_extended` (parameters in `spotfinder.threshold.dispersion`, as in `fs`;
+  setting the other algorithm's scope is an error, since a bare `sigma_strong=` means
+  `poisson_local.sigma_strong`) runs `fs`' fused threshold, then labels its strong-pixel
+  list (`label::label_pixel_list`, visiting only strong pixels). That labelling is not
+  fused: it costs well under 1% of the 90–135 ms threshold, so fusing would save nothing
+  measurable. The strong pixels and the connected components are exactly `fs`' (same
+  per-frame spot counts on 40 frames of a 2026-11-26 Rayonix MX225HS run with the
+  separation filter off). With it on, `screen` accepts slightly fewer spots (11 of 7017) because
+  its filter breaks peak ties by raster order, not DIALS' nearest-to-centroid rule.
 - **Tile skip:** if a tile's maximum can't pass its threshold, skip it. Sparse serial
   frames are mostly skipped.
 - **Spots as moments, not pixel lists:** union-find per band, accumulating per spot
-  `n, Σw, Σwx, Σwy, Σwx², Σwxy, Σwy², peak` (w = background-subtracted counts).
+  `n, Σv, Σvx, Σvy, Σvx², Σvxy, Σvy², peak, bbox` (v = pixel values, not background
+  subtracted). They give the centroids and the filters; spot sizes come from the image
+  around each spot (below).
 
 **Per-frame quantities** (columns of the table):
 

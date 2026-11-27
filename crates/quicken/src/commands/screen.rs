@@ -23,12 +23,12 @@ use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape}
 use quicken_spotfinder::cpu::Values;
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::values::Classifier;
-use quicken_spotfinder::{PixelMask, PoissonLocal, cpu};
+use quicken_spotfinder::{Dispersion, ImageSpots, PixelMask, PoissonLocal, cpu, label};
 use rayon::prelude::*;
 use tracing::{info, warn};
 
 use super::CommandResult;
-use crate::params::screen::{Params, PrintTable};
+use crate::params::screen::{Algorithm, Params, PrintTable};
 
 fn is_table(p: &Path) -> bool {
     p.extension()
@@ -574,7 +574,7 @@ pub struct Job {
     pub classifier: Option<Classifier>,
     pub static_mask: Option<Vec<bool>>,
     pub trusted_range: (f64, f64),
-    pub algorithm: PoissonLocal,
+    pub threshold: Threshold,
     pub filter: SpotFilter,
     /// The detector and `s0`, for `d_min`; without them `d_min` is NaN.
     pub geometry: Option<(Detector, [f64; 3])>,
@@ -588,9 +588,31 @@ pub struct Job {
     pub strong_counts: Option<StrongCounts>,
 }
 
+/// The threshold `screen` runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Threshold {
+    /// quicken's own, thresholded and labelled in one pass.
+    PoissonLocal(PoissonLocal),
+    /// DIALS' `dispersion` (`extended = false`) or `dispersion_extended`: the fused
+    /// threshold of `find_spots`, then the strong-pixel list is labelled. The labelling
+    /// visits only strong pixels, a small cost next to the threshold, so it is not fused.
+    Dispersion { p: Dispersion, extended: bool },
+}
+
+/// Per-thread kernel buffers, reused from frame to frame.
+#[derive(Debug, Default)]
+pub struct KernelScratch {
+    /// `poisson_local`'s buffers. Its `strong_pixels`, when `Some`, receives the strong
+    /// pixels' raster indices whatever the algorithm.
+    pub poisson: cpu::Scratch,
+    pub dispersion: cpu::dispersion::Scratch,
+    /// The DIALS thresholds' strong pixels.
+    pub pixels: Vec<quicken_spotfinder::measure::Pixel>,
+}
+
 thread_local! {
-    static BUFFERS: std::cell::RefCell<(ImageBuf, cpu::Scratch, Profile)> =
-        std::cell::RefCell::new((ImageBuf::U16(Vec::new()), cpu::Scratch::default(), Profile::default()));
+    static BUFFERS: std::cell::RefCell<(ImageBuf, KernelScratch, Profile)> =
+        std::cell::RefCell::new((ImageBuf::U16(Vec::new()), KernelScratch::default(), Profile::default()));
 }
 
 impl Job {
@@ -653,7 +675,7 @@ impl Job {
             pixel_mask = None;
         }
         let static_mask = panel.static_mask(pixel_mask)?;
-        let (algorithm, filter) = algorithm_and_filter(params, &panel.kind)?;
+        let (threshold, filter) = threshold_and_filter(params, &panel.kind)?;
         let beam_centre = panel.beam_centre_px(beam.s0()).map(|c| (c[0], c[1]));
         let s0 = beam.s0();
         let rings = beam_centre.map(|c| {
@@ -676,7 +698,7 @@ impl Job {
             frames,
             static_mask,
             trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
-            algorithm,
+            threshold,
             filter,
             beam_centre,
             rings,
@@ -705,12 +727,13 @@ impl Job {
                 trusted_range: self.trusted_range,
             };
             let map = self.map;
-            if self.strong_counts.is_some() != scratch.strong_pixels.is_some() {
-                scratch.strong_pixels = self.strong_counts.as_ref().map(|_| Vec::new());
+            let strong_pixels = &mut scratch.poisson.strong_pixels;
+            if self.strong_counts.is_some() != strong_pixels.is_some() {
+                *strong_pixels = self.strong_counts.as_ref().map(|_| Vec::new());
             }
             let result = self.kernel(buf, &mask, scratch);
             lap(&mut t, &clock.kernel);
-            if let (Some(c), Some(s)) = (&self.strong_counts, &scratch.strong_pixels) {
+            if let (Some(c), Some(s)) = (&self.strong_counts, &scratch.poisson.strong_pixels) {
                 c.add(s);
             }
             let (height, _) = self.source.shape();
@@ -823,16 +846,58 @@ pub fn classifier(source: &dyn ImageSource, trusted: (f64, f64)) -> Option<Class
 }
 
 impl Job {
-    /// The fused threshold and labelling kernel on a decoded frame.
+    /// The threshold and labelling on a decoded frame.
     pub fn kernel(
         &self,
         buf: &ImageBuf,
         mask: &PixelMask,
+        scratch: &mut KernelScratch,
+    ) -> ImageSpots {
+        let (_, width) = self.source.shape();
+        match &self.threshold {
+            Threshold::PoissonLocal(p) => self.poisson_local(buf, mask, p, &mut scratch.poisson),
+            Threshold::Dispersion { p, extended } => {
+                let KernelScratch {
+                    poisson,
+                    dispersion,
+                    pixels,
+                } = scratch;
+                pixels.clear();
+                let counts = super::find_spots::strong_pixels(
+                    buf,
+                    &self.map,
+                    self.classifier.as_ref(),
+                    width,
+                    0,
+                    mask,
+                    p,
+                    *extended,
+                    dispersion,
+                    pixels,
+                );
+                if let Some(s) = poisson.strong_pixels.as_mut() {
+                    s.clear();
+                    s.extend(pixels.iter().map(|q| q.1 * width as u32 + q.0));
+                }
+                ImageSpots {
+                    spots: label::label_pixel_list(pixels, width),
+                    n_strong: counts.n_strong,
+                    n_valid: counts.n_valid,
+                }
+            }
+        }
+    }
+
+    /// The fused `poisson_local` threshold and labelling kernel.
+    fn poisson_local(
+        &self,
+        buf: &ImageBuf,
+        mask: &PixelMask,
+        p: &PoissonLocal,
         scratch: &mut cpu::Scratch,
-    ) -> quicken_spotfinder::ImageSpots {
+    ) -> ImageSpots {
         let (_, width) = self.source.shape();
         let map = self.map;
-        let p = &self.algorithm;
         match (buf, &self.classifier) {
             (ImageBuf::U16(v), Some(c)) => cpu::poisson_local(
                 v,
@@ -890,12 +955,14 @@ fn set_beam_centre(
 }
 
 /// The threshold and filter settings from the parameters.
-pub fn algorithm_and_filter(
+pub fn threshold_and_filter(
     params: &Params,
     panel_type: &str,
-) -> Result<(PoissonLocal, SpotFilter), String> {
-    let pl = &params.spotfinder.threshold.poisson_local;
-    let algorithm = PoissonLocal {
+) -> Result<(Threshold, SpotFilter), String> {
+    let th = &params.spotfinder.threshold;
+    check_threshold_scope(params)?;
+    let pl = &th.poisson_local;
+    let poisson_local = PoissonLocal {
         // PHIL kernel_size is (slow, fast), as in DIALS (`local.h`).
         kernel_size: (pl.kernel_size[1] as usize, pl.kernel_size[0] as usize),
         sigma_strong: pl.sigma_strong,
@@ -903,7 +970,14 @@ pub fn algorithm_and_filter(
         min_local: pl.min_local,
         min_count: pl.min_count,
     };
-    algorithm.validate()?;
+    poisson_local.validate()?;
+    let threshold = match th.algorithm {
+        Algorithm::PoissonLocal => Threshold::PoissonLocal(poisson_local),
+        Algorithm::Dispersion | Algorithm::DispersionExtended => Threshold::Dispersion {
+            p: super::find_spots::dispersion(&th.dispersion)?,
+            extended: th.algorithm == Algorithm::DispersionExtended,
+        },
+    };
     let f = &params.spotfinder.filter;
     let filter = SpotFilter {
         min_spot_size: match f.min_spot_size {
@@ -913,5 +987,69 @@ pub fn algorithm_and_filter(
         max_spot_size: f.max_spot_size.unwrap_or(u32::MAX),
         max_separation: f.max_separation.unwrap_or(f64::INFINITY),
     };
-    Ok((algorithm, filter))
+    Ok((threshold, filter))
+}
+
+/// Refuse parameters set in the scope of the algorithm not selected: `sigma_strong=4`
+/// alone means `poisson_local.sigma_strong`, which `algorithm=dispersion_extended` would
+/// otherwise silently ignore.
+fn check_threshold_scope(params: &Params) -> Result<(), String> {
+    let defaults = crate::params::screen::MASTER
+        .resolve(&[], &[])
+        .and_then(|r| Params::from_value(&r.value))
+        .map_err(|e| e.to_string())?;
+    let (th, d) = (&params.spotfinder.threshold, &defaults.spotfinder.threshold);
+    let (unused, used) = match th.algorithm {
+        Algorithm::PoissonLocal if th.dispersion != d.dispersion => ("dispersion", "poisson_local"),
+        Algorithm::Dispersion | Algorithm::DispersionExtended
+            if th.poisson_local != d.poisson_local =>
+        {
+            ("poisson_local", "dispersion")
+        }
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "spotfinder.threshold.{unused} parameters are set, but the algorithm uses \
+         spotfinder.threshold.{used} (set e.g. {used}.sigma_strong)"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn threshold(args: &[&str]) -> Result<Threshold, String> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let r = crate::params::screen::MASTER.resolve(&[], &args).unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        threshold_and_filter(&p, "SENSOR_PAD").map(|(t, _)| t)
+    }
+
+    #[test]
+    fn threshold_choice() {
+        assert!(matches!(threshold(&[]), Ok(Threshold::PoissonLocal(_))));
+        let Ok(Threshold::Dispersion { p, extended }) =
+            threshold(&["algorithm=dispersion_extended", "dispersion.sigma_strong=4"])
+        else {
+            panic!("expected dispersion_extended");
+        };
+        assert!(extended);
+        assert_eq!(p.sigma_strong, 4.0);
+        assert!(matches!(
+            threshold(&["algorithm=dispersion"]),
+            Ok(Threshold::Dispersion {
+                extended: false,
+                ..
+            })
+        ));
+    }
+
+    /// Parameters of the other algorithm's scope are refused, not ignored.
+    #[test]
+    fn threshold_scope_mismatch() {
+        let e = threshold(&["algorithm=dispersion_extended", "sigma_strong=4"]).unwrap_err();
+        assert!(e.contains("poisson_local parameters are set"), "{e}");
+        let e = threshold(&["dispersion.sigma_background=5"]).unwrap_err();
+        assert!(e.contains("dispersion parameters are set"), "{e}");
+    }
 }
