@@ -6,7 +6,8 @@ Detailed design for deciding which of a few candidate unit cells a serial datase
 ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)); how the results are
 judged is [validation.md](validation.md).
 
-Status: **design only** (2026-11-27). Nothing here is implemented.
+Status (2026-11-27): §2 is implemented (M10) in `quicken-index` and `screen`, except
+where marked *not yet*. §3 and §4 are design only.
 
 ---
 
@@ -55,8 +56,15 @@ For candidate k (cell and space group):
 - **Lines:** the unique q_j of all reflections allowed by the space group (systematic
   absences applied, so centring matters), with multiplicity m_j, up to the data's q_max.
 - **Comb:** `C_k(q) = Σ_j m_j · N(q; q_j, σ(q)) / ρ̄_k(q)`, where ρ̄_k is the same sum
-  smoothed on a scale much wider than the line spacing. C_k has a local mean of 1: it
-  carries the line *structure* and none of the smooth envelope.
+  averaged over ±3σ(q) (a box; 1 where there are no lines). C_k has a local mean of 1
+  on the scale of a few line widths: it carries the line *structure* and none of the
+  envelope. **Decided 2026-11-27, after the first PAL runs:** the design normalised by
+  the lines' smooth density (4πq²V) instead, which left C_k with structure on the
+  scale of the background's smoothing; with wide σ and w → 1 every candidate (and the
+  decoy) then fitted the slow variations of the spot density that b misses (masked
+  strips, gaps, the beamstop edge), and the wrong cell won on 2 of 4 runs. The
+  high-pass comb can only gain from spots concentrated on lines relative to their
+  immediate neighbourhood.
 - **Background:** b(q), the density of observed spots smoothed on the same wide scale.
   It absorbs everything smooth that is common to all hypotheses: the Lorentz factor,
   intensity fall-off, detector coverage, the beamstop and the noise spots.
@@ -79,23 +87,36 @@ contributes nothing by itself.
 
 **Line width** σ(q) combines the spot-centroid error (from `screen`'s spot sizes), the
 beam-centre and distance uncertainty that remains after fitting (§2.3), and the bandwidth
-within one shot: σ² = σ_spot² + (q · Δλ/λ)². Fitted per candidate within bounds, or fixed
-from the data (PHIL, §2.6).
+within one shot: σ² = σ_spot² + (q · Δλ/λ)². Fitted per candidate within
+[0.22, 2.7] × its start (0.3 px of centroid error, converted to q at the median spot).
+The true cells on PAL data fit at 0.4–0.75 px; wider caps (4.5×, 33×) let sparse wrong
+combs widen their lines over clusters of spots (§5).
 
 ### 2.3 Geometry: global nuisances and per-shot jitter
 
 - **Global (per dataset, per candidate):** beam centre (x, y), and one q scale s. The
   detector distance and the mean wavelength are almost degenerate (both scale q at low
   angle), so they are fitted together as s and reported as an equivalent distance. Also
-  w_k, and σ if it isn't fixed. Priors are the stated uncertainties (§2.6), centred on
-  the header values or on `screen`'s beam-centre estimate
-  ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)). Fitted by
-  maximising the log posterior (Nelder–Mead or Gauss–Newton over 4–5 parameters); the
-  posterior over candidates uses a Laplace approximation over them, so the null (which
-  has no geometry parameters) is fairly penalised.
+  w_k and σ. Gaussian priors from `geometry.uncertainty` (§2.6) on the offset and
+  ln s, centred on the header geometry (centring them on `screen`'s beam-centre
+  estimate: *not yet*); σ is bounded (§2.2) and w has a flat prior. The beam-centre offset is linear in each spot's q
+  (`q + ∂q/∂x·dx + ∂q/∂y·dy`, the gradients stored per spot).
+- **Fitting** (`Model::fit`): a grid over (dx, dy, ln s) within ±2σ / ±3σ of the priors,
+  scored on the pooled q histogram of a subsample of `cell.search_frames` frames with
+  the lines 4× wider and widened by the jitter (so the frames can be pooled and the steps
+  coarse); Nelder–Mead on the full per-frame model from the two best distinct grid
+  points on that subsample; a final Nelder–Mead on up to 4× as many frames; then the
+  per-frame terms on all frames. The scale is the multimodal direction (the comb
+  aliases), which is why the grid comes first. The lines are merged into bins of 1/8 of
+  the narrowest allowed line width once per candidate, so a big cell's comb costs no
+  more to rebuild than a small one's.
+- **Comparison:** candidates are ranked by the maximised log posterior (they have the
+  same 5 parameters, so a Laplace correction would mostly cancel; not done). Against
+  the null (no parameters) the log line warns when the best ln LR is below
+  (5/2)·ln(frames), a BIC-style penalty.
 - **Per shot:** each frame f has its own q scale κ_f = λ̄ / λ_f from wavelength jitter,
-  with prior κ_f ~ N(1, σ_λ). It is integrated out per frame, on a fixed grid
-  (≈ 41 points over ±4σ_λ):
+  with prior κ_f ~ N(1, σ_λ). It is integrated out per frame, on a grid over ±3σ_λ
+  fine enough that a line at q_max moves by at most σ/2 between points (3–31 points):
 
   ```
   L_fk = ∫ p(κ) · Π_i (1 + w_k (C_k(κ · s · q_i) − 1)) dκ
@@ -112,22 +133,60 @@ from the data (PHIL, §2.6).
 - Per candidate: total log Bayes factor against the null and against each other
   candidate, posterior probability, fitted geometry (beam centre, equivalent distance,
   σ, w), and the bootstrap interval (§2.5).
-- Per frame (table columns, later): `cell_llr_<k>`, the log-likelihood ratio of each
+- Per frame (table columns, *not yet*): `cell_llr_<k>`, the log-likelihood ratio of each
   candidate against the null. That's the per-frame cell assignment if a dataset ever
   turns out to be a mixture, at no extra cost.
-- A plot: the pooled q histogram (b-normalised, so the smooth envelope is flat) with each
-  candidate's lines overlaid at its fitted geometry. It also shows when none of the
-  candidates fits.
-- Log lines, as for the beam-centre estimates: a running total during screening, and
-  "decisive" once the bootstrap lower bound of the best log Bayes factor against the
-  runner-up passes `cell.decisive` (default ln 100).
+- `output.cells` (JSON): the fits, the comparison, and for plotting the pooled q
+  histogram (2000 bins, at the best candidate's fitted geometry) with its smooth
+  background and each candidate's lines. `tools/plot_cells.py` draws it: histogram ÷
+  background over each candidate's lines.
+- Log lines at the end of screening (a running total during screening: *not yet*): a
+  table of the candidates and "decisive" when the bootstrap 5th percentile of the best
+  log Bayes factor over the runner-up passes `cell.decisive` (default ln 100).
 
 ### 2.5 Streaming, independence and failure modes
 
-- **Streaming:** with the global nuisances fixed, each frame adds `log L_fk` per
-  candidate and the totals just add up. Refit the global nuisances on a growing pool
-  (e.g. after 200, 1000, 5000 hits, then every 5000), then re-sum. Tabulate each C_k on a
-  fine q grid so a spot costs a lookup.
+- **Streaming (*not yet*):** with the global nuisances fixed, each frame adds `log L_fk`
+  per candidate and the totals just add up. Refit the global nuisances on a growing pool
+  (e.g. after 200, 1000, 5000 hits, then every 5000), then re-sum. Each C_k is already
+  tabulated on a fine q grid, so a spot costs a lookup. Now the spots are gathered while
+  screening (frames with ≥ `cell.min_spots`, a reservoir sample of `cell.max_frames`)
+  and fitted at the end.
+- **Fixed-pattern spots** (found on PAL data, 2026-11-27): a spot that recurs at the same
+  pixel has a constant q, which looks like a powder line to every candidate. Before
+  fitting, spots on or next to a hot pixel (`hot_pixels.fraction`, counted during the
+  same screening) are left out, then spots in 2×2-pixel cells (with their 8 neighbours)
+  that hold spots on ≥ `cell.max_recurrence` (2%) of the frames, then frames left with
+  fewer than `cell.min_spots`. Preferred orientation also repeats Bragg spots, so the
+  second filter can cost real evidence: 0.02 removed 66% of a hewl run's spots, so it
+  is off by default (`cell.max_recurrence`).
+- **Rings** (found on PAL data, 2026-11-27) put many spots at one d on a frame, and
+  every candidate gains from them: before ring rejection the wrong cells scored ln LR
+  in the thousands and the wrong cell won on 2 of 4 runs. Three layers:
+  - *Per frame*, as each frame is gathered: a frame's spots within 2 px (of q) of each
+    other, at least `cell.ring_spots` (6) of them and 4× the frame's mean density, are
+    left out. One crystal puts at most a few spots on a powder line per frame. On the
+    PAL runs this removes 30–58% of spots (ring-noisy samples).
+  - *Across the dataset*, after collation (no second pass over the images): the
+    per-frame ring finder of `screen` ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback))
+    runs on every frame, misses included; its rings' d are collected, binned at 2 px of
+    q, and bins found on ≥ `cell.min_ring_frames` (1%) of the frames and ≥ 3× the bins
+    2–6 away are left out with a bin either side. This finds rings too weak to see on
+    most frames; on PAL CcP run 200 it finds the 4.40–4.55 Å ring that the beamtime's
+    integration excluded by hand, and 3.8 and 2.06 Å. Without the local-peak test it
+    merged scattered detections into broad bands (10–25 Å).
+  - *Known rings*: ice by default (`cell.exclude_ice`), others with
+    `cell.exclude_resolution_range`.
+- **Centroid bias near the beamstop:** `screen`'s centroids are not background
+  subtracted, and the background rising towards the beam pulls them inward. On PAL
+  hewl run 100 the d 36 and 23 Å peaks sat ~0.8 px inside their lines while lines past
+  d 12 Å matched to 1e-4 Å⁻¹; the low-resolution peaks then pulled the scale fit. So
+  `cell.d_max` defaults to 15 Å.
+- **Candidate cells are approximate:** a cryo cell against room-temperature data, or a
+  cell from another beamtime. The fitted scale absorbs an isotropic difference
+  (`cell.scale_uncertainty`, 2%, in quadrature with the geometry); the PAL TDO_31 data
+  fit at 1.025–1.035, matching xia2.ssx's cells (116.4–117.5 against 114.3 Å) times the
+  refined distance (117.2 against 118.0 mm). Anisotropic differences are not modelled.
 - **Independence is assumed and isn't true.** Preferred orientation repeats the same
   spots from frame to frame (albion: 92% of strong spots recur), and bright frames
   dominate. The raw log Bayes factor is overconfident. A bootstrap over **frames**
@@ -136,28 +195,48 @@ from the data (PHIL, §2.6).
   within the prior on s can't be told apart by this test. Before screening, check each
   pair (correlate their combs over the allowed scale range) and warn.
 - **Sub- and supercells:** the evidence between them comes only from the extra lines.
-  Flag related pairs (via Niggli reduction) in the log.
+  Flag related pairs (via Niggli reduction) in the log (*not yet*).
 - **Unknown cell:** if no candidate beats the null clearly, say so. Also include a
-  decoy, a random cell of similar volume, in the report, so the log Bayes factor of a
-  wrong cell is visible.
+  decoy in the report (the first candidate's cell with its edges × 1.11, 0.92, 1.08,
+  same angles and space group), so the score of a wrong cell of a similar kind is
+  visible; the log warns when the decoy scores as well as a candidate.
 
-### 2.6 Parameters (proposed PHIL)
+### 2.6 Parameters
+
+In `screen`'s master PHIL (`crates/quicken/src/params/screen.phil`, with the help
+text):
 
 ```
 cell {
-  candidates = None          # multiple: "name: a b c al be ga space_group"
-  d_max = None               # q window; default: beamstop edge to detector corner
-  d_min = None
-  decisive = 4.6             # ln Bayes factor, bootstrap lower bound
+  candidate = "CcP: 51.7 76.6 107.4 90 90 90 P212121"   # .multiple
+  d_max = None              # default: 15 Å (centroid bias near the beamstop, §2.5)
+  d_min = None              # default: the spots' 98th percentile, not below 2.5 Å
+  exclude_resolution_range = None   # .multiple, d range (Å)
+  exclude_ice = True
+  min_spots = 30
+  scale_uncertainty = 0.02  # the candidate cell vs the true one, isotropic
+  max_recurrence = None     # e.g. 0.02; off: preferred orientation repeats Bragg spots
+  ring_spots = 6            # per-frame rings (§2.5)
+  min_ring_frames = 0.01    # dataset rings (§2.5)
+  max_frames = 20000
+  search_frames = 1000
+  decisive = 4.6
   decoy = True
 }
-geometry.uncertainty {
-  beam_centre = 5            # px, 1σ about the header (or estimated) centre
-  distance = 1.0             # mm, 1σ
-  wavelength_jitter = 0.002  # relative rms, per shot
-  bandwidth = 0.002          # relative rms, within one shot
+geometry.uncertainty {      # 1σ
+  beam_centre = 3           # px
+  distance = 1.0            # mm
+  wavelength = 0.002        # mean, relative
+  wavelength_jitter = 0.002 # shot to shot, relative rms
+  bandwidth = 0.001         # within a shot, relative rms
 }
+output.cells = None         # JSON (§2.4)
 ```
+
+Space groups are looked up by number, Hermann–Mauguin symbol (with or without spaces,
+short monoclinic forms, `R3`/`H3`/`R 3:R`) or `hall:<symbol>`, from a table of gemmi's
+564 settings (`tools/gen_spacegroups.py`); the operations come from the Hall symbol, and
+a test checks every setting's operations and absences against gemmi's.
 
 ---
 
@@ -208,17 +287,40 @@ useful part of the powder pattern.
 ## 5. Validation
 
 The powder likelihood is a `screen` feature, judged by usefulness
-([validation §3](validation.md#3-usefulness-metrics)):
+([validation §3](validation.md#3-usefulness-metrics)).
 
-- **albion** (known cell from `dials.ssx_index`: the P1 cell 44.0, 44.2, 44.3 Å, 109.4°
-  is body-centred cubic, a ≈ 51 Å): candidates are the true cell, two unrelated decoys
-  (e.g. thaumatin and lysozyme cells), and the true cell scaled by 3% (just outside a
-  tight distance prior). Report: the posterior, the number of hits needed to become
-  decisive, the bootstrap interval, and that the scaled cell is flagged as degenerate
-  when its scale is inside the prior.
-- **Synthetic:** random orientations of a known cell with added noise spots, a known beam
-  offset and known per-shot jitter. Recover the cell, the offset and the jitter scale.
-- **PAL run 15** (XFEL) once its candidate cells are known.
+- **Synthetic** (`powder::tests`): 300 stills of the CcP cell, 30% noise spots, a
+  (1.5, −1.0) px beam offset and 0.2% jitter, against TDO_31, hewl and a decoy: picks
+  CcP decisively and recovers the offset to < 0.3 px and the scale to < 0.1%.
+- **PAL beamtime (`ue_261126_SFX`, 2026-11-27)**, against the four `pal.yaml` cells
+  (CcP, TDO_21, TDO_31, hewl), with the beamtime mask and its ring exclusions, all
+  defaults as now (rings, σ ≤ 2.7×, ±3σ high-pass, d 15–2.5 Å, 2% cell scale). Truth:
+  `proc/pal.sqlite` annotations and xia2.ssx's cells. The spot pools were dumped
+  (`QUICKEN_CELLS_DUMP`) and fitted with `crates/index/examples/cells_fit.rs`.
+
+  | Run | Truth | Best | ln B over runner-up (bootstrap 5%) | Notes |
+  |---|---|---|---|---|
+  | 283 | TDO_31 | TDO_31 ✓ | 1291 (1205) | 4622 frames; wrong cells ≤ 161 |
+  | 293 | TDO_31 | TDO_31 ✓ | 298 (249) | 4377 frames; wrong cells ≤ 93 |
+  | 224 | CcP | CcP ✓ | 36 (8.4) | 853 frames; scale 1.006, offset (−1.6, +1.2) px as the ring fits |
+  | 200 | CcP | hewl ✗ | 68 (45) | 273 frames; weak (xia2.ssx never integrated it): CcP has ≤ +10 near its true scale |
+  | 100 | hewl | hewl | 2079 (1850) | extremely ring-noisy, low-resolution only: no answer should be confident here |
+
+  **Decoys show the comparison is not calibrated.** Fitting a perturbed copy of each
+  candidate (edges × 1.11, 0.92, 1.08) alongside: the hewl-shaped decoy scored 303 on
+  CcP run 224 (CcP 121), 332 on TDO run 293 (TDO_31 392), 1915 on hewl run 100. Small,
+  high-symmetry cells have few lines of high multiplicity; with 5 free parameters they
+  align with whatever clustering of spots is left (strong reflections, preferred
+  orientation, ring residue). The bootstrap over frames does not see this. So the
+  verdict is trustworthy only where the true cell's evidence is large against every
+  decoy, as on the TDO runs; a calibration against decoys of each candidate is open
+  (§6).
+
+  Before the ring rejection and the narrower lines (first version, 2026-11-27) the wrong
+  cell won on runs 100 and 293, every candidate scored in the thousands with w → 1, and
+  fitted scales sat at the edge of the search.
+- **albion** (Mac only): the true body-centred cubic cell (a ≈ 51 Å) against unrelated
+  decoys and the cell scaled by 3%; not yet run.
 
 `index` (§4) will be validated against `dials.ssx_index`: indexed images and cells.
 
@@ -229,3 +331,9 @@ The powder likelihood is a `screen` feature, judged by usefulness
 - The real-space vs FFT method for §4.1.
 - Whether the per-frame κ_f posterior is good enough to report as a per-shot wavelength.
 - Whether to fit σ or fix it from the spot sizes.
+- **Calibration against decoys** (§5): score each candidate against a few perturbed
+  copies of itself (same symmetry and volume class, geometry fixed at the candidate's
+  own fit, so cheap), and call a candidate only when it stands out from its own decoys
+  as well as from the other candidates.
+- Centroid bias near the beamstop: background-subtracted centroids would let the
+  low-resolution lines (the most discriminating for big cells) back in.

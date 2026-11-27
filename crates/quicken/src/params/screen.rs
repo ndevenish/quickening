@@ -20,6 +20,36 @@ pub struct Params {
     pub hot_pixels: HotPixels,
     pub images: Images,
     pub spotfinder: Spotfinder,
+    pub cell: Cell,
+}
+
+/// `cell`: the candidate-cell likelihood (docs/indexing.md §2).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Cell {
+    pub candidate: Vec<String>,
+    pub d_max: Option<f64>,
+    pub d_min: Option<f64>,
+    pub scale_uncertainty: f64,
+    pub exclude_resolution_range: Vec<[f64; 2]>,
+    pub exclude_ice: bool,
+    pub min_spots: u32,
+    pub max_recurrence: Option<f64>,
+    pub ring_spots: Option<usize>,
+    pub min_ring_frames: Option<f64>,
+    pub max_frames: usize,
+    pub search_frames: usize,
+    pub decisive: f64,
+    pub decoy: bool,
+}
+
+/// `geometry.uncertainty` (1σ).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Uncertainty {
+    pub beam_centre: f64,
+    pub distance: f64,
+    pub wavelength: f64,
+    pub wavelength_jitter: f64,
+    pub bandwidth: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -32,6 +62,7 @@ pub struct HotPixels {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Geometry {
     pub fast_slow_beam_centre: Option<[f64; 2]>,
+    pub uncertainty: Uncertainty,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -54,6 +85,7 @@ pub struct Output {
     pub masked_nxs: Option<String>,
     pub images: Option<String>,
     pub overlays: Option<String>,
+    pub cells: Option<String>,
 }
 
 /// `images`: how `output.images` draws the frames.
@@ -220,6 +252,29 @@ mod tests {
             .unwrap();
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.geometry.fast_slow_beam_centre, Some([1000.5, 1100.0]));
+    }
+
+    #[test]
+    fn cell_candidates() {
+        let r = MASTER.resolve(&[], &[]).unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert!(p.cell.candidate.is_empty());
+        assert!(p.cell.exclude_resolution_range.is_empty());
+        let r = MASTER
+            .resolve(
+                &[],
+                &[
+                    "candidate=a: 10 10 10 90 90 90 P23".into(),
+                    "candidate=b: 20 20 20 90 90 90 I23".into(),
+                    "exclude_resolution_range=4.4,4.5".into(),
+                    "wavelength_jitter=0".into(),
+                ],
+            )
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.cell.candidate.len(), 2);
+        assert_eq!(p.cell.exclude_resolution_range, vec![[4.4, 4.5]]);
+        assert_eq!(p.geometry.uncertainty.wavelength_jitter, 0.0);
     }
 
     #[test]

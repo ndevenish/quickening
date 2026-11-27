@@ -48,6 +48,11 @@ output {
             "in another viewer. Pixel coordinates (fast, slow), pixel i spanning"
             "[i, i+1)."
     .type = str
+  cells = None
+    .help = "Write the candidate-cell result (cell.candidate) here as JSON: each"
+            "candidate's fit and score, and the pooled 1/d histogram with each"
+            "candidate's lines, for tools/plot_cells.py."
+    .type = str
 }
 images
   .help = "How output.images draws the frames."
@@ -93,6 +98,108 @@ geometry {
             "the beam-centre estimates against a known shift."
     .type = floats(size=2)
     .expert_level = 1
+  uncertainty
+    .help = "How well the geometry is known, for cell.candidate: the beam centre,"
+            "distance and mean wavelength are fitted within these (1 sigma), and"
+            "each shot's wavelength is integrated over its jitter."
+  {
+    beam_centre = 3
+      .help = "Beam centre (px)."
+      .type = float(value_min=0)
+    distance = 1.0
+      .help = "Detector distance (mm)."
+      .type = float(value_min=0)
+    wavelength = 0.002
+      .help = "Mean wavelength, relative."
+      .type = float(value_min=0)
+    wavelength_jitter = 0.002
+      .help = "Shot-to-shot wavelength jitter, relative rms (XFEL; 0 for a"
+              "synchrotron)."
+      .type = float(value_min=0)
+    bandwidth = 0.001
+      .help = "Bandwidth within one shot, relative rms: lines widen by q times this."
+      .type = float(value_min=0)
+  }
+}
+cell
+  .help = "Say which of a few candidate unit cells the crystals have, from where"
+          "the spots of all hits fall in 1/d (a virtual powder pattern;"
+          "docs/indexing.md). Serial data only."
+{
+  candidate = None
+    .help = "A candidate: '[name:] a b c alpha beta gamma space_group', e.g."
+            "'CcP: 51.7 76.6 107.4 90 90 90 P212121'. Repeat for each candidate."
+    .type = str
+    .multiple = True
+  d_max = None
+    .help = "Use spots of d below this (Å). None: 15 Å, or the spots' 0.5th"
+            "percentile of 1/d if higher. Nearer the beamstop the rising background"
+            "pulls spot centroids inward."
+    .type = float(value_min=0, allow_none=True)
+  d_min = None
+    .help = "Use spots of d above this (Å). None: from the spots (their 98th"
+            "percentile of 1/d), but not below 2.5 Å (beyond it protein cells'"
+            "lines overlap)."
+    .type = float(value_min=0, allow_none=True)
+  scale_uncertainty = 0.02
+    .help = "How far (relative, 1 sigma) the true cell may be from a candidate's, as"
+            "an overall scale: candidate cells are often from another temperature"
+            "or crystal (room-temperature hewl is 2.5% larger than cryo). Combined"
+            "with geometry.uncertainty in the fitted scale."
+    .type = float(value_min=0)
+  exclude_resolution_range = None
+    .help = "Leave out spots in this d range (Å, either order), e.g. salt or ice"
+            "rings. Repeat for several."
+    .type = floats(size=2)
+    .multiple = True
+  exclude_ice = True
+    .help = "Leave out spots on the ice rings (DIALS' ice-ring widths)."
+    .type = bool
+  min_spots = 30
+    .help = "Use only frames with at least this many spots (the hit proxy), after"
+            "leaving out spots on hot pixels (hot_pixels.fraction) and recurring"
+            "ones (max_recurrence)."
+    .type = int(value_min=1)
+  max_recurrence = None
+    .help = "Leave out spots at pixels (2x2 cells with their neighbours) that hold"
+            "spots on at least this fraction of the frames: fixed patterns too weak"
+            "to be hot pixels, whose constant 1/d would look like a powder line."
+            "Preferred orientation also repeats Bragg spots (0.02 removed 66% of a"
+            "PAL hewl run's spots), so off by default. None: keep them."
+    .type = float(value_min=0, value_max=1, allow_none=True)
+    .expert_level = 1
+  ring_spots = 6
+    .help = "Leave out a frame's spots that lie on a ring: at least this many (and"
+            "4x the frame's mean density) within 2 px of 1/d. One crystal puts at"
+            "most a few spots on a powder line per frame; rings (ice, salt, the"
+            "sample holder) put many, and would look like lines to every candidate."
+            "None: keep them."
+    .type = int(value_min=2, allow_none=True)
+    .expert_level = 1
+  min_ring_frames = 0.01
+    .help = "Leave out the d ranges where screen's ring finder found a ring on at"
+            "least this fraction of all the screened frames (hits and misses):"
+            "rings across the dataset that are too weak to see on most frames. None:"
+            "don't."
+    .type = float(value_min=0, value_max=1, allow_none=True)
+    .expert_level = 1
+  max_frames = 20000
+    .help = "Keep at most this many frames' spots (a uniform random sample)."
+    .type = int(value_min=10)
+    .expert_level = 1
+  search_frames = 1000
+    .help = "Frames used for the geometry search, before the final fit on all."
+    .type = int(value_min=10)
+    .expert_level = 1
+  decisive = 4.6
+    .help = "Call the best candidate decisive when its ln Bayes factor over the"
+            "runner-up is above this in 95% of a bootstrap over frames (4.6:"
+            "100 to 1)."
+    .type = float
+  decoy = True
+    .help = "Also fit a decoy (the first candidate's cell with its edges 8-12%"
+            "off), to show what a wrong cell scores."
+    .type = bool
 }
 beam_centre {
   max_offset = 16

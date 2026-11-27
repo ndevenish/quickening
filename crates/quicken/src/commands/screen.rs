@@ -137,6 +137,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .map(|p| OverlayWriter::create(Path::new(p)))
         .transpose()?;
     let mut hot: Option<HotCounts> = None;
+    let mut cells = super::cells::Collector::new(params)?;
     let mut n_frames = 0usize;
     let start = Instant::now();
     // All the models first, so a file that can't be screened with the others is refused
@@ -191,6 +192,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             job.source.shape().0,
             job.source.pixel_type()
         );
+        if let Some(c) = &mut cells {
+            c.start_file(job.geometry.as_ref(), job.rotation);
+        }
         if params.beam_centre.estimate && job.rotation {
             info!(
                 "Beam centre: no spot-based dataset estimate for rotation data (it needs many \
@@ -216,10 +220,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             let Frame {
                 row,
                 spots,
+                ring_d,
                 overlay,
             } = frame;
             if let Some(c) = &mut cloud {
                 c.add(row.image as usize, &spots);
+            }
+            if let Some(c) = &mut cells {
+                c.add_rings(&ring_d);
+                c.add(&spots);
             }
             if row.beam_dx.is_finite() && row.beam_dy.is_finite() {
                 fits.push((row.beam_dx, row.beam_dy));
@@ -283,6 +292,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         );
     }
     report_hot_pixels(hot.as_ref(), &inputs[0], params, n_frames)?;
+    if let Some(c) = cells {
+        let hot_mask = match (&hot, params.hot_pixels.fraction) {
+            (Some(h), Some(f)) if n_frames >= params.hot_pixels.min_frames => {
+                Some((hot::hot_pixels(&h.counts.counts(), n_frames, f), h.shape.1))
+            }
+            _ => None,
+        };
+        c.report(params, hot_mask.as_ref().map(|(m, w)| (&m[..], *w)))?;
+    }
     if let Some(w) = overlays {
         w.finish()?;
         info!(
@@ -892,6 +910,8 @@ fn select_from_table(path: &Path, params: &Params) -> CommandResult {
 pub struct Frame {
     pub row: FrameRow,
     pub spots: Vec<(f32, f32)>,
+    /// The resolution (Å) of each ring found on the frame.
+    pub ring_d: Vec<f32>,
     /// What `output.overlays` records; only when it or `output.images` is asked for.
     pub overlay: Option<FrameOverlay>,
 }
@@ -1421,6 +1441,9 @@ impl Job {
                 g.analyse(profile, &ring_points)
             });
             lap(&mut t, &clock.post);
+            let ring_d: Vec<f32> = rings
+                .as_ref()
+                .map_or(Vec::new(), |r| r.rings.iter().map(|g| g.d as f32).collect());
             let row = FrameRow {
                 image: raw.index as u32 + 1,
                 n_spots,
@@ -1484,6 +1507,7 @@ impl Job {
             Ok(Frame {
                 row,
                 spots,
+                ring_d,
                 overlay,
             })
         })
