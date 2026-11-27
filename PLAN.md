@@ -426,7 +426,7 @@ Decided (2026-11-27):
 24. **`force_2d`:** not supported ([phil §6](docs/phil.md#6-unsupported-dials-parameters-and-provenance)).
 25. **Pixel storage:** pixels stay in their stored type; wide sums only off the fast path ([ingest §4](docs/ingest.md#4-pixel-type-and-bit-depth), [spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 26. **DIALS bugs:** not reproduced bug for bug where a correct version is simpler or faster ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
-27. **Parity criterion:** exact parity with `dials.find_spots` (spot counts per image and spots); revisit only if a big problem turns up. Decision 16's rounding flips are the one known exception class.
+27. **Parity criterion:** exact parity with `dials.find_spots` (spot counts per image and spots); revisit only if a big problem turns up. Floating-point ordering and rounding differences are accepted (2026-11-27): DIALS' double accumulation (decision 16), FMA contraction in DIALS' arm64 build, and the reordering optimised kernels need. Each must be shown to be one by a test or an investigation ([validation §2](docs/validation.md#2-parity-harness)).
 28. **`output.shoeboxes`:** default `False` in quicken (DIALS defaults `True`; the parity harness sets it explicitly on both sides).
 29. **`-o`:** kept as a quicken alias of `output.reflections`.
 30. **`/nx_reflections`:** not written; `dials.ssx_index` runs on quicken's `.refl` without it ([validation §2](docs/validation.md#2-parity-harness)).
