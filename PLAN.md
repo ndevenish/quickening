@@ -14,6 +14,7 @@ This file is the top-level plan. Detailed designs live in `docs/`:
 | [docs/phil.md](docs/phil.md) | PHIL parameters: phil-rs, its known bugs, architecture, `--help` |
 | [docs/ingest.md](docs/ingest.md) | Image ingest: pipeline, streamed decode, supported layouts, pixel type and bit depth |
 | [docs/spotfinding.md](docs/spotfinding.md) | Threshold algorithms, hit-finding outputs, kernel structure, CPU/GPU acceleration, `quicken screen` |
+| [docs/indexing.md](docs/indexing.md) | Candidate-cell choice in `screen` (powder likelihood), `quicken index` |
 | [docs/validation.md](docs/validation.md) | Reference datasets, parity harness, usefulness metrics, benchmarks |
 | [docs/formats.md](docs/formats.md) | On-disk formats: `.expt`, `.refl`, `.reflex` notes, Eiger chunks |
 | [docs/plan-review-2026-11-26.md](docs/plan-review-2026-11-26.md) | Historical review snapshot, superseded by this plan |
@@ -111,6 +112,8 @@ quickening/
       src/gpu/               #   wgpu / cuda (later)
     screen/                  # per-frame features (FWHM, rings, beam centre), Arrow table,
                              #   selection-expression parser
+    index/                   # (M10, not yet created) cells, reflection lists, candidate-cell
+                             #   likelihood, indexing (docs/indexing.md)
     nxsubset/                # NeXus file of selected frames (VDS over the data files);
                              #   HDF5/NeXus only, independent of the other crates
     accel/                   # backend trait, CPU feature detection, dispatch, buffer pools
@@ -122,7 +125,8 @@ quickening/
 
 Package names: `dx2rs` and `quicken` keep their names. The other crates are published
 under a `quicken-` prefix (`quicken-h5io`, `quicken-codecs`, `quicken-accel`,
-`quicken-reflection`, `quicken-spotfinder`, `quicken-screen`, `quicken-nxsubset`) so their generic directory names don't read as
+`quicken-reflection`, `quicken-spotfinder`, `quicken-screen`, `quicken-nxsubset`, and
+later `quicken-index`) so their generic directory names don't read as
 third-party crates. Workspace settings: edition 2024, `rust-version = "1.100"` (no
 `rust-toolchain.toml` pin; use the current stable), release profile with fat LTO and one
 codegen unit, and dependencies optimised in dev builds.
@@ -392,6 +396,9 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M6 ✅ | Rotation 3D merge | Rotation spots match DIALS on `thaumatin_i03_rotation` |
 | M7 (started: aarch64 `screen` and `fs` kernels and bitshuffle; `criterion` micro-benchmarks, `i32` dispersion sums, banded single-image threading in `fs`; x86 to do; validation §4) | Performance: pipeline, fused SIMD kernels (multiversion) for all algorithms, buffer pools, benchmarks; decide fusion granularity | Documented frames/s for `screen` and `fs`; fused paths bit-identical to staged references |
 | M8 | GPU backend (`wgpu` first; [spotfinding §3.3](docs/spotfinding.md#33-gpu-not-in-the-initial-pass-behind-a-backend-trait)) | Bit-identical to the staged references on macOS and Linux; throughput numbers |
+| M10 | Candidate cells in `screen` ([indexing §2](docs/indexing.md#2-candidate-cells-in-screen-the-powder-likelihood)): `quicken-index` crate (cells, space-group absences, reflection lists), powder likelihood with global geometry fit and per-shot wavelength jitter integrated out, frame bootstrap, report and line-overlay plot | albion picks its cell against decoys, with hits-to-decisive reported; a scale-degenerate decoy is flagged; synthetic recovery of cell, beam offset and jitter ([indexing §5](docs/indexing.md#5-validation)) |
+| M11 | `quicken index` for stills ([indexing §4](docs/indexing.md#4-quicken-index)): no prior knowledge by default, candidate cells optional | Indexed images and cells compared with `dials.ssx_index` on albion and the grid scans |
+| M12 | `screen index.sample=`: cell suggestion from indexing a sample of hits ([indexing §4.3](docs/indexing.md#43-in-screen-an-opt-in-cell-suggestion)) | Suggests albion's cell |
 | M9 | General image layouts: split-frame VDS (e.g. Jungfrau module mosaics), sub-frame chunks, further filters ([ingest §3](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical vs dxtbx on a split-frame VDS dataset; streaming and fused paths still bit-identical |
 
 M1–M3 can partly run in parallel. `screen` (M4) comes first because rapid feedback is the
@@ -436,6 +443,7 @@ Decided (2026-11-27):
 28. **`output.shoeboxes`:** default `False` in quicken (DIALS defaults `True`; the parity harness sets it explicitly on both sides).
 29. **`-o`:** kept as a quicken alias of `output.reflections`.
 30. **`/nx_reflections`:** not written; `dials.ssx_index` runs on quicken's `.refl` without it ([validation §2](docs/validation.md#2-parity-harness)).
+31. **`index` name:** full indexing, no prior knowledge by default, candidate cells optional; choosing between candidate cells from pooled spots is in `screen`; both use a `quicken-index` library crate ([indexing §1](docs/indexing.md#1-scope-and-names)).
 
 Open:
 
