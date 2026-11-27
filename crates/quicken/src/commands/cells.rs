@@ -10,6 +10,10 @@ use quicken_index::powder::{self, Background, Fit, Model, Pool, Settings};
 use quicken_screen::rings::ICE_D;
 use tracing::{info, warn};
 
+use super::cells_file::{
+    CandidateFit, CellsFile, Histogram, Lines, Parameters, SCHEMA_ID, SCHEMA_VERSION, SpotsLeftOut,
+    Status, Warning, WarningCode,
+};
 use crate::params::screen::Params;
 
 /// A ring is `cell.ring_spots` spots of one frame within this many pixels of q.
@@ -305,22 +309,45 @@ impl Collector {
     /// `status` says which. `hot`: the hot-pixel mask (`true` = hot) and its width,
     /// when counted.
     pub fn report(mut self, params: &Params, hot: Option<(&[bool], usize)>) -> Result<(), String> {
-        let header = Header {
+        let mut file = CellsFile {
+            schema: SCHEMA_ID,
+            schema_version: SCHEMA_VERSION,
+            program: "quicken screen",
+            quicken_version: env!("CARGO_PKG_VERSION"),
+            status: Status::TooFewFrames,
+            summary: String::new(),
+            warnings: Vec::new(),
+            decisive_threshold: params.cell.decisive,
             inputs: std::mem::take(&mut self.inputs),
-            beam_centre: self.beam_centre,
-            screened: self.screened,
-            seen: self.seen,
+            header_beam_centre_px: self.beam_centre,
+            frames_screened: self.screened,
+            frames_with_min_spots: self.seen,
+            parameters: Parameters {
+                cell: params.cell.clone(),
+                geometry_uncertainty: params.geometry.uncertainty.clone(),
+            },
+            spots_left_out: SpotsLeftOut::default(),
+            frames: 0,
+            rings_found_d: None,
+            d_range: None,
+            d_excluded: None,
+            spots: None,
+            best: None,
+            runner_up: None,
+            ln_bayes_factor: None,
+            ln_bayes_factor_bootstrap_5pct: None,
+            candidates: None,
+            histogram: None,
         };
-        let outcome = self.analyse(params, hot)?;
-        for (code, message) in &outcome.warnings {
-            warn!("Cell candidates ({code}): {message}");
+        (file.status, file.summary) = self.analyse(params, hot, &mut file)?;
+        for w in &file.warnings {
+            warn!("Cell candidates ({}): {}", w.code.as_str(), w.message);
         }
-        info!("Cell: {}", outcome.summary);
+        info!("Cell: {}", file.summary);
         if let Some(out) = &params.output.cells {
-            let json = header.json(params, outcome);
             std::fs::write(
                 out,
-                serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n",
+                serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n",
             )
             .map_err(|e| format!("{out}: {e}"))?;
             info!("Wrote the cell result to {out}");
@@ -332,7 +359,8 @@ impl Collector {
         mut self,
         params: &Params,
         hot: Option<(&[bool], usize)>,
-    ) -> Result<Outcome, String> {
+        out: &mut CellsFile,
+    ) -> Result<(Status, String), String> {
         let c = &params.cell;
         let u = &params.geometry.uncertainty;
         let n_spots: usize = self.frames.iter().map(Vec::len).sum();
@@ -349,25 +377,23 @@ impl Collector {
             self.frames.len(),
             c.min_spots
         );
-        let mut fields = serde_json::Map::new();
-        fields.insert(
-            "spots_left_out".into(),
-            serde_json::json!({"rings": self.n_ring, "hot_pixels": n_hot, "recurring": n_recur}),
-        );
-        fields.insert("frames".into(), self.frames.len().into());
+        out.spots_left_out = SpotsLeftOut {
+            rings: self.n_ring,
+            hot_pixels: n_hot,
+            recurring: n_recur,
+        };
+        out.frames = self.frames.len();
         if self.frames.len() < MIN_FRAMES {
-            return Ok(Outcome {
-                status: Status::TooFewFrames,
-                summary: format!(
+            return Ok((
+                Status::TooFewFrames,
+                format!(
                     "too few frames to compare cells: {} with ≥ {} spots (after leaving out \
                      rings and hot pixels) of {} screened, at least {MIN_FRAMES} needed",
                     self.frames.len(),
                     c.min_spots,
                     self.screened
                 ),
-                warnings: Vec::new(),
-                fields,
-            });
+            ));
         }
         // The q window: given, or from the spots.
         let mut all: Vec<f64> = self
@@ -435,13 +461,11 @@ impl Collector {
                 exclude.extend(dataset_rings.iter().copied());
             }
         }
-        fields.insert(
-            "rings_found_d".into(),
+        out.rings_found_d = Some(
             dataset_rings
                 .iter()
                 .map(|&(lo, hi)| [1.0 / hi, 1.0 / lo])
-                .collect::<Vec<_>>()
-                .into(),
+                .collect(),
         );
         let mut pool = Pool {
             frames: self.frames,
@@ -461,18 +485,13 @@ impl Collector {
         for f in &mut pool.frames {
             f.retain(|s| settings.keeps(f64::from(s.q)));
         }
-        fields.insert(
-            "d_range".into(),
-            serde_json::json!([1.0 / q_min, 1.0 / q_max]),
-        );
-        fields.insert(
-            "d_excluded".into(),
+        out.d_range = Some([1.0 / q_min, 1.0 / q_max]);
+        out.d_excluded = Some(
             settings
                 .exclude
                 .iter()
                 .map(|&(lo, hi)| [1.0 / hi, 1.0 / lo])
-                .collect::<Vec<_>>()
-                .into(),
+                .collect(),
         );
         // Starting line width: 0.3 px of centroid error.
         let mut g: Vec<f64> = pool
@@ -482,20 +501,18 @@ impl Collector {
             .map(|s| f64::from(s.gx).hypot(f64::from(s.gy)))
             .collect();
         if g.is_empty() {
-            return Ok(Outcome {
-                status: Status::NoSpots,
-                summary: format!(
+            return Ok((
+                Status::NoSpots,
+                format!(
                     "no spots at d {:.1}–{:.2} Å to compare cells",
                     1.0 / q_min,
                     1.0 / q_max
                 ),
-                warnings: Vec::new(),
-                fields,
-            });
+            ));
         }
         let m = g.len() / 2;
         settings.sigma_q = 0.3 * *g.select_nth_unstable_by(m, f64::total_cmp).1;
-        fields.insert("spots".into(), pool.n_spots().into());
+        out.spots = Some(pool.n_spots());
         info!(
             "Cell candidates: {} frames with ≥ {} spots ({} seen), {} spots at d {:.1}–{:.2} Å; \
              fitting the beam centre (±{} px), scale (±{:.2}%) and line width, with ±{:.2}% \
@@ -525,20 +542,20 @@ impl Collector {
             .collect();
         let n_real = self.candidates.len() - usize::from(c.decoy);
         let name = |i: usize| self.candidates[i].name.as_str();
-        let mut warnings: Vec<(&'static str, String)> = Vec::new();
+        let warnings = &mut out.warnings;
         for i in 0..n_real {
             for j in i + 1..n_real {
                 let s = powder::similarity(&models[i], &models[j]);
                 if s > 0.5 {
-                    warnings.push((
-                        "similar_lines",
-                        format!(
+                    warnings.push(Warning {
+                        code: WarningCode::SimilarLines,
+                        message: format!(
                             "{} and {} have similar lines (correlation {s:.2} within the scale \
                              uncertainty): this test may not tell them apart",
                             name(i),
                             name(j)
                         ),
-                    ));
+                    });
                 }
             }
         }
@@ -586,15 +603,15 @@ impl Collector {
         let second = cmp.order.get(1).copied();
         let fits_at_all = fits[best].llr >= fit_threshold;
         if !fits_at_all {
-            warnings.push((
-                "no_candidate_fits",
-                format!(
+            warnings.push(Warning {
+                code: WarningCode::NoCandidateFits,
+                message: format!(
                     "no candidate fits clearly: the best, {}, has ln LR {:.1} against no \
                      lattice, below {fit_threshold:.1} for 5 fitted parameters",
                     name(best),
                     fits[best].llr
                 ),
-            ));
+            });
         }
         let decoy_beats_best = c.decoy && fits[n_real].llr >= fits[best].llr;
         if c.decoy {
@@ -604,9 +621,9 @@ impl Collector {
                 .map(name)
                 .collect();
             if !beaten.is_empty() {
-                warnings.push((
-                    "decoy_competitive",
-                    format!(
+                warnings.push(Warning {
+                    code: WarningCode::DecoyCompetitive,
+                    message: format!(
                         "the decoy (a wrong cell) scores as well as {}: {}",
                         beaten.join(", "),
                         if decoy_beats_best {
@@ -615,7 +632,7 @@ impl Collector {
                             "they don't fit"
                         }
                     ),
-                ));
+                });
             }
         }
         let status = if !fits_at_all {
@@ -626,28 +643,28 @@ impl Collector {
             Status::Decisive
         };
         let bc = self.beam_centre;
-        let cand_json = |k: usize| {
+        let cand_fit = |k: usize| {
             let (cand, f) = (&self.candidates[k], &fits[k]);
             let p = f.params;
             let mut implied = cand.cell.params;
             for v in &mut implied[..3] {
                 *v *= p.scale;
             }
-            serde_json::json!({
-                "name": cand.name,
-                "unit_cell": cand.cell.params,
-                "space_group": cand.group.xhm,
-                "decoy": k >= n_real,
-                "ln_lr": f.llr,
-                "log_prior": f.log_prior,
-                "posterior": cmp.posterior.get(k),
-                "implied_unit_cell": implied,
-                "beam_offset_px": [p.dx, p.dy],
-                "beam_centre_px": bc.map(|b| [b[0] + p.dx, b[1] + p.dy]),
-                "scale": p.scale,
-                "w": p.w,
-                "sigma": p.sigma,
-            })
+            CandidateFit {
+                name: cand.name.clone(),
+                unit_cell: cand.cell.params,
+                space_group: cand.group.xhm.to_string(),
+                decoy: k >= n_real,
+                ln_lr: f.llr,
+                log_prior: f.log_prior,
+                posterior: cmp.posterior.get(k).copied(),
+                implied_unit_cell: implied,
+                beam_offset_px: [p.dx, p.dy],
+                beam_centre_px: bc.map(|b| [b[0] + p.dx, b[1] + p.dy]),
+                scale: p.scale,
+                w: p.w,
+                sigma: p.sigma,
+            }
         };
         let cell_text = |k: usize| {
             let cand = &self.candidates[k];
@@ -708,35 +725,23 @@ impl Collector {
                 fits[best].llr
             ),
         };
-        fields.insert("best".into(), self.candidates[best].name.clone().into());
-        fields.insert(
-            "runner_up".into(),
-            second.map(|s| name(s).to_string()).into(),
-        );
-        fields.insert("ln_bayes_factor".into(), finite(cmp.delta));
-        fields.insert(
-            "ln_bayes_factor_bootstrap_5pct".into(),
-            finite(cmp.delta_low),
-        );
-        fields.insert(
-            "candidates".into(),
-            (0..self.candidates.len())
-                .map(cand_json)
-                .collect::<Vec<_>>()
-                .into(),
-        );
+        out.best = Some(name(best).to_string());
+        out.runner_up = second.map(|s| name(s).to_string());
+        // JSON has no infinity (one candidate: no runner-up).
+        out.ln_bayes_factor = Some(cmp.delta).filter(|v| v.is_finite());
+        out.ln_bayes_factor_bootstrap_5pct = Some(cmp.delta_low).filter(|v| v.is_finite());
+        out.candidates = Some((0..self.candidates.len()).map(cand_fit).collect());
         if c.histogram {
-            fields.insert(
-                "histogram".into(),
-                histogram(&self.candidates, &models, &fits, &cmp, &pool, &settings),
-            );
+            out.histogram = Some(histogram(
+                &self.candidates,
+                &models,
+                &fits,
+                &cmp,
+                &pool,
+                &settings,
+            ));
         }
-        Ok(Outcome {
-            status,
-            summary,
-            warnings,
-            fields,
-        })
+        Ok((status, summary))
     }
 }
 
@@ -745,101 +750,6 @@ const MIN_FRAMES: usize = 20;
 
 fn d_range((lo, hi): (f64, f64)) -> String {
     format!("{:.2}–{:.2} Å", 1.0 / hi, 1.0 / lo)
-}
-
-/// JSON has no infinity (one candidate: no runner-up).
-fn finite(v: f64) -> serde_json::Value {
-    if v.is_finite() {
-        v.into()
-    } else {
-        serde_json::Value::Null
-    }
-}
-
-/// `output.cells` `status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Status {
-    /// The best candidate beats the runner-up by `cell.decisive` in 95% of a frame
-    /// bootstrap, fits better than no lattice, and beats the decoy.
-    Decisive,
-    NotDecisive,
-    /// No candidate fits better than no lattice.
-    NoFit,
-    TooFewFrames,
-    NoSpots,
-}
-
-impl Status {
-    fn as_str(self) -> &'static str {
-        match self {
-            Status::Decisive => "decisive",
-            Status::NotDecisive => "not_decisive",
-            Status::NoFit => "no_fit",
-            Status::TooFewFrames => "too_few_frames",
-            Status::NoSpots => "no_spots",
-        }
-    }
-}
-
-/// What the comparison found.
-#[derive(Debug)]
-struct Outcome {
-    status: Status,
-    /// One line for a person.
-    summary: String,
-    /// `(code, message)`.
-    warnings: Vec<(&'static str, String)>,
-    /// The rest of the result (frames, spots, fits, …).
-    fields: serde_json::Map<String, serde_json::Value>,
-}
-
-/// What `output.cells` records about the run itself.
-#[derive(Debug)]
-struct Header {
-    inputs: Vec<String>,
-    beam_centre: Option<[f64; 2]>,
-    screened: usize,
-    seen: usize,
-}
-
-/// `output.cells` schema version: bump on an incompatible change.
-const SCHEMA_VERSION: u32 = 1;
-
-impl Header {
-    fn json(self, params: &Params, o: Outcome) -> serde_json::Value {
-        let mut m = serde_json::Map::new();
-        m.insert("schema_version".into(), SCHEMA_VERSION.into());
-        m.insert("program".into(), "quicken screen".into());
-        m.insert("quicken_version".into(), env!("CARGO_PKG_VERSION").into());
-        m.insert("status".into(), o.status.as_str().into());
-        m.insert("summary".into(), o.summary.into());
-        m.insert("decisive_threshold".into(), params.cell.decisive.into());
-        m.insert(
-            "warnings".into(),
-            o.warnings
-                .iter()
-                .map(|(code, message)| serde_json::json!({"code": code, "message": message}))
-                .collect::<Vec<_>>()
-                .into(),
-        );
-        m.insert("inputs".into(), self.inputs.into());
-        m.insert(
-            "header_beam_centre_px".into(),
-            self.beam_centre.map(|b| b.to_vec()).into(),
-        );
-        m.insert("frames_screened".into(), self.screened.into());
-        m.insert("frames_with_min_spots".into(), self.seen.into());
-        m.insert(
-            "parameters".into(),
-            serde_json::json!({
-                "cell": serde_json::to_value(&params.cell).unwrap_or_default(),
-                "geometry_uncertainty":
-                    serde_json::to_value(&params.geometry.uncertainty).unwrap_or_default(),
-            }),
-        );
-        m.extend(o.fields);
-        serde_json::Value::Object(m)
-    }
 }
 
 /// `cell.histogram`: the pooled q histogram at the best fit's geometry (counts and the
@@ -851,8 +761,7 @@ fn histogram(
     cmp: &powder::Comparison,
     pool: &Pool,
     s: &Settings,
-) -> serde_json::Value {
-    use serde_json::json;
+) -> Histogram {
     let best = fits[cmp.order[0]].params;
     let n_bins = 2000;
     let step = (s.q_max - s.q_min) / n_bins as f64;
@@ -868,7 +777,7 @@ fn histogram(
     let centres: Vec<f64> = (0..n_bins)
         .map(|i| s.q_min + (i as f64 + 0.5) * step)
         .collect();
-    let lines: Vec<serde_json::Value> = candidates
+    let lines: Vec<Lines> = candidates
         .iter()
         .zip(models)
         .map(|(c, m)| {
@@ -880,15 +789,19 @@ fn histogram(
                 .filter(|(q, _)| **q <= s.q_max)
                 .map(|(q, m)| (*q, *m))
                 .unzip();
-            json!({"name": c.name, "q": q, "multiplicity": mult})
+            Lines {
+                name: c.name.clone(),
+                q,
+                multiplicity: mult,
+            }
         })
         .collect();
-    json!({
-        "q": centres,
-        "count": counts,
-        "background": centres.iter().map(|&q| bg.at(q) * step).collect::<Vec<_>>(),
-        "q_range": [s.q_min, s.q_max],
-        "q_excluded": s.exclude,
-        "lines": lines,
-    })
+    Histogram {
+        background: centres.iter().map(|&q| bg.at(q) * step).collect(),
+        q: centres,
+        count: counts,
+        q_range: [s.q_min, s.q_max],
+        q_excluded: s.exclude.iter().map(|&(lo, hi)| [lo, hi]).collect(),
+        lines,
+    }
 }

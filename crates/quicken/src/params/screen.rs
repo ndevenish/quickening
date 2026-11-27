@@ -1,6 +1,7 @@
 //! `screen` parameters.
 
 use phil_rs::Auto;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Master;
@@ -24,7 +25,7 @@ pub struct Params {
 }
 
 /// `cell`: the candidate-cell likelihood (docs/indexing.md §2).
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
 pub struct Cell {
     pub candidate: Vec<String>,
     pub d_max: Option<f64>,
@@ -44,7 +45,7 @@ pub struct Cell {
 }
 
 /// `geometry.uncertainty` (1σ).
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
 pub struct Uncertainty {
     pub beam_centre: f64,
     pub distance: f64,

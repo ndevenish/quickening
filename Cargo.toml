@@ -34,6 +34,7 @@ hdf5 = { package = "hdf5-metno", version = "0.15" }
 hdf5-sys = { package = "hdf5-metno-sys", version = "0.12.7" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+schemars = "1.2"
 tracing = "0.1"
 bytemuck = "1"
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "checked-decode"] }

@@ -2,6 +2,7 @@
 
 pub mod bench;
 pub mod cells;
+pub mod cells_file;
 pub mod find_spots;
 pub mod import;
 pub mod screen;

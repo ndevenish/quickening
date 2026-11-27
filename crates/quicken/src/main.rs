@@ -76,6 +76,10 @@ struct CommonArgs {
     /// Print the effective parameters as PHIL and exit.
     #[arg(short = 'c', long)]
     show_config: bool,
+    /// Print the JSON Schema of an output file and exit: `cells` (screen's
+    /// output.cells).
+    #[arg(long, value_name = "OUTPUT")]
+    show_schema: Option<String>,
     /// Expert level for parameter display.
     #[arg(short = 'e', long, default_value_t = 0)]
     expert_level: u32,
@@ -237,6 +241,22 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     init_tracing(common.verbose);
+    if let Some(name) = &common.show_schema {
+        return match (&cli.command, name.as_str()) {
+            (Command::Screen(_), "cells") => {
+                print!("{}", commands::cells_file::schema());
+                ExitCode::SUCCESS
+            }
+            (Command::Screen(_), _) => {
+                error!("no schema for '{name}': screen has `cells`");
+                ExitCode::from(2)
+            }
+            _ => {
+                error!("quicken {} has no output schemas", cli.command.name());
+                ExitCode::from(2)
+            }
+        };
+    }
 
     let mut classified = match cli::classify_all(&common.args) {
         Ok(c) => c,
