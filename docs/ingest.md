@@ -69,8 +69,9 @@ The fast path handles exactly these layouts, and `ImageSource` checks for them w
 opens the file:
 
 - A chunked dataset `(N, H, W)` with chunk `(1, H, W)` (one chunk per frame), filtered by
-  bitshuffle/LZ4 ([formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4)). u16 and u32
-  both occur: thaumatin is u16, albion u32.
+  bitshuffle/LZ4 ([formats.md §4](formats.md#4-eiger-image-chunks-bitshuffle--lz4)) or
+  unfiltered (no filter pipeline; each chunk is read as raw pixels, as written by the PAL
+  serial runs). u16 and u32 both occur: thaumatin is u16, albion u32.
 - A **whole-frame VDS** whose every mapping maps complete frames: virtual and source
   selections are regular hyperslabs with stride 1, spanning the full `H × W`, with
   frame ranges starting at `(k, 0, 0)`. Each source is a dataset of the kind above,
@@ -87,7 +88,8 @@ opens the file:
 **Anything else aborts with a clear error** naming the dataset and the rule it breaks.
 That covers VDS mappings that split a frame across sources (e.g. Jungfrau modules assembled
 into one frame), unlimited or printf-style (`%b`) VDS mappings, chunks other than one per
-frame, contiguous/compact layouts, and filters other than bitshuffle/LZ4. There is no
+frame, contiguous/compact layouts, and filters other than bitshuffle/LZ4 (an empty
+filter pipeline is fine). There is no
 silent slow fallback through the HDF5 filter pipeline. Tests build a small HDF5 file
 for each rejected layout and assert the error.
 

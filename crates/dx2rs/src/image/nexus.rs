@@ -26,6 +26,8 @@ struct Source {
     ds: hdf5::Dataset,
     /// `file//dataset`, for messages.
     label: String,
+    /// Whether the dataset has the bitshuffle/LZ4 filter (else every chunk is raw pixels).
+    filtered: bool,
     /// Whether the bitshuffle filter is optional (chunks may be stored raw).
     optional: bool,
 }
@@ -347,7 +349,8 @@ fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// Check that a source dataset has the supported chunked bitshuffle/LZ4 layout.
+/// Check that a source dataset has the supported layout: chunked one frame per chunk,
+/// either bitshuffle/LZ4 filtered or unfiltered.
 fn check_source(ds: hdf5::Dataset, label: String, frame: (usize, usize)) -> Result<Source> {
     let fail = |rule: String| Err(ierr(format!("{label}: {rule}")));
     let shape = ds.shape();
@@ -374,16 +377,18 @@ fn check_source(ds: hdf5::Dataset, label: String, frame: (usize, usize)) -> Resu
         ));
     }
     let filters = chunk::filters(&ds)?;
-    let ok = filters.len() == 1
-        && filters[0].id == bslz4::FILTER_ID as i32
-        && filters[0].params.get(4) == Some(&bslz4::COMPRESS_LZ4);
+    let ok = filters.is_empty()
+        || filters.len() == 1
+            && filters[0].id == bslz4::FILTER_ID as i32
+            && filters[0].params.get(4) == Some(&bslz4::COMPRESS_LZ4);
     if !ok {
         let names: Vec<String> = filters
             .iter()
             .map(|f| format!("{} (id {}, params {:?})", f.name, f.id, f.params))
             .collect();
         return fail(format!(
-            "filters [{}]; only bitshuffle with LZ4 (id 32008, compression 2) is supported",
+            "filters [{}]; only bitshuffle with LZ4 (id 32008, compression 2) or no filter \
+             is supported",
             names.join(", ")
         ));
     }
@@ -392,7 +397,8 @@ fn check_source(ds: hdf5::Dataset, label: String, frame: (usize, usize)) -> Resu
         ElemType::Unsigned(_) | ElemType::Signed(_) => {}
     }
     Ok(Source {
-        optional: filters[0].flags & 1 != 0,
+        filtered: !filters.is_empty(),
+        optional: filters.first().is_some_and(|f| f.flags & 1 != 0),
         ds,
         label,
     })
@@ -425,14 +431,14 @@ impl ImageSource for NexusImageSource {
         let (src, frame) = self.locate(index)?;
         let mask = chunk::read_chunk(&src.ds, &[frame as u64, 0, 0], &mut out.bytes)
             .map_err(|e| ierr(format!("{}: frame {frame}: {}", src.label, e.message)))?;
-        if mask & 1 != 0 && !src.optional {
+        if src.filtered && mask & 1 != 0 && !src.optional {
             return Err(ierr(format!(
                 "{}: frame {frame}: the mandatory filter was skipped",
                 src.label
             )));
         }
         out.index = index;
-        out.compressed = mask & 1 == 0;
+        out.compressed = src.filtered && mask & 1 == 0;
         Ok(())
     }
 

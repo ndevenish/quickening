@@ -111,6 +111,23 @@ fn chunked_dataset() {
 }
 
 #[test]
+fn unfiltered_chunked_dataset() {
+    let p = tmp("unfiltered.h5");
+    let f = hdf5::File::create(&p).unwrap();
+    let ds = f
+        .new_dataset::<u16>()
+        .shape((N, H, W))
+        .chunk((1, H, W))
+        .create("data")
+        .unwrap();
+    for i in 0..N {
+        write_chunk(&ds, &[i as u64, 0, 0], 0, &bytes(&frame(i))).unwrap();
+    }
+    drop(f);
+    assert_frames(&open(&p, "data").unwrap(), N);
+}
+
+#[test]
 fn raw_chunk_with_optional_filter_skipped() {
     let p = tmp("skipped.h5");
     let f = hdf5::File::create(&p).unwrap();
@@ -216,14 +233,9 @@ fn rejects_other_filters() {
         .deflate(4)
         .create("deflate")
         .unwrap();
-    f.new_dataset::<u16>()
-        .shape((N, H, W))
-        .chunk((1, H, W))
-        .create("unfiltered")
-        .unwrap();
     filtered(&f, "bitshuffle_zstd", (N, H, W), (1, H, W), ZSTD);
     drop(f);
-    for name in ["deflate", "unfiltered", "bitshuffle_zstd"] {
+    for name in ["deflate", "bitshuffle_zstd"] {
         assert_rejects(&p, name, "only bitshuffle with LZ4");
     }
 }
