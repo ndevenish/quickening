@@ -61,8 +61,14 @@ pub enum PrintTable {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Spotfinder {
+    pub lookup: Lookup,
     pub threshold: Threshold,
     pub filter: Filter,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Lookup {
+    pub mask: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -187,5 +193,9 @@ mod tests {
         assert_eq!(t.algorithm, Algorithm::DispersionExtended);
         assert_eq!(t.dispersion.sigma_strong, 4.0);
         assert_eq!(t.poisson_local.sigma_strong, 3.0);
+        assert_eq!(p.spotfinder.lookup.mask, None);
+        let r = MASTER.resolve(&[], &["lookup.mask=m.pkl".into()]).unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.spotfinder.lookup.mask.as_deref(), Some("m.pkl"));
     }
 }

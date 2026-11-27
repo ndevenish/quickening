@@ -674,7 +674,16 @@ impl Job {
             warn!("the static mask does not match the image size; ignoring it");
             pixel_mask = None;
         }
-        let static_mask = panel.static_mask(pixel_mask)?;
+        let external: Vec<&Path> = [
+            imageset.mask.as_deref(),
+            params.spotfinder.lookup.mask.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(Path::new)
+        .collect();
+        let static_mask =
+            super::with_external_masks(panel.static_mask(pixel_mask)?, &external, (w, h))?;
         let (threshold, filter) = threshold_and_filter(params, &panel.kind)?;
         let beam_centre = panel.beam_centre_px(beam.s0()).map(|c| (c[0], c[1]));
         let s0 = beam.s0();

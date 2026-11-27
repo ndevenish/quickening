@@ -300,6 +300,9 @@ approximations are fine as long as they give useful results
   per-frame spot counts on 40 frames of a 2026-11-26 Rayonix MX225HS run with the
   separation filter off). With it on, `screen` accepts slightly fewer spots (11 of 7017) because
   its filter breaks peak ties by raster order, not DIALS' nearest-to-centroid rule.
+- **Masks:** the input's NeXus `pixel_mask` and panel mask rectangles, an `.expt`
+  imageset's `mask` and `spotfinder.lookup.mask` (DIALS mask pickles,
+  [formats §5](formats.md#5-dials-external-masks-pickled-flexbool)), all ANDed, as DIALS.
 - **Tile skip:** if a tile's maximum can't pass its threshold, skip it. Sparse serial
   frames are mostly skipped.
 - **Spots as moments, not pixel lists:** union-find per band, accumulating per spot

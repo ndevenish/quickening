@@ -313,5 +313,11 @@ A `flex.bool` reduces to `bool()` plus `__setstate__((grid, state))`:
   (`flex_pickle_single_buffered.h`).
 
 quicken writes it with pickle protocol 3 and no memo (`dx2rs::serialize::mask`); the
-bytes load in DIALS 2026.10 and convert to `ImageBool`.
+bytes load in DIALS 2026.10 and convert to `ImageBool`. It reads them
+(`read_dials_mask`) with a small pickle machine for the opcodes these files use, in any
+protocol from 2: DIALS 2026.10 writes protocol 5 with memo and framing, and the state as
+`SHORT_BINBYTES`/`BINBYTES` (Python 2 byte strings also load). Anything else is refused.
+`screen` ANDs these masks (an `.expt` imageset's `"mask"`, then `spotfinder.lookup.mask`)
+into the static mask as dxtbx's `get_mask` and `dials.find_spots` do; checked on 40
+frames masked by `dials.generate_mask`: the same spots as `dials.find_spots`.
 

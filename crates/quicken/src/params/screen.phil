@@ -67,6 +67,14 @@ beam_centre {
     .type = bool
 }
 spotfinder {
+  lookup {
+    mask = None
+      .help = "The path to the mask file: a DIALS mask (pickled tuple of flex.bool,"
+              "e.g. from dials.generate_mask or output.hot_pixel_mask), true ="
+              "usable. Combined with the input's own masks (the NeXus pixel_mask, the"
+              "panel's mask rectangles and an .expt imageset's mask)."
+      .type = str
+  }
   threshold {
     algorithm = dispersion dispersion_extended *poisson_local
       .help = "The threshold algorithm (docs/spotfinding.md §1): quicken's"
