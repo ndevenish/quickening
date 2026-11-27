@@ -14,8 +14,12 @@ on-disk formats. Update them when a decision changes; each fact lives in one pla
 - HDF5 **≥ 2.0 only** (decided; no 1.x compatibility code). CI and local CI use the
   micromamba env from `environment.yml` (conda-forge `hdf5` 2.x + `hdf5plugin` for the
   bitshuffle/LZ4 filter plugins; `hdf5-external-filter-plugins` has no 2.x builds).
-  For day-to-day builds `.cargo/config.toml` defaults `HDF5_DIR` to brew's 2.2.0 in
-  `/opt/homebrew/opt/hdf5`; DIALS' conda in `/Users/nickd/dials/dist/conda_base` also has 2.2.0.
+  The repo sets no `HDF5_DIR`. For day-to-day builds either set it yourself (e.g. brew's
+  2.2.0 in `/opt/homebrew/opt/hdf5` via `~/.cargo/config.toml` `[env]`; DIALS' conda in
+  `/Users/nickd/dials/dist/conda_base` also has 2.2.0), or build HDF5 statically with the
+  `quicken-h5io/static-hdf5` feature (bundled 2.2.0 source; used only while `HDF5_DIR` is
+  unset): `pixi run build|test|clippy` supplies cmake ≥ 3.26 and a compiler (`pixi.toml`,
+  incl. glibc 2.17 for RHEL7).
 - Reference DIALS: `source /Users/nickd/dials/dist/dials`, then `dials.import`,
   `dials.find_spots` etc. Sources are in `/Users/nickd/dials/dist/modules/{dials,dxtbx}`.
 - Test data: `DIALS_DATA=/Users/nickd/dials/data/dials_data`; fetch with

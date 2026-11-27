@@ -7,3 +7,6 @@
 *.log
 !crates/*/tests/data/*.expt
 !crates/*/tests/data/*.refl
+
+# pixi environment (pixi.toml)
+.pixi/

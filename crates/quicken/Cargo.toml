@@ -25,5 +25,8 @@ serde.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[features]
+static-hdf5 = ["quicken-h5io/static-hdf5"]
+
 [lints]
 workspace = true
