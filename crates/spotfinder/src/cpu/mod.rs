@@ -8,6 +8,8 @@
 //!
 //! Each row goes through simple whole-row passes (ingest, column update, window, strong
 //! test) written to auto-vectorise, then the labeller, which only visits strong pixels.
+//! Each pass is compiled per SIMD level and dispatched at run time
+//! ([`quicken_accel::multiversion!`]).
 //! The passes are `#[inline(never)]`: inlined into one loop they vectorise worse and the
 //! kernel takes twice as long (M3 Pro, 2026-11-27).
 //! Stored values are mapped by a [`Classifier`] (comparisons) where the value map
@@ -59,149 +61,174 @@ pub enum Values<'a, F> {
     Classified(&'a Classifier),
 }
 
-/// Ingest one row: values and usability (static mask and trusted range). Returns the
-/// number of usable pixels.
-#[inline(never)]
-pub fn ingest_row<T: Pixel, F: Fn(T) -> i32>(
-    row: &[T],
-    static_mask: Option<&[bool]>,
-    values: &Values<F>,
-    trusted: (f64, f64),
-    out_v: &mut [i32],
-    out_ok: &mut [u8],
-) -> usize {
-    match values {
-        Values::Map(f) => {
-            for x in 0..row.len() {
-                let v = f(row[x]);
-                let fv = f64::from(v);
-                out_v[x] = v;
-                out_ok[x] = u8::from(trusted.0 <= fv && fv <= trusted.1);
-            }
-        }
-        Values::Classified(c) => {
-            let (lo, span) = (c.lo, c.hi.wrapping_sub(c.lo));
-            let empty = c.lo > c.hi;
-            for x in 0..row.len() {
-                let r = row[x].get();
-                let mut v = r as i32;
-                let mut ok = !empty & (r.wrapping_sub(lo) <= span);
-                // All slots: unused ones repeat a real entry, so the loop has a fixed
-                // length and vectorises.
-                for &(sr, sv) in &c.specials {
-                    let hit = r == sr;
-                    v = if hit { sv } else { v };
-                    ok |= hit;
+quicken_accel::multiversion! {
+    /// Ingest one row: values and usability (static mask and trusted range). Returns the
+    /// number of usable pixels.
+    #[inline(never)]
+    pub fn ingest_row[T: Pixel, F: Fn(T) -> i32](
+        row: &[T],
+        static_mask: Option<&[bool]>,
+        values: &Values<F>,
+        trusted: (f64, f64),
+        out_v: &mut [i32],
+        out_ok: &mut [u8],
+    ) -> usize {
+        // One length for every slice, so the loops carry no bounds checks.
+        let len = row.len();
+        let (out_v, out_ok) = (&mut out_v[..len], &mut out_ok[..len]);
+        match values {
+            Values::Map(f) => {
+                for x in 0..len {
+                    let v = f(row[x]);
+                    let fv = f64::from(v);
+                    out_v[x] = v;
+                    out_ok[x] = u8::from(trusted.0 <= fv && fv <= trusted.1);
                 }
-                out_v[x] = v;
-                out_ok[x] = u8::from(ok);
+            }
+            Values::Classified(c) => {
+                let (lo, span) = (c.lo, c.hi.wrapping_sub(c.lo));
+                let (empty, specials) = (c.lo > c.hi, c.specials);
+                for x in 0..len {
+                    let r = row[x].get();
+                    let mut v = r as i32;
+                    let mut ok = !empty & (r.wrapping_sub(lo) <= span);
+                    // All slots: unused ones repeat a real entry, so the loop has a fixed
+                    // length and vectorises.
+                    for &(sr, sv) in &specials {
+                        let hit = r == sr;
+                        v = if hit { sv } else { v };
+                        ok |= hit;
+                    }
+                    out_v[x] = v;
+                    out_ok[x] = u8::from(ok);
+                }
+            }
+        }
+        if let Some(m) = static_mask {
+            for (o, &m) in out_ok.iter_mut().zip(m) {
+                *o &= u8::from(m);
+            }
+        }
+        out_ok.iter().map(|&o| usize::from(o)).sum()
+    }
+}
+
+quicken_accel::multiversion! {
+    /// Add (`sign = 1`) or remove (`sign = −1`) a row's summed pixels (usable and below
+    /// [`BIG`]) to the column sums.
+    #[inline(never)]
+    pub fn column_update(
+        values: &[i32],
+        ok: &[u8],
+        col_n: &mut [u32],
+        col_s: &mut [i32],
+        add: bool,
+    ) {
+        let len = values.len();
+        let (ok, col_n, col_s) = (&ok[..len], &mut col_n[..len], &mut col_s[..len]);
+        for x in 0..len {
+            let v = values[x];
+            let summed = (ok[x] != 0) & (v < BIG);
+            let (dn, ds) = (u32::from(summed), if summed { v } else { 0 });
+            if add {
+                col_n[x] += dn;
+                col_s[x] += ds;
+            } else {
+                col_n[x] -= dn;
+                col_s[x] -= ds;
             }
         }
     }
-    if let Some(m) = static_mask {
-        for (o, &m) in out_ok.iter_mut().zip(m) {
-            *o &= u8::from(m);
-        }
-    }
-    out_ok.iter().map(|&o| usize::from(o)).sum()
 }
 
-/// Add (`sign = 1`) or remove (`sign = −1`) a row's summed pixels (usable and below
-/// [`BIG`]) to the column sums.
-#[inline(never)]
-pub fn column_update(values: &[i32], ok: &[u8], col_n: &mut [u32], col_s: &mut [i32], add: bool) {
-    for x in 0..values.len() {
-        let v = values[x];
-        let summed = (ok[x] != 0) & (v < BIG);
-        let (dn, ds) = (u32::from(summed), if summed { v } else { 0 });
-        if add {
-            col_n[x] += dn;
-            col_s[x] += ds;
-        } else {
-            col_n[x] -= dn;
-            col_s[x] -= ds;
+quicken_accel::multiversion! {
+    /// `out[x] = Σ col[x .. x + 2k]` over a column array padded by `k` on both sides. On
+    /// x86-64 summed directly for the common widths ([`dispersion::sum_windows`]); else by
+    /// doubling: sums of 2, 4 and 8 neighbours (`pow`, reused), then one term per set bit of
+    /// `2k + 1`. Every pass is a plain vector add; a running sum would be a serial chain.
+    #[inline(never)]
+    pub fn window[S: Copy + Default + std::ops::Add<Output = S> + std::ops::AddAssign](
+        col: &[S],
+        k: usize,
+        pow: &mut [Vec<S>; 3],
+        out: &mut [S],
+    ) {
+        let w = 2 * k + 1;
+        let len = col.len();
+        debug_assert!(w < 16 && len == out.len() + 2 * k);
+        if dispersion::DIRECT_WINDOWS && dispersion::direct_width(w) {
+            return dispersion::sum_windows(col, w, out);
         }
-    }
-}
-
-/// `out[x] = Σ col[x .. x + 2k]` over a column array padded by `k` on both sides, by
-/// doubling: sums of 2, 4 and 8 neighbours (`pow`, reused), then one term per set bit of
-/// `2k + 1`. Every pass is a plain vector add; a running sum would be a serial chain.
-#[inline(never)]
-pub fn window<S: Copy + Default + std::ops::Add<Output = S> + std::ops::AddAssign>(
-    col: &[S],
-    k: usize,
-    pow: &mut [Vec<S>; 3],
-    out: &mut [S],
-) {
-    let w = 2 * k + 1;
-    let len = col.len();
-    debug_assert!(w < 16 && len == out.len() + 2 * k);
-    // pow[0][i] = Σ col[i .. i+2], pow[1] of 4, pow[2] of 8.
-    let mut span = 1;
-    for level in 0..3 {
-        if 2 * span > w {
-            break;
-        }
-        let (done, rest) = pow.split_at_mut(level);
-        let src: &[S] = if level == 0 { col } else { &done[level - 1] };
-        let dst = &mut rest[0];
-        let n = len + 1 - 2 * span;
-        dst.resize(n, S::default());
-        for i in 0..n {
-            dst[i] = src[i] + src[i + span];
-        }
-        span *= 2;
-    }
-    // Terms from the highest bit down.
-    let mut offset = 0;
-    let mut first = true;
-    for level in (0..4).rev() {
-        let size = 1 << level;
-        if w & size == 0 {
-            continue;
-        }
-        let src: &[S] = if level == 0 { col } else { &pow[level - 1] };
-        let src = &src[offset..offset + out.len()];
-        if first {
-            out.copy_from_slice(src);
-            first = false;
-        } else {
-            for (o, &v) in out.iter_mut().zip(src) {
-                *o += v;
+        // pow[0][i] = Σ col[i .. i+2], pow[1] of 4, pow[2] of 8.
+        let mut span = 1;
+        for level in 0..3 {
+            if 2 * span > w {
+                break;
             }
+            let (done, rest) = pow.split_at_mut(level);
+            let src: &[S] = if level == 0 { col } else { &done[level - 1] };
+            let dst = &mut rest[0];
+            let n = len + 1 - 2 * span;
+            dst.resize(n, S::default());
+            for i in 0..n {
+                dst[i] = src[i] + src[i + span];
+            }
+            span *= 2;
         }
-        offset += size;
+        // Terms from the highest bit down.
+        let mut offset = 0;
+        let mut first = true;
+        for level in (0..4).rev() {
+            let size = 1 << level;
+            if w & size == 0 {
+                continue;
+            }
+            let src: &[S] = if level == 0 { col } else { &pow[level - 1] };
+            let src = &src[offset..offset + out.len()];
+            if first {
+                out.copy_from_slice(src);
+                first = false;
+            } else {
+                for (o, &v) in out.iter_mut().zip(src) {
+                    *o += v;
+                }
+            }
+            offset += size;
+        }
     }
 }
 
-/// The strong test for one row (branchless; the same expression as
-/// [`PoissonLocal::is_strong`], in `f64` where every intermediate is exact up to the
-/// final products). Returns the number of strong pixels.
-#[inline(never)]
-pub fn strong_row(
-    values: &[i32],
-    ok: &[u8],
-    n: &[u32],
-    s: &[i32],
-    p: &PoissonLocal,
-    k2g: f64,
-    out: &mut [u8],
-) -> usize {
-    let (min_local, min_count) = (p.min_local, p.min_count);
-    for x in 0..values.len() {
-        let (v, nn, ss) = (values[x], n[x], s[x]);
-        let (vf, nf, sf) = (f64::from(v), f64::from(nn), f64::from(ss));
-        // v·n − s is exact in f64 (|v·n| < 2³⁹), so this equals the i64 difference.
-        let d = vf * nf - sf;
-        let strong = (ok[x] != 0)
-            & (nn >= min_local)
-            & (v >= min_count)
-            & (d >= 0.0)
-            & (d * d >= k2g * (sf * nf));
-        out[x] = u8::from(strong);
+quicken_accel::multiversion! {
+    /// The strong test for one row (branchless; the same expression as
+    /// [`PoissonLocal::is_strong`], in `f64` where every intermediate is exact up to the
+    /// final products). Returns the number of strong pixels.
+    #[inline(never)]
+    pub fn strong_row(
+        values: &[i32],
+        ok: &[u8],
+        n: &[u32],
+        s: &[i32],
+        p: &PoissonLocal,
+        k2g: f64,
+        out: &mut [u8],
+    ) -> usize {
+        let len = values.len();
+        let (ok, n, s, out) = (&ok[..len], &n[..len], &s[..len], &mut out[..len]);
+        let (min_local, min_count) = (p.min_local, p.min_count);
+        for x in 0..len {
+            let (v, nn, ss) = (values[x], n[x], s[x]);
+            let (vf, nf, sf) = (f64::from(v), f64::from(nn), f64::from(ss));
+            // v·n − s is exact in f64 (|v·n| < 2³⁹), so this equals the i64 difference.
+            let d = vf * nf - sf;
+            let strong = (ok[x] != 0)
+                & (nn >= min_local)
+                & (v >= min_count)
+                & (d >= 0.0)
+                & (d * d >= k2g * (sf * nf));
+            out[x] = u8::from(strong);
+        }
+        out.iter().map(|&o| usize::from(o)).sum()
     }
-    out.iter().map(|&o| usize::from(o)).sum()
 }
 
 /// `poisson_local` on one image of stored pixels `raw` (row-major, `width` wide), with

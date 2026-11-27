@@ -1382,6 +1382,7 @@ dependencies = [
  "indicatif",
  "jsonschema",
  "phil-rs",
+ "quicken-accel",
  "quicken-codecs",
  "quicken-h5io",
  "quicken-index",
@@ -1409,6 +1410,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "lz4_flex",
+ "quicken-accel",
  "quicken-spotfinder",
 ]
 
@@ -1462,6 +1464,7 @@ name = "quicken-spotfinder"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "quicken-accel",
 ]
 
 [[package]]

@@ -127,15 +127,36 @@ impl<S: Sum> Moments<S> {
     /// Slide the column sums: add the pixels of row `add` and subtract those of row
     /// `sub` (each `(values, include)`), in one pass. Pixels with `include` set and below
     /// [`BIG`] are summed; Σv² only with `squares`.
-    #[inline(never)]
     pub fn slide(&mut self, k: usize, add: Option<Row>, sub: Option<Row>, squares: bool) {
+        slide(self, k, add, sub, squares)
+    }
+
+    /// Horizontal window sums of the column sums: on x86-64 summed directly for the
+    /// common widths (`DIRECT_WINDOWS`), else running sums (add the column entering,
+    /// subtract the one leaving), the count, Σv and Σv² chains interleaved in one loop.
+    /// (Doubling, as in `poisson_local`, measured slower on aarch64: 2026-11-27.)
+    pub fn window(&mut self, k: usize, squares: bool) {
+        window(self, k, squares)
+    }
+}
+
+quicken_accel::multiversion! {
+    /// [`Moments::slide`].
+    #[inline(never)]
+    fn slide[S: Sum](
+        m: &mut Moments<S>,
+        k: usize,
+        add: Option<Row>,
+        sub: Option<Row>,
+        squares: bool,
+    ) {
         if add.is_none() && sub.is_none() {
             return;
         }
-        let w = self.n.len();
-        let (n, x) = (&mut self.col_n[k..k + w], &mut self.col_x[k..k + w]);
+        let w = m.n.len();
+        let (n, x) = (&mut m.col_n[k..k + w], &mut m.col_x[k..k + w]);
         let y: &mut [i64] = if squares {
-            &mut self.col_y[k..k + w]
+            &mut m.col_y[k..k + w]
         } else {
             &mut []
         };
@@ -197,18 +218,24 @@ impl<S: Sum> Moments<S> {
         }
     }
 
-    /// Horizontal window sums of the column sums: running sums (add the column
-    /// entering, subtract the one leaving), the count, Σv and Σv² chains interleaved in
-    /// one loop. (Doubling, as in `poisson_local`, measured slower here: 2026-11-27.)
     #[inline(never)]
-    pub fn window(&mut self, k: usize, squares: bool) {
+    fn window[S: Sum](m: &mut Moments<S>, k: usize, squares: bool) {
         let w = 2 * k + 1;
-        let len = self.n.len();
-        let (cn, cx) = (&self.col_n[..len + w - 1], &self.col_x[..len + w - 1]);
-        let (on, ox) = (&mut self.n[..len], &mut self.x[..len]);
+        if DIRECT_WINDOWS && direct_width(w) {
+            let len = m.n.len();
+            sum_windows(&m.col_n, w, &mut m.n[..len]);
+            sum_windows(&m.col_x, w, &mut m.x[..len]);
+            if squares {
+                sum_windows(&m.col_y, w, &mut m.y[..len]);
+            }
+            return;
+        }
+        let len = m.n.len();
+        let (cn, cx) = (&m.col_n[..len + w - 1], &m.col_x[..len + w - 1]);
+        let (on, ox) = (&mut m.n[..len], &mut m.x[..len]);
         let (mut an, mut ax) = (0u32, S::default());
         if squares {
-            let (cy, oy) = (&self.col_y[..len + w - 1], &mut self.y[..len]);
+            let (cy, oy) = (&m.col_y[..len + w - 1], &mut m.y[..len]);
             let mut ay = 0i64;
             for j in 0..w - 1 {
                 an += cn[j];
@@ -245,6 +272,45 @@ impl<S: Sum> Moments<S> {
     }
 }
 
+/// Whether [`Moments::window`] sums each window directly for the common widths
+/// ([`sum_window`]) rather than as running sums. x86-64 only: measured on Broadwell
+/// (2026-11-28); not yet on aarch64.
+pub(crate) const DIRECT_WINDOWS: bool = cfg!(target_arch = "x86_64");
+
+/// Whether [`sum_windows`] handles windows `w` wide.
+pub(crate) fn direct_width(w: usize) -> bool {
+    matches!(w, 5 | 7 | 9 | 11 | 13)
+}
+
+/// [`sum_window`] for a width `w` that [`direct_width`] accepts.
+#[inline(always)]
+pub(crate) fn sum_windows<T: Copy + std::ops::Add<Output = T>>(c: &[T], w: usize, out: &mut [T]) {
+    match w {
+        5 => sum_window::<T, 5>(c, out),
+        7 => sum_window::<T, 7>(c, out),
+        9 => sum_window::<T, 9>(c, out),
+        11 => sum_window::<T, 11>(c, out),
+        13 => sum_window::<T, 13>(c, out),
+        _ => unreachable!("window width {w}"),
+    }
+}
+
+/// `out[i] = Σ c[i .. i + W]`, each window summed directly: `W − 1` adds a value, but
+/// independent across `i`, so the loop vectorises (a running sum is a serial chain).
+#[inline(always)]
+fn sum_window<T: Copy + std::ops::Add<Output = T>, const W: usize>(c: &[T], out: &mut [T]) {
+    let len = out.len();
+    let c = &c[..len + W - 1];
+    for i in 0..len {
+        let w: &[T; W] = c[i..i + W].try_into().expect("W values");
+        let mut s = w[0];
+        for &v in &w[1..] {
+            s = s + v;
+        }
+        out[i] = s;
+    }
+}
+
 /// One row's values and inclusion flags.
 pub type Row<'a> = (&'a [i32], &'a [u8]);
 
@@ -261,10 +327,54 @@ fn with_gain<R>(p: &Dispersion, mut f: impl FnMut(&Dispersion) -> R) -> R {
     }
 }
 
-/// `dispersion`'s strong test on one row. (Inputs are re-sliced to one length so the
-/// loops have no bounds checks and vectorise.)
-#[inline(never)]
-pub fn strong_row<S: Sum>(
+/// Whether `dispersion`'s strong test runs root-free ([`strong_row_root_free`]) rather
+/// than [`strong_row_direct`]. Both give the same flags. x86-64 `vsqrtpd` is slow
+/// (Broadwell: 16 cycles per 4 lanes, two roots a pixel); the aarch64 `fsqrt` is cheap
+/// and the root-free tests' extra work measured slower there (2026-11-27).
+const ROOT_FREE: bool = cfg!(target_arch = "x86_64");
+
+quicken_accel::multiversion! {
+    /// `dispersion`'s strong test on one row. (Inputs are re-sliced to one length so the
+    /// loops have no bounds checks and vectorise.)
+    #[inline(never)]
+    pub fn strong_row[S: Sum](
+        values: &[i32],
+        ok: &[u8],
+        m: &Moments<S>,
+        p: &Dispersion,
+        out: &mut [u8],
+    ) {
+        if ROOT_FREE {
+            strong_row_root_free(values, ok, m, p, out)
+        } else {
+            strong_row_direct(values, ok, m, p, out)
+        }
+    }
+
+    /// `dispersion_extended` stage A: non-background flags of one row.
+    #[inline(never)]
+    pub fn nonbackground_row[S: Sum](ok: &[u8], m: &Moments<S>, p: &Dispersion, out: &mut [u8]) {
+        let len = ok.len();
+        let (mn, mx, my, out) = (&m.n[..len], &m.x[..len], &m.y[..len], &mut out[..len]);
+        let min = p.min_count();
+        with_gain(
+            p,
+            #[inline(always)]
+            |p| {
+                for i in 0..len {
+                    let (n, x, y) = (mn[i], mx[i], my[i]);
+                    let dispersed =
+                        (n >= min) & (x >= S::default()) & p.is_dispersed(n, x.into(), y);
+                    out[i] = u8::from((ok[i] == 0) | dispersed);
+                }
+            },
+        )
+    }
+}
+
+/// [`strong_row`], evaluating the shared [`Dispersion`] tests directly.
+#[inline(always)]
+pub fn strong_row_direct<S: Sum>(
     values: &[i32],
     ok: &[u8],
     m: &Moments<S>,
@@ -280,48 +390,117 @@ pub fn strong_row<S: Sum>(
         &mut out[..len],
     );
     let min = p.min_count();
-    with_gain(p, |p| {
-        for i in 0..len {
-            let (v, n, x, y) = (values[i], mn[i], mx[i], my[i]);
-            let x0 = x >= S::default();
-            let x: i64 = x.into();
-            let s = (ok[i] != 0)
-                & (n >= min)
-                & x0
-                & p.above_global(v)
-                & p.is_dispersed(n, x, y)
-                & p.is_above_window(v, n, x);
-            out[i] = u8::from(s);
-        }
-    })
+    with_gain(
+        p,
+        #[inline(always)]
+        |p| {
+            for i in 0..len {
+                let (v, n, x, y) = (values[i], mn[i], mx[i], my[i]);
+                let x0 = x >= S::default();
+                let x: i64 = x.into();
+                let s = (ok[i] != 0)
+                    & (n >= min)
+                    & x0
+                    & p.above_global(v)
+                    & p.is_dispersed(n, x, y)
+                    & p.is_above_window(v, n, x);
+                out[i] = u8::from(s);
+            }
+        },
+    )
 }
 
-/// `dispersion_extended` stage A: non-background flags of one row.
-#[inline(never)]
-pub fn nonbackground_row<S: Sum>(ok: &[u8], m: &Moments<S>, p: &Dispersion, out: &mut [u8]) {
-    let len = ok.len();
-    let (mn, mx, my, out) = (&m.n[..len], &m.x[..len], &m.y[..len], &mut out[..len]);
+/// Relative margin of the root-free comparisons: far above their rounding error (a few
+/// 2⁻⁵³), so a test outside it decides as the direct test does.
+const MARGIN: f64 = 1.0 / (1u64 << 40) as f64;
+
+/// [`strong_row`] without square roots, bit-identical to [`strong_row_direct`]:
+///
+/// - the dispersion test's root `√(2(n − 1))` is the full window's, a constant, and
+///   pixels with fewer summed pixels (borders, masked neighbours) are left undecided;
+/// - `b > σ·√q` ([`Dispersion::is_above_window`], `b` exact) becomes `b > 0 ∧ b² > σ²q`,
+///   decided only when the two sides differ by more than `MARGIN` (2⁻⁴⁰); otherwise (and for
+///   non-finite values) undecided.
+///
+/// The loop writes 2 for undecided pixels, then a second pass gives those the direct
+/// test. They are few: pixels near the edges or masked pixels, and ties.
+#[inline(always)]
+pub fn strong_row_root_free<S: Sum>(
+    values: &[i32],
+    ok: &[u8],
+    m: &Moments<S>,
+    p: &Dispersion,
+    out: &mut [u8],
+) {
+    let len = values.len();
+    let (ok, mn, mx, my, out) = (
+        &ok[..len],
+        &m.n[..len],
+        &m.x[..len],
+        &m.y[..len],
+        &mut out[..len],
+    );
     let min = p.min_count();
-    with_gain(p, |p| {
-        for i in 0..len {
-            let (n, x, y) = (mn[i], mx[i], my[i]);
-            let dispersed = (n >= min) & (x >= S::default()) & p.is_dispersed(n, x.into(), y);
-            out[i] = u8::from((ok[i] == 0) | dispersed);
-        }
-    })
+    let full = p.window_pixels();
+    let root = Dispersion::dispersion_root(full);
+    let s2 = p.sigma_strong * p.sigma_strong;
+    let (hi, lo) = (1.0 + MARGIN, 1.0 - MARGIN);
+    with_gain(
+        p,
+        #[inline(always)]
+        |p| {
+            for i in 0..len {
+                let (v, n, x, y) = (values[i], mn[i], mx[i], my[i]);
+                let x0 = x >= S::default();
+                let x: i64 = x.into();
+                let pre = (ok[i] != 0) & (n >= min) & x0 & p.above_global(v);
+                let is_full = n == full;
+                let dispersed = p.is_dispersed_root(n, x, y, root);
+                let (mf, xf) = (f64::from(n), x as f64);
+                let b = mf * f64::from(v) - xf;
+                let q = match p.gain {
+                    None => xf * mf,
+                    Some(g) => g * xf * mf,
+                };
+                let (bb, t) = (b * b, s2 * q);
+                let yes = (b > 0.0) & (bb > t * hi);
+                let no = (b <= 0.0) | (bb < t * lo);
+                let sure = is_full & (!dispersed | yes | no);
+                let r = u8::from(pre & sure & dispersed & yes) | (u8::from(pre & !sure) << 1);
+                out[i] = r;
+            }
+        },
+    );
+    if out.contains(&2) {
+        decide(values, mn, mx, my, p, out);
+    }
 }
 
-/// AND of `row` over `x ± r`, clipped to the row.
+/// The direct strong test for the pixels [`strong_row_root_free`] left undecided (2).
+#[cold]
 #[inline(never)]
-pub fn and_along(row: &[u8], r: usize, out: &mut [u8]) {
-    out.copy_from_slice(row);
-    let n = row.len();
-    for d in 1..=r.min(n.saturating_sub(1)) {
-        for (o, &f) in out[..n - d].iter_mut().zip(&row[d..]) {
-            *o &= f;
+fn decide<S: Sum>(values: &[i32], n: &[u32], x: &[S], y: &[i64], p: &Dispersion, out: &mut [u8]) {
+    for (i, o) in out.iter_mut().enumerate() {
+        if *o == 2 {
+            let (v, n, x, y) = (values[i], n[i], x[i].into(), y[i]);
+            *o = u8::from(p.is_dispersed(n, x, y) & p.is_above_window(v, n, x));
         }
-        for (o, &f) in out[d..].iter_mut().zip(&row[..n - d]) {
-            *o &= f;
+    }
+}
+
+quicken_accel::multiversion! {
+    /// AND of `row` over `x ± r`, clipped to the row.
+    #[inline(never)]
+    pub fn and_along(row: &[u8], r: usize, out: &mut [u8]) {
+        out.copy_from_slice(row);
+        let n = row.len();
+        for d in 1..=r.min(n.saturating_sub(1)) {
+            for (o, &f) in out[..n - d].iter_mut().zip(&row[d..]) {
+                *o &= f;
+            }
+            for (o, &f) in out[d..].iter_mut().zip(&row[..n - d]) {
+                *o &= f;
+            }
         }
     }
 }
@@ -736,6 +915,63 @@ mod tests {
             }
         }
         total
+    }
+
+    /// The root-free strong tests equal the direct ones, including exact ties of
+    /// `b² = σ²q` (small integers, integral σ) and windows short of full.
+    #[test]
+    fn root_free_matches_direct() {
+        fn run<S: Sum>(seed: u64) {
+            let mut r = rng(seed);
+            let w = 1000;
+            for p in [
+                Dispersion::default(),
+                Dispersion {
+                    sigma_strong: 1.0,
+                    sigma_background: 1.0,
+                    ..Dispersion::default()
+                },
+                Dispersion {
+                    sigma_strong: 2.0,
+                    sigma_background: 0.0,
+                    gain: Some(1.0),
+                    min_local: 0,
+                    ..Dispersion::default()
+                },
+                Dispersion {
+                    sigma_strong: 0.0,
+                    gain: Some(0.5),
+                    kernel_size: (2, 1),
+                    ..Dispersion::default()
+                },
+            ] {
+                let full = p.window_pixels();
+                let mut m = Moments::<S>::default();
+                m.reset(w, 0, true);
+                let values: Vec<i32> = (0..w).map(|_| (r() % 24) as i32 - 2).collect();
+                let ok: Vec<u8> = (0..w).map(|_| u8::from(!r().is_multiple_of(16))).collect();
+                for i in 0..w {
+                    let n = if r().is_multiple_of(4) {
+                        r() % (full + 1)
+                    } else {
+                        full
+                    };
+                    let x = (r() % (n * 20 + 1)) as i32 - 3;
+                    m.n[i] = n;
+                    m.x[i] = S::from(x);
+                    m.y[i] = i64::from(x.max(0)) * i64::from(r() % 30);
+                }
+                let (mut a, mut b) = (vec![0; w], vec![0; w]);
+                strong_row_direct(&values, &ok, &m, &p, &mut a);
+                strong_row_root_free(&values, &ok, &m, &p, &mut b);
+                assert_eq!(a, b, "{p:?}");
+                assert!(a.contains(&1));
+            }
+        }
+        for seed in 0..20 {
+            run::<i32>(seed);
+            run::<i64>(seed);
+        }
     }
 
     #[test]

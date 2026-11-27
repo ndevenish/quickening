@@ -51,6 +51,12 @@ fn benches(c: &mut Criterion) {
         g.bench_function("neon", |b| {
             b.iter(|| bitshuffle::neon::unshuffle(black_box(&shuffled), &mut out, n, es))
         });
+        #[cfg(target_arch = "x86_64")]
+        if quicken_accel::avx2() {
+            g.bench_function("avx2", |b| {
+                b.iter(|| bitshuffle::avx2::unshuffle(black_box(&shuffled), &mut out, n, es))
+            });
+        }
         g.finish();
 
         c.bench_function(&format!("bslz4/{name}/block_index"), |b| {

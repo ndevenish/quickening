@@ -270,8 +270,8 @@ cargo bench -p quicken-codecs --bench codecs [-- <filter>]
 cargo bench -p quicken-spotfinder --bench kernels [-- <filter>]
 ```
 
-- `codecs`: the unshuffle of one bitshuffle block at each SIMD level (`scalar`, `neon`;
-  x86 levels join as they are written), and LZ4 alone, the block index and the whole
+- `codecs`: the unshuffle of one bitshuffle block at each SIMD level (`scalar`, `neon`,
+  `avx2`), and LZ4 alone, the block index and the whole
   decode of a 4148 × 256 band, for u16 and u32.
 - `kernels`: each fused row pass on one 4148-pixel row (cache-resident, as inside the
   fused kernels): `ingest` (classifier and map), the `poisson_local` and `dispersion`
@@ -286,3 +286,20 @@ column update pair 2.4, each window 1.6, strong test 3.8; `dispersion` strong te
 widths). Band: labelling 0.19 ms, fused `poisson_local` 3.4 ms, `dispersion` 5.4,
 `dispersion_extended` 7.3 (before `i32` Σv, below). u32 is within a few per cent,
 except decode (1.8 ms).
+
+M7, x86-64 (2026-11-28): Xeon E5-2697 v4 (Broadwell, AVX2, no AVX-512; 2 × 18 cores,
+72 threads), RHEL7. Runtime dispatch to x86-64-v3 (`quicken_accel::multiversion!`),
+the AVX2 unshuffle, and two x86-only choices (direct window sums, the root-free
+`dispersion` strong test; spotfinding §3.2). `quicken bench` synthetic 16M u16, before
+(SSE2 baseline build) → after: decode 62 → 27 ms; fused `poisson_local` 105 → 70 ms,
+`dispersion` 197 → 127, `dispersion_extended` 222 → 155; `screen` pipeline 5.6 → 10.7
+frames/s on one thread, 139 → 267 on 72. Recompiling everything for x86-64-v3
+(`-C target-cpu`) alone gave 164: the gains past that are the unshuffle and the
+algorithm changes. Criterion, per 8 KiB block: unshuffle 11.1 µs scalar → 1.9 AVX2
+(u32 2.4); band decode 3.7 → 1.2 ms, now mostly LZ4 (0.7). Per row: windows 6–10 →
+1.3–4.6 µs. `fs` and `screen` outputs identical at `QUICKEN_SIMD=scalar` and `avx2`
+(PAL run 200, 1000 frames). Tried and dropped: one fused add/subtract pass for the
+`poisson_local` column sums (3%, not worth a second path); the root-free test for
+`dispersion_extended`'s non-background flags (no gain). Measuring here: pin criterion
+to one core (`taskset`) and compare whole fused kernels over alternating runs; single
+row passes vary by up to 30% between processes.

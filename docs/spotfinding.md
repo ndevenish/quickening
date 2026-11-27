@@ -219,13 +219,31 @@ Output options (PHIL, like `screen`'s `output.table`):
   labels while it streams, so bands would need their labels merged.
 - SIMD with runtime dispatch: the hot kernels are bitshuffle, LZ4 decode, the
   sliding-window box sums, the dispersion compare and mask/threshold packing.
-  - First tool: `#[multiversion(targets(...))]`. It compiles each kernel for x86-64-v3
-    (AVX2), x86-64-v4 (AVX-512) and aarch64 NEON, and picks at runtime. Write kernels in
+  - First tool: `quicken_accel::multiversion!`. It compiles each kernel once for the
+    baseline target and once for x86-64-v3 (AVX2, FMA, BMI2), as real functions with the
+    same parameters (a closure would hide that `&mut` slices don't alias, and the loops
+    would not vectorise), and picks at each call from `quicken_accel::level()`. In-house
+    rather than the `multiversion` crate, so that `QUICKEN_SIMD` can force every level in
+    tests. On aarch64 the baseline already has NEON. x86-64-v4 (AVX-512) is not added
+    yet: no AVX-512 machine to measure or test on. Write kernels in
     autovectorisation-friendly form (column-sum updates, no branches in inner loops,
-    fixed-width lane chunks).
+    fixed-width lane chunks, every slice re-sliced to the loop length so there are no
+    bounds checks), and mark closures they call `#[inline(always)]`: code that is not
+    inlined into the dispatched copy runs as the baseline.
   - Hand-written `std::arch` intrinsics only where autovectorisation measurably falls short.
     Bitshuffle needed it: the aarch64 unshuffle is NEON (`codecs::bitshuffle::neon`,
-    16 groups of 8 elements per step), bit-identical to the scalar reference.
+    16 groups of 8 elements per step) and the x86-64 one AVX2 (`codecs::bitshuffle::avx2`,
+    32 groups per step: a 16 × 16 byte transpose per 128-bit lane, then `vpmovmskb` per
+    element bit), both bit-identical to the scalar reference.
+  - Some algorithm choices differ by architecture, each measured where it is used and
+    bit-identical (both variants compiled and tested everywhere):
+    - window sums: x86-64 sums each window directly for widths 5–13 (`sum_window`,
+      `W − 1` independent adds a pixel, vectorised); aarch64 keeps doubling
+      (`poisson_local`) and running sums (`dispersion`);
+    - `dispersion`'s strong test: x86-64 avoids both square roots
+      (`strong_row_root_free`: the full window's `√(2(n−1))` as a constant, `b > σ√q` as
+      `b² > σ²q` outside a 2⁻⁴⁰ margin, the few pixels left undecided by the direct
+      test); `vsqrtpd` is slow there, the NEON `fsqrt` is not.
   - The fused `poisson_local` kernel never calls the value map per pixel: a
     `Classifier` (`quicken-spotfinder` `values`) describes usable stored values as an
     interval plus up to four special values (sentinels, wrapped negatives), found
@@ -239,9 +257,10 @@ Output options (PHIL, like `screen`'s `output.table`):
     whole-image intermediates. They return the strong pixels as a raster-ordered list,
     which `reference::label_3d` labels directly (one image is the 2D case), so `fs`
     never builds a full-image mask. Measurements: [validation §4](validation.md#4-benchmarks).
-  - `accel::cpu_features()` logs the selected path at startup so benchmarks are
-    reproducible. `QUICKEN_SIMD=scalar|avx2|…` forces a level, for testing each path
-    against the scalar reference.
+  - `quicken -v` logs the SIMD level at startup, and `quicken bench` records it, so
+    benchmarks are reproducible. `QUICKEN_SIMD=scalar|neon|avx2` lowers the level (never
+    above what the CPU has), for testing each path against the scalar reference;
+    `scalar` is the baseline build without hand-written intrinsics.
 - Every SIMD kernel has a scalar reference, and property tests require bit-identical
   results.
 

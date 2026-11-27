@@ -69,7 +69,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         machine: machine(),
         build: build(),
         backend: "cpu".into(),
-        simd: "scalar (no SIMD kernels yet)".into(),
+        simd: quicken_accel::level().name().into(),
         data: Data {
             source: job.name.clone(),
             shape: [h, w],
@@ -196,12 +196,14 @@ fn bench_kernels(job: &Job, params: &Params) -> Result<(Vec<Timing>, KernelCheck
             {
                 bitshuffle::shuffle(o, i, block, es);
             }
+            let mut tmp = vec![0u8; block * es];
+            dst.fill(1); // fault the pages in before timing
             t.time("decode.unshuffle_only", || {
                 for (i, o) in src[..full * es]
                     .chunks(block * es)
                     .zip(dst[..full * es].chunks_mut(block * es))
                 {
-                    bitshuffle::unshuffle(i, o, block, es);
+                    bitshuffle::unshuffle_with(i, o, &mut tmp, block, es);
                 }
             });
         }

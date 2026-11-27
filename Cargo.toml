@@ -17,7 +17,7 @@ publish = false
 #
 # Internal crates
 dx2rs = { path = "crates/dx2rs" }
-# quicken-accel = { path = "crates/accel" }
+quicken-accel = { path = "crates/accel" }
 quicken-codecs = { path = "crates/codecs" }
 quicken-h5io = { path = "crates/h5io" }
 quicken-reflection = { path = "crates/reflection" }

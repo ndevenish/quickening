@@ -67,15 +67,21 @@ pub fn unshuffle(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
     unshuffle_with(input, output, &mut tmp, n, elem_size);
 }
 
-/// [`unshuffle`] with a caller-provided scratch buffer of `n·elem_size` bytes. Uses the
-/// NEON kernel ([`neon`]) on aarch64 for 2- and 4-byte elements; it is bit-identical to
-/// [`unshuffle_scalar`].
+/// [`unshuffle`] with a caller-provided scratch buffer of `n·elem_size` bytes. For 2-
+/// and 4-byte elements uses the SIMD kernel of the SIMD level in use
+/// ([`quicken_accel::level`]): `neon` on aarch64, [`avx2`] on x86-64. Each is
+/// bit-identical to [`unshuffle_scalar`].
 pub fn unshuffle_with(input: &[u8], output: &mut [u8], tmp: &mut [u8], n: usize, elem_size: usize) {
     check(input.len(), output.len(), n, elem_size);
-    #[cfg(target_arch = "aarch64")]
-    if matches!(elem_size, 2 | 4) && !crate::force_scalar() {
-        neon::unshuffle(input, output, n, elem_size);
-        return;
+    if matches!(elem_size, 2 | 4) {
+        use quicken_accel::Level;
+        match quicken_accel::level() {
+            #[cfg(target_arch = "aarch64")]
+            Level::Neon => return neon::unshuffle(input, output, n, elem_size),
+            #[cfg(target_arch = "x86_64")]
+            Level::Avx2 => return avx2::unshuffle(input, output, n, elem_size),
+            _ => {}
+        }
     }
     unshuffle_scalar(input, output, tmp, n, elem_size);
 }
@@ -114,8 +120,7 @@ pub fn unshuffle_scalar(
     }
 }
 
-/// Unshuffle the 8 elements of group `g` (scalar; for block tails).
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+/// Unshuffle the 8 elements of group `g` (scalar; for the SIMD kernels' block tails).
 fn unshuffle_group(input: &[u8], output: &mut [u8], n: usize, elem_size: usize, g: usize) {
     let row = n / 8;
     for j in 0..elem_size {
@@ -310,6 +315,101 @@ pub mod neon {
     }
 }
 
+/// AVX2 unshuffle: 32 groups of 8 elements at a time. The `8·elem_size` bit-plane rows
+/// of the 32 groups are byte-transposed (as 16 × 16 blocks, one per 128-bit lane), so
+/// that each group's 8 bytes of one plane set are contiguous; then `vpmovmskb` collects
+/// the top bit of every byte (bit 7 of each plane byte: the bits of one element), and a
+/// left shift brings up the next element, 8 times (`bshuf_shuffle_bit_eightelem` in
+/// bitshuffle's AVX2 code works the same way).
+#[cfg(target_arch = "x86_64")]
+pub mod avx2 {
+    use core::arch::x86_64::*;
+
+    /// # Panics
+    /// Unless AVX2 is available ([`quicken_accel::avx2`]).
+    pub fn unshuffle(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
+        assert!(quicken_accel::avx2(), "AVX2 unshuffle without AVX2");
+        assert!(matches!(elem_size, 2 | 4));
+        super::check(input.len(), output.len(), n, elem_size);
+        // SAFETY: AVX2 checked above; bounds as for `run`.
+        unsafe { run(input, output, n, elem_size) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    fn run(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
+        let row = n / 8;
+        let full = row / 32 * 32;
+        for g0 in (0..full).step_by(32) {
+            // SAFETY: every load reads 32 bytes at `r·row + g0 + 32 ≤ 8·es·row` (r <
+            // 8·es); every store writes within the `(8·g0 + 256)·es ≤ n·es` bytes of
+            // the 32 groups.
+            unsafe {
+                if elem_size == 2 {
+                    groups::<2>(input, output, row, g0);
+                } else {
+                    groups::<4>(input, output, row, g0);
+                }
+            }
+        }
+        for g in full..row {
+            super::unshuffle_group(input, output, n, elem_size, g);
+        }
+    }
+
+    /// Transpose 16 × 16 bytes in each 128-bit lane: afterwards lane byte `r` of
+    /// `x[c]` is the old lane byte `c` of `x[r]`. (Four rounds of interleaving row `i`
+    /// with row `i + 8`.)
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn transpose16(x: &mut [__m256i; 16]) {
+        for _ in 0..4 {
+            let mut t = [_mm256_setzero_si256(); 16];
+            for i in 0..8 {
+                t[2 * i] = _mm256_unpacklo_epi8(x[i], x[i + 8]);
+                t[2 * i + 1] = _mm256_unpackhi_epi8(x[i], x[i + 8]);
+            }
+            *x = t;
+        }
+    }
+
+    /// 32 groups (256 elements) from group `g0`.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn groups<const ES: usize>(input: &[u8], output: &mut [u8], row: usize, g0: usize) {
+        // h[b][c], lane l: bytes of group g0 + 16l + c, for element bytes 2b and 2b + 1
+        // (8 plane bytes each).
+        let mut h = [[_mm256_setzero_si256(); 16]; 2];
+        for (b, hb) in h.iter_mut().enumerate().take(ES / 2) {
+            for (r, x) in hb.iter_mut().enumerate() {
+                // SAFETY: in bounds (caller).
+                *x = unsafe {
+                    _mm256_loadu_si256(input.as_ptr().add((16 * b + r) * row + g0).cast())
+                };
+            }
+            transpose16(hb);
+        }
+        // Mask bits 0–15: group g0 + c; bits 16–31: group g0 + 16 + c. Within each 16,
+        // bits 0–7 are element byte 2b and 8–15 byte 2b + 1, for element k = 7 − shift.
+        for c in 0..16 {
+            let (mut lo, mut hi) = ([0u8; 32], [0u8; 32]);
+            for b in 0..ES / 2 {
+                let mut v = h[b][c];
+                for k in (0..8).rev() {
+                    let m = _mm256_movemask_epi8(v) as u32;
+                    lo[k * ES + 2 * b..k * ES + 2 * b + 2]
+                        .copy_from_slice(&(m as u16).to_le_bytes());
+                    hi[k * ES + 2 * b..k * ES + 2 * b + 2]
+                        .copy_from_slice(&((m >> 16) as u16).to_le_bytes());
+                    v = _mm256_slli_epi16::<1>(v);
+                }
+            }
+            let at = |g: usize| 8 * g * ES;
+            output[at(g0 + c)..at(g0 + c) + 8 * ES].copy_from_slice(&lo[..8 * ES]);
+            output[at(g0 + 16 + c)..at(g0 + 16 + c) + 8 * ES].copy_from_slice(&hi[..8 * ES]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,12 +440,12 @@ mod tests {
         }
     }
 
-    /// The NEON unshuffle equals the scalar reference, bit for bit, including block
-    /// tails of fewer than 16 groups.
+    /// The SIMD unshuffle (NEON, AVX2) equals the scalar reference, bit for bit,
+    /// including block tails of fewer than 16 (NEON) or 32 (AVX2) groups.
     #[test]
     fn unshuffle_matches_scalar() {
         for elem_size in [2, 4] {
-            for n in [8, 64, 128, 136, 1024, 2048, 4096, 4104] {
+            for n in [8, 64, 128, 136, 256, 264, 384, 1024, 2048, 4096, 4104, 8192] {
                 let data = pseudo_random(n * elem_size, (n * 31 + elem_size) as u64);
                 let mut a = vec![0; data.len()];
                 let mut b = vec![0; data.len()];
@@ -353,6 +453,12 @@ mod tests {
                 unshuffle_scalar(&data, &mut a, &mut tmp, n, elem_size);
                 unshuffle_with(&data, &mut b, &mut tmp, n, elem_size);
                 assert_eq!(a, b, "elem_size {elem_size}, n {n}");
+                #[cfg(target_arch = "x86_64")]
+                if quicken_accel::avx2() {
+                    b.fill(0);
+                    avx2::unshuffle(&data, &mut b, n, elem_size);
+                    assert_eq!(a, b, "AVX2: elem_size {elem_size}, n {n}");
+                }
             }
         }
     }
