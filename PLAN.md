@@ -287,7 +287,9 @@ uniquely.
 **Inputs.** Each processing subcommand accepts either models (`.expt` [+ `.refl`]) or raw
 data (`.nxs`, `_master.h5`). For raw data it runs the same code path as `quicken import`
 in memory. `--write-imported <path>` saves the result. Phase 1 accepts a **single input
-file** per invocation; multiple inputs come later.
+file** per invocation; multiple inputs come later. Exception: `screen` takes several raw
+data files and screens them in turn into one table
+([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback)).
 
 **Argument classification** (as in DIALS): clap owns program-level flags (`-v`, `--nproc`,
 `-c/--show-config`, `-e/--expert-level`, `-a/--attributes-level`, `--help`;
@@ -411,7 +413,7 @@ Decided (2026-11-26). One line each; the detail lives where linked.
 8. **PHIL:** phil-rs is a separate project, a submodule at `external/phil-rs` ([phil §1–2](docs/phil.md#1-phil-rs-as-an-independent-project)).
 9. **Correction:** scalar gain/pedestal now; per-pixel maps abort ([spotfinding §1](docs/spotfinding.md#1-threshold-algorithms)).
 10. **`per_image_statistics`:** not implemented; the per-image table is `output.hits` ([phil §6](docs/phil.md#6-unsupported-dials-parameters-and-provenance)).
-11. **Inputs:** one input file per invocation in Phase 1 (§5).
+11. **Inputs:** one input file per invocation in Phase 1 (§5); `screen` takes several.
 12. **`output.hits` resolution limit:** min-d over the strong spots, for now ([spotfinding §2](docs/spotfinding.md#2-hit-finding-outputs)).
 13. **Multi-axis goniometer:** in M1 (§4.1).
 14. **`.expt` history:** preserve and append one quicken entry per write (§4.1).

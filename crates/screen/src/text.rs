@@ -25,6 +25,11 @@ enum Kind {
 impl Col {
     fn for_name(name: &str) -> Option<Col> {
         let (header, kind, meaning) = match name {
+            "file" => (
+                "file",
+                Kind::Int,
+                "input file (1-based, in the order given)",
+            ),
             "image" => ("image", Kind::Int, "DIALS image number (1-based)"),
             "n_spots" => (
                 "n_spots",

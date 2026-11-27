@@ -436,6 +436,7 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
     );
     Ok(Job {
         name: format!("synthetic {fast}x{slow}"),
+        file: None,
         map: source.value_map(),
         classifier: super::screen::classifier(&source, trusted_range),
         frames: (0..100_000).collect(),

@@ -502,6 +502,19 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   `i` spanning `[i, i + 1)`, rounded to 0.01 px. With both outputs off, the worker
   collects nothing extra: 1000 frames of a 1440² run at the same rate and with an
   identical table as before (2026-11-27).
+- **Several input files** (`quicken screen a.nxs b.nxs …`): each is screened in turn,
+  with its own models, masks and beam centre, into one set of outputs. The table gains a
+  first column `file` (the input's 1-based position on the command line, logged as
+  `File N: path` at the start), which `select` can use; with one input it is absent.
+  `output.selected` writes a `path:` line before each file's ranges (files with no
+  selected images are left out); from a table with a `file` column, the files are named
+  `file N:`. `output.overlays` writes a `dataset` record before each file's frames, and
+  every record carries `file`. Hot pixels are counted over all the files (all must have
+  the same image size, or `hot_pixels.fraction=None`). The dataset beam-centre
+  estimates are per file, since each file has its own header centre. **No NeXus file is
+  written:** `output.nxs` and `output.masked_nxs` copy one input, so they are refused
+  rather than guessing which. A file given twice is refused, and so are two inputs with
+  the same name with `output.images` (the PNGs are named after the input).
 - Live progress on stderr: a progress bar (indicatif, cleared when done) when stderr is a terminal,
   otherwise a log line every 2 s, with frames/s and the running count and fraction of
   frames passing `select`.

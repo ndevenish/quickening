@@ -24,6 +24,17 @@ pub fn format_ranges(images: &[u32]) -> String {
     out
 }
 
+/// Several files' frame lists: for each file with images, a line with its name and a
+/// colon, then its ranges as [`format_ranges`].
+pub fn format_file_ranges(files: &[(String, Vec<u32>)]) -> String {
+    let mut out = String::new();
+    for (name, images) in files.iter().filter(|(_, i)| !i.is_empty()) {
+        writeln!(out, "{name}:").unwrap();
+        out += &format_ranges(images);
+    }
+    out
+}
+
 /// Parse a frame list written by [`format_ranges`] (blank lines and `#` comments allowed).
 pub fn parse_ranges(text: &str) -> Result<Vec<u32>, String> {
     let mut out = Vec::new();
@@ -59,5 +70,11 @@ mod tests {
         assert_eq!(format_ranges(&[]), "");
         assert!(parse_ranges("3-1").is_err());
         assert_eq!(parse_ranges("# c\n\n4 - 5\n").unwrap(), [4, 5]);
+        let files = [
+            ("a.nxs".to_string(), vec![1, 2, 4]),
+            ("b.nxs".to_string(), vec![]),
+            ("c.nxs".to_string(), vec![9]),
+        ];
+        assert_eq!(format_file_ranges(&files), "a.nxs:\n1-2\n4\nc.nxs:\n9\n");
     }
 }

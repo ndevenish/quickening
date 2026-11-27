@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, PixelType, RawChunk, ValueMap};
@@ -21,7 +21,7 @@ use quicken_screen::beam::{self, SpotCloud};
 use quicken_screen::hot::{self, StrongCounts};
 use quicken_screen::render::{self, ResolutionRing};
 use quicken_screen::rings::{FrameRings, Profile, RingGeometry, RingParams};
-use quicken_screen::{COLUMNS, Expr, FrameRow, Table, TableWriter, frames, shape};
+use quicken_screen::{COLUMNS, ColType, Expr, FrameRow, Table, TableWriter, frames, shape};
 use quicken_spotfinder::cpu::Values;
 use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::values::Classifier;
@@ -38,30 +38,46 @@ fn is_table(p: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "parquet" | "pq" | "csv"))
 }
 
+/// The table's columns: when screening several files, `file` (the input's 1-based
+/// position on the command line) comes first.
+fn table_columns(multi: bool) -> Vec<&'static str> {
+    multi.then_some("file").into_iter().chain(COLUMNS).collect()
+}
+
+/// Column `i` of [`table_columns`] for a row of input `file` (`Some` with several files).
+fn row_value(file: Option<u32>, row: &FrameRow, i: usize) -> f64 {
+    match file {
+        Some(f) if i == 0 => f64::from(f),
+        Some(_) => row.get(i - 1),
+        None => row.get(i),
+    }
+}
+
+/// The per-pixel strong-frame counts shared by all the files screened, for hot pixels.
+struct HotCounts {
+    counts: Arc<StrongCounts>,
+    /// (height, width) of the images.
+    shape: (usize, usize),
+}
+
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
-    let select = params
-        .select
-        .as_deref()
-        .map(|s| Expr::parse(s, &COLUMNS).map_err(|e| format!("select: {e}")))
-        .transpose()?;
-    if params.output.selected.is_some() && select.is_none() {
+    let no_select = params.select.is_none();
+    if params.output.selected.is_some() && no_select {
         return Err("output.selected needs a 'select' expression".into());
     }
-    if params.output.nxs.is_some() && select.is_none() {
+    if params.output.nxs.is_some() && no_select {
         return Err("output.nxs needs a 'select' expression".into());
     }
-    if params.output.print_table == Some(PrintTable::Selected) && select.is_none() {
+    if params.output.print_table == Some(PrintTable::Selected) && no_select {
         return Err("print_table=selected needs a 'select' expression".into());
     }
-    if params.output.images.is_some()
-        && params.images.which == ImagesWhich::Selected
-        && select.is_none()
-    {
+    if params.output.images.is_some() && params.images.which == ImagesWhich::Selected && no_select {
         return Err("images.which=selected needs a 'select' expression".into());
     }
-    if let [one] = inputs
-        && is_table(one)
-    {
+    if inputs.iter().any(|p| is_table(p)) {
+        let [one] = inputs else {
+            return Err("a table input must be the only input".into());
+        };
         for (name, set) in [
             ("output.nxs", params.output.nxs.is_some()),
             ("output.images", params.output.images.is_some()),
@@ -71,38 +87,42 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 return Err(format!("{name} needs the image data as input, not a table"));
             }
         }
-        return select_from_table(one, params, select.as_ref());
+        return select_from_table(one, params);
     }
-    let list = super::load_experiments(inputs)?;
-    let job = Job::new(&list, params)?;
-    if params.output.nxs.is_some() && job.rotation {
-        return Err(
-            "output.nxs: a subset of a rotation sweep is not a valid sweep; \
-                    it is written for serial and grid-scan data only"
-                .into(),
-        );
+    let multi = inputs.len() > 1;
+    let names = table_columns(multi);
+    let select = params
+        .select
+        .as_deref()
+        .map(|s| Expr::parse(s, &names).map_err(|e| format!("select: {e}")))
+        .transpose()?;
+    if inputs.is_empty() {
+        return Err("no input file given".into());
+    }
+    if multi {
+        check_multi(params, inputs)?;
     }
     let threads =
         nproc.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    info!(
-        "Screening {} images of {} ({}×{} {:?}) on {threads} threads",
-        job.frames.len(),
-        job.name,
-        job.source.shape().1,
-        job.source.shape().0,
-        job.source.pixel_type()
-    );
     let mut writer = params
         .output
         .table
         .as_deref()
-        .map(|t| TableWriter::create(Path::new(t)))
+        .map(|t| {
+            let types = multi
+                .then(|| ("file".to_string(), ColType::U32))
+                .into_iter()
+                .chain(quicken_screen::table::frame_columns())
+                .collect();
+            TableWriter::with_columns(Path::new(t), types)
+        })
         .transpose()?;
-    let mut selected = Vec::new();
+    // The images passing `select`, per file.
+    let mut selected: Vec<(String, Vec<u32>)> = Vec::new();
     // Kept for printing at the end, column-major as `Table`.
     let mut kept = Table {
-        names: COLUMNS.iter().map(|c| c.to_string()).collect(),
-        columns: vec![Vec::new(); COLUMNS.len()],
+        names: names.iter().map(|c| c.to_string()).collect(),
+        columns: vec![Vec::new(); names.len()],
     };
     let mut pass = Vec::new();
     let progress = if select.is_some() {
@@ -110,80 +130,151 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     } else {
         Progress::Frames
     };
-    if params.beam_centre.estimate && job.rotation {
-        info!(
-            "Beam centre: no spot-based dataset estimate for rotation data (it needs many \
-             randomly oriented crystals)"
-        );
-    }
-    // The per-frame ring fits, for their median.
-    let mut fits: Vec<(f64, f64)> = Vec::new();
-    let mut cloud = (params.beam_centre.estimate && job.rings.is_some() && !job.rotation)
-        .then(|| SpotCloud::new(CLOUD_CAP));
-    if let Some(d) = &job.draw {
-        info!(
-            "Drawing {} frames into {} (slow)",
-            if d.only.is_some() { "selected" } else { "all" },
-            d.dir.display()
-        );
-    }
     let mut overlays = params
         .output
         .overlays
         .as_deref()
-        .map(|p| OverlayWriter::create(Path::new(p), &job))
+        .map(|p| OverlayWriter::create(Path::new(p)))
         .transpose()?;
-    let stats = run_pipeline(&job, &job.frames, threads, progress, |frame| {
-        let Frame {
-            row,
-            spots,
-            overlay,
-        } = frame;
-        if let Some(c) = &mut cloud {
-            c.add(row.image as usize, &spots);
+    let mut hot: Option<HotCounts> = None;
+    let mut n_frames = 0usize;
+    let start = Instant::now();
+    for (k, input) in inputs.iter().enumerate() {
+        let file = multi.then_some(k as u32 + 1);
+        let list = super::load_experiments(std::slice::from_ref(input))?;
+        let mut job = Job::for_file(&list, params, file)?;
+        if params.output.nxs.is_some() && job.rotation {
+            return Err(
+                "output.nxs: a subset of a rotation sweep is not a valid sweep; \
+                        it is written for serial and grid-scan data only"
+                    .into(),
+            );
         }
-        if row.beam_dx.is_finite() && row.beam_dy.is_finite() {
-            fits.push((row.beam_dx, row.beam_dy));
-        }
-        if let (Some(w), Some(o)) = (&mut overlays, &overlay) {
-            w.push(&job, row.image, o)?;
-        }
-        let hit = select.as_ref().is_some_and(|e| e.matches(&|i| row.get(i)));
-        if hit {
-            selected.push(row.image);
-        }
-        let keep = match params.output.print_table {
-            Some(PrintTable::All) => true,
-            Some(PrintTable::Selected) => hit,
-            None => false,
-        };
-        if keep {
-            for (i, c) in kept.columns.iter_mut().enumerate() {
-                c.push(row.get(i));
+        // One count over all the files.
+        if let Some(c) = &job.strong_counts {
+            let shape = job.source.shape();
+            match &hot {
+                None => {
+                    hot = Some(HotCounts {
+                        counts: c.clone(),
+                        shape,
+                    })
+                }
+                Some(h) if h.shape == shape => job.strong_counts = Some(h.counts.clone()),
+                Some(h) => {
+                    return Err(format!(
+                        "{}: {}×{} images, but the first file's are {}×{}; hot pixels are \
+                         counted over all the files (hot_pixels.fraction=None to screen \
+                         them together)",
+                        job.name, shape.1, shape.0, h.shape.1, h.shape.0
+                    ));
+                }
             }
-            pass.push(hit);
         }
-        match &mut writer {
-            Some(w) => w.push(row),
-            None => Ok(()),
+        info!(
+            "Screening {} images of {}{} ({}×{} {:?}) on {threads} threads",
+            job.frames.len(),
+            job.name,
+            file.map_or(String::new(), |f| format!(
+                " (file {f} of {})",
+                inputs.len()
+            )),
+            job.source.shape().1,
+            job.source.shape().0,
+            job.source.pixel_type()
+        );
+        if params.beam_centre.estimate && job.rotation {
+            info!(
+                "Beam centre: no spot-based dataset estimate for rotation data (it needs many \
+                 randomly oriented crystals)"
+            );
         }
-        .map(|()| hit)
-    })?;
+        // The per-frame ring fits, for their median.
+        let mut fits: Vec<(f64, f64)> = Vec::new();
+        let mut cloud = (params.beam_centre.estimate && job.rings.is_some() && !job.rotation)
+            .then(|| SpotCloud::new(CLOUD_CAP));
+        if let Some(d) = &job.draw {
+            info!(
+                "Drawing {} frames into {} (slow)",
+                if d.only.is_some() { "selected" } else { "all" },
+                d.dir.display()
+            );
+        }
+        if let Some(w) = &mut overlays {
+            w.dataset(&job)?;
+        }
+        let mut hits = Vec::new();
+        let stats = run_pipeline(&job, &job.frames, threads, progress, |frame| {
+            let Frame {
+                row,
+                spots,
+                overlay,
+            } = frame;
+            if let Some(c) = &mut cloud {
+                c.add(row.image as usize, &spots);
+            }
+            if row.beam_dx.is_finite() && row.beam_dy.is_finite() {
+                fits.push((row.beam_dx, row.beam_dy));
+            }
+            if let (Some(w), Some(o)) = (&mut overlays, &overlay) {
+                w.push(&job, row.image, o)?;
+            }
+            let value = |i| row_value(file, &row, i);
+            let hit = select.as_ref().is_some_and(|e| e.matches(&value));
+            if hit {
+                hits.push(row.image);
+            }
+            let keep = match params.output.print_table {
+                Some(PrintTable::All) => true,
+                Some(PrintTable::Selected) => hit,
+                None => false,
+            };
+            if keep {
+                for (i, c) in kept.columns.iter_mut().enumerate() {
+                    c.push(value(i));
+                }
+                pass.push(hit);
+            }
+            match &mut writer {
+                Some(w) => w.push_values(&(0..names.len()).map(value).collect::<Vec<_>>()),
+                None => Ok(()),
+            }
+            .map(|()| hit)
+        })?;
+        info!(
+            "Screened {} images{} in {:.1} s ({:.0} images/s)",
+            stats.frames,
+            file.map_or(String::new(), |_| format!(" of {}", job.name)),
+            stats.wall,
+            stats.frames as f64 / stats.wall
+        );
+        n_frames += stats.frames;
+        if params.beam_centre.estimate {
+            report_beam_centre(
+                &job,
+                params,
+                cloud.as_ref(),
+                &mut fits,
+                stats.frames,
+                n_frames,
+            );
+        }
+        selected.push((job.name.clone(), hits));
+    }
     print_table(
         params,
         &kept,
         select.as_ref().map(|e| (e.source(), &pass[..])),
     );
-    info!(
-        "Screened {} images in {:.1} s ({:.0} images/s)",
-        stats.frames,
-        stats.wall,
-        stats.frames as f64 / stats.wall
-    );
-    if params.beam_centre.estimate {
-        report_beam_centre(&job, params, cloud.as_ref(), &mut fits, stats.frames);
+    if multi {
+        let wall = start.elapsed().as_secs_f64();
+        info!(
+            "Screened {n_frames} images of {} files in {wall:.1} s ({:.0} images/s)",
+            inputs.len(),
+            n_frames as f64 / wall
+        );
     }
-    report_hot_pixels(&job, params, stats.frames)?;
+    report_hot_pixels(hot.as_ref(), &inputs[0], params, n_frames)?;
     if let Some(w) = overlays {
         w.finish()?;
         info!(
@@ -198,13 +289,46 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             params.output.table.as_deref().unwrap_or("")
         );
     }
-    report_selection(params, select.as_ref(), &selected, stats.frames)?;
-    if let Some(out) = &params.output.nxs {
-        write_nxs(
-            Path::new(&list.imagesets[0].template),
-            Path::new(out),
-            &selected,
-        )?;
+    report_selection(params, select.as_ref(), &selected, n_frames)?;
+    // Refused with several files (check_multi).
+    if let (Some(out), [(input, hits)]) = (&params.output.nxs, &selected[..]) {
+        write_nxs(Path::new(input), Path::new(out), hits)?;
+    }
+    Ok(())
+}
+
+/// Checks for screening several files: no NeXus outputs (which input would they copy?),
+/// no file twice, and distinct image names.
+fn check_multi(params: &Params, inputs: &[PathBuf]) -> CommandResult {
+    for (name, set) in [
+        ("output.nxs", params.output.nxs.is_some()),
+        ("output.masked_nxs", params.output.masked_nxs.is_some()),
+    ] {
+        if set {
+            return Err(format!(
+                "{name} is not written when screening several files: it is a copy of one \
+                 input; screen that file alone to write it"
+            ));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stems = std::collections::HashSet::new();
+    for p in inputs {
+        let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        if !seen.insert(key) {
+            return Err(format!("{}: given twice", p.display()));
+        }
+        let stem = p.file_stem().map(|s| s.to_os_string());
+        if params.output.images.is_some() && !stems.insert(stem) {
+            return Err(format!(
+                "{}: output.images names the images after the input file, and another \
+                 input has the same name",
+                p.display()
+            ));
+        }
+    }
+    for (k, p) in inputs.iter().enumerate() {
+        info!("File {}: {}", k + 1, p.display());
     }
     Ok(())
 }
@@ -232,11 +356,17 @@ fn write_nxs(input: &Path, output: &Path, selected: &[u32]) -> CommandResult {
     Ok(())
 }
 
-/// Log the hot pixels and write the masks asked for.
-fn report_hot_pixels(job: &Job, params: &Params, n_frames: usize) -> Result<(), String> {
+/// Log the hot pixels (counted over all the files screened) and write the masks asked
+/// for. `input` is the NeXus file `output.masked_nxs` copies.
+fn report_hot_pixels(
+    hot: Option<&HotCounts>,
+    input: &Path,
+    params: &Params,
+    n_frames: usize,
+) -> Result<(), String> {
     let out = &params.output;
     let wants_output = out.hot_pixel_mask.is_some() || out.masked_nxs.is_some();
-    let (Some(counts), Some(fraction)) = (&job.strong_counts, params.hot_pixels.fraction) else {
+    let (Some(hot), Some(fraction)) = (hot, params.hot_pixels.fraction) else {
         if wants_output {
             return Err("hot-pixel outputs need hot_pixels.fraction".into());
         }
@@ -253,7 +383,8 @@ fn report_hot_pixels(job: &Job, params: &Params, n_frames: usize) -> Result<(), 
         info!("{msg}; not estimated");
         return Ok(());
     }
-    let counts = counts.counts();
+    let (h, w) = hot.shape;
+    let counts = hot.counts.counts();
     const CENSUS: [f64; 5] = [0.1, 0.25, 0.5, 0.75, 0.99];
     let census = hot::census(&counts, n_frames, &CENSUS);
     let hot = hot::hot_pixels(&counts, n_frames, fraction);
@@ -272,7 +403,6 @@ fn report_hot_pixels(job: &Job, params: &Params, n_frames: usize) -> Result<(), 
             .collect::<Vec<_>>()
             .join("/"),
     );
-    let (h, w) = job.source.shape();
     if let Some(p) = &out.hot_pixel_mask {
         let good: Vec<bool> = hot.iter().map(|&h| !h).collect();
         let bytes = dx2rs::serialize::mask::dials_mask_pickle(&[(&good, w, h)]);
@@ -281,7 +411,7 @@ fn report_hot_pixels(job: &Job, params: &Params, n_frames: usize) -> Result<(), 
     }
     if let Some(p) = &out.masked_nxs {
         let n = dx2rs::format::nxmx::write_masked_copy(
-            Path::new(&job.name),
+            input,
             Path::new(p),
             &hot,
             (h, w),
@@ -301,12 +431,15 @@ const MAX_RECURRENCE: f64 = 0.3;
 
 /// Log the dataset beam-centre estimates: the median of the per-frame ring fits, the
 /// average background's rings, and (when the spots allow) the spot-based estimates.
+/// `n_frames` were screened in this file; the hot-pixel counts are over `n_counted`
+/// frames (this file and those before it).
 fn report_beam_centre(
     job: &Job,
     params: &Params,
     cloud: Option<&SpotCloud>,
     fits: &mut [(f64, f64)],
     n_frames: usize,
+    n_counted: usize,
 ) {
     let Some(centre) = job.beam_centre else {
         return;
@@ -347,8 +480,8 @@ fn report_beam_centre(
     if let (Some(sum), Some((detector, s0))) = (&job.background, &job.geometry) {
         // Hot pixels are not background.
         let hot = match (&job.strong_counts, params.hot_pixels.fraction) {
-            (Some(c), Some(f)) if n_frames >= params.hot_pixels.min_frames => {
-                Some(hot::hot_pixels(&c.counts(), n_frames, f))
+            (Some(c), Some(f)) if n_counted >= params.hot_pixels.min_frames => {
+                Some(hot::hot_pixels(&c.counts(), n_counted, f))
             }
             _ => None,
         };
@@ -622,34 +755,48 @@ pub fn run_pipeline(
     })
 }
 
+/// Log the selection and write `output.selected`. `selected`: the images passing, per
+/// file (named); one file's list is written as plain ranges, several as sections.
 fn report_selection(
     params: &Params,
     select: Option<&Expr>,
-    selected: &[u32],
+    selected: &[(String, Vec<u32>)],
     n: usize,
 ) -> CommandResult {
     let Some(e) = select else {
         return Ok(());
     };
+    let n_pass: usize = selected.iter().map(|(_, s)| s.len()).sum();
     info!(
-        "{} of {n} images pass '{}' ({:.1}%)",
-        selected.len(),
+        "{n_pass} of {n} images pass '{}' ({:.1}%)",
         e.source(),
-        100.0 * selected.len() as f64 / n.max(1) as f64
+        100.0 * n_pass as f64 / n.max(1) as f64
     );
+    if selected.len() > 1 {
+        for (name, s) in selected {
+            info!("  {name}: {}", s.len());
+        }
+    }
     if let Some(out) = &params.output.selected {
-        std::fs::write(out, frames::format_ranges(selected)).map_err(|e| format!("{out}: {e}"))?;
+        let text = match selected {
+            [(_, one)] => frames::format_ranges(one),
+            _ => frames::format_file_ranges(selected),
+        };
+        std::fs::write(out, text).map_err(|e| format!("{out}: {e}"))?;
         info!("Wrote the selected image numbers to {out}");
     }
     Ok(())
 }
 
-fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> CommandResult {
+fn select_from_table(path: &Path, params: &Params) -> CommandResult {
     let table = Table::read(path)?;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-    // Bind the expression to this table's columns (it may come from another version).
-    let expr = select
-        .map(|e| Expr::parse(e.source(), &names).map_err(|e| format!("select: {e}")))
+    // Bind the expression to this table's columns (it may come from another version, or
+    // have a `file` column).
+    let expr = params
+        .select
+        .as_deref()
+        .map(|e| Expr::parse(e, &names).map_err(|e| format!("select: {e}")))
         .transpose()?;
     let pass: Vec<bool> = (0..table.n_rows())
         .map(|r| {
@@ -674,10 +821,27 @@ fn select_from_table(path: &Path, params: &Params, select: Option<&Expr>) -> Com
     let images = table
         .column("image")
         .ok_or_else(|| format!("{}: no 'image' column", path.display()))?;
-    let selected: Vec<u32> = (0..table.n_rows())
-        .filter(|&r| pass[r])
-        .map(|r| images[r] as u32)
-        .collect();
+    // A table of several files has a `file` column; the files are named by number.
+    let files = table.column("file");
+    let mut selected: Vec<(String, Vec<u32>)> = Vec::new();
+    if let Some(files) = files {
+        let mut numbers: Vec<u32> = files.iter().map(|&f| f as u32).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        selected.extend(numbers.iter().map(|f| (format!("file {f}"), Vec::new())));
+    } else {
+        selected.push((path.display().to_string(), Vec::new()));
+    }
+    for r in (0..table.n_rows()).filter(|&r| pass[r]) {
+        let k = match files {
+            Some(f) => selected
+                .iter()
+                .position(|(n, _)| *n == format!("file {}", f[r] as u32))
+                .expect("listed"),
+            None => 0,
+        };
+        selected[k].1.push(images[r] as u32);
+    }
     report_selection(params, Some(&expr), &selected, table.n_rows())
 }
 
@@ -742,7 +906,8 @@ pub struct Draw {
 }
 
 impl Draw {
-    fn new(params: &Params, input: &Path) -> Result<Option<Draw>, String> {
+    /// `multi`: several files are screened, so `select` may use the `file` column.
+    fn new(params: &Params, input: &Path, multi: bool) -> Result<Option<Draw>, String> {
         let Some(dir) = &params.output.images else {
             return Ok(None);
         };
@@ -751,7 +916,7 @@ impl Draw {
         let im = &params.images;
         let only = match (im.which, params.select.as_deref()) {
             (ImagesWhich::Selected, Some(s)) => {
-                Some(Expr::parse(s, &COLUMNS).map_err(|e| format!("select: {e}"))?)
+                Some(Expr::parse(s, &table_columns(multi)).map_err(|e| format!("select: {e}"))?)
             }
             (ImagesWhich::Selected, None) => {
                 return Err("images.which=selected needs a 'select' expression".into());
@@ -799,13 +964,24 @@ fn xy(p: (f64, f64)) -> serde_json::Value {
     serde_json::json!([r2(p.0), r2(p.1)])
 }
 
+/// Add the input file number (several files) to an overlay record.
+fn with_file(record: &mut serde_json::Value, file: Option<u32>) {
+    if let (Some(f), Some(m)) = (file, record.as_object_mut()) {
+        m.insert("file".into(), f.into());
+    }
+}
+
 impl OverlayWriter {
-    fn create(path: &Path, job: &Job) -> Result<OverlayWriter, String> {
+    fn create(path: &Path) -> Result<OverlayWriter, String> {
         let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut w = OverlayWriter {
+        Ok(OverlayWriter {
             out: io::BufWriter::new(file),
             path: path.to_path_buf(),
-        };
+        })
+    }
+
+    /// The `dataset` record before a file's frames (with several files, one per file).
+    fn dataset(&mut self, job: &Job) -> Result<(), String> {
         let (h, wd) = job.source.shape();
         let rings: Vec<_> = job
             .resolution_rings
@@ -817,7 +993,7 @@ impl OverlayWriter {
                 })
             })
             .collect();
-        w.line(&serde_json::json!({
+        let mut record = serde_json::json!({
             "type": "dataset",
             "source": job.name,
             "coordinates": "pixels (fast, slow), pixel i spanning [i, i+1); \
@@ -825,8 +1001,9 @@ impl OverlayWriter {
             "image_size": [wd, h],
             "beam_centre": job.beam_centre.map(xy),
             "resolution_rings": rings,
-        }))?;
-        Ok(w)
+        });
+        with_file(&mut record, job.file);
+        self.line(&record)
     }
 
     fn line(&mut self, v: &serde_json::Value) -> Result<(), String> {
@@ -875,14 +1052,16 @@ impl OverlayWriter {
                     "n": f.n,
                 })
             });
-        self.line(&serde_json::json!({
+        let mut record = serde_json::json!({
             "type": "frame",
             "image": image,
             "image_file": o.image_file.as_ref().map(|p| p.display().to_string()),
             "spots": spots,
             "rings": rings,
             "beam_centre_fit": fit,
-        }))
+        });
+        with_file(&mut record, job.file);
+        self.line(&record)
     }
 
     fn finish(mut self) -> Result<(), String> {
@@ -897,6 +1076,8 @@ impl OverlayWriter {
 pub struct Job {
     /// For messages: the data file.
     pub name: String,
+    /// With several input files, this one's number (1-based), the table's `file` column.
+    pub file: Option<u32>,
     pub source: Box<dyn ImageSource>,
     /// Source frame indices (0-based) to screen, in order.
     pub frames: Vec<usize>,
@@ -916,8 +1097,9 @@ pub struct Job {
     pub rings: Option<RingGeometry>,
     /// Rotation data (one crystal), rather than serial stills.
     pub rotation: bool,
-    /// Per-pixel strong-frame counts, for hot pixels; `None`: not counted.
-    pub strong_counts: Option<StrongCounts>,
+    /// Per-pixel strong-frame counts, for hot pixels (shared by the files screened);
+    /// `None`: not counted.
+    pub strong_counts: Option<Arc<StrongCounts>>,
     /// Annotated images (`output.images`); `None`: not drawn.
     pub draw: Option<Draw>,
     /// Keep each frame's [`FrameOverlay`] (`output.overlays`).
@@ -958,6 +1140,15 @@ thread_local! {
 
 impl Job {
     pub fn new(list: &ExperimentList, params: &Params) -> Result<Job, String> {
+        Job::for_file(list, params, None)
+    }
+
+    /// The job for input `file` (1-based) of several, or the only one (`None`).
+    pub fn for_file(
+        list: &ExperimentList,
+        params: &Params,
+        file: Option<u32>,
+    ) -> Result<Job, String> {
         let [imageset] = &list.imagesets[..] else {
             return Err(format!(
                 "screen needs exactly one imageset, found {}",
@@ -1041,7 +1232,7 @@ impl Job {
                 },
             )
         });
-        let draw = Draw::new(params, path)?;
+        let draw = Draw::new(params, path, file.is_some())?;
         let keep_overlay = params.output.overlays.is_some();
         let resolution_rings = match beam_centre {
             Some(c) if draw.is_some() || keep_overlay => render::resolution_rings(
@@ -1062,6 +1253,7 @@ impl Job {
             keep_overlay,
             resolution_rings,
             name: path.display().to_string(),
+            file,
             map: source.value_map(),
             classifier: classifier(&source, (panel.trusted_range[0], panel.trusted_range[1])),
             frames,
@@ -1072,7 +1264,10 @@ impl Job {
             beam_centre,
             rings,
             rotation,
-            strong_counts: params.hot_pixels.fraction.map(|_| StrongCounts::new(w * h)),
+            strong_counts: params
+                .hot_pixels
+                .fraction
+                .map(|_| Arc::new(StrongCounts::new(w * h))),
             geometry: Some((detector.clone(), beam.s0())),
             source: Box::new(source),
         })
@@ -1214,7 +1409,9 @@ impl Job {
                 image_file: None,
             });
             if let (Some(d), Some(o)) = (&self.draw, &mut overlay)
-                && d.only.as_ref().is_none_or(|e| e.matches(&|i| row.get(i)))
+                && d.only
+                    .as_ref()
+                    .is_none_or(|e| e.matches(&|i| row_value(self.file, &row, i)))
             {
                 let path = d.path(row.image);
                 let found = o.found_rings(self.beam_centre);
