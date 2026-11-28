@@ -304,15 +304,34 @@ What DIALS does, and how it finds multiple lattices per frame, is in
 
 ### 4.1 Without prior knowledge (the default)
 
-Indexing stills to find the orientation and cell, as `dials.ssx_index`. The method is to
-be chosen when the milestone starts: candidates are real-space grid search per frame
-(low-resolution difference vectors), and clustering the cells found on a sample of
-frames to get a consensus cell, then reindexing all frames with that cell.
+Indexing stills to find the orientation and cell, as `dials.ssx_index`.
+
+**Start with a DIALS-equivalent routine (decided 2026-11-28).** The first `index` copies
+what `dials.ssx_index` does, so that it can be compared with it directly (M11's bar:
+indexed images and cells). Each step follows
+[dials-indexing.md](dials-indexing.md):
+
+- `max_cell` from nearest-neighbour analysis per frame, then the 95th percentile over
+  frames (§2 there);
+- `fft1d`: a hemisphere of 1D FFTs of projected rlps, with direction refinement (§3.1);
+- basis-vector combinations, Niggli reduction, known-symmetry filter (§3.4);
+- stills candidate choice: the first 5 candidates, refined, lowest RMSD, ≤ 2 px (§4.2);
+- global index assignment, tolerance 0.3 (§5);
+- refinement of the crystal only, with beam and detector fixed (§6);
+- the greedy multiple-lattice loop, with `max_lattices`, the 10% unindexed cutoff and
+  5° separation (§7.1).
+
+Equivalent means the same algorithms and defaults, not bit-identical results. The
+departures from DIALS in §4.4 come afterwards, each judged against this baseline.
 
 ### 4.2 With candidate cells
 
-`index unit_cell=… space_group=…`, with several candidates allowed. For each frame,
-an orientation search with the cell fixed. Each frame is assigned its best candidate,
+`index unit_cell=… space_group=…`. The DIALS-equivalent routine is `fft1d` with the
+known-symmetry filter, falling back to `real_space_grid_search`
+([dials-indexing §3.3](dials-indexing.md#33-real_space_grid_search-needs-a-cell)) on
+frames where `fft1d` fails, as `dials.ssx_index` does.
+
+Beyond that (§4.4), several candidates are allowed. Each frame gets its best candidate,
 scored by fraction of spots indexed, RMSD, and observed/predicted completeness of
 low-resolution reflections (which penalises a supercell). The pair-test tables (§3)
 provide the starting orientations.
@@ -322,6 +341,58 @@ provide the starting orientations.
 `screen index.sample=200` (proposed): run §4.1 on the 200 strongest hits and report the
 clustered cells. This is how `screen` suggests a cell without candidates. It is slower
 than the rest of `screen` and off by default.
+
+### 4.4 Candidate options after the DIALS-equivalent baseline
+
+Not decided: options to try once §4.1–4.2 match `dials.ssx_index`. Each is kept only if
+it does better on the usefulness metrics
+([validation §3](validation.md#3-usefulness-metrics)) than the baseline. The literature
+details are from memory and need checking before implementation.
+
+**One periodicity kernel.** `fft1d`, `real_space_grid_search` and `fft3d` all maximise
+the same lattice-periodicity sum, Σⱼ exp(2πi rlpⱼ·**t**), over real-space vectors
+**t**. They differ in how **t** is sampled, whether the amplitude or the real part is
+scored, and in direction refinement
+([dials-indexing §3.1, §3.3](dials-indexing.md#31-fft1d-rstbx-dps)). A single kernel
+(directions × spots, matrix and trig, SIMD and GPU friendly) with those as settings can
+cover all three.
+
+Without a cell:
+- **XGANDALF-style gradient ascent** (Gevorkov et al. 2019, Acta Cryst A75): sample
+  vectors over a shell of lengths, then climb a smoothed periodicity score with a
+  tightening tolerance. Avoids the coarse-grid phase loss of the high-resolution spots.
+  Works with or without a cell.
+- **DirAx / asdf-style triplets** (Duisenberg 1992; CrystFEL `asdf`): candidate
+  vectors normal to planes through spot triplets, then a periodicity check. Cheap and
+  deterministic for modest spot counts.
+- **Cell from pooled pair statistics** (untested idea). Histogram, over all hits, the
+  lengths of short within-frame spot differences, and the (length, length, angle) of
+  pairs of them. The peaks give the reciprocal cell without indexing any frame. That would
+  automate the consensus step of §4.1 and avoid per-frame supercells. It can reuse
+  `screen`'s spot pools.
+
+With a cell:
+- **TakeTwo** (Ginn et al. 2016, Acta Cryst D72): match spot-vector pairs against the
+  cell's table of (length, length, angle), and cluster the rotations that give. Each
+  lattice on a frame is its own rotation cluster, so multiple lattices need no greedy
+  search again. This is §3's pair test carried through to orientations.
+- **Triplet hashing** (astrometry.net-style, untested here): look up rotation-invariant
+  features of spot triplets in a precomputed table of the cell's low-resolution
+  triplets, then check each hit. Faster lookup than TakeTwo and more tolerant of noise
+  spots.
+- **TORO / `ffbidx`** (Gasparotto et al. 2024): a GPU real-space search with better
+  scoring. A ready-made speed comparison (`fast-feedback-service` wraps it).
+- **Felix** (Beyerlein et al. 2017, IUCrJ): a multi-crystal orientation search, if
+  frames with several lattices turn out to be common.
+
+Scoring, independent of the search:
+- **Supercell guard:** a volume term, low-resolution completeness, and the
+  non-primitive basis check that the DIALS stills path lacks
+  ([dials-indexing §4.2](dials-indexing.md#4-choosing-the-best-candidate), §4.2 there).
+- **A cheaper candidate ranking** (index count and RMSD after one quick orientation fit)
+  before the full Sauter–Poon/Nave refinement, which is probably the main cost.
+- **Wider tolerance along the radial direction**, where mosaicity and bandwidth spread a
+  still's spots.
 
 **Not** pursued: powder indexing (DICVOL/TREOR-style) of the virtual powder alone. For
 protein cells the low-resolution lines overlap and low-symmetry cells are ambiguous, so it
@@ -393,8 +464,7 @@ The powder likelihood is a `screen` feature, judged by usefulness
 
 ## 6. Open
 
-- The real-space vs FFT method for §4.1. DIALS' no-cell stills method is `fft1d`; its
-  real-space search needs cell lengths ([dials-indexing §3](dials-indexing.md#3-candidate-search-strategies), §9).
+- Which §4.4 options to pursue after the DIALS-equivalent baseline.
 - Whether the per-frame κ_f posterior is good enough to report as a per-shot wavelength.
 - Whether to fit σ or fix it from the spot sizes.
 - Why decoys fit so well on PAL data (w → 1 for decoys with ln LR in the hundreds on

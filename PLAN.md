@@ -447,6 +447,10 @@ Decided (2026-11-27):
 30. **`/nx_reflections`:** not written; `dials.ssx_index` runs on quicken's `.refl` without it ([validation §2](docs/validation.md#2-parity-harness)).
 31. **`index` name:** full indexing, no prior knowledge by default, candidate cells optional; choosing between candidate cells from pooled spots is in `screen`; both use a `quicken-index` library crate ([indexing §1](docs/indexing.md#1-scope-and-names)).
 
+Decided (2026-11-28):
+
+32. **`index` starts DIALS-equivalent:** `fft1d`, the stills candidate choice, the greedy multiple-lattice loop, and `real_space_grid_search` as a fallback when a cell is given; other methods are candidate options judged against it ([indexing §4.1, §4.4](docs/indexing.md#41-without-prior-knowledge-the-default)).
+
 Open:
 
 - **CLI `--serial`/`--rotation` override (§4.3):** not implemented yet in `quicken
