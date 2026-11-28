@@ -14,6 +14,7 @@ pub const MASTER: Master = Master {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Params {
     pub output: Output,
+    pub method: Vec<String>,
     pub min_spots: usize,
     pub nproc: Option<Auto<usize>>,
     pub indexing: Indexing,
@@ -29,9 +30,19 @@ pub struct Output {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Indexing {
     pub max_cell: Option<Auto<f64>>,
+    pub known_symmetry: KnownSymmetry,
     pub index_assignment: IndexAssignment,
     pub multiple_lattice_search: MultipleLatticeSearch,
     pub basis_vector_combinations: BasisVectorCombinations,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct KnownSymmetry {
+    pub space_group: Option<String>,
+    pub unit_cell: Option<String>,
+    pub relative_length_tolerance: f64,
+    pub absolute_angle_tolerance: f64,
+    pub max_delta: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -81,8 +92,22 @@ mod tests {
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.indexing.multiple_lattice_search.max_lattices, 3);
         assert_eq!(p.indexing.max_cell, Some(Auto::Value(120.0)));
+        assert_eq!(p.method, ["fft1d", "real_space_grid_search"]);
+        let r = MASTER
+            .resolve(
+                &[],
+                &[
+                    "unit_cell=96.4,96.4,96.4,90,90,90".into(),
+                    "space_group=P213".into(),
+                ],
+            )
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        let ks = &p.indexing.known_symmetry;
+        assert_eq!(ks.space_group.as_deref(), Some("P213"));
+        assert!(ks.unit_cell.as_deref().unwrap().starts_with("96.4"));
         let e = MASTER
-            .resolve(&[], &["unit_cell=1,2,3,90,90,90".into()])
+            .resolve(&[], &["A_matrix=1,0,0,0,1,0,0,0,1".into()])
             .unwrap_err();
         assert!(e.0.contains("not supported by quicken"), "{e}");
     }

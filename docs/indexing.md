@@ -7,8 +7,9 @@ Detailed design for deciding which of a few candidate unit cells a serial datase
 judged is [validation.md](validation.md).
 
 Status (2026-11-29): §2 is implemented (M10) in `quicken-index` and `screen`, except
-where marked *not yet*. §4.1 is implemented (M11, in progress): `quicken index`
-without a cell. §3, §4.2–4.4 are design only.
+where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
+(M11, in progress): `quicken index` without a cell, and with a known cell and space
+group. §3, the rest of §4.2, §4.3 and §4.4 are design only.
 
 ---
 
@@ -346,8 +347,7 @@ departs from DIALS:
   σ (albion image 328: σ = 0.1112 keeps 41 of 50, the least-squares 0.1124 keeps 46).
 - No auto-reduction (`min_nref_per_parameter = 1` fixes nothing once Sauter–Poon has
   required ≥ 10 reflections).
-- Not yet: known symmetry and a unit cell (§4.2), `real_space_grid_search`, `B_covariance`
-  in the output.
+- Not yet: `B_covariance` in the output.
 
 A detail that matters: DIALS sets `d_min` to the highest resolution of the spots it
 searched, and assigns indices only to spots with `d > d_min`, so the highest-resolution
@@ -360,6 +360,41 @@ DIALS' 1.99 px on one albion image).
 known-symmetry filter, falling back to `real_space_grid_search`
 ([dials-indexing §3.3](dials-indexing.md#33-real_space_grid_search-needs-a-cell)) on
 frames where `fft1d` fails, as `dials.ssx_index` does.
+
+**Implementation (2026-11-29).** `quicken-index` `known` (the target symmetry) and
+`real_space` (`real_space_grid_search`); `quicken index` takes
+`indexing.known_symmetry.{unit_cell, space_group, relative_length_tolerance,
+absolute_angle_tolerance, max_delta}` and `method` (default `fft1d
+real_space_grid_search`, tried in order on each image, the second only with a cell).
+As DIALS: `max_cell` is 1.3 × the longest edge of the primitive setting (cctbx's
+z2p matrices), candidates are refined in P1 and dropped if refinement takes them away
+from the target symmetry, and the chosen lattice is then put into the target setting,
+its spots reindexed, and refined with its metric constrained. Where it departs:
+
+- **Matching the target directly instead of through cctbx.** DIALS finds the Le Page
+  lattice symmetry of each candidate's reduced cell, the subgroup of the target
+  Bravais type with the smallest δ, its reference and best cells, and change-of-basis
+  operators back to the user's setting. quicken looks for a basis of the candidate
+  lattice made of short vectors (indices ≤ 2 in the reduced basis) that has the
+  user's cell within the tolerances, the user's centring (`det V` and an integer
+  primitive transform), and the smallest Le Page δ over the two-folds of the target's
+  holohedry (found as the two-folds that keep a generic metric of the point group and
+  the centred lattice), at most `max_delta`. That basis is already in the user's
+  setting. DIALS checks the cell only on its smallest-δ subgroup; quicken accepts any
+  matching basis. After refinement DIALS checks only the Bravais type; quicken checks
+  the cell too (a refined cell more than 10% from the target is dropped).
+- **Symmetrising:** the metric `G = DDᵀ` of the basis is averaged over the point group,
+  and the basis becomes `G_sym^½ G^-½ D` (closest in the metric sense), instead of
+  cctbx's `crystal_orientation.constrain`.
+- **Constrained refinement:** the reciprocal metric `G*` moves in the subspace the
+  point group allows (an orthonormal basis of invariant symmetric matrices: 1
+  parameter for cubic, 3 for orthorhombic, …), with `B` its Cholesky factor; DIALS'
+  `symmetrize_reduce_enlarge` spans the same models.
+- The orientation check between lattices uses the proper rotations of the Laue group,
+  as DIALS does with the newer crystal's space group.
+- Not yet: `space_group` without `unit_cell` (DIALS then filters by Bravais type only);
+  `A_matrix`; non-reference centred settings use their own centring's z2p for the
+  primitive lengths, where DIALS uses the reference setting's.
 
 Beyond that (§4.4), several candidates are allowed. Each frame gets its best candidate,
 scored by fraction of spots indexed, RMSD, and observed/predicted completeness of
@@ -506,7 +541,15 @@ The powder likelihood is a `screen` feature, judged by usefulness
   `thau_3_114`: DIALS 147 (22935), quicken 148 (22954), 143 in common, 4 DIALS only,
   5 quicken only. Not yet examined image by image. Time 27 s and 54 s against DIALS'
   135 s and 240 s (the very large max cell makes the fft1d sampling fine).
-- Not yet compared: `max_lattices = 3` (as xia2.ssx runs it), CuNiR.
+- **CuNiR with a cell, 2026-11-29** (`cunir_serial_processed`, 5 stills, re-saved by
+  dxtbx and as HDF5 `.refl`; `unit_cell=96.4,96.4,96.4,90,90,90 space_group=P213
+  max_lattices=3`): as DIALS, all 5 images indexed with 360 spots; `fft1d` fails on
+  images 1, 2 and 4 and `real_space_grid_search` indexes them. Per image the indexed
+  counts, RMSDs (to 4–6 digits) and cells (to 0.001 Å) are the same as DIALS'. Every
+  spot has the same index up to symmetry, except that on images 1 and 4 quicken chose
+  the other hand of P2₁3's indexing ambiguity (the 4-fold that m-3̄ lacks), which is
+  equally valid. 0.06 s against DIALS' 5.9 s (`nproc=1`).
+- Not yet compared: `max_lattices = 3` without a cell (as xia2.ssx runs it).
 
 ---
 

@@ -14,6 +14,9 @@ pub struct Crystal {
     pub c: V3,
     /// `MosaicCrystalSauter2014` parameters, once known.
     pub mosaicity: Option<Mosaicity>,
+    /// In the known symmetry's setting, with its metric constrained
+    /// ([`crate::known`]); otherwise P1.
+    pub symmetric: bool,
 }
 
 /// `ML_half_mosaicity_deg`, `ML_domain_size_ang`.
@@ -30,6 +33,7 @@ impl Crystal {
             b,
             c,
             mosaicity: None,
+            symmetric: false,
         }
     }
 
@@ -176,6 +180,7 @@ impl Crystal {
                 b,
                 c,
                 mosaicity: self.mosaicity,
+                symmetric: false,
             });
         }
         None
@@ -183,12 +188,18 @@ impl Crystal {
 
     /// dxtbx's crystal JSON (P1). Without mosaicity it is a plain `Crystal`.
     pub fn to_json(&self) -> serde_json::Value {
+        self.to_json_with_hall(" P 1")
+    }
+
+    /// dxtbx's crystal JSON with space group `hall` (as cctbx writes it, e.g.
+    /// `" P 2ac 2ab"`).
+    pub fn to_json_with_hall(&self, hall: &str) -> serde_json::Value {
         let mut m = serde_json::Map::new();
         m.insert("__id__".into(), "crystal".into());
         m.insert("real_space_a".into(), self.a.to_vec().into());
         m.insert("real_space_b".into(), self.b.to_vec().into());
         m.insert("real_space_c".into(), self.c.to_vec().into());
-        m.insert("space_group_hall_symbol".into(), " P 1".into());
+        m.insert("space_group_hall_symbol".into(), hall.into());
         if let Some(mos) = self.mosaicity {
             m.insert(
                 "ML_half_mosaicity_deg".into(),

@@ -44,7 +44,7 @@ impl Direction {
     }
 }
 
-fn polar(psi: f64, phi: f64) -> V3 {
+pub(crate) fn polar(psi: f64, phi: f64) -> V3 {
     [psi.sin() * phi.cos(), psi.sin() * phi.sin(), psi.cos()]
 }
 
@@ -70,7 +70,7 @@ fn smooth(mut m: usize) -> usize {
 
 /// The hemisphere grid (rstbx `construct_hemisphere_grid`): rings of constant ψ
 /// (from the pole to the equator), each `(ψ, number of φ samples)`.
-fn hemisphere_rings(sampling: f64) -> Vec<(f64, usize)> {
+pub(crate) fn hemisphere_rings(sampling: f64) -> Vec<(f64, usize)> {
     let n_psi = (0.5 + std::f64::consts::FRAC_PI_2 / sampling) as usize;
     let d_psi = std::f64::consts::FRAC_PI_2 / n_psi as f64;
     (0..=n_psi)
@@ -86,7 +86,7 @@ fn hemisphere_rings(sampling: f64) -> Vec<(f64, usize)> {
         .collect()
 }
 
-fn ring_directions(rings: &[(f64, usize)]) -> Vec<(f64, f64)> {
+pub(crate) fn ring_directions(rings: &[(f64, usize)]) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
     for &(psi, n) in rings {
         let d_phi = 2.0 * std::f64::consts::PI / n as f64;

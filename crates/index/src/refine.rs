@@ -17,6 +17,7 @@ use crate::crystal::Crystal;
 use crate::detector::{Geometry, Observation};
 use crate::linalg::{
     M3, V3, add, axis_angle, cross, dot, mat_mul, mat_vec, norm, norm_sq, normalize, scale,
+    transpose,
 };
 
 /// DIALS' ΔΨ weight for stills (`StillsWeightingStrategy`).
@@ -139,36 +140,95 @@ fn qr(a: &M3) -> (M3, M3) {
     (u, b)
 }
 
-/// The P1 crystal model as 9 parameters about a reference `A₀ = U₀B₀`.
+/// The crystal model: a small rotation (3 parameters, mrad) about a reference
+/// `A₀ = U₀B₀`, and the cell.
 struct Model {
     u0: M3,
-    b0: M3,
-    /// Units of the `B` parameters (Å⁻¹ per unit).
-    b_scale: f64,
+    cell: CellModel,
+}
+
+enum CellModel {
+    /// P1: the six free elements of `B`, in units of `b_scale` (Å⁻¹).
+    P1 { b0: M3, b_scale: f64 },
+    /// Symmetry-constrained: `G* = G*₀ + Σ pₖ·Eₖ` (units of `g_scale`, Å⁻²) over the
+    /// allowed metrics `Eₖ`, and `B` its Cholesky factor (`BᵀB = G*`).
+    Metric {
+        g0: M3,
+        basis: Vec<M3>,
+        g_scale: f64,
+    },
 }
 
 /// Positions of the six free elements of `B`.
 const B_ELEMS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
 
+/// The upper-triangular `B` with `BᵀB = g`, or `None` if `g` is not positive definite.
+fn cholesky_upper(g: &M3) -> Option<M3> {
+    let b00 = g[0][0].sqrt();
+    let b01 = g[0][1] / b00;
+    let b02 = g[0][2] / b00;
+    let b11 = (g[1][1] - b01 * b01).sqrt();
+    let b12 = (g[1][2] - b01 * b02) / b11;
+    let b22 = (g[2][2] - b02 * b02 - b12 * b12).sqrt();
+    let b = [[b00, b01, b02], [0.0, b11, b12], [0.0, 0.0, b22]];
+    b.iter().flatten().all(|v| v.is_finite()).then_some(b)
+}
+
 impl Model {
-    fn new(a0: &M3) -> Model {
+    fn new(a0: &M3, constraints: Option<&[M3]>) -> Model {
         let (u0, b0) = qr(a0);
-        let b_scale = 1e-3 * (b0[0][0] + b0[1][1] + b0[2][2]) / 3.0;
-        Model { u0, b0, b_scale }
+        let cell = match constraints {
+            None => CellModel::P1 {
+                b0,
+                b_scale: 1e-3 * (b0[0][0] + b0[1][1] + b0[2][2]) / 3.0,
+            },
+            Some(basis) => {
+                let g0 = mat_mul(&transpose(&b0), &b0);
+                CellModel::Metric {
+                    g0,
+                    basis: basis.to_vec(),
+                    g_scale: 1e-3 * (g0[0][0] + g0[1][1] + g0[2][2]) / 3.0,
+                }
+            }
+        };
+        Model { u0, cell }
     }
 
-    fn a(&self, p: &[f64; 9]) -> M3 {
+    fn n_par(&self) -> usize {
+        match &self.cell {
+            CellModel::P1 { .. } => 9,
+            CellModel::Metric { basis, .. } => 3 + basis.len(),
+        }
+    }
+
+    fn a(&self, p: &[f64; 9]) -> Option<M3> {
         let r = [
             axis_angle([1.0, 0.0, 0.0], p[0] * 1e-3),
             axis_angle([0.0, 1.0, 0.0], p[1] * 1e-3),
             axis_angle([0.0, 0.0, 1.0], p[2] * 1e-3),
         ];
         let rot = mat_mul(&r[2], &mat_mul(&r[1], &r[0]));
-        let mut b = self.b0;
-        for (k, &(i, j)) in B_ELEMS.iter().enumerate() {
-            b[i][j] += p[3 + k] * self.b_scale;
-        }
-        mat_mul(&rot, &mat_mul(&self.u0, &b))
+        let b = match &self.cell {
+            CellModel::P1 { b0, b_scale } => {
+                let mut b = *b0;
+                for (k, &(i, j)) in B_ELEMS.iter().enumerate() {
+                    b[i][j] += p[3 + k] * b_scale;
+                }
+                b
+            }
+            CellModel::Metric { g0, basis, g_scale } => {
+                let mut g = *g0;
+                for (k, e) in basis.iter().enumerate() {
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            g[i][j] += p[3 + k] * g_scale * e[i][j];
+                        }
+                    }
+                }
+                cholesky_upper(&g)?
+            }
+        };
+        Some(mat_mul(&rot, &mat_mul(&self.u0, &b)))
     }
 }
 
@@ -234,6 +294,19 @@ pub fn refine(
     crystal: &Crystal,
     refl: &[Indexed],
 ) -> Result<Crystal, RefineError> {
+    refine_constrained(geom, crystal, refl, None)
+}
+
+/// [`refine`], with the reciprocal metric `G*` constrained to the span of
+/// `constraints` (an orthonormal basis of the metrics a space group allows, from
+/// [`crate::known::KnownSymmetry::metric_basis`]); the crystal must already satisfy
+/// them.
+pub fn refine_constrained(
+    geom: &Geometry,
+    crystal: &Crystal,
+    refl: &[Indexed],
+    constraints: Option<&[M3]>,
+) -> Result<Crystal, RefineError> {
     let err = |s: &str| RefineError(s.to_string());
     if refl.is_empty() {
         return Err(err("no reflections to refine"));
@@ -255,13 +328,16 @@ pub fn refine(
         .fold([f64::INFINITY; 2], |a, b| [a[0].min(b[0]), a[1].min(b[1])]);
     let cutoff = [px[0] / 3.0, px[1] / 3.0];
 
-    let model = Model::new(&crystal.a_matrix());
-    let n_par = 9;
+    let model = Model::new(&crystal.a_matrix(), constraints);
+    let n_par = model.n_par();
     let mut p = [0.0f64; 9];
     let mut res = Vec::new();
     let mut tmp = Vec::new();
     let mut res_hi = Vec::new();
-    residuals(geom, &model.a(&p), refl, &mut res).ok_or_else(|| err("prediction failed"))?;
+    model
+        .a(&p)
+        .and_then(|a| residuals(geom, &a, refl, &mut res))
+        .ok_or_else(|| err("prediction failed"))?;
 
     // Normal equations at p.
     let build = |p: &[f64; 9], res: &[f64], tmp: &mut Vec<f64>, res_hi: &mut Vec<f64>| {
@@ -272,8 +348,8 @@ pub fn refine(
             let mut hi = *p;
             lo[k] -= h;
             hi[k] += h;
-            residuals(geom, &model.a(&lo), refl, tmp)?;
-            residuals(geom, &model.a(&hi), refl, res_hi)?;
+            residuals(geom, &model.a(&lo)?, refl, tmp)?;
+            residuals(geom, &model.a(&hi)?, refl, res_hi)?;
             for (i, row) in jac.iter_mut().enumerate() {
                 row[k] = (res_hi[i] - tmp[i]) / (2.0 * h);
             }
@@ -298,7 +374,7 @@ pub fn refine(
 
     let (mut nm, mut g) =
         build(&p, &res, &mut tmp, &mut res_hi).ok_or_else(|| err("prediction failed"))?;
-    if g.contains(&0.0) {
+    if g[..n_par].contains(&0.0) {
         return Err(err("the normal equations have an indeterminate solution"));
     }
     if 3 * refl.len() <= n_par {
@@ -343,7 +419,10 @@ pub fn refine(
             trial[i] += step[i];
         }
         n_iter += 1;
-        let ok = residuals(geom, &model.a(&trial), refl, &mut tmp).is_some();
+        let ok = model
+            .a(&trial)
+            .and_then(|a| residuals(geom, &a, refl, &mut tmp))
+            .is_some();
         let rho = if ok {
             (f - objective(&tmp, &w)) / expected
         } else {
@@ -365,8 +444,12 @@ pub fn refine(
             nu *= 2.0;
         }
     }
-    let mut out = Crystal::from_a_matrix(&model.a(&p)).ok_or_else(|| err("singular crystal"))?;
+    let mut out = model
+        .a(&p)
+        .and_then(|a| Crystal::from_a_matrix(&a))
+        .ok_or_else(|| err("singular crystal"))?;
     out.mosaicity = crystal.mosaicity;
+    out.symmetric = crystal.symmetric;
     Ok(out)
 }
 

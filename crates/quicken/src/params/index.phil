@@ -9,6 +9,11 @@ output {
   log = quicken.index.log
     .type = str
 }
+method = *fft1d *real_space_grid_search
+  .type = choice(multi=True)
+  .help = "The basis vector searches to try on each image, in order, until one"
+          "indexes it. real_space_grid_search needs a unit cell, and is skipped"
+          "without one."
 min_spots = 10
   .type = int
   .expert_level = 2
@@ -23,6 +28,28 @@ indexing {
             "basis vector search. Auto: estimated from nearest-neighbour"
             "analysis of each image, then the 95th percentile over images."
     .type = float(value_min=0, allow_none=True)
+  known_symmetry {
+    space_group = None
+      .type = space_group
+      .help = "Target space group for indexing. Needs unit_cell (quicken: a space"
+              "group alone is not yet supported)."
+    unit_cell = None
+      .type = unit_cell
+      .help = "Target unit cell for indexing, in the setting of space_group."
+    relative_length_tolerance = 0.1
+      .type = float
+      .help = "Relative tolerance for unit cell lengths in unit cell comparison."
+      .expert_level = 1
+    absolute_angle_tolerance = 5
+      .type = float
+      .help = "Angular tolerance (in degrees) in unit cell comparison."
+      .expert_level = 1
+    max_delta = 5
+      .type = float(value_min=0)
+      .help = "Maximum allowed Le Page delta used in searching for basis vector"
+              "combinations that are consistent with the given symmetry."
+      .expert_level = 1
+  }
   index_assignment {
     simple {
       hkl_tolerance = 0.3

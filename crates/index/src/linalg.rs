@@ -116,6 +116,61 @@ pub fn rotate_around(v: V3, axis: V3, angle: f64) -> V3 {
     mat_vec(&axis_angle(axis, angle), v)
 }
 
+/// Eigenvalues and eigenvectors (columns) of the symmetric matrix `m` (cyclic Jacobi).
+pub fn sym_eigen(m: &M3) -> (V3, M3) {
+    let mut a = *m;
+    let mut v = IDENTITY;
+    for _ in 0..50 {
+        let off = a[0][1].powi(2) + a[0][2].powi(2) + a[1][2].powi(2);
+        let scale_sq = (0..3).map(|i| a[i][i] * a[i][i]).sum::<f64>();
+        if off <= 1e-30 * scale_sq.max(f64::MIN_POSITIVE) {
+            break;
+        }
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            if a[p][q] == 0.0 {
+                continue;
+            }
+            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+            let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let t = if theta == 0.0 { 1.0 } else { t };
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            // a ← Jᵀ a J, v ← v J, with J the rotation in the (p, q) plane.
+            for row in &mut a {
+                let (akp, akq) = (row[p], row[q]);
+                row[p] = c * akp - s * akq;
+                row[q] = s * akp + c * akq;
+            }
+            for k in 0..3 {
+                let (apk, aqk) = (a[p][k], a[q][k]);
+                a[p][k] = c * apk - s * aqk;
+                a[q][k] = s * apk + c * aqk;
+            }
+            for row in &mut v {
+                let (vp, vq) = (row[p], row[q]);
+                row[p] = c * vp - s * vq;
+                row[q] = s * vp + c * vq;
+            }
+        }
+    }
+    ([a[0][0], a[1][1], a[2][2]], v)
+}
+
+/// `m^p` of a symmetric positive-definite matrix, or `None` if it is not.
+pub fn sym_pow(m: &M3, p: f64) -> Option<M3> {
+    let (w, v) = sym_eigen(m);
+    if !w.iter().all(|x| *x > 0.0) {
+        return None;
+    }
+    let mut out = [[0.0; 3]; 3];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, x) in row.iter_mut().enumerate() {
+            *x = (0..3).map(|k| v[i][k] * w[k].powf(p) * v[j][k]).sum();
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +187,17 @@ mod tests {
         let r = axis_angle([0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2);
         let v = mat_vec(&r, [1.0, 0.0, 0.0]);
         assert!((v[1] - 1.0).abs() < 1e-12 && v[0].abs() < 1e-12);
+    }
+
+    #[test]
+    fn symmetric_square_root() {
+        let m = [[4.0, 1.0, 0.5], [1.0, 3.0, 0.2], [0.5, 0.2, 2.0]];
+        let r = sym_pow(&m, 0.5).unwrap();
+        let rr = mat_mul(&r, &r);
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((rr[i][j] - m[i][j]).abs() < 1e-12, "{rr:?}");
+            }
+        }
     }
 }

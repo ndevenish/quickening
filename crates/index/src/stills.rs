@@ -3,14 +3,18 @@
 //! choice, global assignment, crystal-only refinement with the Sauter–Poon and Nave
 //! outlier passes, and the greedy multiple-lattice loop.
 
+use std::sync::Arc;
+
 use crate::assign::assign;
 use crate::combinations::candidate_crystals;
 use crate::crystal::Crystal;
 use crate::detector::{Geometry, Observation};
 use crate::fft1d::Dps;
+use crate::known::{KnownSymmetry, imat_vec};
 use crate::linalg::{V3, mat_vec, norm};
 use crate::outliers::{nave, sauter_poon};
-use crate::refine::{Indexed, Prediction, predict, refine};
+use crate::real_space::real_space_grid_search;
+use crate::refine::{Indexed, Prediction, predict, refine_constrained};
 
 /// The DIALS defaults `dials.ssx_index` runs with.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +33,18 @@ pub struct Params {
     pub recycle_cutoff: f64,
     /// `multiple_lattice_search.minimum_angular_separation` (degrees).
     pub min_angular_separation: f64,
+    /// `indexing.method`.
+    pub method: Method,
+    /// `indexing.known_symmetry`, if given.
+    pub symmetry: Option<Arc<KnownSymmetry>>,
+}
+
+/// The basis-vector search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Fft1d,
+    /// Needs [`Params::symmetry`].
+    RealSpaceGridSearch,
 }
 
 impl Params {
@@ -41,6 +57,8 @@ impl Params {
             hkl_tolerance: 0.3,
             recycle_cutoff: 0.1,
             min_angular_separation: 5.0,
+            method: Method::Fft1d,
+            symmetry: None,
         }
     }
 }
@@ -111,7 +129,14 @@ impl Frame<'_> {
         crystals
             .iter()
             .enumerate()
-            .map(|(l, c)| refine(self.geom, c, &self.indexed(refl, l)).map_err(|e| e.0))
+            .map(|(l, c)| {
+                let constraints = match &self.params.symmetry {
+                    Some(s) if c.symmetric => Some(s.metric_basis()),
+                    _ => None,
+                };
+                refine_constrained(self.geom, c, &self.indexed(refl, l), constraints)
+                    .map_err(|e| e.0)
+            })
             .collect()
     }
 
@@ -249,25 +274,36 @@ impl Frame<'_> {
     ) -> Result<Crystal, String> {
         let idx: Vec<usize> = (0..self.obs.len()).filter(|&i| unindexed[i]).collect();
         let rlps: Vec<V3> = idx.iter().map(|&i| self.obs[i].rlp).collect();
-        if rlps.len() <= 7 {
-            return Err(format!("too few spots ({}) for fft1d", rlps.len()));
-        }
-        let sols = Dps::new(&rlps, self.params.max_cell).search();
+        let sym = self.params.symmetry.as_deref();
+        let vectors: Vec<V3> = match self.params.method {
+            Method::Fft1d => {
+                if rlps.len() <= 7 {
+                    return Err(format!("too few spots ({}) for fft1d", rlps.len()));
+                }
+                let sols = Dps::new(&rlps, self.params.max_cell).search();
+                tracing::trace!(
+                    "fft1d on {} spots: {} vectors {:?}",
+                    rlps.len(),
+                    sols.len(),
+                    sols.iter()
+                        .map(|d| format!("{:.1}({:.0})", d.real, d.kval))
+                        .collect::<Vec<_>>()
+                );
+                sols.iter().map(|d| d.bvec()).collect()
+            }
+            Method::RealSpaceGridSearch => {
+                let s = sym.ok_or("real_space_grid_search needs a unit cell")?;
+                real_space_grid_search(&rlps, &s.primitive_lengths())
+            }
+        };
         *d_min = idx.iter().map(|&i| self.obs[i].d()).reduce(f64::min);
-        tracing::trace!(
-            "fft1d on {} spots: {} vectors {:?}",
-            rlps.len(),
-            sols.len(),
-            sols.iter()
-                .map(|d| format!("{:.1}({:.0})", d.real, d.kval))
-                .collect::<Vec<_>>()
-        );
-        let vectors: Vec<V3> = sols.iter().map(|d| d.bvec()).collect();
-        let candidates = candidate_crystals(&vectors).filter(|c| {
-            existing
-                .iter()
-                .all(|e| e.misorientation_deg(c) >= self.params.min_angular_separation)
-        });
+        let candidates = candidate_crystals(&vectors)
+            .filter(|c| sym.is_none_or(|s| s.find(c).is_some()))
+            .filter(|c| {
+                existing
+                    .iter()
+                    .all(|e| e.misorientation_deg(c) >= self.params.min_angular_separation)
+            });
         let mut best: Option<(f64, Crystal)> = None;
         for cand in candidates.take(self.params.max_refine) {
             let hkls = assign_within(self.obs, &idx, &[cand], self.params.hkl_tolerance, *d_min);
@@ -293,6 +329,14 @@ impl Frame<'_> {
                     continue;
                 }
             };
+            // Drop candidates that refinement took away from the target symmetry.
+            if sym.is_some_and(|s| s.find(&crystals[0]).is_none()) {
+                tracing::trace!(
+                    "candidate {:.2?}: diverged from the target symmetry",
+                    cand.unit_cell()
+                );
+                continue;
+            }
             let Some(rmsd) = self.rmsd_px(&crystals, &kept) else {
                 continue;
             };
@@ -377,10 +421,34 @@ pub fn index_still(
         if crystals.len() == n_prev {
             break;
         }
-        let newest = crystals[crystals.len() - 1];
-        if crystals[..crystals.len() - 1]
+        // `_apply_symmetry_post_indexing`: the new lattice in the target setting, its
+        // spots reindexed.
+        let newest_id = crystals.len() - 1;
+        if let Some(s) = &params.symmetry {
+            match s.symmetrize(&crystals[newest_id]) {
+                Some((c, v)) => {
+                    crystals[newest_id] = c;
+                    for (l, hkl) in ids.iter_mut().flatten() {
+                        if *l == newest_id {
+                            *hkl = imat_vec(&v, *hkl);
+                        }
+                    }
+                }
+                None if newest_id == 0 => return Err("cannot apply the target symmetry".into()),
+                None => {
+                    crystals.pop();
+                    break;
+                }
+            }
+        }
+        let newest = crystals[newest_id];
+        let misorientation = |c: &Crystal| match &params.symmetry {
+            Some(s) => s.misorientation_deg(c, &newest),
+            None => c.misorientation_deg(&newest),
+        };
+        if crystals[..newest_id]
             .iter()
-            .any(|c| c.misorientation_deg(&newest) < params.min_angular_separation)
+            .any(|c| misorientation(c) < params.min_angular_separation)
         {
             crystals.pop();
             break;
@@ -442,6 +510,56 @@ mod tests {
     use super::*;
     use crate::linalg::{axis_angle, mat_mul, normalize};
     use crate::refine::tests::{geometry, simulate};
+
+    /// A simulated 51 × 62 × 73 Å orthorhombic still, plus noise spots.
+    fn simulated() -> (crate::detector::Geometry, Vec<Observation>, usize) {
+        let geom = geometry();
+        let u = mat_mul(
+            &axis_angle(normalize([1.0, 2.0, 3.0]), 0.7),
+            &axis_angle([0.0, 1.0, 0.0], 0.3),
+        );
+        let [a, b, c] =
+            [[51.0, 0.0, 0.0], [0.0, 62.0, 0.0], [0.0, 0.0, 73.0]].map(|v| mat_vec(&u, v));
+        let truth = Crystal::new(a, b, c);
+        let sim = simulate(&geom, &truth, 0.002, 0.3);
+        let mut obs: Vec<Observation> = sim.iter().map(|s| s.obs).collect();
+        for k in 0..8 {
+            let px = [300.0 + 431.0 * f64::from(k), 500.0 + 377.0 * f64::from(k)];
+            obs.push(geom.observe(0, px, [0.1, 0.1]));
+        }
+        (geom, obs, sim.len())
+    }
+
+    #[test]
+    fn indexes_with_known_symmetry() {
+        let (geom, obs, n_sim) = simulated();
+        let ks = KnownSymmetry::new(
+            [51.0, 62.0, 73.0, 90.0, 90.0, 90.0],
+            crate::symmetry::SpaceGroup::from_name("P212121").unwrap(),
+        )
+        .unwrap();
+        for method in [Method::Fft1d, Method::RealSpaceGridSearch] {
+            let mut p = Params::new(ks.max_cell());
+            p.method = method;
+            p.symmetry = Some(Arc::new(ks.clone()));
+            let r = index_still(&geom, &obs, &p).unwrap();
+            assert_eq!(r.lattices.len(), 1);
+            let c = r.lattices[0];
+            assert!(c.symmetric);
+            let uc = c.unit_cell();
+            for (got, want) in uc.iter().zip([51.0, 62.0, 73.0, 90.0, 90.0, 90.0]) {
+                assert!((got - want).abs() < 0.3, "{method:?}: {uc:?}");
+            }
+            // Exactly orthorhombic after constrained refinement.
+            for a in &uc[3..] {
+                assert!((a - 90.0).abs() < 1e-9, "{method:?}: {uc:?}");
+            }
+            let n = r.spots.iter().flatten().count();
+            assert!(n as f64 > 0.8 * n_sim as f64, "{method:?}: {n} of {n_sim}");
+            let rmsd = r.rmsds(&obs, 0);
+            assert!(rmsd[0] < 1.0 && rmsd[1] < 1.0, "{method:?}: {rmsd:?}");
+        }
+    }
 
     #[test]
     fn indexes_a_simulated_still() {

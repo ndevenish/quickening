@@ -6,9 +6,12 @@
 use std::path::{Path, PathBuf};
 
 use dx2rs::{ExperimentKind, ExperimentList, PxMmStrategy};
+use quicken_index::cell::UnitCell;
 use quicken_index::detector::{Geometry, Observation, Panel};
+use quicken_index::known::KnownSymmetry;
 use quicken_index::max_cell::{self, Spot};
-use quicken_index::stills::{self, StillResult};
+use quicken_index::stills::{self, Method, StillResult};
+use quicken_index::symmetry::SpaceGroup;
 use quicken_reflection::refl;
 use quicken_reflection::table::{Column, ReflectionTable, flags};
 use rayon::prelude::*;
@@ -167,8 +170,14 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .map_err(|e| e.to_string())?;
 
     let ix = &params.indexing;
-    let max_cell = match ix.max_cell {
-        Some(Auto::Value(v)) => v,
+    let symmetry = known_symmetry(&ix.known_symmetry)?;
+    let max_cell = match (ix.max_cell, &symmetry) {
+        (Some(Auto::Value(v)), _) => v,
+        (_, Some(s)) => {
+            let v = s.max_cell();
+            info!("Using max_cell: {v:.1} Å");
+            v
+        }
         _ => {
             let per_frame: Vec<f64> = pool.install(|| {
                 frames
@@ -208,11 +217,53 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         sp.xy_rmsd_threshold = v;
     }
 
+    sp.symmetry = symmetry.map(std::sync::Arc::new);
+    let mut methods = Vec::new();
+    for m in &params.method {
+        match m.as_str() {
+            "fft1d" => methods.push(Method::Fft1d),
+            "real_space_grid_search" if sp.symmetry.is_some() => {
+                methods.push(Method::RealSpaceGridSearch);
+            }
+            "real_space_grid_search" => {}
+            other => return Err(format!("method={other}: not supported by quicken")),
+        }
+    }
+    if methods.is_empty() {
+        return Err("no indexing method to try (real_space_grid_search needs a unit cell)".into());
+    }
+    info!(
+        "Attempting indexing with {} method{}",
+        methods
+            .iter()
+            .map(|m| method_name(*m))
+            .collect::<Vec<_>>()
+            .join(", "),
+        if methods.len() > 1 { "s" } else { "" }
+    );
+    let per_method: Vec<stills::Params> = methods
+        .iter()
+        .map(|&m| stills::Params {
+            method: m,
+            ..sp.clone()
+        })
+        .collect();
+
     let t0 = std::time::Instant::now();
-    let results: Vec<Result<StillResult, String>> = pool.install(|| {
+    // Each image: the methods in order, until one indexes it (`index_one`).
+    let results: Vec<Result<(StillResult, Method), String>> = pool.install(|| {
         frames
             .par_iter()
-            .map(|f| stills::index_still(&f.geom, &f.obs, &sp))
+            .map(|f| {
+                let mut last = Err(String::new());
+                for p in &per_method {
+                    match stills::index_still(&f.geom, &f.obs, p) {
+                        Ok(r) => return Ok((r, p.method)),
+                        Err(e) => last = Err(format!("{}: {e}", method_name(p.method))),
+                    }
+                }
+                last
+            })
             .collect()
     });
     let elapsed = t0.elapsed().as_secs_f64();
@@ -229,10 +280,17 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     };
     let mut columns = Columns::default();
     let mut n_images = 0;
+    let mut by_method = vec![0usize; per_method.len()];
+    let hall = sp.symmetry.as_ref().map(|s| s.hall_symbol());
     for (f, r) in frames.iter().zip(&results) {
         let name = image_name(&list, f.expt);
         let r = match r {
-            Ok(r) => r,
+            Ok((r, m)) => {
+                if let Some(k) = methods.iter().position(|x| x == m) {
+                    by_method[k] += 1;
+                }
+                r
+            }
             Err(e) => {
                 debug!("{name}: {e}");
                 continue;
@@ -244,7 +302,10 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             let mut e = list.experiments[f.expt].clone();
             e.identifier = dx2rs::identifier::new();
             e.crystal = Some(out.crystals.len());
-            out.crystals.push(c.to_json());
+            out.crystals.push(match (&hall, c.symmetric) {
+                (Some(h), true) => c.to_json_with_hall(h),
+                _ => c.to_json(),
+            });
             out.experiments.push(e);
             let n = r.spots.iter().flatten().filter(|s| s.lattice == l).count();
             let [rx, ry, rz] = r.rmsds(&f.obs, l);
@@ -257,6 +318,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         columns.add(table, f, r, first);
     }
     let n_spots = columns.id.len();
+    if methods.len() > 1 {
+        for (m, n) in methods.iter().zip(&by_method) {
+            info!("{n} images indexed with {}", method_name(*m));
+        }
+    }
     info!(
         "{n_spots} spots indexed on {n_images} images ({:.2} s)",
         elapsed
@@ -286,6 +352,40 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     Ok(())
 }
 
+fn method_name(m: Method) -> &'static str {
+    match m {
+        Method::Fft1d => "fft1d",
+        Method::RealSpaceGridSearch => "real_space_grid_search",
+    }
+}
+
+/// The target symmetry from `indexing.known_symmetry`.
+fn known_symmetry(
+    p: &crate::params::index::KnownSymmetry,
+) -> Result<Option<KnownSymmetry>, String> {
+    let (cell, sg) = match (&p.unit_cell, &p.space_group) {
+        (None, None) => return Ok(None),
+        (Some(c), Some(g)) => (c, g),
+        (Some(_), None) => return Err("unit_cell needs space_group".into()),
+        (None, Some(_)) => {
+            return Err("space_group without unit_cell: not yet supported by quicken".into());
+        }
+    };
+    let cell = UnitCell::parse(cell)?;
+    let sg = SpaceGroup::from_name(sg)?;
+    let mut ks = KnownSymmetry::new(cell.params, sg)?;
+    ks.relative_length_tolerance = p.relative_length_tolerance;
+    ks.absolute_angle_tolerance = p.absolute_angle_tolerance;
+    ks.max_delta = p.max_delta;
+    info!(
+        "Target symmetry: {} ({}), unit cell {:?}",
+        ks.space_group.xhm,
+        ks.hall_symbol().trim(),
+        ks.unit_cell
+    );
+    Ok(Some(ks))
+}
+
 /// `template-N`, as DIALS names images in its summary table.
 fn image_name(list: &ExperimentList, expt: usize) -> String {
     let e = &list.experiments[expt];
@@ -301,7 +401,7 @@ fn image_name(list: &ExperimentList, expt: usize) -> String {
     format!("{template}-{image}")
 }
 
-/// The median Niggli cell of the indexed crystals.
+/// The median cell of the indexed crystals (P1 Niggli, or the target setting).
 fn report_cells(list: &ExperimentList) {
     let mut cells: Vec<[f64; 6]> = Vec::new();
     for c in &list.crystals {
@@ -324,7 +424,7 @@ fn report_cells(list: &ExperimentList) {
         v[v.len() / 2]
     };
     info!(
-        "Median P1 Niggli cell of {} crystals: {:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+        "Median unit cell of {} crystals: {:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
         cells.len(),
         median(0),
         median(1),
