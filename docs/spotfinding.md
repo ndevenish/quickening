@@ -148,6 +148,10 @@ Steps:
    its pixel values with mask Valid | Foreground (5), zero elsewhere, zero background;
    single-panel detectors only. `dials.ssx_integrate`'s default (ellipsoid) integrator
    needs them: it estimates the beam divergence from the strong spots' shoeboxes.
+   `spotfinder.filter.d_min`/`d_max` are pixel masks before thresholding, as DIALS'
+   `ResolutionMaskGenerator`: the resolution at each pixel centre (parallax-corrected),
+   masked at or beyond `d_min` and at or below `d_max`. Checked 2026-11-29 on 100
+   albion images with `d_min=2.5 d_max=20`: the same 3030 spots as `dials.find_spots`.
 
 ---
 

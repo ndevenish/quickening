@@ -54,8 +54,6 @@ fn check_supported(params: &Params) -> Result<(), String> {
     let unsupported = [
         (s.lookup.mask.is_some(), "spotfinder.lookup.mask"),
         (!s.scan_range.is_empty(), "spotfinder.scan_range"),
-        (s.filter.d_min.is_some(), "spotfinder.filter.d_min"),
-        (s.filter.d_max.is_some(), "spotfinder.filter.d_max"),
     ];
     for (set, name) in unsupported {
         if set {
@@ -154,7 +152,27 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .static_mask()
         .map_err(|e| e.to_string())?
         .and_then(|mut m| (!m.is_empty()).then(|| m.swap_remove(0)));
-    let static_mask = panel.static_mask(pixel_mask)?;
+    let mut static_mask = panel.static_mask(pixel_mask)?;
+    let f = &params.spotfinder.filter;
+    if f.d_min.is_some() || f.d_max.is_some() {
+        let s0 = list
+            .experiments
+            .first()
+            .and_then(|e| list.beam(e))
+            .map(|b| b.s0())
+            .ok_or("spotfinder.filter.d_min/d_max: the experiments have no beam")?;
+        let masked = resolution_mask(
+            panel,
+            s0,
+            f.d_min,
+            f.d_max,
+            static_mask.get_or_insert_with(|| vec![true; w * h]),
+        )?;
+        info!(
+            "Resolution mask (d_min {:?}, d_max {:?} Å): {masked} pixels",
+            f.d_min, f.d_max
+        );
+    }
     let mut trusted = (panel.trusted_range[0], panel.trusted_range[1]);
     if let Some(v) = params.maximum_trusted_value {
         info!("Overriding maximum trusted value to {v:.1}");
@@ -566,6 +584,62 @@ pub(crate) fn strong_pixels(
             out,
         ),
     }
+}
+
+/// Mask (set `false`) the pixels whose resolution at the pixel centre is at most
+/// `d_min` or at least `d_max`, as DIALS' `ResolutionMaskGenerator` (parallax-corrected
+/// pixel positions; at a pixel whose centre is on the beam, its corner). Returns the
+/// number of pixels masked that were not already.
+fn resolution_mask(
+    panel: &dx2rs::Panel,
+    s0: [f64; 3],
+    d_min: Option<f64>,
+    d_max: Option<f64>,
+    mask: &mut [bool],
+) -> Result<usize, String> {
+    if let (Some(lo), Some(hi)) = (d_min, d_max)
+        && lo > hi
+    {
+        return Err(format!(
+            "d_min = {lo} > d_max = {hi}: no spots would be found"
+        ));
+    }
+    let parallax = match panel.px_mm_strategy {
+        dx2rs::PxMmStrategy::ParallaxCorrectedPxMmStrategy => Some((panel.mu, panel.thickness)),
+        dx2rs::PxMmStrategy::SimplePxMmStrategy => None,
+    };
+    let p = quicken_index::detector::Panel::new(
+        panel.origin,
+        panel.fast_axis,
+        panel.slow_axis,
+        panel.pixel_size,
+        panel.image_size,
+        parallax,
+    )?;
+    let k = (s0[0] * s0[0] + s0[1] * s0[1] + s0[2] * s0[2]).sqrt();
+    let d_at = |px: [f64; 2]| {
+        let v = p.mm_to_lab(p.px_to_mm(px));
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let r = [0, 1, 2].map(|i| v[i] / n * k - s0[i]);
+        (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt()
+    };
+    let w = panel.image_size[0];
+    let mut n = 0;
+    for (idx, m) in mask.iter_mut().enumerate() {
+        let (i, j) = ((idx % w) as f64, (idx / w) as f64);
+        let mut len = d_at([i + 0.5, j + 0.5]);
+        if len == 0.0 {
+            len = d_at([i + 1.0, j + 1.0]);
+        }
+        let d = 1.0 / len;
+        let out = d_min.is_some_and(|lo| d <= lo)
+            || d_max.is_some_and(|hi| hi <= d && d <= (hi + 1.0).max(1e9));
+        if out && *m {
+            *m = false;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// A spot's shoebox as DIALS' spotfinding makes it (`PixelListShoeboxCreator`): its
