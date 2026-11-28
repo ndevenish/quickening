@@ -8,8 +8,8 @@ judged is [validation.md](validation.md).
 
 Status (2026-11-29): §2 is implemented (M10) in `quicken-index` and `screen`, except
 where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
-(M11, in progress): `quicken index` without a cell, and with a known cell and space
-group. §3, the rest of §4.2, §4.3 and §4.4 are design only.
+(M11): `quicken index` without a cell, and with a known cell and space group. §4.3 is
+implemented (M12). §3, the rest of §4.2, and §4.4 are design only.
 
 ---
 
@@ -410,9 +410,32 @@ provide the starting orientations.
 
 ### 4.3 In `screen`: an opt-in cell suggestion
 
-`screen index.sample=200` (proposed): run §4.1 on the 200 strongest hits and report the
-clustered cells. This is how `screen` suggests a cell without candidates. It is slower
-than the rest of `screen` and off by default.
+`screen index.sample=200`: index the 200 frames with the most spots (≥
+`index.min_spots`, 30) as §4.1 does, cluster the cells, and report the largest
+cluster's highest lattice symmetry. This is how `screen` suggests a cell without
+candidates. It is off by default.
+
+**Implementation (M12, 2026-11-29).** `commands/suggest.rs`: the strongest frames are
+kept while screening; at the end each frame's spots get the file's geometry (first
+panel; every centroid variance 0.25 px², since `screen`'s centroids have none), and
+the max cell (per-frame nearest neighbours without ice-ring spots, then the 95th
+percentile) and `index_still` run on them. Spots closer than 5 px are merged first:
+`screen`'s labelling splits spots far more often than DIALS' (albion's 200 strongest
+frames: 31% of spots within 6 px of another, against 5% for `dials.find_spots`), and
+the split pairs made the max cell 706 Å. Cells cluster greedily (5% in lengths, 5°
+in angles, P1 Niggli), and the largest cluster's median cell goes through
+`highest_lattice_symmetry` (`known.rs`): each Bravais lattice from cF down to aP is
+tried with the cell-free Le Page search of §4.2, at δ ≤ `index.max_delta` (3°, as
+DIALS' cluster report), and the first that fits is the suggestion, in its
+conventional cell. The log ends with `Cell: suggested cI 51.05 51.05 51.05 90.00 90.00
+90.00 (Le Page δ 0.27°, from 62 crystals)`.
+
+Albion (1600 frames, `index.sample=200`): every threshold suggests cI, a = 51.04–51.05
+Å (DIALS' clustering: 51.07). With `dispersion_extended` 64 of the 200 frames index
+(0.5 s); with `screen`'s default `poisson_local` 13, and with `dispersion` 15. Only 80
+of `poisson_local`'s 200 strongest frames are frames DIALS indexes at all: frames with
+many spots are often rings and noise, and its spots are split more. Using more
+frames, or ranking frames by something better than the spot count, is open.
 
 ### 4.4 Candidate options after the DIALS-equivalent baseline
 
@@ -574,7 +597,12 @@ The powder likelihood is a `screen` feature, judged by usefulness
   pass does on this image). Image 348: 44 against 40 spots, the final constrained
   cycle's outlier cut (the candidate is at 1.99 px). 2.2 s against DIALS' 236 s
   (`nproc=8`). With the cell, 193 more images index than without (461 against 268).
-- Not yet compared: `max_lattices = 3` without a cell (as xia2.ssx runs it).
+- **`max_lattices=3`, 2026-11-29** (as xia2.ssx runs it): on albion, with and without
+  the cell, neither program finds a second lattice on any image, and the results are
+  those of `max_lattices=1`. On grid scan 114 both find 166 lattices in all; quicken
+  puts more than one on 14 images and DIALS on 16, 11 of them the same images. None of
+  these extra lattices is thaumatin-like: on these data the loop fits noise in both
+  programs.
 
 ---
 

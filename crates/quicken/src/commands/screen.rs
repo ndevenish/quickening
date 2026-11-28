@@ -140,6 +140,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let mut hot: Option<HotCounts> = None;
     let mut cells = super::cells::Collector::new(params)?;
     let mut beams = BeamCentres::new(params, inputs.len())?;
+    let mut sampler = super::suggest::Sampler::new(&params.index);
     let mut n_frames = 0usize;
     let start = Instant::now();
     // All the models first, so a file that can't be screened with the others is refused
@@ -197,6 +198,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         if let Some(c) = &mut cells {
             c.start_file(&job.name, job.geometry.as_ref(), job.rotation);
         }
+        if let Some(s) = &mut sampler {
+            s.start_file(job.geometry.as_ref(), job.rotation);
+        }
         if params.beam_centre.estimate && job.rotation {
             info!(
                 "Beam centre: no spot-based dataset estimate for rotation data (it needs many \
@@ -245,6 +249,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             if let Some(c) = &mut cells {
                 c.add_rings(&ring_d);
                 c.add(&spots);
+            }
+            if let Some(s) = &mut sampler {
+                s.add(row.image, &spots);
             }
             if row.beam_dx.is_finite() && row.beam_dy.is_finite() {
                 fits.push((row.beam_dx, row.beam_dy));
@@ -338,6 +345,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             hot_mask.as_ref().map(|(m, _)| &m[..]),
             cell_offset,
         )?;
+    }
+    if let Some(s) = sampler {
+        s.report();
     }
     if let Some(w) = overlays {
         w.finish()?;

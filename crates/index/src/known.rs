@@ -362,6 +362,13 @@ impl KnownSymmetry {
     /// reciprocal rows with indices ≤ 2 in the reduced basis, within `max_delta`), the
     /// others from all short lattice vectors. Ties in δ go to the shortest basis.
     fn find_lattice(&self, crystal: &Crystal) -> Option<Match> {
+        if self.twofolds.is_empty() && self.n_centring == 1 {
+            // Triclinic: the reduced basis.
+            return Some(Match {
+                v: I_IDENTITY,
+                delta: 0.0,
+            });
+        }
         let n = crystal.a_inv();
         let ninv = inverse(&n)?;
         let nt = transpose(&n);
@@ -529,6 +536,49 @@ impl KnownSymmetry {
     }
 }
 
+/// One representative space group for each Bravais lattice, highest symmetry first
+/// (by holohedry order, then centring).
+pub const BRAVAIS: [(&str, &str); 14] = [
+    ("cF", "F 2 3"),
+    ("cI", "I 2 3"),
+    ("cP", "P 2 3"),
+    ("hP", "P 6"),
+    ("tI", "I 4"),
+    ("tP", "P 4"),
+    ("hR", "R 3"),
+    ("oF", "F 2 2 2"),
+    ("oI", "I 2 2 2"),
+    ("oC", "C 2 2 2"),
+    ("oP", "P 2 2 2"),
+    ("mC", "C 1 2 1"),
+    ("mP", "P 1 2 1"),
+    ("aP", "P 1"),
+];
+
+/// The highest-symmetry Bravais lattice `crystal`'s lattice has within `max_delta`
+/// (Le Page), with the crystal in that lattice's conventional setting (symmetrised)
+/// and its δ (as DIALS reports a cluster's "highest possible metric symmetry").
+pub fn highest_lattice_symmetry(
+    crystal: &Crystal,
+    max_delta: f64,
+) -> Option<(&'static str, Crystal, f64)> {
+    for (name, sg) in BRAVAIS {
+        let Ok(group) = SpaceGroup::from_name(sg) else {
+            continue;
+        };
+        let Ok(mut ks) = KnownSymmetry::new(None, group) else {
+            continue;
+        };
+        ks.max_delta = max_delta;
+        if let Some(m) = ks.find(crystal)
+            && let Some((c, _)) = ks.symmetrize(crystal)
+        {
+            return Some((name, c, m.delta));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,5 +734,28 @@ mod tests {
                 .find(&prim)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn suggests_the_lattice() {
+        let r = axis_angle(normalize([0.2, 1.0, -0.7]), 0.4);
+        let h = 25.5;
+        let bcc = rotated([[h, h, h * 1.004], [-h, h, h], [h, -h, h]], &r)
+            .niggli_reduced()
+            .unwrap();
+        let (name, c, delta) = highest_lattice_symmetry(&bcc, 3.0).unwrap();
+        assert_eq!(name, "cI");
+        assert!(delta < 1.0);
+        assert!(
+            (c.unit_cell()[0] - 51.07).abs() < 0.2,
+            "{:?}",
+            c.unit_cell()
+        );
+        let tri = rotated([[40.0, 0.0, 0.0], [7.0, 50.0, 0.0], [5.0, 9.0, 60.0]], &r)
+            .niggli_reduced()
+            .unwrap();
+        assert_eq!(highest_lattice_symmetry(&tri, 3.0).unwrap().0, "aP");
+        let ortho = rotated([[40.0, 0.0, 0.0], [0.0, 50.0, 0.0], [0.0, 0.0, 60.0]], &r);
+        assert_eq!(highest_lattice_symmetry(&ortho, 3.0).unwrap().0, "oP");
     }
 }

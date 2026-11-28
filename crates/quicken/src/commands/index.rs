@@ -41,6 +41,11 @@ fn geometry(list: &ExperimentList, i: usize) -> Result<Geometry, String> {
     let det = list
         .detector(e)
         .ok_or_else(|| format!("experiment {i} has no detector"))?;
+    detector_geometry(det, beam.s0())
+}
+
+/// A detector and beam (`s0`) as indexing geometry.
+pub(crate) fn detector_geometry(det: &dx2rs::Detector, s0: [f64; 3]) -> Result<Geometry, String> {
     let panels = det
         .panels
         .iter()
@@ -59,10 +64,7 @@ fn geometry(list: &ExperimentList, i: usize) -> Result<Geometry, String> {
             )
         })
         .collect::<Result<_, _>>()?;
-    Ok(Geometry {
-        s0: beam.s0(),
-        panels,
-    })
+    Ok(Geometry { s0, panels })
 }
 
 fn col<'a>(t: &'a ReflectionTable, name: &str) -> Result<&'a Column, String> {

@@ -22,6 +22,15 @@ pub struct Params {
     pub images: Images,
     pub spotfinder: Spotfinder,
     pub cell: Cell,
+    pub index: Index,
+}
+
+/// `index`: a cell suggestion from indexing a sample of hits (docs/indexing.md §4.3).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Index {
+    pub sample: Option<usize>,
+    pub min_spots: usize,
+    pub max_delta: f64,
 }
 
 /// `cell`: the candidate-cell likelihood (docs/indexing.md §2).

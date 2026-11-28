@@ -11,6 +11,7 @@ pub mod import;
 pub mod index;
 pub mod overlays_file;
 pub mod screen;
+pub mod suggest;
 
 use std::path::{Path, PathBuf};
 

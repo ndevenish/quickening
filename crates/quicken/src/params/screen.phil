@@ -220,6 +220,22 @@ cell
             "output.cells, for tools/plot_cells.py (large)."
     .type = bool
 }
+index
+  .help = "Suggest a unit cell by indexing a sample of the strongest hits as"
+          "quicken index does without a cell, then taking the largest cluster of"
+          "cells and its highest lattice symmetry (docs/indexing.md). Serial data"
+          "only. Slower than the rest of screen; off by default."
+{
+  sample = None
+    .help = "Index this many of the hits with the most spots. None: off."
+    .type = int(value_min=1, allow_none=True)
+  min_spots = 30
+    .help = "Only frames with at least this many spots are sampled."
+    .type = int(value_min=10)
+  max_delta = 3
+    .help = "Le Page tolerance (degrees) for the suggested lattice symmetry."
+    .type = float(value_min=0)
+}
 beam_centre {
   max_offset = 16
     .help = "The largest beam-centre offset (px) the ring fits and dataset"
