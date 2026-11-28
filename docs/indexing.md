@@ -539,7 +539,12 @@ The powder likelihood is a `screen` feature, judged by usefulness
 - **Grid scans, 2026-11-29** (same procedure): max cell identical (1775.2, 1869.6 Å).
   `thau_3_113`: DIALS 88 images (7933 spots), quicken 88 (7943), 87 in common.
   `thau_3_114`: DIALS 147 (22935), quicken 148 (22954), 143 in common, 4 DIALS only,
-  5 quicken only. Not yet examined image by image. Time 27 s and 54 s against DIALS'
+  5 quicken only. Examined 2026-11-29: every image that only one program indexes
+  gets a nonsense cell (a ~216 Å edge with others of 250–1500 Å, against thaumatin's
+  58 × 58 × 150 Å), from 4–12 spots: the very large max cell lets `fft1d` fit noise,
+  and which noise fit survives the RMSD limit differs. Images with a thaumatin-like
+  cell (two edges < 62 Å): 113, 13 in both; 114, quicken 44 and DIALS 41, none of them
+  indexed by only one program. Time 27 s and 54 s against DIALS'
   135 s and 240 s (the very large max cell makes the fft1d sampling fine).
 - **CuNiR with a cell, 2026-11-29** (`cunir_serial_processed`, 5 stills, re-saved by
   dxtbx and as HDF5 `.refl`; `unit_cell=96.4,96.4,96.4,90,90,90 space_group=P213
