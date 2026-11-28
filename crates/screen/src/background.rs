@@ -69,6 +69,29 @@ impl BackgroundSum {
         self.frames[half].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Add `other`'s sums (the same image size) to these, half to half, for one
+    /// average over several files. `false` (nothing added) if the sizes differ or a
+    /// half's per-pixel count could overflow.
+    pub fn absorb(&self, other: &BackgroundSum) -> bool {
+        let f = |s: &BackgroundSum, h: usize| s.frames[h].load(Ordering::Relaxed) as usize;
+        if (self.width, self.height) != (other.width, other.height)
+            || (0..2).any(|h| f(self, h) + f(other, h) >= usize::from(u16::MAX))
+        {
+            return false;
+        }
+        for h in 0..2 {
+            for (a, b) in self.sum[h].iter().zip(&other.sum[h]) {
+                a.fetch_add(b.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+            self.frames[h].fetch_add(f(other, h) as u32, Ordering::Relaxed);
+        }
+        // Each half's count is below 2^16 (checked above), so the packed halves add.
+        for (a, b) in self.count.iter().zip(&other.count) {
+            a.fetch_add(b.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        true
+    }
+
     pub fn frames_summed(&self) -> usize {
         self.frames
             .iter()
@@ -329,5 +352,15 @@ mod tests {
         assert_eq!(sum.mean(Some(1), None), vec![3.0, 3.0]);
         assert_eq!(sum.mean(None, None), vec![2.0, 3.0]);
         assert!(sum.mean(None, Some(&[true, false]))[0].is_nan());
+        // Pooled with another file's sums, half to half.
+        let pool = BackgroundSum::new(2, 1, 1, 1);
+        assert!(pool.absorb(&sum));
+        let other = BackgroundSum::new(2, 1, 2, 2);
+        other.add(0, |_| Some(5));
+        assert!(pool.absorb(&other));
+        assert_eq!(pool.frames_summed(), 3);
+        assert_eq!(pool.mean(Some(0), None), vec![3.0, 5.0]);
+        assert_eq!(pool.mean(Some(1), None), vec![3.0, 3.0]);
+        assert!(!pool.absorb(&BackgroundSum::new(1, 2, 1, 1)));
     }
 }

@@ -436,6 +436,49 @@ cell (≥ 5 spots and > 20× the cell's 8 px-annulus mean; preferred orientation
 fixed-pattern pixels). `geometry.fast_slow_beam_centre` overrides the header centre,
 to measure recovery of a known shift.
 
+**Pooling and the recommended centre** (decided 2026-11-28; `quicken screen`
+`commands/beam_centre.rs`):
+
+- **Pools.** The centre belongs to the beam and detector set-up, not the file, so with
+  several inputs (`beam_centre.pool`, on) the files sharing image and pixel size,
+  axes, distance (within 0.5 mm) and wavelength (within 0.1%) are estimated together
+  as well as one by one. The header centre may differ (PAL 0000150's is 25 px off).
+  Each file's per-frame ring fits, background sum (`BackgroundSum::absorb`) and spots
+  (a second 200 000-point reservoir, frames numbered across the files) go into its
+  pool, as absolute pixel positions. The pool's estimates are relative to its first
+  file's header centre, with that file's ring binning and mask, and with the hot
+  pixels of all the files. A detector move changes the distance, and so the pool:
+  PAL runs 23 (118 mm) and 150 (120 mm) are not pooled.
+- **Cell fit.** With `cell.candidate` and a decisive result, the best cell's fitted
+  offset (from each file's header centre) is one more estimate, without an
+  uncertainty. In a pool it counts only if the files' header centres agree.
+- **Consensus**, per file and per pool: the largest group of estimates that agree
+  (within 3σ combined + 0.5 px, each σ at least 0.25 px since the even/odd splits miss
+  systematic errors; unknown σ is 1 px), with ties going to the more robust method
+  (average background, ring-fit median, cell fit, virtual powder, point symmetry). Its
+  centre is the inverse-variance mean, or with three or more members the per-axis
+  median. Confidence: `agreed` (≥ 2 methods), `single` (only one estimate) or
+  `conflict` (no two agree: the most robust method's). Not an inverse-variance mean
+  of everything: on PAL 0000150 the wrong spot-based estimates claimed the smallest σ.
+- **Recommendation**, per file: its pool's consensus, unless the file's own (not a
+  conflict) disagrees with it. Then the file keeps its own and the warning
+  `beam_moved` is given. A one-file pool's is the file's own. The top-level
+  `recommended` is set only when every file has the same centre. Warnings:
+  `beam_moved`, `conflict`, and `header_off` (the header centre over max(3 px, 3σ)
+  from the recommendation).
+- **`output.beam_centre`** (JSON; schema `quicken-screen-beam_centre.v1.schema.json`,
+  types in `commands/beam_centre_file.rs`): `recommended`, `warnings`, per-file
+  `files[]` (`header_centre_px`, `estimates[]` with `method`, `centre_px`,
+  `offset_px`, `sigma_px`, `n`, `rings_d`; `consensus`; `recommended`) and `pools[]`.
+  The log ends with `Beam centre: (x, y) ± σ (confidence: methods); to use it:
+  fast_slow_beam_centre=x,y` (per file when they differ).
+- **PAL, 2026-11-28.** 0000023 + 0000150: two pools. 23 agreed at (719.56, 723.17)
+  with all four methods. 150 got (719.32, 723.00) from the background alone
+  (`single`), with `header_off` (25.9 px). TDO 0000283 + 0000293 (one pool, 9040
+  frames): all five methods agree, the cell fit included, at (717.75, 723.81) ± 0.19.
+  The pooled virtual powder sat 0.6 px off in y, and the median keeps it from pulling
+  the centre.
+
 **Outputs and selection** (implemented in M4; parameters are PHIL, like every other
 command):
 
@@ -541,9 +584,10 @@ quicken screen screen.parquet select="..." selected=frames.txt   # no reprocessi
   frames screened, and `output.hot_pixel_mask` is one mask for them all. The files'
   detectors must then be the same size, checked from the models before any screening
   (`hot_pixels.fraction=None` screens different sizes together). The dataset
-  beam-centre estimates are per file, since each file has its own header centre; the
-  average-background one leaves out the hot pixels counted so far (this file and those
-  before it). **No NeXus file is
+  beam-centre estimates are made per file and per pool of files sharing a detector and
+  beam (see *Pooling* above). A file's average-background estimate leaves out the hot
+  pixels counted so far (this file and those before it), and a pool's leaves out all
+  of them. **No NeXus file is
   written:** `output.nxs` and `output.masked_nxs` copy one input, so they are refused
   rather than guessing which. A file given twice is refused, and so are two inputs with
   the same name with `output.images` (the PNGs are named after the input).

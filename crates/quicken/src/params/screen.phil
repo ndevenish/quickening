@@ -54,6 +54,12 @@ output {
             "no_spots), a one-line 'summary', 'warnings', and each candidate's fit"
             "(docs/indexing.md §2.4)."
     .type = str
+  beam_centre = None
+    .help = "Write the beam-centre estimates (beam_centre.estimate) here as JSON:"
+            "each method's estimate per file and per pool of files, where they"
+            "agree, and a 'recommended' centre with its confidence (agreed, single,"
+            "conflict) for a calling program to use (docs/spotfinding.md §4)."
+    .type = str
 }
 images
   .help = "How output.images draws the frames."
@@ -225,6 +231,14 @@ beam_centre {
             "per-frame ring fits, the rings of the average background (solvent,"
             "water), and from the spots of all frames (virtual powder and point"
             "symmetry, when the crystals are randomly oriented)."
+    .type = bool
+  pool = True
+    .help = "Estimate the centre over all the input files that share a detector and"
+            "beam (image and pixel size, orientation, distance within 0.5 mm,"
+            "wavelength within 0.1%), as well as per file: the centre belongs to the"
+            "beamline set-up, and pooled frames give the estimates more data. A file"
+            "whose own estimate disagrees with its pool's keeps its own"
+            "(warning beam_moved)."
     .type = bool
   background_frames = 200
     .help = "Frames (evenly spaced) summed for the average-background estimate. 0:"

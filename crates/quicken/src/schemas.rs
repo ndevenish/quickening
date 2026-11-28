@@ -7,7 +7,7 @@
 
 use quicken_screen::ColType;
 
-use crate::commands::{bench_file, cells_file, find_spots, overlays_file};
+use crate::commands::{beam_centre_file, bench_file, cells_file, find_spots, overlays_file};
 
 /// The `$id` of a schema: where the `schemas/` files are published, then
 /// `quicken-<command>-<output>.v<version>.schema.json`, its file name there.
@@ -39,6 +39,11 @@ pub struct OutputSchema {
 
 /// Every output with a schema.
 pub const SCHEMAS: &[OutputSchema] = &[
+    OutputSchema {
+        command: "screen",
+        output: "beam_centre",
+        generate: || typed::<beam_centre_file::BeamCentreFile>(beam_centre_file::SCHEMA_ID),
+    },
     OutputSchema {
         command: "screen",
         output: "cells",
@@ -275,7 +280,7 @@ pub(crate) mod tests {
     fn find_names_the_choices() {
         assert!(find("screen", "cells").is_ok());
         let e = find("screen", "x").unwrap_err();
-        assert!(e.contains("cells, overlays, table"), "{e}");
+        assert!(e.contains("beam_centre, cells, overlays, table"), "{e}");
         assert!(
             find("import", "x")
                 .unwrap_err()

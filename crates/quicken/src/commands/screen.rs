@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, PixelType, RawChunk, ValueMap};
 use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
-use quicken_screen::background::{self, BackgroundSum};
-use quicken_screen::beam::{self, SpotCloud};
+use quicken_screen::background::BackgroundSum;
+use quicken_screen::beam::SpotCloud;
 use quicken_screen::hot::{self, StrongCounts};
 use quicken_screen::render::{self, ResolutionRing};
 use quicken_screen::rings::{FrameRings, Profile, RingGeometry, RingParams};
@@ -29,6 +29,7 @@ use quicken_spotfinder::{Dispersion, ImageSpots, PixelMask, PoissonLocal, cpu, l
 use rayon::prelude::*;
 use tracing::{info, warn};
 
+use super::beam_centre::{BeamCentres, CLOUD_CAP, FileData, FileInfo};
 use super::{CommandResult, overlays_file};
 use crate::params::screen::{Algorithm, ImageFormat, ImagesWhich, Params, PrintTable};
 
@@ -138,6 +139,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .transpose()?;
     let mut hot: Option<HotCounts> = None;
     let mut cells = super::cells::Collector::new(params)?;
+    let mut beams = BeamCentres::new(params, inputs.len())?;
     let mut n_frames = 0usize;
     let start = Instant::now();
     // All the models first, so a file that can't be screened with the others is refused
@@ -201,6 +203,17 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                  randomly oriented crystals)"
             );
         }
+        let job = job;
+        let info = FileInfo {
+            path: &job.name,
+            centre: job.beam_centre,
+            geometry: job.geometry.as_ref(),
+            rings: job.rings.as_ref(),
+            static_mask: job.static_mask.as_deref(),
+            shape: job.source.shape(),
+            rotation: job.rotation,
+        };
+        let beam_pool = beams.as_mut().and_then(|b| b.start_file(&info));
         // The per-frame ring fits, for their median.
         let mut fits: Vec<(f64, f64)> = Vec::new();
         let mut cloud = (params.beam_centre.estimate && job.rings.is_some() && !job.rotation)
@@ -225,6 +238,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             } = frame;
             if let Some(c) = &mut cloud {
                 c.add(row.image as usize, &spots);
+                if let Some(b) = &mut beams {
+                    b.add_spots(beam_pool, row.image as usize, &spots);
+                }
             }
             if let Some(c) = &mut cells {
                 c.add_rings(&ring_d);
@@ -266,14 +282,26 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             stats.frames as f64 / stats.wall
         );
         n_frames += stats.frames;
-        if params.beam_centre.estimate {
-            report_beam_centre(
-                &job,
+        if let Some(b) = &mut beams {
+            // Hot pixels (counted so far: this file and those before it) are not
+            // background.
+            let hot = match (&job.strong_counts, params.hot_pixels.fraction) {
+                (Some(c), Some(f)) if n_frames >= params.hot_pixels.min_frames => {
+                    Some(hot::hot_pixels(&c.counts(), n_frames, f))
+                }
+                _ => None,
+            };
+            b.finish_file(
                 params,
-                cloud.as_ref(),
-                &mut fits,
-                stats.frames,
-                n_frames,
+                &info,
+                FileData {
+                    pool: beam_pool,
+                    cloud: cloud.as_ref(),
+                    background: job.background.as_ref(),
+                    fits,
+                    n_frames: stats.frames,
+                    hot: hot.as_deref(),
+                },
             );
         }
         selected.push((job.name.clone(), hits));
@@ -292,14 +320,24 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         );
     }
     report_hot_pixels(hot.as_ref(), &inputs[0], params, n_frames)?;
+    let hot_mask = match (&hot, params.hot_pixels.fraction) {
+        (Some(h), Some(f)) if n_frames >= params.hot_pixels.min_frames => {
+            Some((hot::hot_pixels(&h.counts.counts(), n_frames, f), h.shape.1))
+        }
+        _ => None,
+    };
+    let mut cell_offset = None;
     if let Some(c) = cells {
-        let hot_mask = match (&hot, params.hot_pixels.fraction) {
-            (Some(h), Some(f)) if n_frames >= params.hot_pixels.min_frames => {
-                Some((hot::hot_pixels(&h.counts.counts(), n_frames, f), h.shape.1))
-            }
-            _ => None,
-        };
-        c.report(params, hot_mask.as_ref().map(|(m, w)| (&m[..], *w)))?;
+        cell_offset = c.report(params, hot_mask.as_ref().map(|(m, w)| (&m[..], *w)))?;
+    }
+    if let Some(b) = beams {
+        let names = inputs.iter().map(|p| p.display().to_string()).collect();
+        b.finish(
+            params,
+            names,
+            hot_mask.as_ref().map(|(m, _)| &m[..]),
+            cell_offset,
+        )?;
     }
     if let Some(w) = overlays {
         w.finish()?;
@@ -481,139 +519,6 @@ fn report_hot_pixels(
         info!("Wrote {p}: {n_hot} hot pixels added to the pixel_mask ({n} masked in all)");
     }
     Ok(())
-}
-
-/// Spots kept for the dataset beam-centre estimates.
-const CLOUD_CAP: usize = 200_000;
-/// Above this fraction of recurring spots ([`SpotCloud::recurrence`]) the dataset
-/// estimates are not attempted.
-const MAX_RECURRENCE: f64 = 0.3;
-
-/// Log the dataset beam-centre estimates: the median of the per-frame ring fits, the
-/// average background's rings, and (when the spots allow) the spot-based estimates.
-/// `n_frames` were screened in this file; the hot-pixel counts are over `n_counted`
-/// frames (this file and those before it).
-fn report_beam_centre(
-    job: &Job,
-    params: &Params,
-    cloud: Option<&SpotCloud>,
-    fits: &mut [(f64, f64)],
-    n_frames: usize,
-    n_counted: usize,
-) {
-    let Some(centre) = job.beam_centre else {
-        return;
-    };
-    let rerun = |dx: f64, dy: f64| {
-        format!(
-            "→ ({:.2}, {:.2}); to use it: fast_slow_beam_centre={:.2},{:.2}",
-            centre.0 + dx,
-            centre.1 + dy,
-            centre.0 + dx,
-            centre.1 + dy
-        )
-    };
-    if fits.len() >= 3 {
-        let mut x: Vec<f64> = fits.iter().map(|f| f.0).collect();
-        let mut y: Vec<f64> = fits.iter().map(|f| f.1).collect();
-        let (mx, my) = (shape::median(&mut x), shape::median(&mut y));
-        // Standard error of the median from the MAD (normal errors).
-        let spread = |v: &[f64], m: f64| {
-            let mut d: Vec<f64> = v.iter().map(|a| (a - m).abs()).collect();
-            1.4826 * shape::median(&mut d) * 1.2533 / (v.len() as f64).sqrt()
-        };
-        info!(
-            "Beam centre offset (median of {} per-frame ring fits within {} px): \
-             {mx:+.2}, {my:+.2} px (± {:.2}) {}",
-            fits.len(),
-            params.beam_centre.max_offset,
-            spread(&x, mx).hypot(spread(&y, my)),
-            rerun(mx, my)
-        );
-    } else {
-        info!(
-            "Beam centre: {} of {n_frames} frames have a ring fit within {} px",
-            fits.len(),
-            params.beam_centre.max_offset
-        );
-    }
-    if let (Some(sum), Some((detector, s0))) = (&job.background, &job.geometry) {
-        // Hot pixels are not background.
-        let hot = match (&job.strong_counts, params.hot_pixels.fraction) {
-            (Some(c), Some(f)) if n_counted >= params.hot_pixels.min_frames => {
-                Some(hot::hot_pixels(&c.counts(), n_counted, f))
-            }
-            _ => None,
-        };
-        let panel = detector.panel(0);
-        let s0 = *s0;
-        match background::estimate(
-            sum,
-            centre,
-            params.beam_centre.background_search,
-            hot.as_deref(),
-            |x, y| panel.resolution_at_pixel(s0, [x, y]),
-        ) {
-            Some(e) => info!(
-                "Beam centre offset (average background of {} frames, rings at {} Å): \
-                 {:+.2}, {:+.2} px (± {:.2}, RMS {:.2} px) {}",
-                e.frames,
-                e.rings
-                    .iter()
-                    .map(|r| format!("{:.2}", r.1))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                e.dx,
-                e.dy,
-                e.sigma,
-                e.rms,
-                rerun(e.dx, e.dy)
-            ),
-            None => info!(
-                "Beam centre offset (average background of {} frames): no rings, no estimate",
-                sum.frames_summed()
-            ),
-        }
-    }
-    let (Some(rings), Some(cloud)) = (&job.rings, cloud) else {
-        return;
-    };
-    let max_offset = params.beam_centre.max_offset;
-    if cloud.len() < 1000 {
-        info!(
-            "Beam centre: too few spots ({}) for a dataset estimate",
-            cloud.len()
-        );
-        return;
-    }
-    let recurrence = cloud.recurrence(centre);
-    if recurrence > MAX_RECURRENCE {
-        info!(
-            "Beam centre: no spot-based dataset estimate: {:.0}% of the spots recur at the same \
-             pixels (preferred orientation?), so the spot distribution is not \
-             rotationally symmetric",
-            100.0 * recurrence
-        );
-        return;
-    }
-    let (h, w) = job.source.shape();
-    let show = |name: &str, e: Option<beam::Estimate>| match e {
-        Some(e) => info!(
-            "Beam centre offset ({name}, {} spots): {:+.2}, {:+.2} px (± {:.2}) → ({:.2}, {:.2})",
-            e.n,
-            e.dx,
-            e.dy,
-            e.sigma,
-            centre.0 + e.dx,
-            centre.1 + e.dy
-        ),
-        None => info!("Beam centre offset ({name}): no estimate"),
-    };
-    show("virtual powder", beam::virtual_powder(rings, cloud));
-    show(
-        "point symmetry",
-        beam::point_symmetry(w, h, job.static_mask.as_deref(), centre, cloud, max_offset),
-    );
 }
 
 /// Print the table and its legend to stdout, as `output.print_table` says. With

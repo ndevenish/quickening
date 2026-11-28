@@ -1,5 +1,7 @@
 //! Subcommand implementations.
 
+pub mod beam_centre;
+pub mod beam_centre_file;
 pub mod bench;
 pub mod bench_file;
 pub mod cells;

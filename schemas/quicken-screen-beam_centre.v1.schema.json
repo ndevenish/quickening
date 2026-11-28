@@ -1,0 +1,489 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-screen-beam_centre.v1.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The `$id` of this file's JSON Schema.",
+      "const": "https://github.com/ndevenish/quickening/schemas/quicken-screen-beam_centre.v1.schema.json"
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "description": "Bumped on an incompatible change.",
+      "const": 1
+    },
+    "program": {
+      "type": "string",
+      "const": "quicken screen"
+    },
+    "quicken_version": {
+      "type": "string"
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The input files, in order (`file` 1, 2, …)."
+    },
+    "parameters": {
+      "$ref": "#/$defs/BeamCentre",
+      "description": "The `beam_centre` PHIL scope."
+    },
+    "recommended": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Recommendation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The centre for every file, when they all have the same one; null otherwise (see\neach file's `recommended`) or with no estimate."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FileBeamCentre"
+      },
+      "description": "Per input file, in order."
+    },
+    "pools": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Pool"
+      },
+      "description": "The groups of files estimated together, including one-file groups."
+    }
+  },
+  "required": [
+    "$schema",
+    "schema_version",
+    "program",
+    "quicken_version",
+    "inputs",
+    "parameters",
+    "recommended",
+    "warnings",
+    "files",
+    "pools"
+  ],
+  "title": "quicken screen output.beam_centre",
+  "description": "The beam-centre estimates of `quicken screen … output.beam_centre=…`, and the centre\nto use. Coordinates are full-resolution pixels (fast, slow), pixel `i` spanning\n`[i, i + 1)`, as `fast_slow_beam_centre=` takes them. Files with the same detector\nand beam (size, pixel size, orientation, distance within 0.5 mm, wavelength within\n0.1%) are pooled (`beam_centre.pool`), since the centre belongs to the beam and\ndetector, not the file. New fields may be added without a version bump.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "BeamCentre": {
+      "type": "object",
+      "properties": {
+        "max_offset": {
+          "type": "number",
+          "format": "double"
+        },
+        "estimate": {
+          "type": "boolean"
+        },
+        "pool": {
+          "type": "boolean"
+        },
+        "background_frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "background_search": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "max_offset",
+        "estimate",
+        "pool",
+        "background_frames",
+        "background_search"
+      ],
+      "description": "`beam_centre`: the dataset beam-centre estimates (docs/spotfinding.md §4)."
+    },
+    "Recommendation": {
+      "type": "object",
+      "properties": {
+        "centre_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Absolute (fast, slow) px: `fast_slow_beam_centre=` takes it."
+        },
+        "sigma_px": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "1σ (px); null if no estimate behind it has an uncertainty."
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Method"
+          },
+          "description": "The methods that agree on it."
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "Where it comes from: the file's own estimates or its pool's."
+        }
+      },
+      "required": [
+        "centre_px",
+        "sigma_px",
+        "confidence",
+        "methods",
+        "source"
+      ],
+      "description": "The centre to use, and how sure it is."
+    },
+    "Confidence": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "agreed",
+          "description": "Two or more methods agree within their uncertainties."
+        },
+        {
+          "type": "string",
+          "const": "single",
+          "description": "Only one method gave an estimate."
+        },
+        {
+          "type": "string",
+          "const": "conflict",
+          "description": "Several methods, and no two agree: the centre is the most robust method's\n(average background, then the per-frame ring median, the cell fit, the virtual\npowder, point symmetry). Check it."
+        }
+      ],
+      "description": "How far the independent methods agree."
+    },
+    "Method": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "average_background",
+          "description": "Rings (solvent, water) of the average of a sample of frames."
+        },
+        {
+          "type": "string",
+          "const": "ring_fit_median",
+          "description": "The median of the per-frame ring fits (within `beam_centre.max_offset`)."
+        },
+        {
+          "type": "string",
+          "const": "cell_fit",
+          "description": "The fitted beam offset of a decisive candidate cell (`cell.candidate`): its\npowder lines."
+        },
+        {
+          "type": "string",
+          "const": "virtual_powder",
+          "description": "Rings in the spots of all frames."
+        },
+        {
+          "type": "string",
+          "const": "point_symmetry",
+          "description": "The 180° symmetry of the spots of all frames."
+        }
+      ],
+      "description": "An estimation method (docs/spotfinding.md §4)."
+    },
+    "Source": {
+      "type": "string",
+      "enum": [
+        "file",
+        "pool"
+      ]
+    },
+    "Warning": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/WarningCode"
+        },
+        "message": {
+          "type": "string",
+          "description": "For a person."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "WarningCode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "beam_moved",
+          "description": "A file's own estimates disagree with its pool's: the beam or detector moved."
+        },
+        {
+          "type": "string",
+          "const": "conflict",
+          "description": "The methods disagree (`confidence: conflict`)."
+        },
+        {
+          "type": "string",
+          "const": "header_off",
+          "description": "A header centre is far (over 3 px, beyond the uncertainty) from the estimate."
+        }
+      ]
+    },
+    "FileBeamCentre": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "1-based position on the command line."
+        },
+        "path": {
+          "type": "string"
+        },
+        "pool": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Its pool's number; null if not estimated (no beam centre in the header)."
+        },
+        "header_centre_px": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "estimates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Estimate"
+          },
+          "description": "This file's own estimates."
+        },
+        "consensus": {
+          "$ref": "#/$defs/Consensus"
+        },
+        "recommended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Recommendation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The centre to use for this file: its pool's, unless the file's own estimates\ndisagree with it (warning `beam_moved`) or the pool has none. Null with no\nestimate at all."
+        }
+      },
+      "required": [
+        "file",
+        "path",
+        "pool",
+        "header_centre_px",
+        "frames",
+        "estimates",
+        "consensus",
+        "recommended"
+      ],
+      "description": "One input file."
+    },
+    "Estimate": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "centre_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Absolute (fast, slow) px."
+        },
+        "offset_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "From the header centre (of the file; of the pool's first file for a pool)."
+        },
+        "sigma_px": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "1σ (px): from the even/odd frame split, the fit, or the median's spread; null\nwhen unknown (a half failed; the cell fit)."
+        },
+        "n": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Frames, spots or ring fits behind it."
+        },
+        "rings_d": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "description": "The average background's rings (d, Å); otherwise null."
+        }
+      },
+      "required": [
+        "method",
+        "centre_px",
+        "offset_px",
+        "sigma_px",
+        "n",
+        "rings_d"
+      ],
+      "description": "One method's estimate."
+    },
+    "Consensus": {
+      "type": "object",
+      "properties": {
+        "centre_px": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Inverse-variance mean of the group; null with no estimates."
+        },
+        "sigma_px": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Confidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null with no estimates."
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Method"
+          },
+          "description": "The methods in the group."
+        }
+      },
+      "required": [
+        "centre_px",
+        "sigma_px",
+        "confidence",
+        "methods"
+      ],
+      "description": "The estimates' best-agreeing group."
+    },
+    "Pool": {
+      "type": "object",
+      "properties": {
+        "pool": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "frames": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "reference_centre_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The first file's header centre, which `offset_px` is from."
+        },
+        "estimates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Estimate"
+          },
+          "description": "From all its files' frames together (the file's own for a one-file pool)."
+        },
+        "consensus": {
+          "$ref": "#/$defs/Consensus"
+        }
+      },
+      "required": [
+        "pool",
+        "files",
+        "frames",
+        "reference_centre_px",
+        "estimates",
+        "consensus"
+      ],
+      "description": "Files estimated together."
+    }
+  }
+}

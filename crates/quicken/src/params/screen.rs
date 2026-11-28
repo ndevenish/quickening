@@ -68,10 +68,12 @@ pub struct Geometry {
     pub uncertainty: Uncertainty,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+/// `beam_centre`: the dataset beam-centre estimates (docs/spotfinding.md §4).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
 pub struct BeamCentre {
     pub max_offset: f64,
     pub estimate: bool,
+    pub pool: bool,
     pub background_frames: usize,
     pub background_search: f64,
 }
@@ -89,6 +91,7 @@ pub struct Output {
     pub images: Option<String>,
     pub overlays: Option<String>,
     pub cells: Option<String>,
+    pub beam_centre: Option<String>,
 }
 
 /// `images`: how `output.images` draws the frames.

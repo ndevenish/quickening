@@ -306,7 +306,12 @@ impl Collector {
     /// (docs/indexing.md §2.4). The file is written whatever the outcome; its
     /// `status` says which. `hot`: the hot-pixel mask (`true` = hot) and its width,
     /// when counted.
-    pub fn report(mut self, params: &Params, hot: Option<(&[bool], usize)>) -> Result<(), String> {
+    /// Returns the best candidate's fitted beam offset (px) when it is decisive.
+    pub fn report(
+        mut self,
+        params: &Params,
+        hot: Option<(&[bool], usize)>,
+    ) -> Result<Option<[f64; 2]>, String> {
         let mut file = CellsFile {
             schema: SCHEMA_ID,
             schema_version: SCHEMA_VERSION,
@@ -353,7 +358,16 @@ impl Collector {
             .map_err(|e| format!("{out}: {e}"))?;
             info!("Wrote the cell result to {out}");
         }
-        Ok(())
+        let offset = (file.status == Status::Decisive)
+            .then(|| {
+                file.candidates.as_ref().and_then(|cs| {
+                    cs.iter()
+                        .find(|c| !c.decoy && Some(&c.name) == file.best.as_ref())
+                        .map(|c| c.beam_offset_px)
+                })
+            })
+            .flatten();
+        Ok(offset)
     }
 
     fn analyse(

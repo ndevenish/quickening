@@ -332,6 +332,7 @@ read:
 
 | Command | `--show-schema=` | Output | Schema file |
 |---|---|---|---|
+| `screen` | `beam_centre` | `output.beam_centre` ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)) | `quicken-screen-beam_centre.v1.schema.json` |
 | `screen` | `cells` | `output.cells` ([indexing §2.4](indexing.md#24-output)) | `quicken-screen-cells.v1.schema.json` |
 | `screen` | `overlays` | `output.overlays`, JSON Lines: the schema is of one line, a `dataset` or `frame` record by `type` ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)) | `quicken-screen-overlays.v1.schema.json` |
 | `screen` | `table` | `output.table` as `.json` | `quicken-screen-table.v1.schema.json` |
@@ -353,4 +354,4 @@ read:
   Other tests validate sample outputs (constructed, and as `TableWriter` and `bench`
   write them) with the `jsonschema` crate, and
   `QUICKEN_VALIDATE=<command>:<output>:<file> cargo test -p quicken validate_given_file`
-  validates a real file. All six validated on PAL run 283/293 outputs (2026-11-28).
+  validates a real file. All six validated on PAL run 283/293 outputs (2026-11-28); `beam_centre`, added later, too.
