@@ -1,7 +1,7 @@
 # How DIALS integrates serial data, as xia2.ssx runs it
 
-Research for a possible `quicken integrate` for stills (PLAN §9, M13). This describes
-DIALS, not a quicken design.
+Research for `quicken integrate` (PLAN §9, M13). This describes DIALS; quicken's
+implementation is [integration.md](integration.md).
 
 Sources: `dials/src/dials/command_line/ssx_integrate.py`,
 `algorithms/integration/ssx/{ssx_integrate,ellipsoid_integrate,stills_integrate}.py`,
@@ -230,41 +230,7 @@ integrated, 36 s in `run_integration` (cProfile), about 0.9 s per crystal per co
 per-reflection Python and numpy in the likelihood, its derivatives and the Fisher
 information.
 
-## 8. What a quicken port needs, and how hard it is
+## 8. The quicken port
 
-quicken already has: the image reader; spotfinding shoeboxes; still `.expt`/`.refl` I/O
-with shoeboxes; space-group absences and reflection lists (M10); a symmetry-constrained
-refinement of A through the reciprocal metric (M11); and detector geometry.
-
-To write:
-
-1. **Shoebox extraction** from a decoded frame, and masking of overloaded and invalid
-   pixels: easy, with the image read once per frame and shared by its crystals.
-2. **σ_D, the gaussian_rs bbox and mask, and the strong-spot mask merge**: small.
-3. **Reindex and FAST-MCD**: the indexing part is trivial. FAST-MCD on 2D residuals is
-   ~300 lines in DIALS, with random subsets; a deterministic port of the same algorithm is
-   simple, but its subset choices won't match DIALS' RNG.
-4. **GLM background** (`constant3d`, robust Huber) and **summation**: moderate; the GLM is
-   an iteratively reweighted fit in DIALS' C++, and it needs to match closely, because the
-   intensities depend on it.
-5. **`reflection_statistics` and the likelihood**: the formulas are §3.2. The analytic
-   derivatives and Fisher information for U, B and Σ are the bulk of the work. quicken's
-   B parameterisation (G* constrained) differs from DIALS' `CrystalUnitCellParameterisation`,
-   so the refined cells will agree only to convergence tolerance.
-6. **Prediction, the model bbox and mask, partiality, LP and QE**: small, closed-form C++.
-7. **Output**: the columns and the `ellipsoid` profile JSON of §3.4, batched like DIALS,
-   and the per-crystal summary table. The HTML report is optional.
-
-Only `simple6` (xia2's default) and `simple1` are needed at first; the angular models add
-one more covariance term.
-
-The parity bar can't be bit-identical: FAST-MCD's random subsets, iterative refinement and
-a different B parameterisation all perturb results. The useful comparisons are: crystals
-integrated, reflections and `integrated_sum` counts per crystal, intensity and partiality
-correlation for common (crystal, h), refined cells and Σ, and, end to end,
-`xia2.ssx_reduce` merging statistics (CC½, completeness) from each backend.
-
-Speed: DIALS' cost is per-reflection Python (§7). The same arithmetic in Rust, with one
-image read per frame, should be 50–100× faster per core. That would make integration as
-fast as quicken's spotfinding and indexing; then the xia2.ssx pipeline would be limited by
-data reduction.
+Implemented as `quicken integrate` (M13): [integration.md](integration.md), with its
+differences from DIALS (§3 there) and validation (§4 there).

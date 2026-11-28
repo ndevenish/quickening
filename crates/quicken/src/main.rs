@@ -37,6 +37,9 @@ enum Command {
     /// Index stills: find each image's lattices (as dials.ssx_index).
     #[command(name = "index")]
     Index(CommonArgs),
+    /// Integrate indexed stills with the ellipsoid model (as dials.ssx_integrate).
+    #[command(name = "integrate")]
+    Integrate(CommonArgs),
     /// Benchmark the kernels and pipeline on data or synthetic frames, writing JSON;
     /// with .json result files as input, compare them.
     #[command(name = "bench")]
@@ -60,6 +63,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "index",
         aliases: &["ssx_index"],
+    },
+    CommandName {
+        name: "integrate",
+        aliases: &["ssx_integrate"],
     },
     CommandName {
         name: "bench",
@@ -110,6 +117,7 @@ impl Command {
             | Command::FindSpots(c)
             | Command::Screen(c)
             | Command::Index(c)
+            | Command::Integrate(c)
             | Command::Bench(c) => c,
         }
     }
@@ -122,6 +130,7 @@ impl Command {
             "import" => Some(params::import::MASTER),
             "screen" => Some(params::screen::MASTER),
             "index" => Some(params::index::MASTER),
+            "integrate" => Some(params::integrate::MASTER),
             "bench" => Some(params::bench::MASTER),
             _ => None,
         }
@@ -132,6 +141,7 @@ impl Command {
             Command::FindSpots(_) => "find_spots",
             Command::Screen(_) => "screen",
             Command::Index(_) => "index",
+            Command::Integrate(_) => "integrate",
             Command::Bench(_) => "bench",
         }
     }
@@ -337,6 +347,9 @@ fn main() -> ExitCode {
         Command::Index(_) => params::index::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::index::run(&p, &classified.inputs, common.nproc)),
+        Command::Integrate(_) => params::integrate::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::integrate::run(&p, &classified.inputs, common.nproc)),
         Command::Bench(_) => params::bench::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::bench::run(&p, &classified.inputs, common.nproc)),
@@ -400,6 +413,8 @@ mod tests {
             ("index", "index"),
             ("ind", "index"),
             ("dials.ssx_index", "index"),
+            ("integrate", "integrate"),
+            ("dials.ssx_integrate", "integrate"),
         ] {
             assert_eq!(
                 cli::resolve_typo(input, COMMANDS),

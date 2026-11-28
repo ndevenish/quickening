@@ -4,7 +4,8 @@ quicken: a Rust reimplementation of DIALS processing (first: `quicken screen` fo
 `find_spots`, for serial and rotation Nexus data). Before working, read `PLAN.md` (the
 top-level plan), the `docs/` file for the milestone you're working on (`docs/phil.md`,
 `docs/ingest.md`, `docs/spotfinding.md`, `docs/indexing.md` (plus `docs/dials-indexing.md`,
-how DIALS indexes, and `docs/dials-integration.md`, how DIALS integrates serial data), `docs/validation.md`), and `docs/formats.md` for
+how DIALS indexes), `docs/integration.md` (plus `docs/dials-integration.md`, how DIALS
+integrates serial data), `docs/validation.md`), and `docs/formats.md` for
 on-disk formats. Update them when a decision changes; each fact lives in one place.
 `docs/plan-review-2026-11-26.md` is a historical snapshot: don't edit it.
 

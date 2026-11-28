@@ -114,6 +114,7 @@ quickening/
                              #   selection-expression parser
     index/                   # cells, space groups, reflection lists, candidate-cell
                              #   likelihood; later indexing (docs/indexing.md)
+    integrate/               # stills integration, ellipsoid model (docs/integration.md)
     nxsubset/                # NeXus file of selected frames (VDS over the data files);
                              #   HDF5/NeXus only, independent of the other crates
     accel/                   # backend trait, CPU feature detection, dispatch, buffer pools
@@ -126,7 +127,7 @@ quickening/
 Package names: `dx2rs` and `quicken` keep their names. The other crates are published
 under a `quicken-` prefix (`quicken-h5io`, `quicken-codecs`, `quicken-accel`,
 `quicken-reflection`, `quicken-spotfinder`, `quicken-screen`, `quicken-nxsubset`,
-`quicken-index`) so their generic directory names don't read as
+`quicken-index`, `quicken-integrate`) so their generic directory names don't read as
 third-party crates. Workspace settings: edition 2024, `rust-version = "1.100"` (no
 `rust-toolchain.toml` pin; use the current stable), release profile with fat LTO and one
 codegen unit, and dependencies optimised in dev builds.
@@ -401,7 +402,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M10 (implemented 2026-11-27; calibrated against decoys of the best 2026-11-28: no wrong cell called on the PAL runs; albion, streaming, per-frame columns and Niggli flags not yet: indexing §2, §5) | Candidate cells in `screen` ([indexing §2](docs/indexing.md#2-candidate-cells-in-screen-the-powder-likelihood)): `quicken-index` crate (cells, space-group absences, reflection lists), powder likelihood with global geometry fit and per-shot wavelength jitter integrated out, frame bootstrap, report and line-overlay plot | albion picks its cell against decoys, with hits-to-decisive reported; a scale-degenerate decoy is flagged; synthetic recovery of cell, beam offset and jitter ([indexing §5](docs/indexing.md#5-validation)) |
 | M11 ✅ (2026-11-29: §4.1 without a cell, `max_lattices` loop; known cell and/or space group with the `real_space_grid_search` fallback; compared on albion, CuNiR and the grid scans: indexing §4.1, §4.2, §5) | `quicken index` for stills ([indexing §4](docs/indexing.md#4-quicken-index)): no prior knowledge by default, candidate cells optional | Indexed images and cells compared with `dials.ssx_index` on albion and the grid scans |
 | M12 ✅ (2026-11-29: indexing §4.3) | `screen index.sample=`: cell suggestion from indexing a sample of hits ([indexing §4.3](docs/indexing.md#43-in-screen-an-opt-in-cell-suggestion)) | Suggests albion's cell |
-| M13 (studied 2026-11-29: [dials-integration](docs/dials-integration.md); not started) | `quicken integrate` for stills: the ellipsoid integrator (`simple6`, `simple1`) as `dials.ssx_integrate` runs it for xia2.ssx, and an `integration.backend` in xia2.ssx | Crystals and reflections integrated, intensity and partiality correlation with DIALS on albion; `xia2.ssx_reduce` merging statistics from both backends ([dials-integration §8](docs/dials-integration.md#8-what-a-quicken-port-needs-and-how-hard-it-is)) |
+| M13 ✅ (2026-11-29: [integration](docs/integration.md); albion identical to DIALS, and in xia2.ssx: integration §4, validation) | `quicken integrate` for stills: the ellipsoid integrator (`simple6`, `simple1`) as `dials.ssx_integrate` runs it for xia2.ssx, and an `integration.backend` in xia2.ssx | Crystals and reflections integrated, intensity and partiality correlation with DIALS on albion; `xia2.ssx_reduce` merging statistics from both backends ([integration §4](docs/integration.md#4-validation)) |
 | M9 | General image layouts: split-frame VDS (e.g. Jungfrau module mosaics), sub-frame chunks, further filters ([ingest §3](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical vs dxtbx on a split-frame VDS dataset; streaming and fused paths still bit-identical |
 
 M1–M3 can partly run in parallel. `screen` (M4) comes first because rapid feedback is the

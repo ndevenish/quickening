@@ -1,0 +1,489 @@
+//! Shoebox operations as DIALS does them for stills: extraction from an image, the
+//! overload check, gaussian_rs bounding boxes and masks (`BBoxCalculator2D`,
+//! `MaskCalculator2D`), the robust GLM background (`constant3d`), summation, the
+//! foreground centroid, and the beam-divergence estimate σ_D.
+//!
+//! Shoeboxes are one image deep (`z1 − z0 = 1`). Pixel data and background are `f32`,
+//! as DIALS' `Shoebox<float>`, and sums over them accumulate in `f32` where DIALS'
+//! do.
+
+use quicken_index::linalg::{V3, normalize, scale};
+use quicken_reflection::table::Shoebox;
+
+use crate::geometry::{Kabsch2d, PanelModel, Setup, angle};
+use crate::stats::{poisson_cdf, poisson_pdf};
+
+pub const VALID: u8 = 1;
+pub const BACKGROUND: u8 = 2;
+pub const FOREGROUND: u8 = 4;
+pub const STRONG: u8 = 8;
+pub const BACKGROUND_USED: u8 = 16;
+pub const OVERLAPPED: u8 = 32;
+
+/// One panel's image, read pixel by pixel (row-major index): dxtbx's
+/// `get_corrected_data` value (gain 1, no pedestal) and whether `get_mask` (static mask
+/// and trusted range) lets it through.
+pub trait PanelImage: Sync {
+    /// `(width, height)`.
+    fn size(&self) -> (usize, usize);
+    fn pixel(&self, index: usize) -> (f32, bool);
+}
+
+/// A [`PanelImage`] held as arrays.
+#[derive(Debug, Clone)]
+pub struct VecImage {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<f32>,
+    pub valid: Vec<bool>,
+}
+
+impl PanelImage for VecImage {
+    fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    fn pixel(&self, index: usize) -> (f32, bool) {
+        (self.data[index], self.valid[index])
+    }
+}
+
+/// An empty shoebox for `bbox` on `panel`.
+pub fn allocate(panel: usize, bbox: [i32; 6]) -> Shoebox {
+    let mut sb = Shoebox {
+        panel: panel as u64,
+        bbox,
+        data: Vec::new(),
+        background: Vec::new(),
+        mask: Vec::new(),
+    };
+    let n = sb.size();
+    sb.data = vec![0.0; n];
+    sb.background = vec![0.0; n];
+    sb.mask = vec![0; n];
+    sb
+}
+
+fn dims(sb: &Shoebox) -> (usize, usize) {
+    let [x0, x1, y0, y1, ..] = sb.bbox;
+    ((x1 - x0) as usize, (y1 - y0) as usize)
+}
+
+/// DIALS `ShoeboxExtractor::next`: copy the image's pixels inside the bbox, `Valid`
+/// where the image mask is set. Pixels off the image stay 0.
+pub fn extract(sb: &mut Shoebox, img: &dyn PanelImage) -> Result<(), String> {
+    let [x0, x1, y0, y1, z0, z1] = sb.bbox;
+    if x1 <= x0 || y1 <= y0 || z1 - z0 != 1 {
+        return Err(format!("bad bounding box {:?}", sb.bbox));
+    }
+    let (w, h) = img.size();
+    let (w, h) = (w as i32, h as i32);
+    let (xs, _) = dims(sb);
+    let (xb, yb) = ((-x0).max(0), (-y0).max(0));
+    let (xe, ye) = (x1.min(w) - x0, y1.min(h) - y0);
+    if xe <= xb || ye <= yb {
+        return Err(format!("bounding box {:?} is off the image", sb.bbox));
+    }
+    for y in yb..ye {
+        for x in xb..xe {
+            let src = ((y + y0) * w + (x + x0)) as usize;
+            let dst = y as usize * xs + x as usize;
+            let (v, ok) = img.pixel(src);
+            sb.data[dst] = v;
+            sb.mask[dst] = if ok { VALID } else { 0 };
+        }
+    }
+    Ok(())
+}
+
+/// DIALS `OverloadChecker`: pixels above the trusted maximum lose `Valid`. Returns
+/// whether any did.
+pub fn check_overload(sb: &mut Shoebox, trusted_max: f64) -> bool {
+    let mut any = false;
+    for (d, m) in sb.data.iter().zip(sb.mask.iter_mut()) {
+        if f64::from(*d) > trusted_max {
+            *m &= !VALID;
+            any = true;
+        }
+    }
+    any
+}
+
+/// gaussian_rs `BBoxCalculator2D::single` with `δ_D = delta_d` around `s1`.
+pub fn bbox_2d(setup: &Setup, panel: usize, s1: V3, delta_d: f64) -> Result<[i32; 6], String> {
+    let cs = Kabsch2d::new(setup.s0, s1);
+    let p = &setup.panels[panel];
+    let mut xs = [0.0; 4];
+    let mut ys = [0.0; 4];
+    for (k, c) in [
+        [-delta_d, -delta_d],
+        [delta_d, -delta_d],
+        [-delta_d, delta_d],
+        [delta_d, delta_d],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = cs
+            .to_beam_vector(c)
+            .ok_or("bbox: beam vector off the sphere")?;
+        let xy = p.ray_px(s).ok_or("bbox: ray does not meet the panel")?;
+        (xs[k], ys[k]) = (xy[0], xy[1]);
+    }
+    let min = |v: &[f64; 4]| v.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = |v: &[f64; 4]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let b = [
+        min(&xs).floor() as i32,
+        max(&xs).ceil() as i32,
+        min(&ys).floor() as i32,
+        max(&ys).ceil() as i32,
+        0,
+        1,
+    ];
+    if b[1] <= b[0] || b[3] <= b[2] {
+        return Err(format!("bad bounding box {b:?}"));
+    }
+    Ok(b)
+}
+
+/// gaussian_rs `MaskCalculator2D::single` with `δ_B = delta_b` around `s1`: a pixel is
+/// foreground if a corner lies within `δ_B` of `s1`, else background.
+pub fn mask_2d(setup: &Setup, sb: &mut Shoebox, s1: V3, delta_b: f64) {
+    let cs = Kabsch2d::new(setup.s0, s1);
+    let p = &setup.panels[sb.panel as usize];
+    let s0_len = quicken_index::linalg::norm(setup.s0);
+    let (xs, ys) = dims(sb);
+    let [x0, _, y0, ..] = sb.bbox;
+    let r2 = 1.0 / (delta_b * delta_b);
+    let mut dxy = vec![0.0; (xs + 1) * (ys + 1)];
+    for j in 0..=ys {
+        for i in 0..=xs {
+            let lab = p.pixel_lab([f64::from(x0) + i as f64, f64::from(y0) + j as f64]);
+            let g = cs.from_beam_vector(scale(normalize(lab), s0_len));
+            dxy[j * (xs + 1) + i] = (g[0] * g[0] + g[1] * g[1]) * r2;
+        }
+    }
+    for j in 0..ys {
+        for i in 0..xs {
+            let at = |jj: usize, ii: usize| dxy[jj * (xs + 1) + ii];
+            let d = at(j, i)
+                .min(at(j + 1, i))
+                .min(at(j, i + 1).min(at(j + 1, i + 1)));
+            sb.mask[j * xs + i] |= if d <= 1.0 { FOREGROUND } else { BACKGROUND };
+        }
+    }
+}
+
+/// `initial_integrator`'s strong-spot merge: pixels of the spotfinding shoebox `strong`
+/// with mask exactly `Valid | Foreground` become `Foreground | Strong` in `sb`.
+pub fn merge_strong(sb: &mut Shoebox, strong: &Shoebox) -> Result<(), String> {
+    let (oxs, oys) = dims(strong);
+    let (nxs, nys) = dims(sb);
+    if strong.bbox[5] - strong.bbox[4] != 1 {
+        return Err("a strong spot spans more than one image".into());
+    }
+    for j in 0..oys {
+        for i in 0..oxs {
+            if strong.mask[j * oxs + i] != VALID | FOREGROUND {
+                continue;
+            }
+            let ii = strong.bbox[0] + i as i32 - sb.bbox[0];
+            let jj = strong.bbox[2] + j as i32 - sb.bbox[2];
+            if ii >= 0 && jj >= 0 && (jj as usize) < nys && (ii as usize) < nxs {
+                let m = &mut sb.mask[jj as usize * nxs + ii as usize];
+                if *m & VALID == 0 {
+                    return Err("a strong-spot pixel is not valid in the shoebox".into());
+                }
+                *m |= FOREGROUND | STRONG;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The GLM `constant3d` background (DIALS `GLMBackgroundCreator`, robust Poisson mean,
+/// Huber tuning constant `c`, at most `max_iter` iterations): fills the background and
+/// marks the pixels used. On failure the shoebox is unchanged.
+pub fn glm_background(
+    sb: &mut Shoebox,
+    c: f64,
+    max_iter: usize,
+    min_pixels: usize,
+) -> Result<(), String> {
+    let code = VALID | BACKGROUND;
+    let is_bg = |m: u8| m & code == code && m & OVERLAPPED == 0;
+    let mut y: Vec<f64> = Vec::new();
+    for (d, &m) in sb.data.iter().zip(&sb.mask) {
+        if is_bg(m) {
+            if *d < 0.0 {
+                return Err("negative background pixel".into());
+            }
+            y.push(f64::from(*d));
+        }
+    }
+    if y.len() < min_pixels {
+        return Err(format!("{} background pixels", y.len()));
+    }
+    let mut sorted = y.clone();
+    let mid = sorted.len() / 2;
+    let (_, m, _) = sorted.select_nth_unstable_by(mid, f64::total_cmp);
+    let median = if *m == 0.0 { 1.0 } else { *m };
+    let mean = robust_poisson_mean(&y, median, c, 1e-3, max_iter)?;
+    let mean32 = mean as f32;
+    for (b, m) in sb.background.iter_mut().zip(sb.mask.iter_mut()) {
+        *b = mean32;
+        if is_bg(*m) {
+            *m |= BACKGROUND_USED;
+        }
+    }
+    Ok(())
+}
+
+/// DIALS `RobustPoissonMean` (Cantoni & Ronchetti 2001, constant model).
+fn robust_poisson_mean(
+    y: &[f64],
+    mean0: f64,
+    c: f64,
+    tolerance: f64,
+    max_iter: usize,
+) -> Result<f64, String> {
+    let mut beta = mean0.ln();
+    let mut niter = 0;
+    while niter < max_iter {
+        let mu = beta.exp();
+        let dmu = beta.exp();
+        let svar = mu.sqrt();
+        let (epsi1, epsi2) = expectation(mu, svar, c);
+        let b = epsi2 * dmu * dmu / svar;
+        let mut u = 0.0;
+        let mut h = 0.0;
+        for &yi in y {
+            let res = (yi - mu) / svar;
+            let psi = if res.abs() < c { res } else { res.signum() * c };
+            u += (psi - epsi1) * dmu / svar;
+            h += b;
+        }
+        u /= h;
+        let error = (u * u / (beta * beta).max(1e-10)).sqrt();
+        beta += u;
+        if error < tolerance {
+            break;
+        }
+        niter += 1;
+    }
+    if niter >= max_iter {
+        return Err("background fit did not converge".into());
+    }
+    if !(beta > -300.0 && beta < 300.0) {
+        return Err("background fit diverged".into());
+    }
+    Ok(beta.exp())
+}
+
+/// scitbx `glmtbx::expectation<poisson>`: `E[ψ]` and `E[ψ·(Y − μ)]/σ` terms.
+fn expectation(mu: f64, svar: f64, c: f64) -> (f64, f64) {
+    let j1 = (mu - c * svar).floor();
+    let j2 = (mu + c * svar).floor();
+    let p1 = poisson_pdf(mu, j1);
+    let p2 = poisson_pdf(mu, j2);
+    let p3 = poisson_cdf(mu, j1);
+    let p4 = poisson_pdf(mu, j2 + 1.0);
+    let p5 = poisson_cdf(mu, j2 + 1.0);
+    let p6 = 1.0 - p5 + p4;
+    let p7 = poisson_pdf(mu, j1 - 1.0);
+    let p8 = poisson_pdf(mu, j2 - 1.0);
+    let p9 = poisson_cdf(mu, j2 - 1.0);
+    let p10 = p9 - p3 + p1;
+    let epsi1 = c * (p6 - p3) + (mu / svar) * (p1 - p2);
+    let epsi2 = c * (p1 + p2) + (mu * mu / (svar * svar * svar)) * (p10 / mu + p7 - p1 - p8 + p2);
+    (epsi1, epsi2)
+}
+
+/// `mean_modelled_background`: the mean background over the pixels used.
+pub fn mean_background(sb: &Shoebox) -> f64 {
+    let (mut s, mut n) = (0.0, 0usize);
+    for (b, m) in sb.background.iter().zip(&sb.mask) {
+        if m & BACKGROUND_USED != 0 {
+            s += f64::from(*b);
+            n += 1;
+        }
+    }
+    if n > 0 { s / n as f64 } else { 0.0 }
+}
+
+/// A summation-integrated intensity (DIALS `Summation<float>`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Summed {
+    pub intensity: f64,
+    pub variance: f64,
+    pub background: f64,
+    pub background_variance: f64,
+    pub success: bool,
+}
+
+pub fn summation(sb: &Shoebox) -> Summed {
+    let bg_code = VALID | BACKGROUND | BACKGROUND_USED;
+    let (mut sum_p, mut sum_b) = (0f32, 0f32);
+    let (mut n_signal, mut n_background) = (0usize, 0usize);
+    let mut success = true;
+    for ((d, b), &m) in sb.data.iter().zip(&sb.background).zip(&sb.mask) {
+        if m & FOREGROUND == FOREGROUND {
+            if m & VALID == VALID && m & OVERLAPPED == 0 {
+                sum_p += d;
+                sum_b += b;
+                n_signal += 1;
+            } else {
+                success = false;
+            }
+        } else if m & bg_code == bg_code {
+            n_background += 1;
+        }
+    }
+    let is = sum_p - sum_b;
+    let m_n = if n_background > 0 {
+        n_signal as f32 / n_background as f32
+    } else {
+        0.0
+    };
+    // `1.0` is a double literal in DIALS: the variances are evaluated in double, then
+    // returned as float.
+    let ib_var = f64::from(sum_b.abs()) * (1.0 + f64::from(m_n));
+    Summed {
+        intensity: f64::from(is),
+        variance: f64::from((f64::from(is.abs()) + ib_var) as f32),
+        background: f64::from(sum_b),
+        background_variance: f64::from(ib_var as f32),
+        success,
+    }
+}
+
+/// A centroid (px) and its `mean_sq_error`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Centroid {
+    pub px: V3,
+    pub variance: V3,
+}
+
+/// DIALS `Shoebox::centroid_foreground_minus_background`: the background-subtracted,
+/// positive, valid foreground pixels, weighted by value (`CentroidPoints`); the bbox
+/// midpoint with zero variance if there are none.
+pub fn centroid(sb: &Shoebox) -> Centroid {
+    let code = VALID | FOREGROUND;
+    let (xs, ys) = dims(sb);
+    let mut pts: Vec<(f32, V3)> = Vec::new();
+    for j in 0..ys {
+        for i in 0..xs {
+            let k = j * xs + i;
+            let v = sb.data[k] - sb.background[k];
+            let m = sb.mask[k];
+            if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
+                pts.push((v, [i as f64 + 0.5, j as f64 + 0.5, 0.5]));
+            }
+        }
+    }
+    let [x0, x1, y0, y1, z0, z1] = sb.bbox.map(f64::from);
+    let fallback = Centroid {
+        px: [(x1 + x0) / 2.0, (y1 + y0) / 2.0, (z1 + z0) / 2.0],
+        variance: [0.0; 3],
+    };
+    let (mut s32, mut q32) = (0f32, 0f32);
+    for (v, _) in &pts {
+        s32 += v;
+        q32 += v * v;
+    }
+    let (s, q) = (f64::from(s32), f64::from(q32));
+    if pts.is_empty() || s <= 0.0 {
+        return fallback;
+    }
+    let mut c = [0.0; 3];
+    for (v, x) in &pts {
+        for a in 0..3 {
+            c[a] += f64::from(*v) * x[a];
+        }
+    }
+    let m = c.map(|c| c / s);
+    let mut d = [0.0; 3];
+    for (v, x) in &pts {
+        for a in 0..3 {
+            d[a] += f64::from(*v) * ((x[a] - m[a]) * (x[a] - m[a]));
+        }
+    }
+    let n = s * s - q;
+    // `extract_centroid_object`: without an unbiased variance (one pixel), 1/12.
+    let variance = if n > 0.0 {
+        d.map(|d| d * s / n / s + 1.0 / 12.0)
+    } else {
+        [1.0 / 12.0; 3]
+    };
+    Centroid {
+        px: [m[0] + x0, m[1] + y0, m[2] + z0],
+        variance,
+    }
+}
+
+/// gaussian_rs `ComputeEsdBeamDivergence` over strong spots: for each spot, the
+/// value-weighted variance of the angle between its pixels' beam vectors and its
+/// `s1`; σ_D is the root mean of those variances. `None` if no spot qualifies.
+pub fn beam_divergence(setup: &Setup, spots: &[(&Shoebox, V3)]) -> Option<f64> {
+    let mut variances = Vec::new();
+    for (sb, s1) in spots {
+        let p: &PanelModel = &setup.panels[sb.panel as usize];
+        let (xs, ys) = dims(sb);
+        let (mut sv, mut sva2) = (0.0, 0.0);
+        for j in 0..ys {
+            for i in 0..xs {
+                let k = j * xs + i;
+                if sb.mask[k] == 0 {
+                    continue;
+                }
+                let v = f64::from(sb.data[k]);
+                let lab = p.pixel_lab([
+                    f64::from(sb.bbox[0]) + i as f64 + 0.5,
+                    f64::from(sb.bbox[2]) + j as f64 + 0.5,
+                ]);
+                let a = angle(lab, *s1);
+                sv += v;
+                sva2 += v * a * a;
+            }
+        }
+        if sv > 1.0 {
+            variances.push(sva2 / (sv - 1.0));
+        }
+    }
+    (!variances.is_empty()).then(|| (variances.iter().sum::<f64>() / variances.len() as f64).sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glm_flat_background() {
+        // A flat background of 3 with one hot pixel: the robust mean ignores it.
+        let mut sb = allocate(0, [0, 5, 0, 5, 0, 1]);
+        sb.data.fill(3.0);
+        sb.data[12] = 400.0;
+        sb.mask.fill(VALID | BACKGROUND);
+        glm_background(&mut sb, 1.345, 100, 10).unwrap();
+        assert!((sb.background[0] - 3.0).abs() < 0.2, "{}", sb.background[0]);
+        assert_eq!(sb.mask[0], VALID | BACKGROUND | BACKGROUND_USED);
+    }
+
+    #[test]
+    fn summation_and_centroid() {
+        let mut sb = allocate(0, [10, 13, 20, 23, 0, 1]);
+        sb.mask.fill(VALID | BACKGROUND | BACKGROUND_USED);
+        sb.background.fill(1.0);
+        sb.data.fill(1.0);
+        sb.mask[4] = VALID | FOREGROUND;
+        sb.data[4] = 11.0;
+        let s = summation(&sb);
+        assert_eq!(s.intensity, 10.0);
+        assert!(s.success);
+        assert!((s.variance - (10.0 + 1.0 * (1.0 + 1.0 / 8.0))).abs() < 1e-6);
+        let c = centroid(&sb);
+        // One pixel: its centre, and no unbiased variance.
+        assert_eq!(c.px, [11.5, 21.5, 0.5]);
+        assert_eq!(c.variance, [1.0 / 12.0; 3]);
+    }
+}

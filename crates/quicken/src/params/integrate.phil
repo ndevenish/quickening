@@ -1,0 +1,74 @@
+# quicken integrate master parameters (copied from dials.ssx_integrate where they exist
+# there, with its overrides: profile.ellipsoid.refinement.n_cycles = 1).
+algorithm = *ellipsoid stills
+  .type = choice
+  .help = "The integration algorithm. quicken implements ellipsoid only."
+nproc = Auto
+  .type = int(value_min=1, allow_none=True)
+output {
+  batch_size = 50
+    .type = int(value_min=1)
+    .help = "Number of images to save in each output file"
+  log = quicken.integrate.log
+    .type = str
+}
+profile {
+  ellipsoid {
+    rlp_mosaicity {
+      model = simple1 *simple6 simple1angular1 simple1angular3 simple6angular1
+        .type = choice
+        .help = "The RLP mosaicity model. quicken implements simple1 and simple6."
+    }
+    indexing {
+      fail_on_bad_index = False
+        .type = bool
+    }
+    refinement {
+      max_separation = 2
+        .type = float
+      outlier_probability = 0.975
+        .type = float
+      n_macro_cycles = 3
+        .type = int
+      n_cycles = 1
+        .type = int
+      min_n_reflections = 10
+        .type = int
+      max_iter = 100
+        .type = int
+        .help = "Max number of iterations per refinement cycle"
+      LL_tolerance = 1e-3
+        .type = float
+        .help = "Convergence tolerance for log likelihood during refinement"
+      mosaicity_max_limit = 0.004
+        .type = float
+        .help = "Mosaicity values above this limit are considered unphysical"
+                "and processing will stop for the given image. Units are inverse"
+                "angstroms"
+      max_cell_volume_change_fraction = 0.2
+        .type = float
+        .help = "Processing will be stopped for a given image if the fractional"
+                "volume change is greater than this amount during a cycle of cell"
+                "refinement."
+    }
+    prediction
+      .expert_level = 1
+    {
+      d_min = None
+        .type = float
+        .help = "Accepted for compatibility; as in DIALS, prediction uses"
+                "prediction.d_min."
+      probability = 0.9973002039367398
+        .type = float
+    }
+  }
+}
+prediction {
+  d_min = None
+    .type = float
+    .help = "The maximum resolution limit"
+  d_max = None
+    .type = float
+    .help = "The minimum resolution limit (unused by the ellipsoid algorithm, as"
+            "in DIALS)"
+}

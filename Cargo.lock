@@ -1395,6 +1395,7 @@ dependencies = [
  "quicken-codecs",
  "quicken-h5io",
  "quicken-index",
+ "quicken-integrate",
  "quicken-nxsubset",
  "quicken-reflection",
  "quicken-screen",
@@ -1439,6 +1440,16 @@ dependencies = [
  "realfft",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "quicken-integrate"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "quicken-index",
+ "quicken-reflection",
+ "serde_json",
 ]
 
 [[package]]

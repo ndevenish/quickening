@@ -98,6 +98,26 @@ backend. Outside xia2, at `dials.ssx_index` defaults, the
 quicken front end gives 246 integrated crystals as DIALS does
 ([indexing §5](indexing.md#5-validation)).
 
+**Integration backend (2026-11-29).** The branch also has `integration.backend=quicken`
+(`quicken integrate` in each batch directory; [integration](integration.md)). albion
+with DIALS' refined geometry as above, and `spotfinding.max_spot_size=1000` so that the
+crystals have enough spots to integrate:
+
+| Run | Indexed images | Integrated | Wall (whole xia2.ssx) |
+|---|---|---|---|
+| DIALS backends | 487 | 462 crystals, 83821 refl | 528 s |
+| DIALS spots and indexing, quicken integration | 487 | 462 crystals, 83844 refl | 486 s |
+| quicken backends | 487 | 462 crystals, 83826 refl | 49 s |
+
+On the DIALS run's own `indexed.expt`/`indexed.refl`, `quicken integrate` gives the same
+462 crystals (and the same 25 failures). 460 are identical to DIALS' output, in
+intensities, centroids, bboxes and flags. For the other two (images 599 and 718),
+`dials.ssx_integrate` run on each crystal alone gives quicken's result. In the xia2 run
+its FAST-MCD, drawing from the random state its pool worker had reached, found a
+different optimum ([integration §3](integration.md#3-differences-from-dials)). The
+merging statistics of all three runs are degenerate (completeness 3–5% at multiplicity
+140–230, from data reduction on these data) and are not a useful comparison.
+
 The harness runs in CI wherever DIALS is available. The `fast-feedback-service` `baseline/`
 implementations are a second reference for the exact threshold semantics.
 

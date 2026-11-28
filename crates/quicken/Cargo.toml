@@ -15,6 +15,7 @@ serde_json.workspace = true
 crossbeam-channel.workspace = true
 quicken-screen.workspace = true
 quicken-index.workspace = true
+quicken-integrate.workspace = true
 quicken-nxsubset.workspace = true
 quicken-spotfinder.workspace = true
 quicken-reflection.workspace = true
