@@ -288,8 +288,31 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let mut n_images = 0;
     let mut by_method = vec![0usize; per_method.len()];
     let hall = sp.symmetry.as_ref().map(|s| s.hall_symbol());
+    // `dials.ssx_index`'s per-image summary: images not indexed (or with fewer than
+    // `min_spots` spots, which DIALS records with `n_strong` 0) get one entry with
+    // `n_indexed` 0, indexed images one per lattice.
+    let mut summary: Vec<Vec<serde_json::Value>> = (0..list.len())
+        .map(|i| {
+            vec![serde_json::json!({
+                "Image": image_name(&list, i),
+                "n_indexed": 0,
+                "n_strong": 0,
+            })]
+        })
+        .collect();
+    let strong_flags = match table.get("flags") {
+        Some(Column::SizeT(v)) => Some(v),
+        _ => None,
+    };
     for (f, r) in frames.iter().zip(&results) {
         let name = image_name(&list, f.expt);
+        let n_strong = strong_flags.map_or(f.rows.len(), |fl| {
+            f.rows
+                .iter()
+                .filter(|&&row| fl[row] & flags::STRONG != 0)
+                .count()
+        });
+        summary[f.expt][0]["n_strong"] = n_strong.into();
         let r = match r {
             Ok((r, m)) => {
                 if let Some(k) = methods.iter().position(|x| x == m) {
@@ -304,6 +327,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         };
         n_images += 1;
         let first = out.len();
+        summary[f.expt].clear();
         for (l, c) in r.lattices.iter().enumerate() {
             let mut e = list.experiments[f.expt].clone();
             e.identifier = dx2rs::identifier::new();
@@ -315,6 +339,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             out.experiments.push(e);
             let n = r.spots.iter().flatten().filter(|s| s.lattice == l).count();
             let [rx, ry, rz] = r.rmsds(&f.obs, l);
+            summary[f.expt].push(serde_json::json!({
+                "Image": name,
+                "identifier": out.experiments[out.experiments.len() - 1].identifier,
+                "n_indexed": n,
+                "n_strong": n_strong,
+                "RMSD_X": rx,
+                "RMSD_Y": ry,
+                "RMSD_dPsi": rz.to_degrees(),
+            }));
             debug!(
                 "{name} lattice {l}: {n}/{} indexed, RMSD {rx:.3} {ry:.3} px, {rz:.4} rad; cell {:.2?}",
                 f.obs.len(),
@@ -335,6 +368,16 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     );
     report_cells(&out);
 
+    if let Some(path) = &params.output.summary {
+        let map: serde_json::Map<String, serde_json::Value> = summary
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v.into()))
+            .collect();
+        let text = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+        std::fs::write(path, text + "\n").map_err(|e| format!("{path}: {e}"))?;
+        info!("Saved the per-image summary to {path}");
+    }
     if let Some(path) = &params.output.experiments {
         dx2rs::serialize::write(&mut out, Path::new(path), "quicken.index", crate::VERSION)
             .map_err(|e| format!("{path}: {e}"))?;
@@ -390,7 +433,7 @@ fn known_symmetry(
     Ok(Some(ks))
 }
 
-/// `template-N`, as DIALS names images in its summary table.
+/// `template-N`, as DIALS names images in its summary table (`N` the image number).
 fn image_name(list: &ExperimentList, expt: usize) -> String {
     let e = &list.experiments[expt];
     let template = list
@@ -401,7 +444,7 @@ fn image_name(list: &ExperimentList, expt: usize) -> String {
                 .map_or(s.template.clone(), |n| n.to_string_lossy().into_owned())
         })
         .unwrap_or_default();
-    let image = list.scan(e).map_or(expt as i64, |s| s.image_range[0] - 1);
+    let image = list.scan(e).map_or(expt as i64 + 1, |s| s.image_range[0]);
     format!("{template}-{image}")
 }
 
@@ -478,22 +521,7 @@ impl Columns {
         let mut t = ReflectionTable::new();
         // The input's columns, for the indexed rows (`id` and `flags` are replaced).
         for (name, c) in input.columns() {
-            let pick = |rows: &[usize]| -> Column {
-                match c {
-                    Column::Int(v) => Column::Int(rows.iter().map(|&r| v[r]).collect()),
-                    Column::SizeT(v) => Column::SizeT(rows.iter().map(|&r| v[r]).collect()),
-                    Column::Double(v) => Column::Double(rows.iter().map(|&r| v[r]).collect()),
-                    Column::Vec3Double(v) => {
-                        Column::Vec3Double(rows.iter().map(|&r| v[r]).collect())
-                    }
-                    Column::Int6(v) => Column::Int6(rows.iter().map(|&r| v[r]).collect()),
-                    Column::MillerIndex(v) => {
-                        Column::MillerIndex(rows.iter().map(|&r| v[r]).collect())
-                    }
-                    Column::Bool(v) => Column::Bool(rows.iter().map(|&r| v[r]).collect()),
-                }
-            };
-            t.insert(name, pick(&self.rows))?;
+            t.insert(name, c.select(&self.rows))?;
         }
         let old_flags = match input.get("flags") {
             Some(Column::SizeT(v)) => self.rows.iter().map(|&r| v[r]).collect(),

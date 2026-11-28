@@ -8,6 +8,12 @@ output {
     .help = "The filename for indexed reflections"
   log = quicken.index.log
     .type = str
+  summary = None
+    .type = str
+    .help = "Write the per-image summary as JSON: for each image (key: its index in"
+            "the input experiments), one entry per lattice with Image, identifier,"
+            "n_indexed, n_strong, RMSD_X, RMSD_Y (px) and RMSD_dPsi (degrees), or one"
+            "entry with n_indexed 0. The same as dials.ssx_index's summary data."
 }
 method = *fft1d *real_space_grid_search
   .type = choice(multi=True)

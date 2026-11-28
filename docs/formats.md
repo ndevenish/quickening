@@ -182,8 +182,12 @@ and filter; chunks of whole rows (~1 MiB), written pre-compressed with `H5Dwrite
 empty columns are contiguous (a chunk may not exceed a fixed empty extent); file
 format bounds `V110`–latest (readable by HDF5 ≥ 1.10; DIALS uses `libver="latest"`);
 no `/nx_reflections` (below). Column types so far: `int`, `size_t`, `double`,
-`vec3_double`, `int6`, `miller_index` ((N,3) int32), `bool` (h5py's 8-bit enum). Checked 2026-11-27: DIALS' decoder reads quicken's albion spots
-with identical types and values to `strong.refl` (`tools/parity/compare_refl.py`).
+`vec3_double`, `int6`, `miller_index` ((N,3) int32), `bool` (h5py's 8-bit enum), and
+`shoebox` (the group above, read and written; frame-sliced shoeboxes are skipped on
+reading). Checked 2026-11-27: DIALS' decoder reads quicken's albion spots
+with identical types and values to `strong.refl` (`tools/parity/compare_refl.py`);
+2026-11-29: with `output.shoeboxes=True`, all 44012 albion shoeboxes (bbox, data, mask,
+background) are identical to `dials.find_spots`'.
 
 **Gotchas for the Rust writer:**
 - `/nx_reflections` uses HDF5 **region references**. quicken requires HDF5 ≥ 2.0, so

@@ -348,6 +348,10 @@ departs from DIALS:
 - No auto-reduction (`min_nref_per_parameter = 1` fixes nothing once Sauter–Poon has
   required ≥ 10 reflections).
 - Not yet: `B_covariance` in the output.
+- `output.summary` writes the per-image summary `dials.ssx_index` returns to xia2.ssx
+  (`{image: [{Image, identifier, n_indexed, n_strong, RMSD_X, RMSD_Y, RMSD_dPsi}]}`,
+  RMSDs in px and degrees; images below `min_spots` get `n_strong` 0, as in DIALS).
+  The input's columns are carried to `indexed.refl`, shoeboxes included.
 
 A detail that matters: DIALS sets `d_min` to the highest resolution of the spots it
 searched, and assigns indices only to spots with `d > d_min`, so the highest-resolution
@@ -576,6 +580,11 @@ The powder likelihood is a `screen` feature, judged by usefulness
   cell (two edges < 62 Å): 113, 13 in both; 114, quicken 44 and DIALS 41, none of them
   indexed by only one program. Time 27 s and 54 s against DIALS'
   135 s and 240 s (the very large max cell makes the fft1d sampling fine).
+- **Through integration, 2026-11-29** (albion, defaults, `dials.ssx_integrate nproc=8`):
+  (A) DIALS spots and indexing; (B) DIALS spots, `quicken index`; (C) `quicken
+  find_spots output.shoeboxes=True`, `quicken index`. B and C give identical results
+  (the spots and shoeboxes are identical); against A: 246 crystals integrated in each,
+  49112 against 49068 reflections, 44144 against 44096 with `integrated_sum`.
 - **CuNiR with a cell, 2026-11-29** (`cunir_serial_processed`, 5 stills, re-saved by
   dxtbx and as HDF5 `.refl`; `unit_cell=96.4,96.4,96.4,90,90,90 space_group=P213
   max_lattices=3`): as DIALS, all 5 images indexed with 360 spots; `fft1d` fails on

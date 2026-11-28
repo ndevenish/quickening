@@ -25,6 +25,7 @@ pub struct Output {
     pub experiments: Option<String>,
     pub reflections: Option<String>,
     pub log: Option<String>,
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

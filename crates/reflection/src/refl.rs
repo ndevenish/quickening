@@ -18,7 +18,7 @@ use quicken_h5io::hdf5::plist::group_create::LinkCreationOrder;
 use quicken_h5io::hdf5::types::{H5Type, VarLenUnicode};
 use quicken_h5io::hdf5::{self, Dataset, Group};
 
-use crate::table::{Column, ReflectionTable};
+use crate::table::{Column, ReflectionTable, Shoebox};
 
 /// An error reading or writing a `.refl` file.
 #[derive(Debug)]
@@ -144,6 +144,7 @@ fn encode_table(group: &Group, table: &ReflectionTable) -> Result<()> {
             Column::Int6(v) => write_column::<i32, 6>(group, name, v.iter().copied())?,
             Column::MillerIndex(v) => write_column::<i32, 3>(group, name, v.iter().copied())?,
             Column::Bool(v) => write_column::<bool, 1>(group, name, v.iter().map(|&x| [x]))?,
+            Column::Shoebox(v) => write_shoeboxes(group, name, v)?,
         }
     }
     Ok(())
@@ -165,7 +166,74 @@ macro_rules! scalar {
         }
     )*};
 }
-scalar!(i32, u64, f64);
+scalar!(i32, u64, f64, f32, u8);
+
+/// A shoebox column as DIALS' `encode_shoebox` writes it: a group of the flat
+/// `shoebox_data`, `shoebox_background` (f32) and `shoebox_mask` (u8), then `bbox`
+/// (N, 6) and `panel`.
+fn write_shoeboxes(group: &Group, name: &str, v: &[Shoebox]) -> Result<()> {
+    let h = (format!("{}/{name}", group.name())).to_string();
+    let g = group.create_group(name).ctx(&h)?;
+    let total: usize = v.iter().map(|s| s.data.len()).sum();
+    let flat = |f: fn(&Shoebox) -> &[f32]| {
+        let mut out = Vec::with_capacity(total);
+        for s in v {
+            out.extend_from_slice(f(s));
+        }
+        out
+    };
+    let data = flat(|s| &s.data);
+    write_column::<f32, 1>(&g, "shoebox_data", data.iter().map(|&x| [x]))?;
+    let bg = flat(|s| &s.background);
+    write_column::<f32, 1>(&g, "shoebox_background", bg.iter().map(|&x| [x]))?;
+    let mask: Vec<u8> = v.iter().flat_map(|s| s.mask.iter().copied()).collect();
+    write_column::<u8, 1>(&g, "shoebox_mask", mask.iter().map(|&x| [x]))?;
+    write_column::<i32, 6>(&g, "bbox", v.iter().map(|s| s.bbox))?;
+    write_column::<u64, 1>(&g, "panel", v.iter().map(|s| [s.panel]))
+}
+
+/// Read a shoebox group back into shoeboxes.
+fn read_shoeboxes(g: &Group) -> Result<Column> {
+    let h = (g.name()).to_string();
+    let ds = |name: &str| g.dataset(name).ctx(&h);
+    let f32s = |name: &str| -> Result<Vec<f32>> {
+        Ok(read_bytes(&ds(name)?, 4)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect())
+    };
+    let data = f32s("shoebox_data")?;
+    let bg = f32s("shoebox_background")?;
+    let mask = read_bytes(&ds("shoebox_mask")?, 1)?;
+    let (Column::Int6(bbox), Column::SizeT(panel)) =
+        (decode_column(&ds("bbox")?)?, decode_column(&ds("panel")?)?)
+    else {
+        return Err(e(&h, "unexpected shoebox bbox or panel types"));
+    };
+    let mut out = Vec::with_capacity(bbox.len());
+    let mut at = 0;
+    for (bbox, panel) in bbox.into_iter().zip(panel) {
+        let mut s = Shoebox {
+            panel,
+            bbox,
+            data: Vec::new(),
+            background: Vec::new(),
+            mask: Vec::new(),
+        };
+        let n = s.size();
+        if at + n > data.len() || at + n > bg.len() || at + n > mask.len() {
+            return Err(e(&h, "shoebox arrays shorter than the bounding boxes"));
+        }
+        s.data = data[at..at + n].to_vec();
+        s.background = bg[at..at + n].to_vec();
+        s.mask = mask[at..at + n].to_vec();
+        at += n;
+        out.push(s);
+    }
+    Ok(Column::Shoebox(out))
+}
 
 impl Scalar for bool {
     const SIZE: usize = 1;
@@ -287,7 +355,12 @@ fn decode_table(group: &Group) -> Result<ReflectionTable> {
         .collect();
     for name in group.member_names().ctx(&h)? {
         let Ok(ds) = group.dataset(&name) else {
-            // Shoebox groups are not decoded.
+            let g = group.group(&name).ctx(&h)?;
+            if quicken_h5io::exists(&g, "num_frames") {
+                // Frame-sliced shoeboxes are not decoded.
+                continue;
+            }
+            table.insert(name, read_shoeboxes(&g)?).ctx(&h)?;
             continue;
         };
         let column =
@@ -303,6 +376,9 @@ fn read_bytes(ds: &Dataset, elem: usize) -> Result<Vec<u8>> {
     let h = (ds.name()).to_string();
     let shape = ds.shape();
     let total: usize = shape.iter().product();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
     let fl = filters(ds).ctx(&h)?;
     if fl.is_empty() {
         let raw: Vec<u8> = match elem {
@@ -457,6 +533,25 @@ mod tests {
         t.insert(
             "entering",
             Column::Bool((0..n).map(|k| k % 2 == 0).collect()),
+        )
+        .unwrap();
+        t.insert(
+            "shoebox",
+            Column::Shoebox(
+                (0..n)
+                    .map(|k| {
+                        let w = 1 + (k % 3) as i32;
+                        let size = (w * 2) as usize;
+                        Shoebox {
+                            panel: (k % 2) as u64,
+                            bbox: [i(k), i(k) + w, 5, 7, 0, 1],
+                            data: (0..size).map(|j| (k + j) as f32 * 0.5).collect(),
+                            background: vec![0.25; size],
+                            mask: (0..size).map(|j| (j % 2 * 5) as u8).collect(),
+                        }
+                    })
+                    .collect(),
+            ),
         )
         .unwrap();
         t.identifiers = [(0, "a".to_owned()), (1, "b".into()), (2, "ü".into())].into();

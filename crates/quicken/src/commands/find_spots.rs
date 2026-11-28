@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use dx2rs::ExperimentKind;
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
+use quicken_reflection::table::{MASK_FOREGROUND, MASK_VALID, Shoebox};
 use quicken_reflection::{Column, ReflectionTable, flags, refl};
 use quicken_screen::{ColType, TableWriter};
 use quicken_spotfinder::cpu::{self, Values};
@@ -55,7 +56,6 @@ fn check_supported(params: &Params) -> Result<(), String> {
         (!s.scan_range.is_empty(), "spotfinder.scan_range"),
         (s.filter.d_min.is_some(), "spotfinder.filter.d_min"),
         (s.filter.d_max.is_some(), "spotfinder.filter.d_max"),
-        (params.output.shoeboxes, "output.shoeboxes=True"),
     ];
     for (set, name) in unsupported {
         if set {
@@ -72,8 +72,8 @@ fn check_supported(params: &Params) -> Result<(), String> {
 
 /// What one image gives.
 enum Found {
-    /// Serial: the image's measured, filtered spots.
-    Spots(Vec<Measured>),
+    /// Serial: the image's measured, filtered spots (and their shoeboxes, if wanted).
+    Spots(Vec<Measured>, Vec<Shoebox>),
     /// Rotation: the image's 2D spots, still to be merged across images.
     Pixels(Vec<Vec<Pixel>>),
 }
@@ -89,6 +89,9 @@ struct ImageResult {
 
 /// A measured spot and the experiment it belongs to.
 type Spot = (usize, Measured);
+
+/// A rotation spot: its first pixel (for DIALS' order), the spot, and its shoebox.
+type RotationSpot = ((u32, u32, u32), Spot, Option<Shoebox>);
 
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
     check_supported(params)?;
@@ -179,6 +182,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             v
         }
     };
+    let want_shoeboxes = params.output.shoeboxes;
     let filter = DialsFilter {
         min_spot_size,
         max_spot_size: f.max_spot_size.unwrap_or(u32::MAX),
@@ -293,8 +297,17 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         let spots = reference::label_3d(&pixels);
         let found = if rotation {
             Found::Pixels(spots)
+        } else if want_shoeboxes {
+            let (m, sb) = spots
+                .iter()
+                .filter(|p| filter.size_ok(p.len()))
+                .map(|p| (p, measure(p)))
+                .filter(|(_, m)| filter.accepts(m))
+                .map(|(p, m)| (m, shoebox(p, &m)))
+                .unzip();
+            Found::Spots(m, sb)
         } else {
-            Found::Spots(reference::dials_measure(&spots, &filter))
+            Found::Spots(reference::dials_measure(&spots, &filter), Vec::new())
         };
         Ok(ImageResult {
             frame,
@@ -331,17 +344,19 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let start = Instant::now();
     // Spots in DIALS' order, with the first pixel of each rotation spot for sorting.
     let mut spots: Vec<Spot> = Vec::new();
-    let mut rotation_spots: Vec<((u32, u32, u32), Spot)> = Vec::new();
+    let mut shoeboxes: Vec<Shoebox> = Vec::new();
+    let mut rotation_spots: Vec<RotationSpot> = Vec::new();
     let mut merger = Merger::new();
     let measure_rotation = |done: Vec<Vec<Pixel>>, out: &mut Vec<_>| {
         let measured: Vec<_> = pool.install(|| {
             done.par_iter()
                 .filter(|p| filter.size_ok(p.len()))
-                .map(|p| (raster_key(&p[0]), measure(p)))
-                .filter(|(_, m)| filter.accepts(m))
+                .map(|p| (p, raster_key(&p[0]), measure(p)))
+                .filter(|(_, _, m)| filter.accepts(m))
+                .map(|(p, k, m)| (k, m, want_shoeboxes.then(|| shoebox(p, &m))))
                 .collect()
         });
-        out.extend(measured.into_iter().map(|(k, m)| (k, (0, m))));
+        out.extend(measured.into_iter().map(|(k, m, sb)| (k, (0, m), sb)));
     };
     let mut n_images = 0;
     // Ordered chunks, so the tables are written in image order as images finish.
@@ -358,10 +373,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         block_results.sort_by_key(|r| r.frame);
         for r in block_results {
             match r.found {
-                Found::Spots(found) => {
+                Found::Spots(found, sb) => {
                     let found: Vec<Spot> = found.into_iter().map(|m| (r.experiment, m)).collect();
                     write_rows(r.frame, &found)?;
                     spots.extend(found);
+                    shoeboxes.extend(sb);
                 }
                 Found::Pixels(found) => {
                     let done = merger.push(r.frame as u32, found);
@@ -378,8 +394,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     if rotation {
         measure_rotation(std::mem::take(&mut merger).finish(), &mut rotation_spots);
         // DIALS numbers 3D spots by their first pixel.
-        rotation_spots.sort_unstable_by_key(|(k, _)| *k);
-        spots = rotation_spots.into_iter().map(|(_, s)| s).collect();
+        rotation_spots.sort_unstable_by_key(|(k, _, _)| *k);
+        let (s, sb): (Vec<Spot>, Vec<Option<Shoebox>>) =
+            rotation_spots.into_iter().map(|(_, s, sb)| (s, sb)).unzip();
+        spots = s;
+        shoeboxes = sb.into_iter().flatten().collect();
         let mut by_image = vec![Vec::new(); images.len()];
         let first = images[0].1;
         for s in &spots {
@@ -416,6 +435,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     }
 
     let mut table = table(&spots);
+    if want_shoeboxes {
+        table
+            .insert("shoebox", Column::Shoebox(shoeboxes))
+            .map_err(|e| format!("shoeboxes: {e}"))?;
+    }
     for e in &mut list.experiments {
         if e.identifier.is_empty() {
             e.identifier = dx2rs::identifier::new();
@@ -544,7 +568,30 @@ pub(crate) fn strong_pixels(
     }
 }
 
-/// The reflection table `dials.find_spots` writes (without shoeboxes).
+/// A spot's shoebox as DIALS' spotfinding makes it (`PixelListShoeboxCreator`): its
+/// bounding box, the spot's pixel values with mask Valid | Foreground, zero elsewhere,
+/// and a zero background. Single-panel detectors (panel 0).
+fn shoebox(pixels: &[Pixel], m: &Measured) -> Shoebox {
+    let [x0, x1, y0, y1, z0, z1] = m.bbox;
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let n = w * h * (z1 - z0) as usize;
+    let mut data = vec![0f32; n];
+    let mut mask = vec![0u8; n];
+    for &(x, y, z, v) in pixels {
+        let i = ((z - z0) as usize * h + (y - y0) as usize) * w + (x - x0) as usize;
+        data[i] = v as f32;
+        mask[i] = MASK_VALID | MASK_FOREGROUND;
+    }
+    Shoebox {
+        panel: 0,
+        bbox: m.bbox.map(|v| v as i32),
+        data,
+        background: vec![0.0; n],
+        mask,
+    }
+}
+
+/// The reflection table `dials.find_spots` writes (shoeboxes are added separately).
 fn table(spots: &[Spot]) -> ReflectionTable {
     let n = spots.len();
     let mut t = ReflectionTable::new();

@@ -21,7 +21,36 @@ pub enum Column {
     MillerIndex(Vec<[i32; 3]>),
     /// `flex.bool`: `(N,)` h5py boolean (8-bit enum).
     Bool(Vec<bool>),
+    /// `flex.shoebox`: a group of flat arrays (docs/formats.md §2.1).
+    Shoebox(Vec<Shoebox>),
 }
+
+/// One shoebox: a panel, a bounding box `[x0, x1, y0, y1, z0, z1]` (upper bounds
+/// exclusive), and per-pixel data, background and mask in `(z, y, x)` order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shoebox {
+    pub panel: u64,
+    pub bbox: [i32; 6],
+    pub data: Vec<f32>,
+    pub background: Vec<f32>,
+    pub mask: Vec<u8>,
+}
+
+impl Shoebox {
+    /// Pixels in the bounding box.
+    pub fn size(&self) -> usize {
+        let [x0, x1, y0, y1, z0, z1] = self.bbox;
+        [(x0, x1), (y0, y1), (z0, z1)]
+            .iter()
+            .map(|(a, b)| (b - a).max(0) as usize)
+            .product()
+    }
+}
+
+/// `MaskCode`: the pixel is valid.
+pub const MASK_VALID: u8 = 1;
+/// `MaskCode`: the pixel is in the foreground.
+pub const MASK_FOREGROUND: u8 = 4;
 
 impl Column {
     pub fn len(&self) -> usize {
@@ -33,6 +62,24 @@ impl Column {
             Column::Int6(v) => v.len(),
             Column::MillerIndex(v) => v.len(),
             Column::Bool(v) => v.len(),
+            Column::Shoebox(v) => v.len(),
+        }
+    }
+
+    /// The rows `rows`, in that order.
+    pub fn select(&self, rows: &[usize]) -> Column {
+        fn pick<T: Clone>(v: &[T], rows: &[usize]) -> Vec<T> {
+            rows.iter().map(|&r| v[r].clone()).collect()
+        }
+        match self {
+            Column::Int(v) => Column::Int(pick(v, rows)),
+            Column::SizeT(v) => Column::SizeT(pick(v, rows)),
+            Column::Double(v) => Column::Double(pick(v, rows)),
+            Column::Vec3Double(v) => Column::Vec3Double(pick(v, rows)),
+            Column::Int6(v) => Column::Int6(pick(v, rows)),
+            Column::MillerIndex(v) => Column::MillerIndex(pick(v, rows)),
+            Column::Bool(v) => Column::Bool(pick(v, rows)),
+            Column::Shoebox(v) => Column::Shoebox(pick(v, rows)),
         }
     }
 
@@ -50,6 +97,7 @@ impl Column {
             Column::Int6(_) => "int6",
             Column::MillerIndex(_) => "miller_index",
             Column::Bool(_) => "bool",
+            Column::Shoebox(_) => "shoebox",
         }
     }
 }

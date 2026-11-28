@@ -143,7 +143,11 @@ Steps:
    The reference stays unfused (DIALS on x86-64); this is an explained difference
    (PLAN §10 decision 27). No `xyzobs.mm.*` (`dials.find_spots` doesn't write it
    either). Shoeboxes are optional and off by default (`output.shoeboxes = False`, PLAN
-   §10 decision 28: they dominate output size).
+   §10 decision 28: they dominate output size). With `output.shoeboxes=True` they are
+   DIALS' spotfinding shoeboxes (`PixelListShoeboxCreator`): the spot's bounding box,
+   its pixel values with mask Valid | Foreground (5), zero elsewhere, zero background;
+   single-panel detectors only. `dials.ssx_integrate`'s default (ellipsoid) integrator
+   needs them: it estimates the beam divergence from the strong spots' shoeboxes.
 
 ---
 
