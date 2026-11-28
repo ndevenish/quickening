@@ -19,7 +19,7 @@ pub fn sauter_poon(dr: &[f64]) -> Option<Vec<bool>> {
     if limit < 4 {
         return None;
     }
-    let sigma = fit_rayleigh(&sorted[..limit], &x[..limit]);
+    let sigma = fit_rayleigh(&sorted[..limit], &x[..limit])?;
     let cdf = |v: f64| 1.0 - (-v * v / (2.0 * sigma * sigma)).exp();
     let sd = ((4.0 - std::f64::consts::PI) / 2.0 * sigma * sigma).sqrt();
     let mut outlier_from = n;
@@ -42,31 +42,31 @@ pub fn sauter_poon(dr: &[f64]) -> Option<Vec<bool>> {
     Some(ok)
 }
 
-/// σ of the Rayleigh CDF `1 − exp(−x²/2σ²)` best fitting `(x, y)` in least squares,
-/// starting from rstbx's estimate (the median).
-fn fit_rayleigh(xs: &[f64], ys: &[f64]) -> f64 {
-    let cost = |s: f64| -> f64 {
-        xs.iter()
-            .zip(ys)
-            .map(|(x, y)| (1.0 - (-x * x / (2.0 * s * s)).exp() - y).powi(2))
-            .sum()
-    };
-    let s0 = xs[xs.len() / 2].max(1e-6);
-    // Golden-section search over ln σ in [σ₀/20, 20σ₀].
-    let (mut a, mut b) = ((s0 / 20.0).ln(), (s0 * 20.0).ln());
-    let g = (5f64.sqrt() - 1.0) / 2.0;
-    let mut c = b - g * (b - a);
-    let mut d = a + g * (b - a);
-    for _ in 0..100 {
-        if cost(c.exp()) < cost(d.exp()) {
-            b = d;
-        } else {
-            a = c;
+/// σ of the Rayleigh CDF `1 − exp(−x²/2σ²)` fitted to `(x, y)` as rstbx `fit_cdf`
+/// does: scitbx L-BFGS on the functional `Σ|Δ|` with the gradient of `ΣΔ²`, from
+/// rstbx's starting estimate (`x` where `y` first exceeds 0.5, else the last `x`).
+/// `None` where the line search fails in a way rstbx does not ignore.
+fn fit_rayleigh(xs: &[f64], ys: &[f64]) -> Option<f64> {
+    let start = ys
+        .iter()
+        .position(|&y| y > 0.5)
+        .filter(|&i| i > 0)
+        .unwrap_or(xs.len() - 1);
+    let fg = |p: &[f64]| {
+        let s = p[0];
+        let (mut f, mut g) = (0.0, 0.0);
+        for (x, y) in xs.iter().zip(ys) {
+            let xs_ = x / s;
+            let e = (-0.5 * xs_ * xs_).exp();
+            let diff = 1.0 - e - y;
+            f += (diff * diff).sqrt();
+            let pdf = (xs_ / s) * e;
+            g += diff * (-(x / s) * pdf);
         }
-        c = b - g * (b - a);
-        d = a + g * (b - a);
-    }
-    ((a + b) / 2.0).exp()
+        Ok((f, vec![2.0 * g]))
+    };
+    let x = crate::lbfgs::minimize(&[xs[start]], fg, &crate::lbfgs::Settings::default()).ok()?;
+    Some(x[0])
 }
 
 /// The Nave model fitted to one lattice's indexed reflections.
@@ -157,68 +157,80 @@ pub fn nave(
 }
 
 /// serialtbx `mono_simulation.max_like.minimizer`: the maximum-likelihood
-/// `(α = 2/D_eff, η)` for the ΔΨ envelope `±(dα + η)/2`, by Nelder–Mead over
-/// `(ln α, ln η)` (rstbx uses L-BFGS on the same function).
+/// `(α = 2/D_eff, η)` for the ΔΨ envelope `±(dα + η)/2`, by scitbx L-BFGS over
+/// `(ln α, ln η)` with serialtbx's settings. Errors where serialtbx raises (an
+/// exponent outside the floating-point range, or divergence).
 fn ml_fit(d: &[f64], psi: &[f64], eta: f64, deff: f64) -> Result<(f64, f64), String> {
     const ESCALATE: f64 = 10.0;
-    let ln_norm = (1.0 + ESCALATE.exp()).ln();
-    let softplus = |z: f64| if z > 30.0 { z } else { z.exp().ln_1p() };
-    let f = |x: [f64; 2]| -> f64 {
-        let (alpha, eta) = (x[0].exp(), x[1].exp());
-        let mut s = 0.0;
+    let safelog = -1.0 + f64::MAX.ln();
+    let expnu = 1.0 + ESCALATE.exp();
+    let fg = |p: &[f64]| -> Result<(f64, Vec<f64>), crate::lbfgs::Error> {
+        let err = |m: &str| crate::lbfgs::Error(m.to_string());
+        if p[0] > safelog || p[1] > safelog {
+            return Err(err("max likelihood parameters outside of math domain"));
+        }
+        let (alpha, eta) = (p[0].exp(), p[1].exp());
+        let (mut f, mut g0, mut g1) = (0.0, 0.0, 0.0);
         for (di, pi) in d.iter().zip(psi) {
             let pm = (di * alpha + eta) / 2.0;
             let b = ESCALATE / pm;
-            // −ln[(0.5/pm)/(1 + e^{B(ψ+pm)}) · (1+e^ν) · 1/(1 + e^{−B(ψ−pm)}) · (1+e^ν)]
-            s += -(0.5 / pm).ln() + softplus(b * (pi + pm)) - ln_norm + softplus(-b * (pi - pm))
-                - ln_norm;
+            let arg = b * (pi + pm);
+            let argneg = -b * (pi - pm);
+            if arg.abs() > safelog || argneg.abs() > safelog {
+                return Err(err("max likelihood exp argument outside of math domain"));
+            }
+            let fx = (0.5 / pm) / (1.0 + arg.exp()) * expnu;
+            let gx = 1.0 / (1.0 + argneg.exp()) * expnu;
+            f -= (fx * gx).ln();
+            let dpm0 = 0.5 * di * alpha;
+            let dpm1 = 0.5 * eta;
+            if pm > 1e100 || dpm0 > 1e100 {
+                return Err(err("Model has diverged, cannot continue"));
+            }
+            let exp_b = arg.exp();
+            let exp_bneg = argneg.exp();
+            if exp_b > 1e100 || exp_bneg > 1e100 {
+                return Err(err("Model has diverged, cannot continue"));
+            }
+            let spos = 1.0 + exp_b;
+            let sneg = 1.0 + exp_bneg;
+            let db0 = (-ESCALATE / (pm * pm)) * dpm0;
+            let db1 = (-ESCALATE / (pm * pm)) * dpm1;
+            let dspos0 = exp_b * ((pi + pm) * db0 + b * dpm0);
+            let dspos1 = exp_b * ((pi + pm) * db1 + b * dpm1);
+            let dsneg0 = exp_bneg * ((-pi + pm) * db0 + b * dpm0);
+            let dsneg1 = exp_bneg * ((-pi + pm) * db1 + b * dpm1);
+            let dg0 = -expnu * sneg.powi(-2) * dsneg0;
+            let dg1 = -expnu * sneg.powi(-2) * dsneg1;
+            let sfac = 2.0 * pm * spos;
+            let df0 = -expnu * sfac.powi(-2) * 2.0 * (pm * dspos0 + spos * dpm0);
+            let df1 = -expnu * sfac.powi(-2) * 2.0 * (pm * dspos1 + spos * dpm1);
+            let fx2 = (0.5 / pm) / spos * expnu;
+            let gx2 = (1.0 / sneg) * expnu;
+            let prob = fx2 * gx2;
+            g0 -= (fx2 * dg0 + gx2 * df0) / prob;
+            g1 -= (fx2 * dg1 + gx2 * df1) / prob;
         }
-        if s.is_finite() { s } else { f64::INFINITY }
+        Ok((f, vec![g0, g1]))
     };
-    let x0 = [(2.0 / deff).ln(), eta.ln()];
-    let x = nelder_mead(f, x0, 0.5, 400);
+    let cfg = crate::lbfgs::Settings {
+        gtol: 0.1,
+        termination: crate::lbfgs::Termination::Drop {
+            n_test_points: 5,
+            max_drop_eps: 1e-5,
+            iteration_coefficient: 2.0,
+        },
+        max_iterations: Some(100),
+        max_calls: Some(200),
+        ignore_step_at_lower_bound: true,
+        ..Default::default()
+    };
+    let x = crate::lbfgs::minimize(&[(2.0 / deff).ln(), eta.ln()], fg, &cfg).map_err(|e| e.0)?;
     let (alpha, eta) = (x[0].exp(), x[1].exp());
     if !(alpha.is_finite() && eta.is_finite() && alpha > 0.0 && eta > 0.0) {
         return Err("mosaicity model has diverged".into());
     }
     Ok((alpha, eta))
-}
-
-fn nelder_mead(f: impl Fn([f64; 2]) -> f64, x0: [f64; 2], step: f64, iters: usize) -> [f64; 2] {
-    let mut s = [x0, [x0[0] + step, x0[1]], [x0[0], x0[1] + step]];
-    let mut v = s.map(&f);
-    for _ in 0..iters {
-        let mut idx = [0, 1, 2];
-        idx.sort_by(|&a, &b| v[a].total_cmp(&v[b]));
-        (s, v) = (idx.map(|i| s[i]), idx.map(|i| v[i]));
-        if (v[2] - v[0]).abs() <= 1e-10 * (v[0].abs() + 1e-10) {
-            break;
-        }
-        let c = [(s[0][0] + s[1][0]) / 2.0, (s[0][1] + s[1][1]) / 2.0];
-        let at = |t: f64| [c[0] + t * (s[2][0] - c[0]), c[1] + t * (s[2][1] - c[1])];
-        let r = at(-1.0);
-        let fr = f(r);
-        if fr < v[0] {
-            let e = at(-2.0);
-            let fe = f(e);
-            (s[2], v[2]) = if fe < fr { (e, fe) } else { (r, fr) };
-        } else if fr < v[1] {
-            (s[2], v[2]) = (r, fr);
-        } else {
-            let k = if fr < v[2] { at(-0.5) } else { at(0.5) };
-            let fk = f(k);
-            if fk < v[2].min(fr) {
-                (s[2], v[2]) = (k, fk);
-            } else {
-                for i in 1..3 {
-                    s[i] = [(s[0][0] + s[i][0]) / 2.0, (s[0][1] + s[i][1]) / 2.0];
-                    v[i] = f(s[i]);
-                }
-            }
-        }
-    }
-    let best = (0..3).min_by(|&a, &b| v[a].total_cmp(&v[b])).unwrap_or(0);
-    s[best]
 }
 
 /// `NaveParameters.ewald_proximal_volume`, from the ML (unexpanded) parameters.
@@ -285,5 +297,31 @@ mod tests {
             r.full_mosaicity_rad > 0.001 && r.full_mosaicity_rad < 0.01,
             "{r:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod rstbx_tests {
+    /// Residuals (mm) from albion image 328, where rstbx's fit gives σ = 0.111158 and
+    /// keeps 41 of 50 (a least-squares σ of 0.1124 would keep 46).
+    #[test]
+    fn matches_rstbx_on_albion_328() {
+        let dr: Vec<f64> = [
+            0.020, 0.043, 0.054, 0.055, 0.055, 0.061, 0.071, 0.072, 0.073, 0.076, 0.076, 0.078,
+            0.078, 0.080, 0.083, 0.086, 0.090, 0.100, 0.103, 0.109, 0.115, 0.119, 0.124, 0.152,
+            0.154, 0.165, 0.167, 0.169, 0.170, 0.171, 0.185, 0.187, 0.193, 0.196, 0.197, 0.199,
+            0.203, 0.222, 0.231, 0.236, 0.242, 0.260, 0.283, 0.284, 0.294, 0.303, 0.308, 0.365,
+            0.412, 0.502,
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| d + 1e-7 * i as f64)
+        .collect();
+        let n = dr.len();
+        let x: Vec<f64> = (0..n).map(|i| i as f64 / n as f64).collect();
+        let sigma = super::fit_rayleigh(&dr[..20], &x[..20]).unwrap();
+        assert!((sigma - 0.111158).abs() < 1e-5, "{sigma}");
+        let ok = super::sauter_poon(&dr).unwrap();
+        assert_eq!(ok.iter().filter(|v| **v).count(), 41);
     }
 }

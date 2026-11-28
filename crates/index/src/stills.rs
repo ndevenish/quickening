@@ -138,6 +138,19 @@ impl Frame<'_> {
             let (dx, dy) = ((o[0] - cal[0]) * ps[0], (o[1] - cal[1]) * ps[1]);
             dr.push((dx * dx + dy * dy).sqrt());
         }
+        if tracing::enabled!(tracing::Level::TRACE) {
+            let before = crate::refine::rmsds(
+                &self.indexed(refl, 0),
+                &crate::refine::predict_all(self.geom, &crystals[0], &self.indexed(refl, 0)),
+            );
+            let after = crate::refine::rmsds(
+                &self.indexed(refl, 0),
+                &crate::refine::predict_all(self.geom, &refined[0], &self.indexed(refl, 0)),
+            );
+            let mut sorted = dr.clone();
+            sorted.sort_by(f64::total_cmp);
+            tracing::trace!("identify_outliers: {before:?} → {after:?}; dr {sorted:.3?}");
+        }
         sauter_poon(&dr).ok_or_else(|| "No reflections left after removing outliers!".into())
     }
 

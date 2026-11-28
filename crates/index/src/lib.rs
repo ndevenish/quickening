@@ -11,6 +11,7 @@ pub mod crystal;
 pub mod detector;
 pub mod fft1d;
 pub mod geometry;
+pub mod lbfgs;
 pub mod linalg;
 pub mod max_cell;
 pub mod outliers;

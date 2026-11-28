@@ -339,8 +339,11 @@ departs from DIALS:
   pixel, RMSD converged, 100 steps) are kept.
 - Lattices on one image are refined separately (beam and detector are fixed, so the
   joint refinement separates; only the termination test differs).
-- The Rayleigh fit in Sauter–Poon is least squares by golden section, and the Nave ML
-  fit is Nelder–Mead on the same likelihood (rstbx uses L-BFGS for both).
+- The Rayleigh fit in Sauter–Poon and the Nave ML fit use a port of scitbx's L-BFGS
+  (`lbfgs`, with Moré–Thuente's line search and both convergence tests) and the same
+  settings. This matters: rstbx fits σ with an L1 functional but an L2 gradient, so σ
+  is wherever the line search stops, and the outlier cut after it is discontinuous in
+  σ (albion image 328: σ = 0.1112 keeps 41 of 50, the least-squares 0.1124 keeps 46).
 - No auto-reduction (`min_nref_per_parameter = 1` fixes nothing once Sauter–Poon has
   required ≥ 10 reflections).
 - Not yet: known symmetry and a unit cell (§4.2), `real_space_grid_search`, `B_covariance`
@@ -488,13 +491,16 @@ The powder likelihood is a `screen` feature, judged by usefulness
 `index` (§4) is validated against `dials.ssx_index`: indexed images and cells.
 
 - **albion, 2026-11-29** (DIALS' `strong.refl` and still sequence, defaults): the max
-  cell is the same (172.3 Å). DIALS indexes 268 images (10327 spots), quicken 264
-  (10252); 260 images both, 8 DIALS only, 4 quicken only; on the common images the
-  number of indexed spots differs by 0.25 on average. Every crystal is the expected
-  body-centred cubic cell (P1 Niggli 44.2 Å, 109.5°). On the image checked in detail
-  (295) every candidate's RMSD and refined cell agree with DIALS' to the printed
-  precision. Time: 12 s against DIALS' 159 s (`nproc=8` both on an M3 Pro, quicken all
-  cores).
+  cell is the same (172.3 Å), and **the same 268 images are indexed** (10314 spots
+  against DIALS' 10327). Per image the number of indexed spots differs by ≤ 3 except on
+  image 448 (25 against 37): there every candidate agrees with DIALS (25 spots, RMSD
+  1.1112 px), but DIALS' final refinement cycle, which restarts from the refined
+  crystal, keeps 37 at its second Sauter–Poon pass; presumably the refinement stops at
+  a slightly different point (different parameterisation path) and the cut moves. Every
+  crystal is the expected body-centred cubic cell (P1 Niggli 44.2 Å, 109.5°). On images
+  295 and 328 every candidate's RMSD and refined cell agree with DIALS' to the printed
+  precision. Time: 12 s against DIALS' 159 s (DIALS `nproc=8`, quicken all 12 cores,
+  M3 Pro). Compared by `cmp_index.py`-style per-image matching (images by scan number).
 
 ---
 
