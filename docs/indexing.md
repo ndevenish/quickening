@@ -299,6 +299,9 @@ candidate cells it shouldn't be needed.
 
 ## 4. `quicken index`
 
+What DIALS does, and how it finds multiple lattices per frame, is in
+[dials-indexing.md](dials-indexing.md) (research for M11).
+
 ### 4.1 Without prior knowledge (the default)
 
 Indexing stills to find the orientation and cell, as `dials.ssx_index`. The method is to
@@ -390,7 +393,8 @@ The powder likelihood is a `screen` feature, judged by usefulness
 
 ## 6. Open
 
-- The real-space vs FFT method for §4.1.
+- The real-space vs FFT method for §4.1. DIALS' no-cell stills method is `fft1d`; its
+  real-space search needs cell lengths ([dials-indexing §3](dials-indexing.md#3-candidate-search-strategies), §9).
 - Whether the per-frame κ_f posterior is good enough to report as a per-shot wavelength.
 - Whether to fit σ or fix it from the spot sizes.
 - Why decoys fit so well on PAL data (w → 1 for decoys with ln LR in the hundreds on
