@@ -136,8 +136,9 @@ pub struct Match {
 #[derive(Debug, Clone, PartialEq)]
 pub struct KnownSymmetry {
     pub space_group: SpaceGroup,
-    /// The target cell, in the space group's setting.
-    pub unit_cell: [f64; 6],
+    /// The target cell, in the space group's setting; without one, candidates need
+    /// only the target's lattice symmetry (Bravais type).
+    pub unit_cell: Option<[f64; 6]>,
     pub relative_length_tolerance: f64,
     pub absolute_angle_tolerance: f64,
     pub max_delta: f64,
@@ -150,13 +151,18 @@ pub struct KnownSymmetry {
     /// Two-fold axes of the target's holohedry: direct `u` and reciprocal `h`
     /// (conventional coordinates).
     twofolds: Vec<([i32; 3], [i32; 3])>,
+    /// Whether each conventional axis lies along one of those two-folds.
+    axis_on_twofold: [bool; 3],
     /// An orthonormal basis of the reciprocal metrics `G*` the point group allows.
     metric_basis: Vec<M3>,
 }
 
 impl KnownSymmetry {
     /// DIALS' default tolerances: 10% in lengths, 5° in angles, Le Page δ ≤ 5°.
-    pub fn new(unit_cell: [f64; 6], space_group: SpaceGroup) -> Result<KnownSymmetry, String> {
+    pub fn new(
+        unit_cell: Option<[f64; 6]>,
+        space_group: SpaceGroup,
+    ) -> Result<KnownSymmetry, String> {
         let centring = space_group
             .hall
             .trim()
@@ -184,16 +190,18 @@ impl KnownSymmetry {
         laue_rotations.sort();
         laue_rotations.dedup();
 
-        let g = metric(&unit_cell);
-        let sym = average_metric(&point_ops, &g);
-        let tol = 1e-3 * (0..3).map(|i| sym[i][i]).fold(0.0, f64::max);
-        for i in 0..3 {
-            for j in 0..3 {
-                if (sym[i][j] - g[i][j]).abs() > tol.max(1e-2 * g[i][i].max(g[j][j])) {
-                    return Err(format!(
-                        "unit cell {unit_cell:?} is not compatible with space group {}",
-                        space_group.xhm
-                    ));
+        if let Some(cell) = &unit_cell {
+            let g = metric(cell);
+            let sym = average_metric(&point_ops, &g);
+            let tol = 1e-3 * (0..3).map(|i| sym[i][i]).fold(0.0, f64::max);
+            for i in 0..3 {
+                for j in 0..3 {
+                    if (sym[i][j] - g[i][j]).abs() > tol.max(1e-2 * g[i][i].max(g[j][j])) {
+                        return Err(format!(
+                            "unit cell {cell:?} is not compatible with space group {}",
+                            space_group.xhm
+                        ));
+                    }
                 }
             }
         }
@@ -235,6 +243,12 @@ impl KnownSymmetry {
             twofolds.push((axis(r), axis(itranspose(&r))));
         }
 
+        let axis_on_twofold = [0, 1, 2].map(|i| {
+            twofolds
+                .iter()
+                .any(|(u, _)| (0..3).all(|j| (j == i) == (u[j] != 0)))
+        });
+
         // Allowed reciprocal metrics: invariant under h → Rᵀ h, i.e. R·G*·Rᵀ = G*.
         let mut metric_basis: Vec<M3> = Vec::new();
         for (i, j) in [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)] {
@@ -271,26 +285,38 @@ impl KnownSymmetry {
             point_ops,
             laue_rotations,
             twofolds,
+            axis_on_twofold,
             metric_basis,
         })
     }
 
     /// The cell edge lengths of the primitive setting (cctbx
     /// `change_of_basis_op_to_primitive_setting`), as `real_space_grid_search` uses.
-    pub fn primitive_lengths(&self) -> [f64; 3] {
+    pub fn primitive_lengths(&self) -> Option<[f64; 3]> {
         // Primitive basis vectors are the columns of Z⁻¹ (conventional coordinates).
         let zi = inverse(&to_f64(&self.z2p)).expect("z2p is invertible");
-        let g = metric(&self.unit_cell);
-        [0, 1, 2].map(|j| {
+        let g = metric(self.unit_cell.as_ref()?);
+        Some([0, 1, 2].map(|j| {
             let x = [zi[0][j], zi[1][j], zi[2][j]];
             let gx = mat_vec(&g, x);
             (0..3).map(|i| x[i] * gx[i]).sum::<f64>().sqrt()
-        })
+        }))
     }
 
     /// `max_cell` with a known cell: 1.3 × the longest primitive edge.
-    pub fn max_cell(&self) -> f64 {
-        1.3 * self.primitive_lengths().into_iter().fold(0.0, f64::max)
+    pub fn max_cell(&self) -> Option<f64> {
+        Some(1.3 * self.primitive_lengths()?.into_iter().fold(0.0, f64::max))
+    }
+
+    /// Whether `v` (rows of the conventional basis in the candidate's basis) gives the
+    /// target's centred lattice: `det V` is the number of lattice points per
+    /// conventional cell, and `Z·V⁻ᵀ` is integer.
+    fn centring_ok(&self, v: &IM3) -> bool {
+        idet(v) == self.n_centring
+            && imul(&self.z2p, &itranspose(&iadj(v)))
+                .iter()
+                .flatten()
+                .all(|x| x % self.n_centring == 0)
     }
 
     /// The orthonormal basis of allowed reciprocal metrics, for refinement.
@@ -321,12 +347,92 @@ impl KnownSymmetry {
         Some(worst)
     }
 
-    /// The best basis of `crystal`'s lattice in the target setting: the user's cell
-    /// within the tolerances, the user's centring, and the smallest Le Page δ, if
-    /// that is within `max_delta`.
+    /// The best basis of `crystal`'s lattice in the target setting: the user's
+    /// centring, the user's cell (if given) within the tolerances, and the smallest Le
+    /// Page δ, if that is within `max_delta`.
     pub fn find(&self, crystal: &Crystal) -> Option<Match> {
+        match &self.unit_cell {
+            Some(cell) => self.find_cell(crystal, cell),
+            None => self.find_lattice(crystal),
+        }
+    }
+
+    /// Without a cell: the conventional axes that lie along two-folds of the target
+    /// are taken from the candidate lattice's own two-folds (Le Page: direct and
+    /// reciprocal rows with indices ≤ 2 in the reduced basis, within `max_delta`), the
+    /// others from all short lattice vectors. Ties in δ go to the shortest basis.
+    fn find_lattice(&self, crystal: &Crystal) -> Option<Match> {
         let n = crystal.a_inv();
-        let target = &self.unit_cell;
+        let ninv = inverse(&n)?;
+        let nt = transpose(&n);
+        let small: Vec<[i32; 3]> = (-2..=2)
+            .flat_map(|i| (-2..=2).flat_map(move |j| (-2..=2).map(move |k| [i, j, k])))
+            .filter(|v| *v != [0; 3])
+            .collect();
+        let mut axes: Vec<[i32; 3]> = Vec::new();
+        for u in &small {
+            if gcd(gcd(u[0], u[1]), u[2]) != 1 || u.iter().find(|x| **x != 0) < Some(&0) {
+                continue;
+            }
+            let t = mat_vec(&nt, u.map(f64::from));
+            let is_twofold = small.iter().any(|h| {
+                let uh = (0..3).map(|i| u[i] * h[i]).sum::<i32>().abs();
+                if uh != 1 && uh != 2 {
+                    return false;
+                }
+                let a = angle(t, mat_vec(&ninv, h.map(f64::from))).to_degrees();
+                a.min(180.0 - a) <= self.max_delta
+            });
+            if is_twofold {
+                axes.push(*u);
+            }
+        }
+        if axes.len() < self.twofolds.len() {
+            return None;
+        }
+        let along: Vec<[i32; 3]> = axes
+            .iter()
+            .flat_map(|u| [1, -1, 2, -2].map(|k| u.map(|x| k * x)))
+            .collect();
+        let rows: [&[[i32; 3]]; 3] = [0, 1, 2].map(|i| {
+            if self.axis_on_twofold[i] {
+                &along[..]
+            } else {
+                &small[..]
+            }
+        });
+        let mut best: Option<(f64, f64, Match)> = None;
+        for &v0 in rows[0] {
+            for &v1 in rows[1] {
+                for &v2 in rows[2] {
+                    let v = [v0, v1, v2];
+                    if !self.centring_ok(&v) {
+                        continue;
+                    }
+                    let d = v.map(|r| mat_vec(&nt, r.map(f64::from)));
+                    let Some(delta) = self.delta(&d) else {
+                        continue;
+                    };
+                    if delta > self.max_delta {
+                        continue;
+                    }
+                    let size: f64 = d.iter().map(|t| norm(*t)).sum();
+                    let better = best.as_ref().is_none_or(|b| {
+                        delta < b.0 - 1e-6 || (delta < b.0 + 1e-6 && size < b.1 - 1e-6)
+                    });
+                    if better {
+                        best = Some((delta, size, Match { v, delta }));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.2)
+    }
+
+    /// With a cell: bases of short lattice vectors with the target's lengths and
+    /// angles, within the tolerances.
+    fn find_cell(&self, crystal: &Crystal, target: &[f64; 6]) -> Option<Match> {
+        let n = crystal.a_inv();
         let similar =
             |l: f64, t: f64| (l.min(t) / l.max(t) - 1.0).abs() <= self.relative_length_tolerance;
         let mut rows: [Vec<([i32; 3], V3)>; 3] = Default::default();
@@ -356,7 +462,7 @@ impl KnownSymmetry {
                 }
                 for &(v2, t2) in &rows[2] {
                     let v = [v0, v1, v2];
-                    if idet(&v) != self.n_centring {
+                    if !self.centring_ok(&v) {
                         continue;
                     }
                     let alpha = angle(t1, t2).to_degrees();
@@ -364,12 +470,6 @@ impl KnownSymmetry {
                     if (alpha - target[3]).abs() > self.absolute_angle_tolerance
                         || (beta - target[4]).abs() > self.absolute_angle_tolerance
                     {
-                        continue;
-                    }
-                    // The candidate lattice (integer in N) must be the centred lattice:
-                    // Z·V⁻ᵀ integer.
-                    let k = imul(&self.z2p, &itranspose(&iadj(&v)));
-                    if k.iter().flatten().any(|x| x % self.n_centring != 0) {
                         continue;
                     }
                     let d = [t0, t1, t2];
@@ -442,11 +542,11 @@ mod tests {
     #[test]
     fn body_centred_cubic_from_its_niggli_cell() {
         let ks = KnownSymmetry::new(
-            [51.0, 51.0, 51.0, 90.0, 90.0, 90.0],
+            Some([51.0, 51.0, 51.0, 90.0, 90.0, 90.0]),
             SpaceGroup::from_name("I23").unwrap(),
         )
         .unwrap();
-        let p = ks.primitive_lengths();
+        let p = ks.primitive_lengths().unwrap();
         assert!((p[0] - 51.0 * 3f64.sqrt() / 2.0).abs() < 1e-9, "{p:?}");
         // 2-folds of m-3m: 3 along <100>, 6 along <110>.
         assert_eq!(ks.twofolds.len(), 9);
@@ -492,7 +592,7 @@ mod tests {
     #[test]
     fn rejects_the_wrong_cell() {
         let ks = KnownSymmetry::new(
-            [51.7, 76.6, 107.4, 90.0, 90.0, 90.0],
+            Some([51.7, 76.6, 107.4, 90.0, 90.0, 90.0]),
             SpaceGroup::from_name("P212121").unwrap(),
         )
         .unwrap();
@@ -517,10 +617,72 @@ mod tests {
         assert!(ks.find(&wrong).is_none());
         assert!(
             KnownSymmetry::new(
-                [50.0, 60.0, 70.0, 90.0, 100.0, 90.0],
+                Some([50.0, 60.0, 70.0, 90.0, 100.0, 90.0]),
                 SpaceGroup::from_name("P212121").unwrap()
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn lattice_symmetry_without_a_cell() {
+        let r = axis_angle(normalize([1.0, -2.0, 0.5]), 0.8);
+        let h = 25.5;
+        let bcc = rotated([[h, h, h * 1.01], [-h, h, h], [h, -h, h]], &r)
+            .niggli_reduced()
+            .unwrap();
+        let sg = |s: &str| SpaceGroup::from_name(s).unwrap();
+        // Body-centred cubic: matches I23, its subgroups' lattices, not P or F cubic.
+        let i23 = KnownSymmetry::new(None, sg("I23")).unwrap();
+        let (c, _) = i23.symmetrize(&bcc).unwrap();
+        let uc = c.unit_cell();
+        assert!(
+            (uc[0] - 51.17).abs() < 0.2 && (uc[3] - 90.0).abs() < 1e-9,
+            "{uc:?}"
+        );
+        assert!(
+            KnownSymmetry::new(None, sg("P23"))
+                .unwrap()
+                .find(&bcc)
+                .is_none()
+        );
+        assert!(
+            KnownSymmetry::new(None, sg("F23"))
+                .unwrap()
+                .find(&bcc)
+                .is_none()
+        );
+        for sub in ["I4", "I222", "R3", "C2", "P1"] {
+            let ks = KnownSymmetry::new(None, sg(sub)).unwrap();
+            assert!(ks.find(&bcc).is_some(), "{sub}");
+        }
+        // A monoclinic C lattice from its reduced cell.
+        let b = 104f64.to_radians();
+        let mono = [
+            [60.0, 0.0, 0.0],
+            [0.0, 40.0, 0.0],
+            [70.0 * b.cos(), 0.0, 70.0 * b.sin()],
+        ];
+        let prim = rotated(
+            [
+                crate::linalg::scale(crate::linalg::add(mono[0], mono[1]), 0.5),
+                crate::linalg::scale(crate::linalg::sub(mono[0], mono[1]), 0.5),
+                mono[2],
+            ],
+            &r,
+        )
+        .niggli_reduced()
+        .unwrap();
+        let c2 = KnownSymmetry::new(None, sg("C2")).unwrap();
+        let m = c2.find(&prim).unwrap();
+        assert!(m.delta < 1e-6, "{m:?}");
+        let d = mat_mul(&to_f64(&m.v), &prim.a_inv());
+        assert!((norm(d[1]) - 40.0).abs() < 1e-6, "b along the two-fold");
+        assert!(
+            KnownSymmetry::new(None, sg("P222"))
+                .unwrap()
+                .find(&prim)
+                .is_none()
         );
     }
 }

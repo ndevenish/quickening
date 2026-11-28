@@ -392,8 +392,15 @@ its spots reindexed, and refined with its metric constrained. Where it departs:
   `symmetrize_reduce_enlarge` spans the same models.
 - The orientation check between lattices uses the proper rotations of the Laue group,
   as DIALS does with the newer crystal's space group.
-- Not yet: `space_group` without `unit_cell` (DIALS then filters by Bravais type only);
-  `A_matrix`; non-reference centred settings use their own centring's z2p for the
+- **`space_group` without `unit_cell`** (DIALS then filters by Bravais type only, and
+  `max_cell` is estimated as without symmetry): the conventional axes that lie along
+  two-folds of the target's holohedry are chosen from the candidate lattice's own
+  two-folds (Le Page's search: direct and reciprocal rows with indices ≤ 2 in the
+  reduced basis, δ ≤ `max_delta`), the others from all short lattice vectors; the
+  smallest δ wins, then the shortest basis. A candidate with fewer two-folds than the
+  target holohedry is rejected at once. `real_space_grid_search` is skipped (it
+  needs lengths).
+- Not yet: `A_matrix`; non-reference centred settings use their own centring's z2p for the
   primitive lengths, where DIALS uses the reference setting's.
 
 Beyond that (§4.4), several candidates are allowed. Each frame gets its best candidate,
@@ -553,7 +560,9 @@ The powder likelihood is a `screen` feature, judged by usefulness
   counts, RMSDs (to 4–6 digits) and cells (to 0.001 Å) are the same as DIALS'. Every
   spot has the same index up to symmetry, except that on images 1 and 4 quicken chose
   the other hand of P2₁3's indexing ambiguity (the 4-fold that m-3̄ lacks), which is
-  equally valid. 0.06 s against DIALS' 5.9 s (`nproc=1`).
+  equally valid. 0.06 s against DIALS' 5.9 s (`nproc=1`). With `space_group=P213`
+  alone, both index the same 3 images (`fft1d` only) with the same spot counts
+  (196, 34, 62) and RMSDs.
 - **albion with a cell, 2026-11-29** (`unit_cell=51.07,51.07,51.07,90,90,90
   space_group=I23`, DIALS' `strong.refl`): quicken indexes 461 images (20642 spots;
   270 with `fft1d`, 191 with `real_space_grid_search`), DIALS 462 (20648; 270 and

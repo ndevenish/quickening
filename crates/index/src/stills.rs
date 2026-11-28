@@ -292,8 +292,10 @@ impl Frame<'_> {
                 sols.iter().map(|d| d.bvec()).collect()
             }
             Method::RealSpaceGridSearch => {
-                let s = sym.ok_or("real_space_grid_search needs a unit cell")?;
-                real_space_grid_search(&rlps, &s.primitive_lengths())
+                let lengths = sym
+                    .and_then(KnownSymmetry::primitive_lengths)
+                    .ok_or("real_space_grid_search needs a unit cell")?;
+                real_space_grid_search(&rlps, &lengths)
             }
         };
         *d_min = idx.iter().map(|&i| self.obs[i].d()).reduce(f64::min);
@@ -540,12 +542,12 @@ mod tests {
     fn indexes_with_known_symmetry() {
         let (geom, obs, n_sim) = simulated();
         let ks = KnownSymmetry::new(
-            [51.0, 62.0, 73.0, 90.0, 90.0, 90.0],
+            Some([51.0, 62.0, 73.0, 90.0, 90.0, 90.0]),
             crate::symmetry::SpaceGroup::from_name("P212121").unwrap(),
         )
         .unwrap();
         for method in [Method::Fft1d, Method::RealSpaceGridSearch] {
-            let mut p = Params::new(ks.max_cell());
+            let mut p = Params::new(ks.max_cell().unwrap());
             p.method = method;
             p.symmetry = Some(Arc::new(ks.clone()));
             let r = index_still(&geom, &obs, &p).unwrap();

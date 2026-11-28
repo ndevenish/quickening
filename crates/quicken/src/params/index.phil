@@ -31,8 +31,7 @@ indexing {
   known_symmetry {
     space_group = None
       .type = space_group
-      .help = "Target space group for indexing. Needs unit_cell (quicken: a space"
-              "group alone is not yet supported)."
+      .help = "Target space group for indexing."
     unit_cell = None
       .type = unit_cell
       .help = "Target unit cell for indexing, in the setting of space_group."

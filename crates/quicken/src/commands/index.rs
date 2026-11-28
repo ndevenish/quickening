@@ -171,10 +171,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
 
     let ix = &params.indexing;
     let symmetry = known_symmetry(&ix.known_symmetry)?;
-    let max_cell = match (ix.max_cell, &symmetry) {
+    let max_cell = match (
+        ix.max_cell,
+        symmetry.as_ref().and_then(KnownSymmetry::max_cell),
+    ) {
         (Some(Auto::Value(v)), _) => v,
-        (_, Some(s)) => {
-            let v = s.max_cell();
+        (_, Some(v)) => {
             info!("Using max_cell: {v:.1} Å");
             v
         }
@@ -222,7 +224,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     for m in &params.method {
         match m.as_str() {
             "fft1d" => methods.push(Method::Fft1d),
-            "real_space_grid_search" if sp.symmetry.is_some() => {
+            "real_space_grid_search"
+                if sp.symmetry.as_ref().is_some_and(|s| s.unit_cell.is_some()) =>
+            {
                 methods.push(Method::RealSpaceGridSearch);
             }
             "real_space_grid_search" => {}
@@ -365,23 +369,21 @@ fn known_symmetry(
 ) -> Result<Option<KnownSymmetry>, String> {
     let (cell, sg) = match (&p.unit_cell, &p.space_group) {
         (None, None) => return Ok(None),
-        (Some(c), Some(g)) => (c, g),
+        (c, Some(g)) => (c, g),
         (Some(_), None) => return Err("unit_cell needs space_group".into()),
-        (None, Some(_)) => {
-            return Err("space_group without unit_cell: not yet supported by quicken".into());
-        }
     };
-    let cell = UnitCell::parse(cell)?;
+    let cell = cell.as_deref().map(UnitCell::parse).transpose()?;
     let sg = SpaceGroup::from_name(sg)?;
-    let mut ks = KnownSymmetry::new(cell.params, sg)?;
+    let mut ks = KnownSymmetry::new(cell.map(|c| c.params), sg)?;
     ks.relative_length_tolerance = p.relative_length_tolerance;
     ks.absolute_angle_tolerance = p.absolute_angle_tolerance;
     ks.max_delta = p.max_delta;
     info!(
-        "Target symmetry: {} ({}), unit cell {:?}",
+        "Target symmetry: {} ({}), unit cell {}",
         ks.space_group.xhm,
         ks.hall_symbol().trim(),
         ks.unit_cell
+            .map_or("not given".into(), |c| format!("{c:?}"))
     );
     Ok(Some(ks))
 }
