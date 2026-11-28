@@ -8,6 +8,7 @@ use quicken_index::cell::Candidate;
 use quicken_index::geometry::{FlatPanel, Spot};
 use quicken_index::powder::{self, Background, Fit, Model, Pool, Settings};
 use quicken_screen::rings::ICE_D;
+use rayon::prelude::*;
 use tracing::{info, warn};
 
 use super::cells_file::{
@@ -74,16 +75,13 @@ impl Collector {
             }
             return Ok(None);
         }
-        let mut candidates = c
+        let candidates = c
             .candidate
             .iter()
             .enumerate()
             .map(|(i, s)| Candidate::parse(s, &format!("cell {}", i + 1)))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("cell.candidate: {e}"))?;
-        if c.decoy {
-            candidates.push(powder::decoy(&candidates[0])?);
-        }
         Ok(Some(Collector {
             candidates,
             panel: None,
@@ -336,6 +334,9 @@ impl Collector {
             runner_up: None,
             ln_bayes_factor: None,
             ln_bayes_factor_bootstrap_5pct: None,
+            best_decoy: None,
+            ln_bayes_factor_over_decoys: None,
+            ln_bayes_factor_over_decoys_bootstrap_5pct: None,
             candidates: None,
             histogram: None,
         };
@@ -540,7 +541,7 @@ impl Collector {
             .iter()
             .map(|cand| Model::new(cand, &settings, &bg))
             .collect();
-        let n_real = self.candidates.len() - usize::from(c.decoy);
+        let n_real = self.candidates.len();
         let name = |i: usize| self.candidates[i].name.as_str();
         let warnings = &mut out.warnings;
         for i in 0..n_real {
@@ -573,8 +574,40 @@ impl Collector {
                 f
             })
             .collect();
-        let real: Vec<&Fit> = fits[..n_real].iter().collect();
+        let real: Vec<&Fit> = fits.iter().collect();
         let cmp = powder::compare(&real, N_BOOT);
+        let best = cmp.order[0];
+        let second = cmp.order.get(1).copied();
+        // Calibration: the best against wrong cells of its own kind, fitted the same
+        // way (docs/indexing.md §2.5).
+        // Not worth calibrating a candidate that does not fit at all.
+        let n_decoys = if c.decoy && fits[best].llr >= 2.5 * (pool.frames.len() as f64).ln() {
+            c.decoys
+        } else {
+            0
+        };
+        let decoy_cands = powder::decoys(&self.candidates[best], n_decoys, settings.scale_sigma);
+        let start = std::time::Instant::now();
+        let decoy_fits: Vec<Fit> = decoy_cands
+            .par_iter()
+            .map(|d| Model::new(d, &settings, &bg).fit(&pool, c.search_frames))
+            .collect();
+        if n_decoys > 0 {
+            info!(
+                "  fitted {n_decoys} decoys of {} in {:.1} s",
+                self.candidates[best].name,
+                start.elapsed().as_secs_f64()
+            );
+        }
+        // The best decoy, and the best candidate's margin over it.
+        let over_decoys = (!decoy_fits.is_empty()).then(|| {
+            let score = |f: &Fit| f.llr + f.log_prior;
+            let top = (0..decoy_fits.len())
+                .max_by(|&a, &b| score(&decoy_fits[a]).total_cmp(&score(&decoy_fits[b])))
+                .unwrap_or(0);
+            let (d, low) = powder::margin(&fits[best], &decoy_fits[top], N_BOOT);
+            (top, d, low)
+        });
         let name_w = self
             .candidates
             .iter()
@@ -586,7 +619,12 @@ impl Collector {
             "  {:<name_w$}  {:>10}  {:>9}  {:>15}  {:>8}  {:>5}  {:>9}",
             "cell", "ln LR", "posterior", "beam offset px", "scale", "w", "σ (1/Å)"
         );
-        for (k, (f, cand)) in fits.iter().zip(&self.candidates).enumerate() {
+        for (k, (f, cand)) in fits
+            .iter()
+            .chain(&decoy_fits)
+            .zip(self.candidates.iter().chain(&decoy_cands))
+            .enumerate()
+        {
             let p = f.params;
             let post = cmp
                 .posterior
@@ -599,8 +637,6 @@ impl Collector {
         }
         // ln LR against no lattice is a profile likelihood over 5 fitted parameters.
         let fit_threshold = 2.5 * (pool.frames.len() as f64).ln();
-        let best = cmp.order[0];
-        let second = cmp.order.get(1).copied();
         let fits_at_all = fits[best].llr >= fit_threshold;
         if !fits_at_all {
             warnings.push(Warning {
@@ -613,38 +649,37 @@ impl Collector {
                 ),
             });
         }
-        let decoy_beats_best = c.decoy && fits[n_real].llr >= fits[best].llr;
-        if c.decoy {
-            let d = &fits[n_real];
-            let beaten: Vec<&str> = (0..n_real)
-                .filter(|&i| d.llr >= fits[i].llr)
-                .map(name)
-                .collect();
-            if !beaten.is_empty() {
-                warnings.push(Warning {
-                    code: WarningCode::DecoyCompetitive,
-                    message: format!(
-                        "the decoy (a wrong cell) scores as well as {}: {}",
-                        beaten.join(", "),
-                        if decoy_beats_best {
-                            "no candidate can be trusted"
-                        } else {
-                            "they don't fit"
-                        }
-                    ),
-                });
-            }
+        // The best stands out from its decoys.
+        let calibrated = over_decoys.is_none_or(|(_, _, low)| low > c.decisive);
+        if let Some((top, delta, low)) = over_decoys
+            && !calibrated
+        {
+            warnings.push(Warning {
+                code: WarningCode::DecoyCompetitive,
+                message: format!(
+                    "{} does not stand out from {n_decoys} decoys (wrong cells of the same \
+                     kind): ln B {delta:.1} over the best, {} (bootstrap 5%: {low:.1}), not \
+                     above {}; its fit is not evidence for its cell",
+                    name(best),
+                    decoy_cands[top].name,
+                    c.decisive
+                ),
+            });
         }
         let status = if !fits_at_all {
             Status::NoFit
-        } else if decoy_beats_best || second.is_some_and(|_| cmp.delta_low <= c.decisive) {
+        } else if !calibrated || second.is_some_and(|_| cmp.delta_low <= c.decisive) {
             Status::NotDecisive
         } else {
             Status::Decisive
         };
         let bc = self.beam_centre;
         let cand_fit = |k: usize| {
-            let (cand, f) = (&self.candidates[k], &fits[k]);
+            let (cand, f) = if k < n_real {
+                (&self.candidates[k], &fits[k])
+            } else {
+                (&decoy_cands[k - n_real], &decoy_fits[k - n_real])
+            };
             let p = f.params;
             let mut implied = cand.cell.params;
             for v in &mut implied[..3] {
@@ -665,6 +700,12 @@ impl Collector {
                 w: p.w,
                 sigma: p.sigma,
             }
+        };
+        let decoy_text = match over_decoys {
+            Some((_, d, low)) => {
+                format!(", ln B {d:.0} over its best decoy (bootstrap 5%: {low:.0})")
+            }
+            None => String::new(),
         };
         let cell_text = |k: usize| {
             let cand = &self.candidates[k];
@@ -692,31 +733,28 @@ impl Collector {
         };
         let n_frames = pool.frames.len();
         let summary = match (status, second) {
-            (Status::Decisive, Some(s)) => {
-                format!(
-                    "{}: decisive, {}; {n_frames} frames",
-                    cell_text(best),
-                    versus(s)
-                )
-            }
-            (Status::Decisive, None) => {
-                format!(
-                    "{}: fits (the only candidate); {n_frames} frames",
-                    cell_text(best)
-                )
-            }
+            (Status::Decisive, Some(s)) => format!(
+                "{}: decisive, {}{decoy_text}; {n_frames} frames",
+                cell_text(best),
+                versus(s)
+            ),
+            (Status::Decisive, None) => format!(
+                "{}: fits (the only candidate){decoy_text}; {n_frames} frames",
+                cell_text(best)
+            ),
             (Status::NotDecisive, Some(s)) => format!(
-                "not decisive: best {}, {}{}; {n_frames} frames",
+                "not decisive: best {}, {}{decoy_text}{}; {n_frames} frames",
                 cell_text(best),
                 versus(s),
-                if decoy_beats_best {
-                    ", and a decoy cell scores as well"
-                } else {
+                if calibrated {
                     ""
+                } else {
+                    ": no better than wrong cells of its kind"
                 }
             ),
             (Status::NotDecisive, None) => format!(
-                "not decisive: {} fits no better than a decoy cell; {n_frames} frames",
+                "not decisive: {}{decoy_text}: no better than wrong cells of its kind; \
+                 {n_frames} frames",
                 cell_text(best)
             ),
             _ => format!(
@@ -730,7 +768,12 @@ impl Collector {
         // JSON has no infinity (one candidate: no runner-up).
         out.ln_bayes_factor = Some(cmp.delta).filter(|v| v.is_finite());
         out.ln_bayes_factor_bootstrap_5pct = Some(cmp.delta_low).filter(|v| v.is_finite());
-        out.candidates = Some((0..self.candidates.len()).map(cand_fit).collect());
+        out.candidates = Some((0..n_real + decoy_fits.len()).map(cand_fit).collect());
+        if let Some((top, d, low)) = over_decoys {
+            out.best_decoy = Some(decoy_cands[top].name.clone());
+            out.ln_bayes_factor_over_decoys = Some(d);
+            out.ln_bayes_factor_over_decoys_bootstrap_5pct = Some(low);
+        }
         if c.histogram {
             out.histogram = Some(histogram(
                 &self.candidates,

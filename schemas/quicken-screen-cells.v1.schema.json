@@ -167,6 +167,29 @@
       "format": "double",
       "description": "Its frame-bootstrap 5th percentile; null if no runner-up."
     },
+    "best_decoy": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The best candidate's decoy that scores best: a wrong cell of the same kind (its\nspace group, its cell's shape changed). Null without decoys (`cell.decoy`), or\nwhen no candidate fits."
+    },
+    "ln_bayes_factor_over_decoys": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double",
+      "description": "ln Bayes factor of the best candidate over `best_decoy` (negative: the decoy\nscores better); null without decoys."
+    },
+    "ln_bayes_factor_over_decoys_bootstrap_5pct": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double",
+      "description": "Its frame-bootstrap 5th percentile; null without decoys."
+    },
     "candidates": {
       "type": [
         "array",
@@ -175,7 +198,7 @@
       "items": {
         "$ref": "#/$defs/CandidateFit"
       },
-      "description": "Every candidate as given, then the decoy (if `cell.decoy`). Null if not fitted."
+      "description": "Every candidate as given, then the best candidate's `cell.decoys` decoys (if\n`cell.decoy`). Null if not fitted."
     },
     "histogram": {
       "anyOf": [
@@ -213,6 +236,9 @@
     "runner_up",
     "ln_bayes_factor",
     "ln_bayes_factor_bootstrap_5pct",
+    "best_decoy",
+    "ln_bayes_factor_over_decoys",
+    "ln_bayes_factor_over_decoys_bootstrap_5pct",
     "candidates"
   ],
   "title": "quicken screen output.cells",
@@ -224,7 +250,7 @@
         {
           "type": "string",
           "const": "decisive",
-          "description": "The best candidate beats the runner-up by `cell.decisive` in 95% of a frame\nbootstrap, fits better than no lattice, and beats the decoy."
+          "description": "The best candidate beats the runner-up by `cell.decisive` in 95% of a frame\nbootstrap, fits better than no lattice, and (with `cell.decoy`) beats its best\ndecoy by `cell.decisive` in 95% of the bootstrap too."
         },
         {
           "type": "string",
@@ -281,7 +307,7 @@
         {
           "type": "string",
           "const": "decoy_competitive",
-          "description": "The decoy (a wrong cell) scores as well as a candidate."
+          "description": "The best candidate does not stand out from its decoys (wrong cells of the same\nkind)."
         }
       ]
     },
@@ -389,6 +415,11 @@
         "decoy": {
           "type": "boolean"
         },
+        "decoys": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
         "histogram": {
           "type": "boolean"
         }
@@ -408,6 +439,7 @@
         "search_frames",
         "decisive",
         "decoy",
+        "decoys",
         "histogram"
       ],
       "description": "`cell`: the candidate-cell likelihood (docs/indexing.md §2)."
@@ -492,7 +524,7 @@
         },
         "decoy": {
           "type": "boolean",
-          "description": "The decoy: a perturbed copy of a candidate, which should not fit."
+          "description": "A decoy of the best candidate: its cell with the shape changed, a wrong cell of\nthe same kind (named `<best>~<n>`)."
         },
         "ln_lr": {
           "type": "number",

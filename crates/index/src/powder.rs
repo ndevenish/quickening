@@ -478,6 +478,47 @@ impl<'a> Model<'a> {
     /// Nelder–Mead on the per-frame model from the best grid points, on the subsample
     /// and then on up to four times as many frames.
     pub fn fit(&self, pool: &Pool, search_frames: usize) -> Fit {
+        self.fit_inner(pool, search_frames, None)
+    }
+
+    /// [`Model::fit`] with the beam-centre offset fixed at `(dx, dy)` (px), as for
+    /// decoys fitted at their candidate's geometry.
+    pub fn fit_at(&self, pool: &Pool, search_frames: usize, dx: f64, dy: f64) -> Fit {
+        self.fit_inner(pool, search_frames, Some((dx, dy)))
+    }
+
+    /// Minimise the negated log posterior from `start`, over all five parameters or,
+    /// with `fixed`, with the beam-centre offset held.
+    fn minimise(
+        &self,
+        pool: &Pool,
+        start: &Params,
+        steps: [f64; 5],
+        max_evals: usize,
+        fixed: bool,
+    ) -> ([f64; 5], f64) {
+        let sigma0 = self.settings.sigma_q;
+        let v0 = pack(start, sigma0);
+        if fixed {
+            let full = |v: &[f64; 3]| [v0[0], v0[1], v[0], v[1], v[2]];
+            let (v, f) = nelder_mead(
+                |v| -self.objective(pool, &unpack(&full(v), sigma0)),
+                [v0[2], v0[3], v0[4]],
+                [steps[2], steps[3], steps[4]],
+                max_evals * 3 / 5,
+            );
+            (full(&v), f)
+        } else {
+            nelder_mead(
+                |v| -self.objective(pool, &unpack(v, sigma0)),
+                v0,
+                steps,
+                max_evals,
+            )
+        }
+    }
+
+    fn fit_inner(&self, pool: &Pool, search_frames: usize, offset: Option<(f64, f64)>) -> Fit {
         let s = self.settings;
         let sub = pool.subsample(search_frames);
         let sigma0 = s.sigma_q;
@@ -504,10 +545,13 @@ impl<'a> Model<'a> {
             }
         };
         let (ls, bs) = (axis(n_s, scale_range), axis(n_b, bc_range));
-        let centres: Vec<(f64, f64)> = bs
-            .iter()
-            .flat_map(|&x| bs.iter().map(move |&y| (x, y)))
-            .collect();
+        let centres: Vec<(f64, f64)> = match offset {
+            Some(o) => vec![o],
+            None => bs
+                .iter()
+                .flat_map(|&x| bs.iter().map(move |&y| (x, y)))
+                .collect(),
+        };
         let h_step = wide / 4.0;
         let (h_lo, h_hi) = (s.q_min * 0.95, s.q_max * 1.05);
         let n_h = ((h_hi - h_lo) / h_step) as usize + 1;
@@ -563,13 +607,6 @@ impl<'a> Model<'a> {
                 break;
             }
         }
-        fn negated<'p>(
-            m: &'p Model,
-            pool: &'p Pool,
-            sigma0: f64,
-        ) -> impl Fn(&[f64; 5]) -> f64 + 'p {
-            move |v| -m.objective(pool, &unpack(v, sigma0))
-        }
         let steps = [
             (bc_step / 2.0).min(s.beam_centre_sigma.max(0.05)),
             (bc_step / 2.0).min(s.beam_centre_sigma.max(0.05)),
@@ -579,18 +616,19 @@ impl<'a> Model<'a> {
         ];
         let mut best: Option<([f64; 5], f64)> = None;
         for st in starts {
-            let (v, fv) = nelder_mead(negated(self, &sub, sigma0), pack(&st, sigma0), steps, 200);
+            let (v, fv) = self.minimise(&sub, &st, steps, 200, offset.is_some());
             if best.is_none_or(|b| fv < b.1) {
                 best = Some((v, fv));
             }
         }
         let (v, _) = best.unwrap_or((pack(&grid[0].1, sigma0), 0.0));
         let polish = pool.subsample(4 * search_frames);
-        let (v, _) = nelder_mead(
-            negated(self, &polish, sigma0),
-            v,
+        let (v, _) = self.minimise(
+            &polish,
+            &unpack(&v, sigma0),
             steps.map(|x| x / 3.0),
             120,
+            offset.is_some(),
         );
         let params = unpack(&v, sigma0);
         let per_frame = self.per_frame(pool, &params);
@@ -722,32 +760,7 @@ pub fn compare(fits: &[&Fit], n_boot: usize) -> Comparison {
     let lse = log_sum_exp(&scores);
     let posterior = scores.iter().map(|s| (s - lse).exp()).collect();
     let (delta, delta_low) = match order[..] {
-        [a, b, ..] => {
-            let d: Vec<f64> = fits[a]
-                .per_frame
-                .iter()
-                .zip(&fits[b].per_frame)
-                .map(|(x, y)| x - y)
-                .collect();
-            let n = d.len();
-            let mut rng = 0x9e37_79b9_7f4a_7c15u64;
-            let mut sums: Vec<f64> = (0..n_boot)
-                .map(|_| {
-                    (0..n)
-                        .map(|_| {
-                            rng ^= rng << 13;
-                            rng ^= rng >> 7;
-                            rng ^= rng << 17;
-                            d[(rng % n as u64) as usize]
-                        })
-                        .sum::<f64>()
-                })
-                .collect();
-            sums.sort_by(f64::total_cmp);
-            let prior = fits[a].log_prior - fits[b].log_prior;
-            let low = sums.get(n_boot / 20).map_or(f64::NAN, |s| s + prior);
-            (scores[a] - scores[b], low)
-        }
+        [a, b, ..] => margin(fits[a], fits[b], n_boot),
         _ => (f64::INFINITY, f64::INFINITY),
     };
     Comparison {
@@ -756,6 +769,39 @@ pub fn compare(fits: &[&Fit], n_boot: usize) -> Comparison {
         delta,
         delta_low,
     }
+}
+
+/// ln Bayes factor of `a` over `b` (log posteriors), and its 5th percentile over a
+/// bootstrap of whole frames (`n_boot` times); negative when `b` scores better.
+pub fn margin(a: &Fit, b: &Fit, n_boot: usize) -> (f64, f64) {
+    let d: Vec<f64> = a
+        .per_frame
+        .iter()
+        .zip(&b.per_frame)
+        .map(|(x, y)| x - y)
+        .collect();
+    let n = d.len();
+    let prior = a.log_prior - b.log_prior;
+    let delta = a.llr + a.log_prior - (b.llr + b.log_prior);
+    if n == 0 {
+        return (delta, delta);
+    }
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut sums: Vec<f64> = (0..n_boot)
+        .map(|_| {
+            (0..n)
+                .map(|_| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    d[(rng % n as u64) as usize]
+                })
+                .sum::<f64>()
+        })
+        .collect();
+    sums.sort_by(f64::total_cmp);
+    let low = sums.get(n_boot / 20).map_or(f64::NAN, |s| s + prior);
+    (delta, low)
 }
 
 /// How alike two candidates' line patterns are: the largest correlation of their
@@ -789,18 +835,98 @@ pub fn similarity(a: &Model, b: &Model) -> f64 {
     best
 }
 
-/// A decoy: the candidate's cell with its edges scaled by fixed factors (8–12% off),
-/// same angles and space group; a wrong cell of a similar kind.
-pub fn decoy(c: &Candidate) -> Result<Candidate, String> {
-    let mut p = c.cell.params;
-    for (v, f) in p.iter_mut().zip([1.11, 0.92, 1.08]) {
-        *v *= f;
+/// `n` decoys of a candidate for calibration (docs/indexing.md §2.5): wrong cells of
+/// the same kind. Same space group, so the same absences and multiplicities, and so
+/// about as many lines; the free cell parameters of its lattice system moved. Non-cubic
+/// decoys change shape at about the same volume (edges moved 6–12% apart, the
+/// isotropic part removed, angles by 2–5°); a cubic cell has only its edge, which moves
+/// 2.5–4.5 scale-prior σ (at least 6%), beyond what the fitted scale reaches.
+/// Deterministic.
+pub fn decoys(c: &Candidate, n: usize, scale_sigma: f64) -> Vec<Candidate> {
+    let [a, b, cc, al, be, ga] = c.cell.params;
+    let near = |x: f64, y: f64| (x - y).abs() < 1e-3 * x.max(y);
+    // Which edges and angles are free; equal edges share one parameter.
+    #[derive(Clone, Copy, PartialEq)]
+    enum System {
+        Triclinic,
+        Monoclinic,
+        Orthorhombic,
+        Tetragonal,
+        Hexagonal,
+        Rhombohedral,
+        Cubic,
     }
-    Ok(Candidate {
-        name: "decoy".into(),
-        cell: crate::cell::UnitCell::new(p)?,
-        group: c.group.clone(),
-    })
+    let system = match c.group.number {
+        1..=2 => System::Triclinic,
+        3..=15 => System::Monoclinic,
+        16..=74 => System::Orthorhombic,
+        75..=142 => System::Tetragonal,
+        143..=167 if near(a, b) && near(b, cc) && !near(ga, 120.0) => System::Rhombohedral,
+        143..=194 => System::Hexagonal,
+        _ => System::Cubic,
+    };
+    let mut rng = 0x2545_f491_4f6c_dd1du64;
+    let mut u = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let sign = |x: f64| if x < 0.5 { -1.0 } else { 1.0 };
+        // ln factors of a, b, c.
+        let e: [f64; 3] = match system {
+            System::Cubic => {
+                let lo = (2.5 * scale_sigma).max(0.06);
+                let f = sign(u()) * (lo + 0.8 * lo * u());
+                [f; 3]
+            }
+            System::Tetragonal | System::Hexagonal => {
+                // a moves t, c moves −2t: the volume is kept.
+                let t = sign(u()) * (0.06 + 0.06 * u()) / 3.0;
+                [t, t, -2.0 * t]
+            }
+            System::Rhombohedral => [0.0; 3],
+            _ => {
+                let mut e = [u() - 0.5, u() - 0.5, u() - 0.5];
+                let mean = e.iter().sum::<f64>() / 3.0;
+                e.iter_mut().for_each(|x| *x -= mean);
+                let spread = h_max(&e) - e.iter().copied().fold(0.0, f64::min);
+                if spread < 1e-3 {
+                    continue;
+                }
+                let k = (0.06 + 0.06 * u()) / spread;
+                e.map(|x| x * k)
+            }
+        };
+        let mut d = |deg: f64| sign(u()) * (2.0 + 3.0 * u()) + deg;
+        let angles = match system {
+            System::Triclinic => [d(al), d(be), d(ga)],
+            System::Monoclinic => [al, d(be), ga],
+            System::Rhombohedral => {
+                let x = d(al);
+                [x; 3]
+            }
+            _ => [al, be, ga],
+        };
+        let p = [
+            a * e[0].exp(),
+            b * e[1].exp(),
+            cc * e[2].exp(),
+            angles[0],
+            angles[1],
+            angles[2],
+        ];
+        if let Ok(cell) = crate::cell::UnitCell::new(p) {
+            out.push(Candidate {
+                name: format!("{}~{}", c.name, out.len() + 1),
+                cell,
+                group: c.group.clone(),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -937,7 +1063,7 @@ mod tests {
         }
         assert!(pool.n_spots() > 10_000, "{}", pool.n_spots());
         let bg = Background::new(&pool, &settings);
-        let models: Vec<Model> = [&ccp, &tdo, &hewl, &decoy(&ccp).unwrap()]
+        let models: Vec<Model> = [&ccp, &tdo, &hewl]
             .iter()
             .map(|c| Model::new(c, &settings, &bg))
             .collect();
@@ -953,6 +1079,27 @@ mod tests {
         assert!((p.scale - 1.0).abs() < 0.001, "{p:?}");
         assert!(p.w > 0.4, "{p:?}");
         assert!(similarity(&models[0], &models[1]) < 0.5);
+        // Calibration: the true cell stands out from its decoys; a wrong one doesn't.
+        let over_decoys = |c: &Candidate, f: &Fit| {
+            let ds: Vec<Fit> = decoys(c, 4, settings.scale_sigma)
+                .iter()
+                .map(|d| Model::new(d, &settings, &bg).fit(&pool, 150))
+                .collect();
+            let top = ds
+                .iter()
+                .max_by(|a, b| (a.llr + a.log_prior).total_cmp(&(b.llr + b.log_prior)))
+                .unwrap();
+            let m = compare(&[f, top], 200);
+            if m.order[0] == 0 {
+                m.delta_low
+            } else {
+                -m.delta
+            }
+        };
+        let ccp_low = over_decoys(&ccp, &fits[0]);
+        assert!(ccp_low > 4.6, "{ccp_low}");
+        let hewl_low = over_decoys(&hewl, &fits[2]);
+        assert!(hewl_low < 4.6, "{hewl_low}");
     }
 }
 
@@ -1016,5 +1163,57 @@ mod ring_tests {
         assert_eq!(on[60..].iter().filter(|&&b| b).count(), 12);
         assert_eq!(on[..60].iter().filter(|&&b| b).count(), 0);
         assert!(ring_spots(&spots[..60], 2.0, 6).iter().all(|&b| !b));
+    }
+}
+
+#[cfg(test)]
+mod decoy_tests {
+    use super::*;
+
+    #[test]
+    fn decoys_keep_the_lattice_system_and_change_the_pattern() {
+        let cands = [
+            "51.7 76.6 107.4 90 90 90 P212121",
+            "77.4 77.4 37.5 90 90 90 P43212",
+            "114.3 114.3 98.2 90 90 120 P3121",
+            "50 50 50 80 80 80 R3:R",
+            "51.0 51.0 51.0 90 90 90 I213",
+            "40 50 60 90 105 90 C2",
+            "40 50 60 80 95 110 P1",
+        ];
+        for s in cands {
+            let c = Candidate::parse(s, "x").unwrap();
+            let ds = decoys(&c, 8, 0.022);
+            assert_eq!(ds.len(), 8);
+            let [a, b, cc, al, be, ga] = c.cell.params;
+            for d in &ds {
+                let [da, db, dc, dal, dbe, dga] = d.cell.params;
+                assert_eq!(d.group, c.group, "{s}");
+                let same = |x: f64, y: f64, dx: f64, dy: f64| (x == y) == ((dx - dy).abs() < 1e-9);
+                // Equal edges and fixed angles stay so.
+                assert!(
+                    same(a, b, da, db) && same(b, cc, db, dc),
+                    "{s}: {:?}",
+                    d.cell.params
+                );
+                for (x, dx) in [(al, dal), (be, dbe), (ga, dga)] {
+                    if x == 90.0 || x == 120.0 {
+                        assert_eq!(x, dx, "{s}: {:?}", d.cell.params);
+                    }
+                }
+                // Not a rescaled copy within reach of the scale fit.
+                let e = [(da / a).ln(), (db / b).ln(), (dc / cc).ln()];
+                let spread = h_max(&e) - e.iter().copied().fold(f64::INFINITY, f64::min);
+                let angle = (dal - al).abs().max((dbe - be).abs()).max((dga - ga).abs());
+                assert!(
+                    spread > 0.05 || angle >= 2.0 || e[0].abs() >= 0.06,
+                    "{s}: {:?}",
+                    d.cell.params
+                );
+            }
+            // Deterministic and not all alike.
+            assert_eq!(ds, decoys(&c, 8, 0.022));
+            assert!(ds.windows(2).any(|w| w[0].cell != w[1].cell));
+        }
     }
 }

@@ -69,7 +69,17 @@ pub struct CellsFile {
     pub ln_bayes_factor: Option<f64>,
     /// Its frame-bootstrap 5th percentile; null if no runner-up.
     pub ln_bayes_factor_bootstrap_5pct: Option<f64>,
-    /// Every candidate as given, then the decoy (if `cell.decoy`). Null if not fitted.
+    /// The best candidate's decoy that scores best: a wrong cell of the same kind (its
+    /// space group, its cell's shape changed). Null without decoys (`cell.decoy`), or
+    /// when no candidate fits.
+    pub best_decoy: Option<String>,
+    /// ln Bayes factor of the best candidate over `best_decoy` (negative: the decoy
+    /// scores better); null without decoys.
+    pub ln_bayes_factor_over_decoys: Option<f64>,
+    /// Its frame-bootstrap 5th percentile; null without decoys.
+    pub ln_bayes_factor_over_decoys_bootstrap_5pct: Option<f64>,
+    /// Every candidate as given, then the best candidate's `cell.decoys` decoys (if
+    /// `cell.decoy`). Null if not fitted.
     pub candidates: Option<Vec<CandidateFit>>,
     /// Only with `cell.histogram=True` (MBs), for `tools/plot_cells.py`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,7 +91,8 @@ pub struct CellsFile {
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     /// The best candidate beats the runner-up by `cell.decisive` in 95% of a frame
-    /// bootstrap, fits better than no lattice, and beats the decoy.
+    /// bootstrap, fits better than no lattice, and (with `cell.decoy`) beats its best
+    /// decoy by `cell.decisive` in 95% of the bootstrap too.
     Decisive,
     /// The candidates were fitted, but the best is not decisive.
     NotDecisive,
@@ -108,7 +119,8 @@ pub enum WarningCode {
     SimilarLines,
     /// The best candidate fits no better than no lattice.
     NoCandidateFits,
-    /// The decoy (a wrong cell) scores as well as a candidate.
+    /// The best candidate does not stand out from its decoys (wrong cells of the same
+    /// kind).
     DecoyCompetitive,
 }
 
@@ -147,7 +159,8 @@ pub struct CandidateFit {
     pub unit_cell: [f64; 6],
     /// Hermann–Mauguin symbol.
     pub space_group: String,
-    /// The decoy: a perturbed copy of a candidate, which should not fit.
+    /// A decoy of the best candidate: its cell with the shape changed, a wrong cell of
+    /// the same kind (named `<best>~<n>`).
     pub decoy: bool,
     /// Log-likelihood ratio against no lattice, at the best fit.
     pub ln_lr: f64,
@@ -236,6 +249,9 @@ mod tests {
             runner_up: None,
             ln_bayes_factor: None,
             ln_bayes_factor_bootstrap_5pct: None,
+            best_decoy: None,
+            ln_bayes_factor_over_decoys: None,
+            ln_bayes_factor_over_decoys_bootstrap_5pct: None,
             candidates: None,
             histogram: None,
         };

@@ -7,6 +7,8 @@
 //! `--profile` also prints each candidate's log posterior over the scale (offset 0,
 //! w 0.5, σ at its start). `--search N` sets the search frames (default 1000);
 //! `--d-max`, `--d-min` (Å) narrow the window, `--sigma M` multiplies the start σ.
+//! `--decoys N` also fits N decoys of each candidate at its beam offset (`--free`:
+//! with the offset fitted too) and prints the margin over the best one.
 
 use quicken_index::cell::Candidate;
 use quicken_index::powder::{self, Background, Model, Params, Pool};
@@ -14,7 +16,8 @@ use quicken_index::powder::{self, Background, Model, Params, Pool};
 fn main() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let profile = args.iter().any(|a| a == "--profile");
-    args.retain(|a| a != "--profile");
+    let free = args.iter().any(|a| a == "--free");
+    args.retain(|a| a != "--profile" && a != "--free");
     let mut search = 1000;
     if let Some(i) = args.iter().position(|a| a == "--search") {
         search = args
@@ -33,6 +36,7 @@ fn main() -> Result<(), String> {
     let d_min = opt("--d-min");
     let sigma_mult = opt("--sigma");
     let scale_sigma = opt("--scale-sigma");
+    let n_decoys = opt("--decoys").map_or(0, |v| v as usize);
     let (path, cands) = args
         .split_first()
         .ok_or("usage: cells_fit pool.bin CANDIDATE...")?;
@@ -101,6 +105,46 @@ fn main() -> Result<(), String> {
             p.sigma,
             t.elapsed().as_secs_f64()
         );
+        if n_decoys > 0 {
+            let t = std::time::Instant::now();
+            let mut ds: Vec<(String, powder::Fit)> =
+                powder::decoys(c, n_decoys, settings.scale_sigma)
+                    .iter()
+                    .map(|d| {
+                        let dm = Model::new(d, &settings, &bg);
+                        let df = if free {
+                            dm.fit(&pool, search)
+                        } else {
+                            dm.fit_at(&pool, search, p.dx, p.dy)
+                        };
+                        let cp = d.cell.params;
+                        (
+                            format!(
+                                "{:.1} {:.1} {:.1} {:.1} {:.1} {:.1} scale {:.4} w {:.2}",
+                                cp[0],
+                                cp[1],
+                                cp[2],
+                                cp[3],
+                                cp[4],
+                                cp[5],
+                                df.params.scale,
+                                df.params.w
+                            ),
+                            df,
+                        )
+                    })
+                    .collect();
+            ds.sort_by(|a, b| (b.1.llr + b.1.log_prior).total_cmp(&(a.1.llr + a.1.log_prior)));
+            for (name, df) in &ds {
+                println!("    decoy ln LR {:9.1}  {name}", df.llr);
+            }
+            let (d, low) = powder::margin(&f, &ds[0].1, 1000);
+            println!(
+                "    {} over its best decoy: {d:.1} (bootstrap 5% {low:.1}; {:.1} s)",
+                c.name,
+                t.elapsed().as_secs_f64()
+            );
+        }
         fits.push(f);
     }
     let cmp = powder::compare(&fits.iter().collect::<Vec<_>>(), 1000);

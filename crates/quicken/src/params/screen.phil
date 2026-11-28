@@ -198,9 +198,17 @@ cell
             "100 to 1)."
     .type = float
   decoy = True
-    .help = "Also fit a decoy (the first candidate's cell with its edges 8-12%"
-            "off), to show what a wrong cell scores."
+    .help = "Calibrate the best candidate against cell.decoys decoys: wrong cells"
+            "of the same kind (its space group, its cell's shape changed 6-12% at"
+            "the same volume), fitted the same way. It is decisive only if it"
+            "also beats the best decoy by cell.decisive in 95% of a bootstrap"
+            "over frames."
     .type = bool
+  decoys = 8
+    .help = "How many decoys calibrate the best candidate. Each costs about one"
+            "candidate's fit."
+    .type = int(value_min=1)
+    .expert_level = 1
   histogram = False
     .help = "Also write the pooled 1/d histogram and each candidate's lines into"
             "output.cells, for tools/plot_cells.py (large)."

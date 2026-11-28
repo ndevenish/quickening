@@ -41,6 +41,7 @@ pub struct Cell {
     pub search_frames: usize,
     pub decisive: f64,
     pub decoy: bool,
+    pub decoys: usize,
     pub histogram: bool,
 }
 

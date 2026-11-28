@@ -153,10 +153,11 @@ combs widen their lines over clusters of spots (§5).
   |---|---|
   | `status` | `decisive`, `not_decisive`, `no_fit`, `too_few_frames` or `no_spots` |
   | `summary` | one line for a person, e.g. `TDO_31 (P 31 2 1, ≈ 117.2 117.2 100.6 90 90 120): decisive, ln B 1291 over hewl (bootstrap 5%: 1205); 4622 frames`; also the last `Cell:` log line |
-  | `warnings` | `[{code, message}]`: `similar_lines`, `no_candidate_fits`, `decoy_competitive` |
+  | `warnings` | `[{code, message}]`: `similar_lines`, `no_candidate_fits`, `decoy_competitive` (the best does not stand out from its decoys) |
   | `best`, `runner_up` | candidate names (null before fitting; `runner_up` also null with one candidate) |
   | `ln_bayes_factor`, `ln_bayes_factor_bootstrap_5pct`, `decisive_threshold` | best over runner-up and its frame-bootstrap 5th percentile (null without a runner-up), and `cell.decisive` |
-  | `candidates[]` | per candidate (the decoy last, `decoy: true`): `name`, `unit_cell`, `space_group`, `ln_lr` (against no lattice), `log_prior`, `posterior` (null for the decoy), `implied_unit_cell` (edges × the fitted scale, which also carries any distance or mean-wavelength error), `beam_offset_px`, `beam_centre_px` (absolute, first file), `scale`, `w`, `sigma` |
+  | `best_decoy`, `ln_bayes_factor_over_decoys`, `ln_bayes_factor_over_decoys_bootstrap_5pct` | the calibration (§2.5): the best candidate's highest-scoring decoy, and the best's ln B over it with its frame-bootstrap 5th percentile (negative: the decoy scores better); null without decoys or a fit (added 2026-11-28, schema still v1) |
+  | `candidates[]` | per candidate, then the best candidate's decoys (`decoy: true`, named `<best>~<n>`): `name`, `unit_cell`, `space_group`, `ln_lr` (against no lattice), `log_prior`, `posterior` (null for the decoy), `implied_unit_cell` (edges × the fitted scale, which also carries any distance or mean-wavelength error), `beam_offset_px`, `beam_centre_px` (absolute, first file), `scale`, `w`, `sigma` |
   | `frames_screened`, `frames_with_min_spots`, `frames`, `spots`, `spots_left_out` | how much data went in, and what the ring, hot-pixel and recurrence filters removed |
   | `d_range`, `d_excluded`, `rings_found_d` | the window, every excluded d range (given, ice, found), and the dataset rings found (§2.5) |
   | `inputs`, `header_beam_centre_px`, `parameters`, `program`, `quicken_version` | provenance: the files, the `cell` and `geometry.uncertainty` parameters |
@@ -164,7 +165,8 @@ combs widen their lines over clusters of spots (§5).
 
   `decisive` needs all of: a runner-up beaten by `cell.decisive` in 95% of the frame
   bootstrap, a best candidate that fits better than no lattice (ln LR ≥ (5/2)·ln
-  frames), and, with `cell.decoy`, a best candidate that beats the decoy. The exit
+  frames), and, with `cell.decoy`, a best candidate that beats its best decoy by
+  `cell.decisive` in 95% of the bootstrap (§2.5). The exit
   code is 0 for every status; an error (an unreadable candidate, an empty resolution
   window from `cell.d_min`/`d_max`) stops `screen` as any parameter error does.
 - Log lines at the end of screening (a running total during screening: *not yet*): a
@@ -222,10 +224,24 @@ combs widen their lines over clusters of spots (§5).
   pair (correlate their combs over the allowed scale range) and warn.
 - **Sub- and supercells:** the evidence between them comes only from the extra lines.
   Flag related pairs (via Niggli reduction) in the log (*not yet*).
-- **Unknown cell:** if no candidate beats the null clearly, say so. Also include a
-  decoy in the report (the first candidate's cell with its edges × 1.11, 0.92, 1.08,
-  same angles and space group), so the score of a wrong cell of a similar kind is
-  visible; the log warns when the decoy scores as well as a candidate.
+- **Unknown cell:** if no candidate beats the null clearly, say so.
+- **Calibration against decoys** (decided 2026-11-28, from the PAL runs in §5): beating
+  the null and the other candidates is not enough. A cell with few lines of high
+  multiplicity, given a free scale, offset, w and σ, lines up with whatever clustering
+  of spots is left (strong reflections repeated by preferred orientation, ring
+  residue), and the frame bootstrap does not see it. So the best candidate is fitted
+  against `cell.decoys` (8) wrong cells of its own kind (`powder::decoys`): the same
+  space group (so the same absences and multiplicities, about as many lines), with
+  the free parameters of its lattice system moved. Non-cubic cells change shape at the
+  same volume (edges 6–12% apart, the isotropic part removed, since the scale fit
+  would absorb it; angles 2–5°). A cubic cell can only change size, by 2.5–4.5 σ of
+  the scale prior (≥ 6%), beyond the scale search. Deterministic. Decoys are fitted
+  exactly as the candidates are (all 5 parameters, run in parallel). Fixing the beam
+  offset at the candidate's fit would have been cheaper, but it took 20–60 off each
+  decoy on the PAL runs, which favours the candidate. The best is decisive only if it
+  also beats its best decoy by `cell.decisive` at the bootstrap's 5th percentile. Only
+  the best is calibrated (the verdict is about it). Costs about 8 candidate fits more
+  (≈ 20–60 s on 72 cores for the PAL runs).
 
 ### 2.6 Parameters
 
@@ -247,7 +263,8 @@ cell {
   max_frames = 20000
   search_frames = 1000
   decisive = 4.6
-  decoy = True
+  decoy = True              # calibrate the best against its decoys (§2.5)
+  decoys = 8
 }
 geometry.uncertainty {      # 1σ
   beam_centre = 3           # px
@@ -316,8 +333,9 @@ The powder likelihood is a `screen` feature, judged by usefulness
 ([validation §3](validation.md#3-usefulness-metrics)).
 
 - **Synthetic** (`powder::tests`): 300 stills of the CcP cell, 30% noise spots, a
-  (1.5, −1.0) px beam offset and 0.2% jitter, against TDO_31, hewl and a decoy: picks
-  CcP decisively and recovers the offset to < 0.3 px and the scale to < 0.1%.
+  (1.5, −1.0) px beam offset and 0.2% jitter, against TDO_31 and hewl: picks
+  CcP decisively and recovers the offset to < 0.3 px and the scale to < 0.1%; CcP
+  stands out from 4 of its decoys (bootstrap 5% > 4.6) and hewl does not.
 - **PAL beamtime (`ue_261126_SFX`, 2026-11-27)**, against the four `pal.yaml` cells
   (CcP, TDO_21, TDO_31, hewl), with the beamtime mask and its ring exclusions, all
   defaults as now (rings, σ ≤ 2.7×, ±3σ high-pass, d 15–2.5 Å, 2% cell scale). Truth:
@@ -332,15 +350,33 @@ The powder likelihood is a `screen` feature, judged by usefulness
   | 200 | CcP | hewl ✗ | 68 (45) | 273 frames; weak (xia2.ssx never integrated it): CcP has ≤ +10 near its true scale |
   | 100 | hewl | hewl | 2079 (1850) | extremely ring-noisy, low-resolution only: no answer should be confident here |
 
-  **Decoys show the comparison is not calibrated.** Fitting a perturbed copy of each
+  **Decoys showed the comparison was not calibrated.** Fitting a perturbed copy of each
   candidate (edges × 1.11, 0.92, 1.08) alongside: the hewl-shaped decoy scored 303 on
   CcP run 224 (CcP 121), 332 on TDO run 293 (TDO_31 392), 1915 on hewl run 100. Small,
   high-symmetry cells have few lines of high multiplicity; with 5 free parameters they
   align with whatever clustering of spots is left (strong reflections, preferred
-  orientation, ring residue). The bootstrap over frames does not see this. So the
-  verdict is trustworthy only where the true cell's evidence is large against every
-  decoy, as on the TDO runs; a calibration against decoys of each candidate is open
-  (§6).
+  orientation, ring residue). The bootstrap over frames does not see this.
+
+  **With the calibration (§2.5, 2026-11-28),** `screen` on the same runs, 8 decoys:
+
+  | Run | Truth | Status | Best | ln B over its best decoy (bootstrap 5%) | Time |
+  |---|---|---|---|---|---|
+  | 283 | TDO_31 | decisive ✓ | TDO_31 | 1184 (1086) | 106 s |
+  | 293 | TDO_31 | decisive ✓ | TDO_31 | 286 (235) | 105 s |
+  | 224 | CcP | not decisive | CcP | −151 (−185) | 88 s |
+  | 200 | CcP | not decisive | hewl | 9 (−17) | 54 s |
+  | 100 | hewl | decisive ✓ | hewl | 1617 (1412) | 82 s |
+
+  No wrong cell is called. On 224 the true cell, at its refined scale (xia2.ssx
+  51.76 77.03 107.87, ×1.006 of the candidate, as fitted), loses to a decoy
+  (51.5 80.0 103.2) by 151: that run's evidence (14% of hits indexed) was never from
+  CcP's lines, so the earlier ✓ was luck. With the cells_fit example (all 4 candidates,
+  8 decoys each), every wrong candidate on every run scored 14–760 *below* its own
+  best decoy. hewl 100 is called, and right: it beats its decoys by 1617. But its
+  implied cell is 4% above the cryo candidate (the scale is near the search's edge)
+  and the run is ring-noisy, so it is worth a second look. Fixed-offset decoys
+  (cheaper) gave the candidate 20–60 more on every run, e.g. hewl on 200 +29
+  (bootstrap 4.0) instead of +9 (−17), so decoys are fitted in full.
 
   Before the ring rejection and the narrower lines (first version, 2026-11-27) the wrong
   cell won on runs 100 and 293, every candidate scored in the thousands with w → 1, and
@@ -357,9 +393,9 @@ The powder likelihood is a `screen` feature, judged by usefulness
 - The real-space vs FFT method for §4.1.
 - Whether the per-frame κ_f posterior is good enough to report as a per-shot wavelength.
 - Whether to fit σ or fix it from the spot sizes.
-- **Calibration against decoys** (§5): score each candidate against a few perturbed
-  copies of itself (same symmetry and volume class, geometry fixed at the candidate's
-  own fit, so cheap), and call a candidate only when it stands out from its own decoys
-  as well as from the other candidates.
+- Why decoys fit so well on PAL data (w → 1 for decoys with ln LR in the hundreds on
+  CcP 224 and TDO 293): what structure at the line-width scale is left after the ring
+  filters. Removing it would make the test more sensitive; the calibration only keeps
+  it honest.
 - Centroid bias near the beamstop: background-subtracted centroids would let the
   low-resolution lines (the most discriminating for big cells) back in.

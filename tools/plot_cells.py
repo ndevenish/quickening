@@ -38,7 +38,8 @@ def main():
         q.append(sum(h["q"][i] for i in idx) / len(idx))
         bg = sum(h["background"][i] for i in idx)
         ratio.append(sum(h["count"][i] for i in idx) / max(bg, 1e-9))
-    cands = [c for c in r["candidates"]]
+    # The histogram has the given candidates' lines, not the decoys'.
+    cands = [c for c in r["candidates"] if c["name"] in lines]
     fig, axes = plt.subplots(
         len(cands) + 1,
         1,
@@ -58,7 +59,7 @@ def main():
     for ax, c in zip(axes[1:], cands):
         lq = [x for x in lines[c["name"]]["q"] if x <= q_hi]
         ax.vlines(
-            lq, 0, 1, lw=0.3, alpha=0.6, color="tab:red" if c["decoy"] else "tab:blue"
+            lq, 0, 1, lw=0.3, alpha=0.6, color="tab:blue"
         )
         ax.set_yticks([])
         post = c["posterior"]
