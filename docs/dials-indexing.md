@@ -96,18 +96,39 @@ There are two kinds of strategy, registered as Python entry points and chosen wi
 - Directions are sampled over a hemisphere with grid step
   `min(0.029 rad, 2 × d_min_obs / max_cell)`, where `d_min_obs` is the spots' highest
   resolution. 0.029 rad is about 7,900 directions (Rossmann's value).
-- For each direction, project every rlp onto it, histogram the projections, and FFT the
-  histogram (`Directional_FFT`). The direction's score `kval` is the largest Fourier
-  amplitude (excluding the origin), at frequency `kmax`. That gives a direct-space vector
-  of length ∝ `kmax` along the direction.
+- For each unit direction d (`Directional_FFT`, `dps_core/directional_fft.cpp`):
+  - project every rlp onto d, giving p = rlp · d;
+  - histogram the projections into m bins, with
+    m = 1 + (p_max − p_min) × 5 × `max_cell`, rounded up to a 2·3·5-smooth size
+    (5 is the fixed `granularity`);
+  - take the real-to-complex FFT. The score `kval` is the largest **amplitude**
+    |F_k| (not power, not the real part) for k ≥ 3, at k = `kmax`;
+  - the direction becomes a direct-space vector of length `kmax / (m Δp)`, about
+    `kmax / (p_max − p_min)`. The longest length it can give is about 2.5 × `max_cell`.
+
+  Only the single strongest frequency per direction is kept, and nothing checks that it
+  is the fundamental rather than a harmonic. A direction scores highly when it is
+  parallel to a short direct-lattice vector t, because rlp · t is then an integer for
+  every spot. The largest possible `kval` is N (the number of spots).
+
+  Using the amplitude makes the score blind to a constant shift of the projections. So a
+  small origin error (beam centre, an offset of the rlps as a whole) costs `fft1d`
+  little. The Σcos score of §3.3 is penalised by it.
 - Sampling is adaptive (`sampling.py` `HemisphereSampler`, `hemisphere_shortcut`). If
   the grid step is ≥ 0.016 rad, the whole hemisphere is sampled once. Below that (large
   cells or high resolution), a first pass runs at 0.016 rad (about 25,000 directions)
   with a looser cut, `kval > n_spots/10`. The second pass samples at the full step, but
   only near the directions that passed.
-- Directions with `kval > n_spots / 4` and length < `max_cell` are kept. At most 30
-  survive, picked with a clustering step so that one strong direction can't take every
-  place. Each is then refined by a finer grid search (step = characteristic grid / 100).
+- Directions with `kval > N / 4` and length < `max_cell` are kept. They are taken in
+  `kval` order, skipping any within 5° (chord 0.087) of one already taken, up to 30.
+- Each is refined (`dps_extended::refine_direction`) by a recursive 5 × 5 search around
+  the current best, with the step divided by 4 each time, down to grid step / 100.
+- `setSolutions` sorts by `kval` and **drops any direction within 10° of a stronger one
+  (or of its opposite)**. Two lattices with nearly parallel axes therefore lose one of
+  those axes at this stage.
+- Coarse-grid phase error: at half a grid step, a spot at |rlp| = 0.4 Å⁻¹ projected on a
+  137 Å vector is off by about 0.8 cycles. High-resolution spots only line up after the
+  refinement, so the coarse pass is driven by the low-resolution spots.
 - The result is a list of direct-space vectors (`DPS.getSolutions()`), strongest first.
 
 The cost is about `n_directions × (n_spots + FFT of m bins)`, with
@@ -152,7 +173,20 @@ the beam.
   vectors.
 
 This is a brute-force orientation search over two angles per axis, using only the cell
-lengths. It is what saves frames where `fft1d` finds nothing: in §8 it indexed 3 of the
+lengths. Properties worth knowing:
+
+- **The lengths are fixed.** A cell or wavelength-scale error of ε shifts the phase by
+  ε × h. A 2% error at h = 20 is 0.4 of a cycle, so high-order spots stop contributing.
+  `fft1d` searches over lengths and does not have this problem.
+- **The directions are not refined.** `optimise_initial_basis_vectors` is False by
+  default. With a step of 0.02 rad (≤ about 0.01 rad off), |rlp| = 0.4 Å⁻¹ and
+  L = 96 Å, the phase error is about 0.4 of a cycle (cos ≈ −0.7). So high-resolution
+  spots add noise, and the score really comes from the low-resolution spots. The stills
+  refinement of §4.2 fixes the orientation afterwards.
+- **Σcos assumes the origin is a lattice point**, unlike `fft1d`'s amplitude (§3.1).
+- The candidate vectors only ever have the cell-edge lengths, never face diagonals. Every
+  candidate is therefore a cell of the right shape, and the known-symmetry filter checks
+  the angles. It is what saves frames where `fft1d` finds nothing: in §8 it indexed 3 of the
 5 frames.
 
 ### 3.4 Building cells from basis vectors (`basis_vector_search/combinations.py`)
