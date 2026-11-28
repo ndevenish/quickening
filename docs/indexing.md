@@ -549,6 +549,17 @@ The powder likelihood is a `screen` feature, judged by usefulness
   spot has the same index up to symmetry, except that on images 1 and 4 quicken chose
   the other hand of P2₁3's indexing ambiguity (the 4-fold that m-3̄ lacks), which is
   equally valid. 0.06 s against DIALS' 5.9 s (`nproc=1`).
+- **albion with a cell, 2026-11-29** (`unit_cell=51.07,51.07,51.07,90,90,90
+  space_group=I23`, DIALS' `strong.refl`): quicken indexes 461 images (20642 spots;
+  270 with `fft1d`, 191 with `real_space_grid_search`), DIALS 462 (20648; 270 and
+  192). All 461 are in common, and 460 have the same number of indexed spots. Image
+  920 (12 spots) DIALS only: `real_space_grid_search` gives five candidates of one
+  lattice with RMSDs equal to 1e-5 px, DIALS takes the first and quicken the fifth;
+  in their different bases a near-duplicate spot pair resolves the other way, and
+  quicken's final Sauter–Poon pass then rejects every spot (as DIALS' own `fft1d`
+  pass does on this image). Image 348: 44 against 40 spots, the final constrained
+  cycle's outlier cut (the candidate is at 1.99 px). 2.2 s against DIALS' 236 s
+  (`nproc=8`). With the cell, 193 more images index than without (461 against 268).
 - Not yet compared: `max_lattices = 3` without a cell (as xia2.ssx runs it).
 
 ---

@@ -341,7 +341,7 @@ impl Frame<'_> {
                 continue;
             };
             tracing::trace!(
-                "candidate {:.2?}: {} indexed, {} kept, RMSD {rmsd:.3} px → {:.2?}",
+                "candidate {:.2?}: {} indexed, {} kept, RMSD {rmsd:.8} px → {:.3?}",
                 cand.unit_cell(),
                 refl.len(),
                 kept.len(),
@@ -458,6 +458,12 @@ pub fn index_still(
             .enumerate()
             .filter_map(|(spot, a)| a.map(|(lattice, hkl)| Refl { spot, lattice, hkl }))
             .collect();
+        tracing::trace!(
+            "joint assignment: {} spots on {} lattices, cells {:.2?}",
+            refl.len(),
+            crystals.len(),
+            crystals.iter().map(Crystal::unit_cell).collect::<Vec<_>>()
+        );
         match f.refine_cycle(&crystals, &refl) {
             Ok(r) => {
                 crystals = r.0.clone();
