@@ -73,6 +73,31 @@ large ones skip when the directory is absent.
   are partial), identical, and `dials.import` gives one scan per selected image as on the
   input. Screening the 19-frame subset reproduces the input's table rows exactly.
 
+**Inside xia2.ssx.** xia2's `quicken-backend` branch (in `dist/modules/xia2`, not yet
+a PR) adds `spotfinding.backend=quicken`, `indexing.backend=quicken` and
+`quicken.executable`: xia2.ssx then runs `quicken find_spots … output.shoeboxes=True`
+and `quicken index … output.summary=…` in each batch directory in place of its
+in-process DIALS calls, and the rest of the workflow (geometry refinement, integration,
+reduction) is unchanged. A unit test there checks the arguments and error handling.
+**2026-11-29**, albion with `unit_cell=51.07,51.07,51.07,90,90,90 space_group=I23`:
+
+| Run | Hits | Indexed images (spots) | Integrated | Wall |
+|---|---|---|---|---|
+| DIALS backends | 698 | 209 (3142) | 3 crystals, 701 refl | 651 s |
+| quicken backends | 698 | 203 (3020) | 4 crystals, 771 refl | 60 s |
+| DIALS, DIALS' refined geometry | 698 | 209 (3142) | 3 crystals, 701 refl | 262 s (processing) |
+| quicken, DIALS' refined geometry | 698 | 209 (3142) | 3 crystals, 701 refl | 34 s (processing) |
+
+The first two differ because each refines its own reference geometry from its own
+indexing (173/2576 against 173/2573 indexed in the first geometry batch); given the same
+geometry the results are identical. Few crystals integrate because of xia2.ssx's
+defaults on these data (`min_spot_size=3`, `max_spot_size=20`: about 15 spots per
+indexed image): 206 of the 209 indexed crystals stop at "Too few reflections to
+perform refinement" (xia2's minimum is 7) in the ellipsoid integrator, with either
+backend. Outside xia2, at `dials.ssx_index` defaults, the
+quicken front end gives 246 integrated crystals as DIALS does
+([indexing §5](indexing.md#5-validation)).
+
 The harness runs in CI wherever DIALS is available. The `fast-feedback-service` `baseline/`
 implementations are a second reference for the exact threshold semantics.
 
