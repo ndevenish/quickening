@@ -501,6 +501,12 @@ The powder likelihood is a `screen` feature, judged by usefulness
   295 and 328 every candidate's RMSD and refined cell agree with DIALS' to the printed
   precision. Time: 12 s against DIALS' 159 s (DIALS `nproc=8`, quicken all 12 cores,
   M3 Pro). Compared by `cmp_index.py`-style per-image matching (images by scan number).
+- **Grid scans, 2026-11-29** (same procedure): max cell identical (1775.2, 1869.6 Å).
+  `thau_3_113`: DIALS 88 images (7933 spots), quicken 88 (7943), 87 in common.
+  `thau_3_114`: DIALS 147 (22935), quicken 148 (22954), 143 in common, 4 DIALS only,
+  5 quicken only. Not yet examined image by image. Time 27 s and 54 s against DIALS'
+  135 s and 240 s (the very large max cell makes the fft1d sampling fine).
+- Not yet compared: `max_lattices = 3` (as xia2.ssx runs it), CuNiR.
 
 ---
 
