@@ -8,6 +8,7 @@ pub mod cells;
 pub mod cells_file;
 pub mod find_spots;
 pub mod import;
+pub mod index;
 pub mod overlays_file;
 pub mod screen;
 

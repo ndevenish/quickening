@@ -1,6 +1,6 @@
 [package]
 name = "quicken-index"
-description = "Unit cells, space groups, reflection lists and the candidate-cell likelihood (docs/indexing.md)"
+description = "Unit cells, space groups, reflection lists, the candidate-cell likelihood and stills indexing (docs/indexing.md)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 rayon.workspace = true
+realfft.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

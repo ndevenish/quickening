@@ -17,6 +17,10 @@ pub enum Column {
     Vec3Double(Vec<[f64; 3]>),
     /// `flex.int6`: `(N, 6)` int32.
     Int6(Vec<[i32; 6]>),
+    /// `flex.miller_index`: `(N, 3)` int32.
+    MillerIndex(Vec<[i32; 3]>),
+    /// `flex.bool`: `(N,)` h5py boolean (8-bit enum).
+    Bool(Vec<bool>),
 }
 
 impl Column {
@@ -27,6 +31,8 @@ impl Column {
             Column::Double(v) => v.len(),
             Column::Vec3Double(v) => v.len(),
             Column::Int6(v) => v.len(),
+            Column::MillerIndex(v) => v.len(),
+            Column::Bool(v) => v.len(),
         }
     }
 
@@ -42,6 +48,8 @@ impl Column {
             Column::Double(_) => "double",
             Column::Vec3Double(_) => "vec3_double",
             Column::Int6(_) => "int6",
+            Column::MillerIndex(_) => "miller_index",
+            Column::Bool(_) => "bool",
         }
     }
 }
@@ -50,6 +58,12 @@ impl Column {
 pub mod flags {
     /// `strong`: found by spotfinding.
     pub const STRONG: u64 = 1 << 5;
+    /// `predicted`.
+    pub const PREDICTED: u64 = 1 << 0;
+    /// `indexed`.
+    pub const INDEXED: u64 = 1 << 2;
+    /// `used_in_refinement`.
+    pub const USED_IN_REFINEMENT: u64 = 1 << 3;
 }
 
 /// A reflection table: named columns of equal length, and the map from experiment id

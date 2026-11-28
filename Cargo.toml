@@ -43,6 +43,7 @@ arrow-array = "60.2"
 arrow-schema = "60.2"
 parquet = { version = "60.2", default-features = false, features = ["arrow", "snap"] }
 rayon = "1.12"
+realfft = "3.5"
 crossbeam-channel = "0.5"
 comfy-table = { version = "8.0", default-features = false }
 indicatif = "0.18"

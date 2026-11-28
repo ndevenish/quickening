@@ -6,8 +6,9 @@ Detailed design for deciding which of a few candidate unit cells a serial datase
 ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)); how the results are
 judged is [validation.md](validation.md).
 
-Status (2026-11-27): §2 is implemented (M10) in `quicken-index` and `screen`, except
-where marked *not yet*. §3 and §4 are design only.
+Status (2026-11-29): §2 is implemented (M10) in `quicken-index` and `screen`, except
+where marked *not yet*. §4.1 is implemented (M11, in progress): `quicken index`
+without a cell. §3, §4.2–4.4 are design only.
 
 ---
 
@@ -324,6 +325,32 @@ indexed images and cells). Each step follows
 Equivalent means the same algorithms and defaults, not bit-identical results. The
 departures from DIALS in §4.4 come afterwards, each judged against this baseline.
 
+**Implementation (2026-11-29).** `quicken-index`: `max_cell`, `fft1d`, `crystal`
+(Niggli), `combinations`, `assign`, `refine`, `outliers` (Sauter–Poon, Nave), `stills`
+(the per-image driver); `quicken index` (alias `ssx_index`) reads a still sequence's
+`.expt` and `strong.refl`, indexes the images in parallel and writes `indexed.expt`
+(one experiment per lattice, keeping the image's scan) and `indexed.refl`. Where it
+departs from DIALS:
+
+- Refinement parameterises the P1 crystal as a small rotation plus the six elements of
+  the upper-triangular `B` of `A = UB` (the same 9 degrees of freedom as DIALS'
+  orientation and metric-tensor parameters), with central-difference derivatives.
+  DIALS' LevMar loop, weights (1/σ² for X, Y; 10⁶ for ΔΨ) and termination rules (⅓
+  pixel, RMSD converged, 100 steps) are kept.
+- Lattices on one image are refined separately (beam and detector are fixed, so the
+  joint refinement separates; only the termination test differs).
+- The Rayleigh fit in Sauter–Poon is least squares by golden section, and the Nave ML
+  fit is Nelder–Mead on the same likelihood (rstbx uses L-BFGS for both).
+- No auto-reduction (`min_nref_per_parameter = 1` fixes nothing once Sauter–Poon has
+  required ≥ 10 reflections).
+- Not yet: known symmetry and a unit cell (§4.2), `real_space_grid_search`, `B_covariance`
+  in the output.
+
+A detail that matters: DIALS sets `d_min` to the highest resolution of the spots it
+searched, and assigns indices only to spots with `d > d_min`, so the highest-resolution
+spot is never indexed. Without this, marginal images differed (RMSD 2.06 against
+DIALS' 1.99 px on one albion image).
+
 ### 4.2 With candidate cells
 
 `index unit_cell=… space_group=…`. The DIALS-equivalent routine is `fft1d` with the
@@ -458,7 +485,16 @@ The powder likelihood is a `screen` feature, judged by usefulness
 - **albion** (Mac only): the true body-centred cubic cell (a ≈ 51 Å) against unrelated
   decoys and the cell scaled by 3%; not yet run.
 
-`index` (§4) will be validated against `dials.ssx_index`: indexed images and cells.
+`index` (§4) is validated against `dials.ssx_index`: indexed images and cells.
+
+- **albion, 2026-11-29** (DIALS' `strong.refl` and still sequence, defaults): the max
+  cell is the same (172.3 Å). DIALS indexes 268 images (10327 spots), quicken 264
+  (10252); 260 images both, 8 DIALS only, 4 quicken only; on the common images the
+  number of indexed spots differs by 0.25 on average. Every crystal is the expected
+  body-centred cubic cell (P1 Niggli 44.2 Å, 109.5°). On the image checked in detail
+  (295) every candidate's RMSD and refined cell agree with DIALS' to the printed
+  precision. Time: 12 s against DIALS' 159 s (`nproc=8` both on an M3 Pro, quicken all
+  cores).
 
 ---
 

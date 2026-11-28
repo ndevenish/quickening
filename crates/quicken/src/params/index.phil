@@ -1,0 +1,56 @@
+# quicken index master parameters (copied from dials.ssx_index where they exist there).
+output {
+  experiments = indexed.expt
+    .type = str
+    .help = "The filename for indexed experimental models"
+  reflections = indexed.refl
+    .type = str
+    .help = "The filename for indexed reflections"
+  log = quicken.index.log
+    .type = str
+}
+min_spots = 10
+  .type = int
+  .expert_level = 2
+  .help = "Images with fewer than this number of strong spots will not be indexed"
+nproc = Auto
+  .type = int(value_min=1, allow_none=True)
+  .expert_level = 1
+  .help = "Set the number of processors to use in indexing"
+indexing {
+  max_cell = Auto
+    .help = "Length (in Angstroms) of the largest cell length to use in the"
+            "basis vector search. Auto: estimated from nearest-neighbour"
+            "analysis of each image, then the 95th percentile over images."
+    .type = float(value_min=0, allow_none=True)
+  index_assignment {
+    simple {
+      hkl_tolerance = 0.3
+        .type = float(value_min=0, value_max=0.5)
+        .help = "Maximum allowable deviation from integer-ness for assigning "
+                "a miller index to a reciprocal lattice vector."
+    }
+  }
+  multiple_lattice_search {
+    recycle_unindexed_reflections_cutoff = 0.1
+      .type = float(value_min=0, value_max=1)
+      .help = "Attempt another cycle of indexing on the unindexed reflections "
+              "if more than the fraction of input reflections are unindexed."
+    minimum_angular_separation = 5
+      .type = float(value_min=0)
+      .help = "The minimum angular separation (in degrees) between two lattices."
+    max_lattices = 1
+      .type = int
+  }
+  basis_vector_combinations {
+    max_refine = Auto
+      .type = int(value_min=1, allow_none=True)
+      .help = "Maximum number of putative crystal models to test. Auto: 5 for stills."
+      .expert_level = 1
+    xy_rmsd_threshold = Auto
+      .type = float(value_min=0, allow_none=True)
+      .help = "Maximum allowable positional RMSD (pixels) of the best candidate."
+              "Auto: 2.0 for stills."
+      .expert_level = 1
+  }
+}

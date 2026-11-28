@@ -134,7 +134,7 @@ impl NexusImageSource {
         let declared = match chunk::elem_type(&ds)? {
             ElemType::Unsigned(n) => DeclaredType::Unsigned(n),
             ElemType::Signed(n) => DeclaredType::Signed(n),
-            t @ ElemType::Float(_) => {
+            t @ (ElemType::Float(_) | ElemType::Bool) => {
                 return Err(ierr(format!(
                     "{master_label}: {t} image data is not supported"
                 )));
@@ -394,6 +394,7 @@ fn check_source(ds: hdf5::Dataset, label: String, frame: (usize, usize)) -> Resu
     }
     match chunk::elem_type(&ds)? {
         ElemType::Float(_) => return fail("floating-point data is not supported".into()),
+        ElemType::Bool => return fail("boolean data is not supported".into()),
         ElemType::Unsigned(_) | ElemType::Signed(_) => {}
     }
     Ok(Source {

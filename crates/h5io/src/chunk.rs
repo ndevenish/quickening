@@ -49,12 +49,15 @@ pub enum ElemType {
     Unsigned(usize),
     Signed(usize),
     Float(usize),
+    /// h5py's boolean: an 8-bit enum `{FALSE = 0, TRUE = 1}`.
+    Bool,
 }
 
 impl ElemType {
     pub fn size(self) -> usize {
         match self {
             ElemType::Unsigned(n) | ElemType::Signed(n) | ElemType::Float(n) => n,
+            ElemType::Bool => 1,
         }
     }
 }
@@ -65,6 +68,7 @@ impl std::fmt::Display for ElemType {
             ElemType::Unsigned(n) => write!(f, "u{}", n * 8),
             ElemType::Signed(n) => write!(f, "i{}", n * 8),
             ElemType::Float(n) => write!(f, "f{}", n * 8),
+            ElemType::Bool => f.write_str("bool"),
         }
     }
 }
@@ -80,6 +84,7 @@ pub fn elem_type(ds: &Dataset) -> Result<ElemType> {
         TypeDescriptor::Unsigned(s) => ElemType::Unsigned(size(s)),
         TypeDescriptor::Integer(s) => ElemType::Signed(size(s)),
         TypeDescriptor::Float(s) => ElemType::Float(s as usize),
+        TypeDescriptor::Boolean => ElemType::Bool,
         other => return Err(err(ds.name(), format!("not a numeric dataset ({other:?})"))),
     })
 }

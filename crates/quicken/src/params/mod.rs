@@ -7,6 +7,7 @@
 pub mod bench;
 pub mod find_spots;
 pub mod import;
+pub mod index;
 pub mod screen;
 
 use std::path::PathBuf;

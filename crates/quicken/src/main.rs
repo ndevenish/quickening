@@ -34,6 +34,9 @@ enum Command {
     /// Rapid per-frame screening: spot counts, spot sizes, rings, beam centre.
     #[command(name = "screen")]
     Screen(CommonArgs),
+    /// Index stills: find each image's lattices (as dials.ssx_index).
+    #[command(name = "index")]
+    Index(CommonArgs),
     /// Benchmark the kernels and pipeline on data or synthetic frames, writing JSON;
     /// with .json result files as input, compare them.
     #[command(name = "bench")]
@@ -53,6 +56,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "screen",
         aliases: &[],
+    },
+    CommandName {
+        name: "index",
+        aliases: &["ssx_index"],
     },
     CommandName {
         name: "bench",
@@ -99,9 +106,11 @@ struct CommonArgs {
 impl Command {
     fn common(&self) -> &CommonArgs {
         match self {
-            Command::Import(c) | Command::FindSpots(c) | Command::Screen(c) | Command::Bench(c) => {
-                c
-            }
+            Command::Import(c)
+            | Command::FindSpots(c)
+            | Command::Screen(c)
+            | Command::Index(c)
+            | Command::Bench(c) => c,
         }
     }
     fn master(&self) -> Option<params::Master> {
@@ -112,6 +121,7 @@ impl Command {
             "find_spots" => Some(params::find_spots::MASTER),
             "import" => Some(params::import::MASTER),
             "screen" => Some(params::screen::MASTER),
+            "index" => Some(params::index::MASTER),
             "bench" => Some(params::bench::MASTER),
             _ => None,
         }
@@ -121,6 +131,7 @@ impl Command {
             Command::Import(_) => "import",
             Command::FindSpots(_) => "find_spots",
             Command::Screen(_) => "screen",
+            Command::Index(_) => "index",
             Command::Bench(_) => "bench",
         }
     }
@@ -323,6 +334,9 @@ fn main() -> ExitCode {
         Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),
+        Command::Index(_) => params::index::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::index::run(&p, &classified.inputs, common.nproc)),
         Command::Bench(_) => params::bench::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::bench::run(&p, &classified.inputs, common.nproc)),
@@ -383,6 +397,9 @@ mod tests {
             ("fi_sp", "find_spots"),
             ("screen", "screen"),
             ("bench", "bench"),
+            ("index", "index"),
+            ("ind", "index"),
+            ("dials.ssx_index", "index"),
         ] {
             assert_eq!(
                 cli::resolve_typo(input, COMMANDS),

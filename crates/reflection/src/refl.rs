@@ -142,6 +142,8 @@ fn encode_table(group: &Group, table: &ReflectionTable) -> Result<()> {
             Column::Double(v) => write_column::<f64, 1>(group, name, v.iter().map(|&x| [x]))?,
             Column::Vec3Double(v) => write_column::<f64, 3>(group, name, v.iter().copied())?,
             Column::Int6(v) => write_column::<i32, 6>(group, name, v.iter().copied())?,
+            Column::MillerIndex(v) => write_column::<i32, 3>(group, name, v.iter().copied())?,
+            Column::Bool(v) => write_column::<bool, 1>(group, name, v.iter().map(|&x| [x]))?,
         }
     }
     Ok(())
@@ -164,6 +166,13 @@ macro_rules! scalar {
     )*};
 }
 scalar!(i32, u64, f64);
+
+impl Scalar for bool {
+    const SIZE: usize = 1;
+    fn put(self, out: &mut Vec<u8>) {
+        out.push(u8::from(self));
+    }
+}
 
 /// Write rows of `W` scalars as an `(N,)` (`W = 1`) or `(N, W)` dataset, chunked by
 /// whole rows and compressed with bitshuffle/LZ4.
@@ -297,6 +306,12 @@ fn read_bytes(ds: &Dataset, elem: usize) -> Result<Vec<u8>> {
     let fl = filters(ds).ctx(&h)?;
     if fl.is_empty() {
         let raw: Vec<u8> = match elem {
+            1 => ds
+                .read_raw::<bool>()
+                .ctx(&h)?
+                .iter()
+                .map(|&x| u8::from(x))
+                .collect(),
             4 => ds
                 .read_raw::<u32>()
                 .ctx(&h)?
@@ -383,6 +398,11 @@ fn decode_column(ds: &Dataset) -> Result<Column> {
             let v: Vec<f64> = words8().map(f64::from_le_bytes).collect();
             Column::Vec3Double(v.as_chunks::<3>().0.to_vec())
         }
+        (ElemType::Bool, None) => Column::Bool(bytes.iter().map(|&b| b != 0).collect()),
+        (ElemType::Signed(4), Some(3)) => {
+            let v: Vec<i32> = words4().map(i32::from_le_bytes).collect();
+            Column::MillerIndex(v.as_chunks::<3>().0.to_vec())
+        }
         (ElemType::Signed(4), Some(6)) => {
             let v: Vec<i32> = words4().map(i32::from_le_bytes).collect();
             Column::Int6(v.as_chunks::<6>().0.to_vec())
@@ -427,6 +447,16 @@ mod tests {
         t.insert(
             "bbox",
             Column::Int6((0..n).map(|k| [i(k), i(k) + 2, -1, 4, 0, 1]).collect()),
+        )
+        .unwrap();
+        t.insert(
+            "miller_index",
+            Column::MillerIndex((0..n).map(|k| [i(k), -i(k), 3]).collect()),
+        )
+        .unwrap();
+        t.insert(
+            "entering",
+            Column::Bool((0..n).map(|k| k % 2 == 0).collect()),
         )
         .unwrap();
         t.identifiers = [(0, "a".to_owned()), (1, "b".into()), (2, "ü".into())].into();
