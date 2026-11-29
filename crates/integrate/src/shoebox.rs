@@ -21,7 +21,7 @@ pub const BACKGROUND_USED: u8 = 16;
 pub const OVERLAPPED: u8 = 32;
 
 /// One panel's image, read pixel by pixel (row-major index): dxtbx's
-/// `get_corrected_data` value (gain 1, no pedestal) and whether `get_mask` (static mask
+/// `get_corrected_data` value and whether `get_mask` (static mask
 /// and trusted range) lets it through.
 pub trait PanelImage: Sync {
     /// `(width, height)`.

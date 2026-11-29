@@ -69,8 +69,10 @@ per-image statistics. Detectors must have one panel.
   (`KnownSymmetry::metric_basis`, ×10⁻⁵). That spans the same models as DIALS'
   `CrystalUnitCellParameterisation`. Its derivatives are central differences, so
   refined cells agree with DIALS to about 10⁻⁹ Å rather than bit for bit.
-- **Images** are read once per frame, and each pixel is converted to dxtbx's value (and
-  masked by the static mask and trusted range) only inside shoeboxes. DIALS reads each
+- **Images** are read once per frame. Inside shoeboxes, Quickening applies the
+  experiment's scalar panel calibration `(raw − pedestal) / gain` in double precision.
+  The trusted range is tested against the raw value and combined with the static mask.
+  DIALS reads each
   crystal's image four times.
 - Arithmetic DIALS does in `float` (shoebox data, summation, the centroid's pixel sums)
   is done in `f32`, in DIALS' order, so those results are bit-identical.

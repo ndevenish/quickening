@@ -138,6 +138,7 @@ struct Job {
     a: M3,
     sym: std::sync::Arc<Symmetry>,
     setup: std::sync::Arc<Setup>,
+    correction: (f64, f64),
     spots: Vec<Strong>,
 }
 
@@ -233,6 +234,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             a,
             sym,
             setup,
+            correction: list
+                .detector(e)
+                .expect("detector checked in setup")
+                .panel(0)
+                .pixel_correction(),
             spots,
         });
     }
@@ -249,6 +255,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     }
     let mut sources = Vec::new();
     for iset in &list.imagesets {
+        if iset.gain.as_ref().is_some_and(|p| !p.is_empty())
+            || iset.pedestal.as_ref().is_some_and(|p| !p.is_empty())
+        {
+            return Err("integrate supports scalar panel gain and pedestal only. The imageset specifies a per-pixel gain or pedestal map.".into());
+        }
         let path = Path::new(&iset.template);
         let source = NexusImageSource::open(path).map_err(|e| e.to_string())?;
         let nx = dx2rs::format::nxmx::Nxmx::open(path).map_err(|e| e.to_string())?;
@@ -272,7 +283,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         }
         let external: Vec<&Path> = iset.mask.as_deref().map(Path::new).into_iter().collect();
         let mask = super::with_external_masks(panel.static_mask(pixel_mask)?, &external, (w, h))?;
-        sources.push((source, mask, panel.trusted_range));
+        sources.push((source, mask));
     }
 
     let nproc = nproc.or(match params.nproc {
@@ -295,9 +306,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         groups
             .par_iter()
             .map(|((iset, frame), members)| {
-                let frame_image = read_image(&sources[*iset], *frame);
-                let image: Vec<&dyn PanelImage> = match &frame_image {
-                    Ok(i) => vec![i],
+                let (source, mask) = &sources[*iset];
+                let buf = match read_image(source, *frame) {
+                    Ok(buf) => buf,
                     Err(e) => {
                         return members
                             .iter()
@@ -305,13 +316,23 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                             .collect();
                     }
                 };
+                let (h, w) = source.shape();
+                let map = source.value_map();
                 members
                     .par_iter()
                     .map(|&k| {
                         let j = &jobs[k];
+                        let image = Frame {
+                            buf: &buf,
+                            map,
+                            mask: mask.as_deref(),
+                            trusted: j.setup.panels[0].trusted_range,
+                            correction: j.correction,
+                            size: (w, h),
+                        };
                         (
                             k,
-                            integrator::integrate(&j.setup, &image, j.a, &j.sym, &j.spots, &ip),
+                            integrator::integrate(&j.setup, &[&image], j.a, &j.sym, &j.spots, &ip),
                         )
                     })
                     .collect()
@@ -390,10 +411,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
 
 /// A decoded frame, converted to dxtbx values pixel by pixel as shoeboxes need them.
 struct Frame<'a> {
-    buf: ImageBuf,
+    buf: &'a ImageBuf,
     map: ValueMap,
     mask: Option<&'a [bool]>,
     trusted: [f64; 2],
+    correction: (f64, f64),
     size: (usize, usize),
 }
 
@@ -403,17 +425,14 @@ impl PanelImage for Frame<'_> {
     }
 
     fn pixel(&self, i: usize) -> (f32, bool) {
-        let v = self.map.value(self.buf.get(i));
-        let f = f64::from(v);
-        let ok = self.mask.is_none_or(|m| m[i]) && self.trusted[0] <= f && f <= self.trusted[1];
-        (v as f32, ok)
+        let raw = f64::from(self.map.value(self.buf.get(i)));
+        let ok = self.mask.is_none_or(|m| m[i]) && self.trusted[0] <= raw && raw <= self.trusted[1];
+        let (gain, pedestal) = self.correction;
+        (((raw - pedestal) / gain) as f32, ok)
     }
 }
 
-fn read_image(
-    (source, mask, trusted): &(NexusImageSource, Option<Vec<bool>>, [f64; 2]),
-    frame: usize,
-) -> Result<Frame<'_>, String> {
+fn read_image(source: &NexusImageSource, frame: usize) -> Result<ImageBuf, String> {
     let mut raw = RawChunk::default();
     source
         .read_raw(frame, &mut raw)
@@ -422,14 +441,32 @@ fn read_image(
     source
         .decode_into(&raw, &mut buf)
         .map_err(|e| e.to_string())?;
-    let (h, w) = source.shape();
-    Ok(Frame {
-        buf,
-        map: source.value_map(),
-        mask: mask.as_deref(),
-        trusted: *trusted,
-        size: (w, h),
-    })
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dx2rs::image::DeclaredType;
+
+    #[test]
+    fn integration_pixels_are_corrected_but_trusted_range_uses_raw_values() {
+        let image = Frame {
+            buf: &ImageBuf::U16(vec![9, 24, 26, 18]),
+            map: ValueMap {
+                declared: DeclaredType::Unsigned(2),
+                bit_depth: None,
+            },
+            mask: Some(&[true, true, true, false]),
+            trusted: [9.0, 25.0],
+            correction: (0.5, 10.0),
+            size: (4, 1),
+        };
+        assert_eq!(image.pixel(0), (-2.0, true));
+        assert_eq!(image.pixel(1), (28.0, true));
+        assert_eq!(image.pixel(2), (32.0, false));
+        assert_eq!(image.pixel(3), (16.0, false));
+    }
 }
 
 /// `template-N`, as DIALS names images.
