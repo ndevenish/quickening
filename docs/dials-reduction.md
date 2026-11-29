@@ -300,6 +300,69 @@ The albion input is `dials.ssx_integrate` at defaults on `quicken_ref/albion_ssx
   negligible part of this: the cost is per-crystal Python overhead, which grows linearly
   with the crystal count.
 
+### 7.1 Production runs (all with indexing ambiguity, so on the §3.4 path)
+
+Wall time per xia2 step, from the facility's timing reports:
+
+| Step | Gyeongju: 33k crystals, nproc 20, 81 min | Fe³⁺ TDO: 115k, nproc 8, 200 min | Fe³⁺ Gains: 23k, nproc 40, 44 min |
+|---|---|---|---|
+| `dials.cosym` per batch (parallel) | 21.6 m (27 %) | 39 m (20 %) | 12.2 m (28 %) |
+| `dials.scale` per batch (parallel) | 12.0 m | 26.5 m | 4.1 m |
+| `cosym_reindex` (one process) | 11.6 m | 26.3 m | 7.4 m |
+| `dials.scale`, all crystals | 10.5 m | 34.6 m | 5.2 m |
+| `dials.merge`, full range | 14.2 m | 42.6 m | 8.3 m |
+| `dials.merge` again, at the suggested limit | 8.2 m | 23.0 m | 4.7 m |
+| xia2 bookkeeping between steps | ~2 m | ~6 m | ~1.5 m |
+
+- The two merges take 28–33 % of the run, and the two scaling passes 23–30 %. Together,
+  the steps `quicken scale` and `quicken merge` would replace are 51–63 % of the run.
+- After those, the work left on this path is the per-batch cosym (20–28 % today) and
+  `cosym_reindex` (13–17 %). That is about 33, 65 and 20 minutes respectively.
+- `cosym_reindex` is also where these runs most often run out of memory (reported by
+  the facility). See the profile below.
+
+**`cosym_reindex` profile** (`BatchCosym`, §3.4 step 2): the 2400-crystal synthetic set,
+written as three batch files.
+
+| Phase | Time |
+|---|---|
+| Load the batch `.expt` files, serially | 2.8 s |
+| Load the batch `.refl` files, serially | 1.4 s |
+| Per-batch preparation: cell reduction, systematic absences, change of basis, filtering, merging each batch to one dataset | 2.0 s |
+| `CosymAnalysis.run` over the 3 merged datasets | 0.2 s |
+| Write every batch back, serially | 3.0 s |
+
+- The analysis itself is 2 % of the step. One process reads and rewrites every batch's
+  full scaled tables (all columns) and every crystal model.
+- Memory: 1.31 GB resident after loading and 1.86 GB peak, about 0.8 MB per crystal.
+  Everything is held at once, so peak memory grows with the whole dataset: roughly 25 GB
+  at 33k crystals and 90 GB at 115k, on these tables. That fits it being the step that
+  falls over.
+- Scaled linearly to 33k crystals this would be ~2 min, against 11.6 min measured. Real
+  data has more reflections per crystal than dtpb, and shared filesystems and memory
+  pressure plausibly account for the rest. This is not measured.
+- The cross-batch decision needs only one merged, non-anomalous array per batch. A
+  streaming version would load one batch, merge it, and drop it, keeping only those
+  arrays. It would then apply each operator file by file, rewriting only `miller_index`.
+  Its memory would be bounded by one batch. This is a xia2/DIALS fix too, not only a
+  quicken one.
+
+**Merge profile** (`merge_scaled_array_to_mtz_with_report_collection`): the same synthetic
+set, 2.35 M observations after filtering, 12.9 s in one process, 1.2 GB peak.
+
+| Part | Time | Notes |
+|---|---|---|
+| `merge_scaled_array` | 6.3 s | iotbx `merging_statistics` built three times (53 bin objects); xtriage and Wilson 2.4 s |
+| JSON and HTML report | 6.0 s | merging-statistics plots 5.3 s, which rebuild the statistics again |
+| Writing the MTZ | negligible | |
+
+- The arithmetic is the cctbx miller-array machinery: sort permutations (3.1 s),
+  `select` (2.0 s), `map_to_asu` (2.6 s) and `merge_equivalents` (3.0 s, 245 calls).
+  These are repeated for every statistics pass and every half-dataset.
+- The re-merge at the suggested limit repeats all of this from the files.
+- Merge runs one process per merge group (§3.6), so without grouping it does not
+  parallelise.
+
 ## 8. What a quicken port needs, and how hard it is
 
 ### 8.1 How quicken would plug in
@@ -437,8 +500,18 @@ Each item: what it does, its size in DIALS, and an assessment.
    - `dials.merge.json`, and the table-1 text xia2 parses; the HTML report is optional
      (it could render from the JSON later).
 
-   **Moderate.** Merging is cheap (1.4 s for albion); a quicken port is about
-   completeness, not speed.
+   **Moderate.** At a few hundred crystals merging is cheap (1.4 s for albion). At
+   production scale it is the largest DIALS step: the two merges take 22–66 min, 28–33 %
+   of the run (§7.1). The time goes to recomputing statistics through cctbx several
+   times over, and to the report.
+
+   A port would work differently:
+   - Sort the observations once into ASU groups.
+   - Accumulate per-group sums, with the two half-datasets as extra sums.
+   - Derive every binned statistic from those sums in one pass, and parallelise over
+     bins.
+   - Treat the re-merge at the suggested limit as a selection on the merged groups,
+     not a second job.
 
 9. **cosym** (deferred) — `dials.cosym` per batch, `BatchCosym` across batches, and
    reindexing against a reference. It needs pairwise correlations between all crystals ×
@@ -452,6 +525,19 @@ Each item: what it does, its size in DIALS, and an assessment.
    it (§3.2), so deferring it costs nothing for them. With ambiguity, xia2 can keep
    calling DIALS cosym, and quicken's scale and merge then work on its `processed_N` files
    unchanged.
+
+   This item has two parts, with very different costs (§7.1):
+   - **Per-batch `dials.cosym`:** the algorithm above, 20–28 % of the production runs.
+     It is the deferred part.
+   - **`cosym_reindex`:** the cross-batch step, 13–17 % of those runs and their usual
+     memory failure. It is not algorithmic work: CosymAnalysis on one merged array per
+     batch is 2 % of it. The rest is loading, rewriting and per-crystal Python.
+
+   The second part can be fixed without porting cosym, by streaming it as described in
+   §7.1. It could be done in xia2, or by `quicken merge` producing the merged batch
+   arrays and a small `quicken reindex` applying the operators file by file, with
+   DIALS' CosymAnalysis still choosing them. **Easy to moderate**, and worth doing early
+   for the samples with ambiguity.
 
 10. **Scaling against a reference** — `reference=`. Targeted scaling itself is a small
     change to item 6: Ih fixed from the reference, each crystal independent, so each one
@@ -486,13 +572,20 @@ Each item: what it does, its size in DIALS, and an assessment.
    `quicken merge`.
 3. The xia2 back end (`reduction.backend=quicken`): both call sites, plus the d_min
    summary.
-4. Then by demand: ΔCC½ (7), the reference path from a data file (10), clustering (3),
-   grouping (11), cosym (9), and the reference from a model (10).
+4. A streaming `cosym_reindex` (item 9, second part): xia2-side or as a quicken step. It
+   addresses the memory failures, which matter more than its time.
+5. Then by demand: ΔCC½ (7), the reference path from a data file (10), clustering (3),
+   grouping (11), per-batch cosym (9), and the reference from a model (10).
+
+On the production runs (§7.1), items 1–3 replace 51–63 % of the wall time. Item 4
+removes a further 13–17 % and the usual out-of-memory failure. Per-batch cosym is then
+most of what remains.
 
 The benefit grows with the number of crystals. At a few hundred crystals, reduction
 with the space group given takes seconds (albion in I23: 13 s), and a port saves little.
 At thousands, the single all-crystal `dials.scale` job dominates. At 2400 crystals it is
-172 s of 201 s, mostly in one process, with 4.2 GB resident. It grows with the number of
+172 s of 201 s, mostly in one process, with 4.2 GB resident. At tens of thousands the two
+merges cost as much as the scaling (§7.1). It grows with the number of
 reflections, so it is the serial bottleneck of xia2.ssx once spotfinding, indexing and
 integration run in quicken. A pseudo-symmetric cell indexed in too low a symmetry (P1
 here) makes cosym dominate instead. The fix for that is giving xia2.ssx the space group,
