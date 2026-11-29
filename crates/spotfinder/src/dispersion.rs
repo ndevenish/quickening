@@ -130,7 +130,12 @@ impl Dispersion {
     /// [`Self::is_dispersed`] with its root `s` = [`Self::dispersion_root`]`(n)` given.
     #[inline]
     pub fn is_dispersed_root(&self, n: u32, x: i64, y: i64, s: f64) -> bool {
-        let (m, x, y) = (f64::from(n), x as f64, y as f64);
+        self.dispersed(n, x as f64, y as f64, s)
+    }
+
+    #[inline]
+    pub(crate) fn dispersed(&self, n: u32, x: f64, y: f64, s: f64) -> bool {
+        let m = f64::from(n);
         match self.gain {
             None => {
                 let a = m * y - x * x - x * (m - 1.0);
@@ -148,7 +153,12 @@ impl Dispersion {
     /// `dispersion`'s strong test (`b > d` in `local.h`) for value `v`.
     #[inline]
     pub fn is_above_window(&self, v: i32, n: u32, x: i64) -> bool {
-        let (m, x, v) = (f64::from(n), x as f64, f64::from(v));
+        self.above_window(f64::from(v), n, x as f64)
+    }
+
+    #[inline]
+    pub(crate) fn above_window(&self, v: f64, n: u32, x: f64) -> bool {
+        let m = f64::from(n);
         let b = m * v - x;
         let d = match self.gain {
             None => self.sigma_strong * (x * m).sqrt(),
@@ -161,13 +171,18 @@ impl Dispersion {
     /// the `n` background pixels summing to `x` (0 when `n < 2`).
     #[inline]
     pub fn is_above_mean(&self, v: i32, n: u32, x: i64) -> bool {
-        let (m, x) = (f64::from(n), x as f64);
+        self.above_mean(f64::from(v), n, x as f64)
+    }
+
+    #[inline]
+    pub(crate) fn above_mean(&self, v: f64, n: u32, x: f64) -> bool {
+        let m = f64::from(n);
         let mean = if m >= 2.0 { x / m } else { 0.0 };
         let t = match self.gain {
             None => mean + self.sigma_strong * mean.sqrt(),
             Some(g) => mean + self.sigma_strong * (g * mean).sqrt(),
         };
-        f64::from(v) >= t
+        v >= t
     }
 
     /// Whether `v` is above the global threshold.

@@ -62,15 +62,17 @@ production platform); a flip from fusion is an explained difference. None has be
 
 Steps:
 
-1. **Correct and mask.** Apply `(raw − pedestal) / gain` when the imageset carries scalar
-   gain/pedestal (normally 0/None and 1/integer), as in dxtbx' `get_corrected_data`
+1. **Correct and mask.** Apply `(raw − pedestal) / gain` using the experiment's scalar
+   panel gain and pedestal, as in dxtbx' `get_corrected_data`
    (pedestal first, then gain division, in double); **abort with a clear error** for a
    2-D+ (per-pixel) gain or pedestal map — rare, to be supported later. Then combine the
    static mask (detector rectangles, pixel_mask, user mask) with the per-image
    trusted-range mask; the trusted-range test is against **raw** (uncorrected) values,
    bounds inclusive. Later: resolution and ice-ring masks from geometry, and dynamic
    shadowing.
-2. **Threshold: banded sliding windows, no summed-area table (decided).** Every box
+2. **Threshold.** When panel corrections are active, both dispersion algorithms use
+   double-precision summed-area tables in DIALS' accumulation order. The strong-pixel
+   values enter measurement and shoeboxes as floats. For identity corrections, every box
    sum is a sliding window: keep per-column sums over a ring buffer of rows, add the
    incoming row and subtract the outgoing one, then take a horizontal running sum.
    With integer counts this equals an integer SAT exactly, using O(width × rows)
@@ -146,6 +148,9 @@ Steps:
    §10 decision 28: they dominate output size). With `output.shoeboxes=True` they are
    DIALS' spotfinding shoeboxes (`PixelListShoeboxCreator`): the spot's bounding box,
    its pixel values with mask Valid | Foreground (5), zero elsewhere, zero background;
+   after measuring the spot, corrected values above the trusted maximum lose the
+   Valid bit and set the reflection's overloaded flag. The `n_signal` column counts
+   the remaining valid foreground pixels.
    single-panel detectors only. `dials.ssx_integrate`'s default (ellipsoid) integrator
    needs them: it estimates the beam divergence from the strong spots' shoeboxes.
    `spotfinder.filter.d_min`/`d_max` are pixel masks before thresholding, as DIALS'

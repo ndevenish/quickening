@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use dx2rs::ExperimentKind;
 use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
+use quicken_integrate::{integrator::more_flags::OVERLOADED, shoebox::check_overload};
 use quicken_reflection::table::{MASK_FOREGROUND, MASK_VALID, Shoebox};
 use quicken_reflection::{Column, ReflectionTable, flags, refl};
 use quicken_screen::{ColType, TableWriter};
@@ -65,22 +66,25 @@ fn check_supported(params: &Params) -> Result<(), String> {
 /// What one image gives.
 enum Found {
     /// Serial: the image's measured, filtered spots (and their shoeboxes, if wanted).
-    Spots(Vec<Measured>, Vec<Shoebox>),
+    Spots(Vec<Spot>, Vec<Shoebox>),
     /// Rotation: the image's 2D spots, still to be merged across images.
-    Pixels(Vec<Vec<Pixel>>),
+    Pixels(Vec<Vec<Pixel<f32>>>),
 }
 
 /// One image's result.
 struct ImageResult {
     /// Index of the image in the master file.
     frame: usize,
-    /// Index of the experiment it belongs to.
-    experiment: usize,
     found: Found,
 }
 
 /// A measured spot and the experiment it belongs to.
-type Spot = (usize, Measured);
+#[derive(Clone, Copy)]
+struct Spot {
+    experiment: usize,
+    measured: Measured,
+    overloaded: bool,
+}
 
 /// A rotation spot: its first pixel (for DIALS' order), the spot, and its shoebox.
 type RotationSpot = ((u32, u32, u32), Spot, Option<Shoebox>);
@@ -94,6 +98,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             list.imagesets.len()
         ));
     };
+    if imageset.gain.as_ref().is_some_and(|p| !p.is_empty())
+        || imageset.pedestal.as_ref().is_some_and(|p| !p.is_empty())
+    {
+        return Err("find_spots supports scalar panel gain and pedestal only. The imageset specifies a per-pixel gain or pedestal map.".into());
+    }
     let rotation = list
         .experiments
         .iter()
@@ -230,6 +239,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         pool.current_num_threads()
     );
     let map = source.value_map();
+    let corrections: Vec<_> = list
+        .experiments
+        .iter()
+        .map(|e| {
+            let panel = list.detector(e).map_or(panel, |d| d.panel(0));
+            let (gain, pedestal) = panel.pixel_correction();
+            (gain != 1.0 || pedestal != 0.0).then_some((gain, pedestal))
+        })
+        .collect();
     let s0: Vec<_> = list
         .experiments
         .iter()
@@ -294,16 +312,43 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             });
             (pixels, counts.n_strong)
         };
-        let (pixels, n_strong) = if bands == 1 {
-            band(0..h)
-        } else {
-            // Bands in order: their pixels concatenate in raster order.
-            let parts: Vec<_> = (0..bands)
-                .into_par_iter()
-                .map(|i| band(i * h / bands..(i + 1) * h / bands))
+        let (pixels, n_strong) = if let Some((gain, pedestal)) = corrections[experiment] {
+            let mut valid = Vec::with_capacity(w * h);
+            let values: Vec<_> = (0..w * h)
+                .map(|i| {
+                    let raw = map.value(image.get(i));
+                    valid.push(mask.valid(i, raw));
+                    (f64::from(raw) - pedestal) / gain
+                })
                 .collect();
-            let n = parts.iter().map(|(_, n)| n).sum();
-            (parts.into_iter().flat_map(|(px, _)| px).collect(), n)
+            let strong = reference::corrected_dispersion_mask(&values, &valid, w, p, extended);
+            let pixels: Vec<_> = strong
+                .iter()
+                .enumerate()
+                .filter(|&(_, &is_strong)| is_strong)
+                .map(|(i, _)| ((i % w) as u32, (i / w) as u32, z, values[i] as f32))
+                .collect();
+            let n = pixels.len();
+            (pixels, n)
+        } else {
+            let (pixels, n) = if bands == 1 {
+                band(0..h)
+            } else {
+                // Bands in order: their pixels concatenate in raster order.
+                let parts: Vec<_> = (0..bands)
+                    .into_par_iter()
+                    .map(|i| band(i * h / bands..(i + 1) * h / bands))
+                    .collect();
+                let n = parts.iter().map(|(_, n)| n).sum();
+                (parts.into_iter().flat_map(|(px, _)| px).collect(), n)
+            };
+            (
+                pixels
+                    .into_iter()
+                    .map(|(x, y, z, v)| (x, y, z, v as f32))
+                    .collect(),
+                n,
+            )
         };
         BUFFERS.with_borrow_mut(|b| *b = Buffers { raw, image });
 
@@ -319,39 +364,38 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         let spots = reference::label_3d(&pixels);
         let found = if rotation {
             Found::Pixels(spots)
-        } else if want_shoeboxes {
-            let (m, sb) = spots
+        } else {
+            let (spots, shoeboxes): (Vec<_>, Vec<_>) = spots
                 .iter()
                 .filter(|p| filter.size_ok(p.len()))
                 .map(|p| (p, measure(p)))
                 .filter(|(_, m)| filter.accepts(m))
-                .map(|(p, m)| (m, shoebox(p, &m)))
+                .map(|(p, m)| finish_spot(experiment, p, m, trusted.1, want_shoeboxes))
                 .unzip();
-            Found::Spots(m, sb)
-        } else {
-            Found::Spots(reference::dials_measure(&spots, &filter), Vec::new())
+            Found::Spots(spots, shoeboxes.into_iter().flatten().collect())
         };
-        Ok(ImageResult {
-            frame,
-            experiment,
-            found,
-        })
+        Ok(ImageResult { frame, found })
     };
     // Per-image table rows; for rotation data a spot counts on the image of its centroid.
     let mut write_rows = |frame: usize, spots: &[Spot]| -> Result<(), String> {
         if let Some(t) = &mut hits_out {
-            let experiment = spots.first().map_or(0, |s| s.0);
+            let experiment = spots.first().map_or(0, |s| s.experiment);
             let d_min = s0[experiment].map_or(f64::NAN, |s0| {
                 spots
                     .iter()
-                    .map(|(_, m)| panel.resolution_at_pixel(s0, [m.centroid[0], m.centroid[1]]))
+                    .map(|s| {
+                        panel.resolution_at_pixel(
+                            s0,
+                            [s.measured.centroid[0], s.measured.centroid[1]],
+                        )
+                    })
                     .fold(f64::NAN, f64::min)
             });
             let n = spots.len();
             t.push_values(&[
                 (frame + 1) as f64,
                 n as f64,
-                spots.iter().map(|(_, m)| m.intensity).sum(),
+                spots.iter().map(|s| s.measured.intensity).sum(),
                 d_min,
                 f64::from(u8::from(n >= params.hits.min_spots as usize)),
             ])?;
@@ -369,16 +413,19 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let mut shoeboxes: Vec<Shoebox> = Vec::new();
     let mut rotation_spots: Vec<RotationSpot> = Vec::new();
     let mut merger = Merger::new();
-    let measure_rotation = |done: Vec<Vec<Pixel>>, out: &mut Vec<_>| {
+    let measure_rotation = |done: Vec<Vec<Pixel<f32>>>, out: &mut Vec<_>| {
         let measured: Vec<_> = pool.install(|| {
             done.par_iter()
                 .filter(|p| filter.size_ok(p.len()))
                 .map(|p| (p, raster_key(&p[0]), measure(p)))
                 .filter(|(_, _, m)| filter.accepts(m))
-                .map(|(p, k, m)| (k, m, want_shoeboxes.then(|| shoebox(p, &m))))
+                .map(|(p, k, m)| {
+                    let (spot, shoebox) = finish_spot(0, p, m, trusted.1, want_shoeboxes);
+                    (k, spot, shoebox)
+                })
                 .collect()
         });
-        out.extend(measured.into_iter().map(|(k, m, sb)| (k, (0, m), sb)));
+        out.extend(measured);
     };
     let mut n_images = 0;
     // Ordered chunks, so the tables are written in image order as images finish.
@@ -396,7 +443,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         for r in block_results {
             match r.found {
                 Found::Spots(found, sb) => {
-                    let found: Vec<Spot> = found.into_iter().map(|m| (r.experiment, m)).collect();
                     write_rows(r.frame, &found)?;
                     spots.extend(found);
                     shoeboxes.extend(sb);
@@ -424,7 +470,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         let mut by_image = vec![Vec::new(); images.len()];
         let first = images[0].1;
         for s in &spots {
-            by_image[s.1.image() - first].push(*s);
+            by_image[s.measured.image() - first].push(*s);
         }
         for (k, image_spots) in by_image.iter().enumerate() {
             write_rows(first + k, image_spots)?;
@@ -434,8 +480,8 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let n_spots = spots.len();
     let mut per_image = vec![0usize; images.len()];
     let first = images[0].1;
-    for (_, m) in &spots {
-        if let Some(n) = per_image.get_mut(m.image().saturating_sub(first)) {
+    for s in &spots {
+        if let Some(n) = per_image.get_mut(s.measured.image().saturating_sub(first)) {
             *n += 1;
         }
     }
@@ -660,10 +706,42 @@ fn resolution_mask(
     Ok(n)
 }
 
+/// Apply DIALS' overload check after measurement. A corrected value can exceed the
+/// detector maximum even when the raw pixel passed the trusted-range check.
+fn finish_spot(
+    experiment: usize,
+    pixels: &[Pixel<f32>],
+    mut measured: Measured,
+    trusted_max: f64,
+    want_shoebox: bool,
+) -> (Spot, Option<Shoebox>) {
+    let overloaded_count = pixels
+        .iter()
+        .filter(|p| f64::from(p.3) > trusted_max)
+        .count();
+    measured.n_signal -= overloaded_count as u32;
+    let overloaded = overloaded_count != 0;
+    let shoebox = want_shoebox.then(|| {
+        let mut sb = shoebox(pixels, &measured);
+        if overloaded {
+            check_overload(&mut sb, trusted_max);
+        }
+        sb
+    });
+    (
+        Spot {
+            experiment,
+            measured,
+            overloaded,
+        },
+        shoebox,
+    )
+}
+
 /// A spot's shoebox as DIALS' spotfinding makes it (`PixelListShoeboxCreator`): its
 /// bounding box, the spot's pixel values with mask Valid | Foreground, zero elsewhere,
 /// and a zero background. Single-panel detectors (panel 0).
-fn shoebox(pixels: &[Pixel], m: &Measured) -> Shoebox {
+fn shoebox(pixels: &[Pixel<f32>], m: &Measured) -> Shoebox {
     let [x0, x1, y0, y1, z0, z1] = m.bbox;
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let n = w * h * (z1 - z0) as usize;
@@ -671,7 +749,7 @@ fn shoebox(pixels: &[Pixel], m: &Measured) -> Shoebox {
     let mut mask = vec![0u8; n];
     for &(x, y, z, v) in pixels {
         let i = ((z - z0) as usize * h + (y - y0) as usize) * w + (x - x0) as usize;
-        data[i] = v as f32;
+        data[i] = v;
         mask[i] = MASK_VALID | MASK_FOREGROUND;
     }
     Shoebox {
@@ -693,35 +771,48 @@ fn table(spots: &[Spot]) -> ReflectionTable {
         Column::Int6(
             spots
                 .iter()
-                .map(|(_, m)| m.bbox.map(|v| v as i32))
+                .map(|s| s.measured.bbox.map(|v| v as i32))
                 .collect(),
         ),
     );
-    put("flags", Column::SizeT(vec![flags::STRONG; n]));
+    put(
+        "flags",
+        Column::SizeT(
+            spots
+                .iter()
+                .map(|s| flags::STRONG | if s.overloaded { OVERLOADED } else { 0 })
+                .collect(),
+        ),
+    );
     put(
         "id",
-        Column::Int(spots.iter().map(|s| s.0 as i32).collect()),
+        Column::Int(spots.iter().map(|s| s.experiment as i32).collect()),
     );
     put(
         "intensity.sum.value",
-        Column::Double(spots.iter().map(|(_, m)| m.intensity).collect()),
+        Column::Double(spots.iter().map(|s| s.measured.intensity).collect()),
     );
     put(
         "intensity.sum.variance",
-        Column::Double(spots.iter().map(|(_, m)| m.intensity_variance()).collect()),
+        Column::Double(
+            spots
+                .iter()
+                .map(|s| s.measured.intensity_variance())
+                .collect(),
+        ),
     );
     put(
         "n_signal",
-        Column::Int(spots.iter().map(|(_, m)| m.n_signal as i32).collect()),
+        Column::Int(spots.iter().map(|s| s.measured.n_signal as i32).collect()),
     );
     put("panel", Column::SizeT(vec![0; n]));
     put(
         "xyzobs.px.value",
-        Column::Vec3Double(spots.iter().map(|(_, m)| m.centroid).collect()),
+        Column::Vec3Double(spots.iter().map(|s| s.measured.centroid).collect()),
     );
     put(
         "xyzobs.px.variance",
-        Column::Vec3Double(spots.iter().map(|(_, m)| m.variance).collect()),
+        Column::Vec3Double(spots.iter().map(|s| s.measured.variance).collect()),
     );
     t
 }
@@ -763,8 +854,9 @@ pub(crate) fn spot_columns() -> Vec<(String, ColType)> {
 
 /// One spot as a row of [`spot_columns`], with the same values as the `.refl`; `image`
 /// is the image holding the centroid.
-fn spot_row((experiment, m): &Spot) -> Vec<f64> {
-    let mut row = vec![(m.image() + 1) as f64, *experiment as f64, 0.0];
+fn spot_row(spot: &Spot) -> Vec<f64> {
+    let m = &spot.measured;
+    let mut row = vec![(m.image() + 1) as f64, spot.experiment as f64, 0.0];
     row.extend(m.bbox.map(f64::from));
     row.extend([f64::from(m.n_signal), m.intensity, m.intensity_variance()]);
     row.extend(m.centroid);

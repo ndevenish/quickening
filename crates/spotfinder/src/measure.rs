@@ -5,19 +5,18 @@
 //! DIALS' arithmetic is mirrored so the `.refl` columns match bit for bit: a DIALS
 //! shoebox holds `float` data with only the spot's pixels marked valid, so pixel sums
 //! accumulate in `f32` in raster order (`Summation`, `scitbx::af::sum`, `sum_sq`); the
-//! value-weighted coordinate sums accumulate in `f64` and are exact (half-pixel
-//! coordinates times integer values); the variance accumulates in `f64` about the
-//! rounded mean (`CentroidPoints`). The spot's pixels arrive in raster order, which is
-//! also the shoebox's order.
+//! value-weighted coordinate sums accumulate in `f64` using the shoebox values.
+//! The variance accumulates in `f64` about the rounded mean (`CentroidPoints`).
+//! The spot's pixels arrive in the shoebox's raster order.
 
 /// One pixel of a spot: `(x, y, z, value)`, `z` the image index.
-pub type Pixel = (u32, u32, u32, i32);
+pub type Pixel<T = i32> = (u32, u32, u32, T);
 
 /// Pixels of one labelled spot in raster order: by `(z, y, x)`, the shoebox's order.
-pub type SpotPixels = [Pixel];
+pub type SpotPixels<T = i32> = [Pixel<T>];
 
 /// The raster-order key of a pixel.
-pub fn raster_key(p: &Pixel) -> (u32, u32, u32) {
+pub fn raster_key<T>(p: &Pixel<T>) -> (u32, u32, u32) {
     (p.2, p.1, p.0)
 }
 
@@ -58,7 +57,7 @@ impl Measured {
 }
 
 /// Measure one spot from its pixels (raster order, at least one).
-pub fn measure(pixels: &SpotPixels) -> Measured {
+pub fn measure<T: Copy + Into<f64>>(pixels: &SpotPixels<T>) -> Measured {
     assert!(!pixels.is_empty());
     debug_assert!(pixels.is_sorted_by_key(raster_key));
     let mut bbox = [u32::MAX, 0, u32::MAX, 0, u32::MAX, 0];
@@ -72,20 +71,21 @@ pub fn measure(pixels: &SpotPixels) -> Measured {
     // `float` sums in raster order (Summation, scitbx sum and sum_sq).
     let (mut s32, mut q32) = (0f32, 0f32);
     for &(.., v) in pixels {
-        let v = v as f32;
+        let v = v.into() as f32;
         s32 += v;
         q32 += v * v;
     }
     let intensity = f64::from(s32);
     let (s, q) = (f64::from(s32), f64::from(q32));
     // Local coordinates of pixel centres, as CentroidMaskedImage3d generates them.
-    let local =
-        |&(x, y, z, _): &Pixel| [x - bbox[0], y - bbox[2], z - bbox[4]].map(|c| f64::from(c) + 0.5);
+    let local = |&(x, y, z, _): &Pixel<T>| {
+        [x - bbox[0], y - bbox[2], z - bbox[4]].map(|c| f64::from(c) + 0.5)
+    };
     let (centroid, variance) = if s > 0.0 {
         let mut c = [0f64; 3];
         for p in pixels {
             let l = local(p);
-            let v = f64::from(p.3 as f32);
+            let v = f64::from(p.3.into() as f32);
             for a in 0..3 {
                 c[a] += v * l[a];
             }
@@ -94,7 +94,7 @@ pub fn measure(pixels: &SpotPixels) -> Measured {
         let mut d = [0f64; 3];
         for p in pixels {
             let l = local(p);
-            let v = f64::from(p.3 as f32);
+            let v = f64::from(p.3.into() as f32);
             for a in 0..3 {
                 d[a] += v * ((l[a] - m[a]) * (l[a] - m[a]));
             }
@@ -135,11 +135,15 @@ pub fn measure(pixels: &SpotPixels) -> Measured {
 /// in which case the tied pixel nearest the centroid (the first of equally near ones).
 /// DIALS takes the centroid of the whole shoebox there (`centroid_all`); the zeros of
 /// non-spot pixels add nothing to its sums, so it is the spot's centroid.
-fn peak(pixels: &SpotPixels, bbox: [u32; 6], centroid: [f64; 3]) -> [f64; 3] {
+fn peak<T: Copy + Into<f64>>(
+    pixels: &SpotPixels<T>,
+    bbox: [u32; 6],
+    centroid: [f64; 3],
+) -> [f64; 3] {
     let centre = |x: u32, y: u32, z: u32| [x, y, z].map(|c| f64::from(c) + 0.5);
     let max = pixels
         .iter()
-        .map(|p| p.3 as f32)
+        .map(|p| p.3.into() as f32)
         .fold(f32::NEG_INFINITY, f32::max);
     let n_pixels = (0..3)
         .map(|a| (bbox[2 * a + 1] - bbox[2 * a]) as usize)
@@ -157,7 +161,7 @@ fn peak(pixels: &SpotPixels, bbox: [u32; 6], centroid: [f64; 3]) -> [f64; 3] {
             }
         }
     }
-    let mut tied = pixels.iter().filter(|p| p.3 as f32 == max);
+    let mut tied = pixels.iter().filter(|p| p.3.into() as f32 == max);
     let first = tied.next().expect("a pixel has the maximum value");
     let mut best = centre(first.0, first.1, first.2);
     if max == 0.0 && n_pixels > pixels.len() {

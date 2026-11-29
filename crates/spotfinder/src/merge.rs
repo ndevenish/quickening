@@ -10,16 +10,16 @@ use crate::measure::{Pixel, raster_key};
 
 /// Streaming 3D merge of per-image 2D spots.
 #[derive(Debug, Default)]
-pub struct Merger {
+pub struct Merger<T = i32> {
     /// Spots with pixels on the last image, unsorted.
-    open: Vec<Vec<Pixel>>,
+    open: Vec<Vec<Pixel<T>>>,
     /// The open spot holding each pixel position `(x, y)` on the last image.
     last: HashMap<(u32, u32), usize>,
     /// The last image merged.
     last_z: Option<u32>,
 }
 
-impl Merger {
+impl<T: Copy + Default> Merger<T> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -27,7 +27,7 @@ impl Merger {
     /// Merge the 2D spots of image `z` (each with pixels on `z` only) into the open
     /// spots. Images come in increasing order; a gap closes every open spot. Returns the
     /// spots that are complete, each in raster order.
-    pub fn push(&mut self, z: u32, spots: Vec<Vec<Pixel>>) -> Vec<Vec<Pixel>> {
+    pub fn push(&mut self, z: u32, spots: Vec<Vec<Pixel<T>>>) -> Vec<Vec<Pixel<T>>> {
         if let Some(last) = self.last_z {
             assert!(z > last, "images merged out of order: {z} after {last}");
             if z != last + 1 {
@@ -56,7 +56,7 @@ impl Merger {
         }
         // Group by root. A group with a new spot stays open; one without is complete.
         let mut group_of: HashMap<usize, usize> = HashMap::new();
-        let mut groups: Vec<(bool, Vec<Pixel>)> = Vec::new();
+        let mut groups: Vec<(bool, Vec<Pixel<T>>)> = Vec::new();
         let old = std::mem::take(&mut self.open);
         let members = old.into_iter().map(|s| (false, s));
         let members = members.chain(spots.into_iter().map(|s| (true, s)));
@@ -91,7 +91,7 @@ impl Merger {
     }
 
     /// Close every open spot; each is returned in raster order.
-    pub fn finish(self) -> Vec<Vec<Pixel>> {
+    pub fn finish(self) -> Vec<Vec<Pixel<T>>> {
         self.open
             .into_iter()
             .map(|mut p| {

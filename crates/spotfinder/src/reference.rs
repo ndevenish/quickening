@@ -275,6 +275,108 @@ pub fn dispersion_extended_mask(
     dispersion_extended_strong(values, &valid, &background, &mb, p)
 }
 
+#[derive(Clone, Copy, Default)]
+struct FloatMoments {
+    count: u32,
+    sum: f64,
+    squares: f64,
+}
+
+/// DIALS' dispersion thresholds on corrected values. The trusted-range mask is
+/// supplied by the caller, since dxtbx evaluates it on the raw values.
+pub fn corrected_dispersion_mask(
+    values: &[f64],
+    valid: &[bool],
+    width: usize,
+    p: &Dispersion,
+    extended: bool,
+) -> Vec<bool> {
+    let mut table = vec![FloatMoments::default(); values.len()];
+    float_summed_area(values, valid, width, &mut table);
+    let dispersed = |FloatMoments {
+                         count,
+                         sum,
+                         squares,
+                     }| {
+        count >= p.min_count()
+            && sum >= 0.0
+            && p.dispersed(count, sum, squares, Dispersion::dispersion_root(count))
+    };
+
+    if !extended {
+        return (0..values.len())
+            .map(|i| {
+                if !valid[i] || values[i] <= p.global_threshold {
+                    return false;
+                }
+                let moments = float_window(&table, width, i, p.kernel_size);
+                dispersed(moments) && p.above_window(values[i], moments.count, moments.sum)
+            })
+            .collect();
+    }
+
+    let nonbackground = (0..values.len())
+        .map(|i| !valid[i] || dispersed(float_window(&table, width, i, p.kernel_size)))
+        .collect::<Vec<_>>();
+    let background = erode(valid, &nonbackground, width, p.erosion_distance());
+    float_summed_area(values, &background, width, &mut table);
+    (0..values.len())
+        .map(|i| {
+            if !valid[i] || background[i] || values[i] <= p.global_threshold {
+                return false;
+            }
+            let FloatMoments { count, sum, .. } = float_window(&table, width, i, p.mean_kernel());
+            sum >= 0.0 && p.above_mean(values[i], count, sum)
+        })
+        .collect()
+}
+
+// Match the double-precision row prefix and window subtraction order in DIALS local.h.
+fn float_summed_area(values: &[f64], include: &[bool], width: usize, table: &mut [FloatMoments]) {
+    for row in (0..values.len()).step_by(width) {
+        let mut prefix = FloatMoments::default();
+        for i in row..row + width {
+            let v = values[i];
+            if include[i] && v < f64::from(BIG) {
+                prefix.count += 1;
+                prefix.sum += v;
+                prefix.squares += v * v;
+            }
+            table[i] = prefix;
+            if i >= width {
+                let above = table[i - width];
+                table[i].count += above.count;
+                table[i].sum = above.sum + prefix.sum;
+                table[i].squares = above.squares + prefix.squares;
+            }
+        }
+    }
+}
+
+fn float_window(
+    table: &[FloatMoments],
+    width: usize,
+    i: usize,
+    (kx, ky): (usize, usize),
+) -> FloatMoments {
+    let (x, y) = (i % width, i / width);
+    let (left, top) = (x.checked_sub(kx + 1), y.checked_sub(ky + 1));
+    let right = (x + kx).min(width - 1);
+    let bottom = (y + ky).min(table.len() / width - 1);
+    let at = |x, y| table[y * width + x];
+    let left_edge = left.map_or_else(FloatMoments::default, |x| at(x, bottom));
+    let top_edge = top.map_or_else(FloatMoments::default, |y| at(right, y));
+    let corner = left
+        .zip(top)
+        .map_or_else(FloatMoments::default, |(x, y)| at(x, y));
+    let end = at(right, bottom);
+    FloatMoments {
+        count: end.count + corner.count - (left_edge.count + top_edge.count),
+        sum: (corner.sum - (left_edge.sum + top_edge.sum)) + end.sum,
+        squares: (corner.squares - (left_edge.squares + top_edge.squares)) + end.squares,
+    }
+}
+
 /// 4-connected components of the strong pixels of image `z`, each as its pixels in
 /// raster order; spots ordered by their first pixel.
 pub fn label_pixels(strong: &[bool], values: &[i32], width: usize, z: u32) -> Vec<Vec<Pixel>> {
@@ -325,7 +427,7 @@ pub fn label_pixels(strong: &[bool], values: &[i32], width: usize, z: u32) -> Ve
 /// DIALS' 3D labelling (`PixelListLabeller::labels_3d`): 6-connected components of the
 /// strong pixels of consecutive images, given in raster order (by `(z, y, x)`), by
 /// union–find; spots numbered, and returned, in order of their first pixel.
-pub fn label_3d(pixels: &[Pixel]) -> Vec<Vec<Pixel>> {
+pub fn label_3d<T: Copy>(pixels: &[Pixel<T>]) -> Vec<Vec<Pixel<T>>> {
     assert!(pixels.is_sorted_by_key(raster_key));
     let n = pixels.len();
     let mut parent: Vec<usize> = (0..n).collect();
@@ -344,7 +446,7 @@ pub fn label_3d(pixels: &[Pixel]) -> Vec<Vec<Pixel>> {
     let (mut i2, mut i3) = (0, 0);
     for i1 in 0..n.saturating_sub(1) {
         let (x, y, z, _) = pixels[i1];
-        let key = |p: &Pixel| raster_key(p);
+        let key = raster_key;
         if key(&pixels[i1 + 1]) == (z, y, x + 1) {
             join(i1, i1 + 1);
         }
@@ -367,7 +469,7 @@ pub fn label_3d(pixels: &[Pixel]) -> Vec<Vec<Pixel>> {
     // Roots are each set's lowest element, so numbering in order of roots follows the
     // first pixels.
     let mut label = vec![usize::MAX; n];
-    let mut spots: Vec<Vec<Pixel>> = Vec::new();
+    let mut spots: Vec<Vec<Pixel<T>>> = Vec::new();
     for i in 0..n {
         let r = find(&mut parent, i);
         if r == i {
@@ -383,7 +485,10 @@ pub fn label_3d(pixels: &[Pixel]) -> Vec<Vec<Pixel>> {
 
 /// The spots `dials.find_spots` reports for labelled pixels: size filtered, measured,
 /// then peak–centroid filtered, keeping the order.
-pub fn dials_measure(spots: &[Vec<Pixel>], filter: &DialsFilter) -> Vec<Measured> {
+pub fn dials_measure<T: Copy + Into<f64>>(
+    spots: &[Vec<Pixel<T>>],
+    filter: &DialsFilter,
+) -> Vec<Measured> {
     spots
         .iter()
         .filter(|p| filter.size_ok(p.len()))
@@ -407,6 +512,28 @@ pub fn dials_spots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrected_dispersion_preserves_fractional_values_and_respects_the_raw_mask() {
+        let p = Dispersion {
+            kernel_size: (1, 1),
+            global_threshold: 10.25,
+            ..Dispersion::default()
+        };
+        let mut values = vec![0.25; 25];
+        values[12] = 10.5;
+        let mut valid = vec![true; 25];
+        for extended in [false, true] {
+            let strong = corrected_dispersion_mask(&values, &valid, 5, &p, extended);
+            assert!(strong[12]);
+            assert_eq!(strong.iter().filter(|&&b| b).count(), 1);
+        }
+        valid[12] = false;
+        for extended in [false, true] {
+            let strong = corrected_dispersion_mask(&values, &valid, 5, &p, extended);
+            assert!(strong.iter().all(|&b| !b));
+        }
+    }
 
     /// Brute-force window moments, to check the summed-area tables.
     fn brute_moments(

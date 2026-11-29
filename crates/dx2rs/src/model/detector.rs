@@ -65,6 +65,22 @@ pub struct Detector {
 }
 
 impl PanelData {
+    /// Scalar (gain, pedestal) used by dxtbx when there are no external calibration maps.
+    pub fn pixel_correction(&self) -> (f64, f64) {
+        // dxtbx treats non-positive gains as unset and skips near-identity corrections.
+        let gain = if self.gain > 0.0 && (self.gain - 1.0).abs() > 1e-7 {
+            self.gain
+        } else {
+            1.0
+        };
+        let pedestal = if self.pedestal.abs() > 1e-7 {
+            self.pedestal
+        } else {
+            0.0
+        };
+        (gain, pedestal)
+    }
+
     /// The panel's static mask, as dxtbx's `ImageSet.get_mask` builds it before the
     /// per-image trusted-range test: `format_mask` (the file's pixel mask for this
     /// panel, row-major; `None` = all valid) with the `mask` rectangles cleared. `None`
