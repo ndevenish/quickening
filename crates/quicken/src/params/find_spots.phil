@@ -79,6 +79,11 @@ spotfinder
       .help = "The low resolution limit in Angstrom for a pixel to be accepted"
               "by the filtering algorithm."
       .type = float(value_min=0, allow_none=True)
+    resolution_range = None
+      .help = "Mask pixels in this resolution range (Angstrom, either order)."
+              "Repeat to mask several ranges."
+      .type = floats(size=2)
+      .multiple = True
   }
   mp {
     nproc = Auto

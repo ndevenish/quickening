@@ -51,6 +51,7 @@ pub struct Filter {
     pub max_strong_pixel_fraction: Option<f64>,
     pub d_min: Option<f64>,
     pub d_max: Option<f64>,
+    pub resolution_range: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -110,6 +111,7 @@ mod tests {
         assert_eq!(p.spotfinder.filter.min_spot_size, Some(Auto::Auto));
         assert_eq!(p.spotfinder.threshold.dispersion.gain, None);
         assert!(p.spotfinder.scan_range.is_empty());
+        assert!(p.spotfinder.filter.resolution_range.is_empty());
         assert_eq!(p.hits.min_spots, 30);
     }
 
@@ -123,6 +125,8 @@ mod tests {
                     "scan_range=1,10".into(),
                     "scan_range=20,30".into(),
                     "min_spot_size=2".into(),
+                    "spotfinder.filter.resolution_range=4.40 4.50".into(),
+                    "spotfinder.filter.resolution_range=3.57 3.51".into(),
                 ],
             )
             .unwrap();
@@ -130,5 +134,9 @@ mod tests {
         assert_eq!(p.spotfinder.threshold.dispersion.kernel_size, [5, 5]);
         assert_eq!(p.spotfinder.scan_range, vec![[1, 10], [20, 30]]);
         assert_eq!(p.spotfinder.filter.min_spot_size, Some(Auto::Value(2)));
+        assert_eq!(
+            p.spotfinder.filter.resolution_range,
+            vec![[4.40, 4.50], [3.57, 3.51]]
+        );
     }
 }

@@ -118,7 +118,7 @@ Steps:
 4. **Filter:** `min_spot_size` (`Auto` → 3 if the first panel's type is `SENSOR_PAD`,
    as for Eiger and Pilatus, else 6), `max_spot_size` = 1000, `max_separation` = 2 px
    (peak–centroid distance), and `max_strong_pixel_fraction` = 0.25 (an image with more
-   strong pixels is an error). Later: `d_min`/`d_max` and ice rings. These filters
+   strong pixels is an error). Later: automatic ice-ring masking. These filters
    mainly reject rings; `screen` measures rings directly instead (§4).
 5. **Measure:** `bbox`, `xyzobs.px.value/variance`, `intensity.sum.value/variance`,
    `n_signal`, `panel`, `flags` (strong), `id`. The reference (`quicken-spotfinder`
@@ -152,6 +152,10 @@ Steps:
    `ResolutionMaskGenerator`: the resolution at each pixel centre (parallax-corrected),
    masked at or beyond `d_min` and at or below `d_max`. Checked 2026-11-29 on 100
    albion images with `d_min=2.5 d_max=20`: the same 3030 spots as `dials.find_spots`.
+   Repeat `spotfinder.filter.resolution_range = 4.40 4.50` with different bounds to
+   mask several inclusive d-spacing bands in Å. The resolution mask is combined with
+   the NeXus pixel mask, panel mask rectangles, the imageset's attached DIALS mask,
+   and any mask passed via `spotfinder.lookup.mask`.
 
 ---
 

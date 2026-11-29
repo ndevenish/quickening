@@ -51,14 +51,8 @@ pub(crate) fn dispersion(d: &crate::params::find_spots::Dispersion) -> Result<Di
 /// Refuse parameters quicken does not implement yet, rather than ignore them.
 fn check_supported(params: &Params) -> Result<(), String> {
     let s = &params.spotfinder;
-    let unsupported = [
-        (s.lookup.mask.is_some(), "spotfinder.lookup.mask"),
-        (!s.scan_range.is_empty(), "spotfinder.scan_range"),
-    ];
-    for (set, name) in unsupported {
-        if set {
-            return Err(format!("{name} is not supported yet"));
-        }
+    if !s.scan_range.is_empty() {
+        return Err("spotfinder.scan_range is not supported yet".into());
     }
     if s.threshold.algorithm == Algorithm::PoissonLocal {
         return Err("find_spots supports the DIALS algorithms (dispersion, \
@@ -152,25 +146,35 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .static_mask()
         .map_err(|e| e.to_string())?
         .and_then(|mut m| (!m.is_empty()).then(|| m.swap_remove(0)));
-    let mut static_mask = panel.static_mask(pixel_mask)?;
+    let external: Vec<&Path> = [
+        imageset.mask.as_deref(),
+        params.spotfinder.lookup.mask.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(Path::new)
+    .collect();
+    let mut static_mask =
+        super::with_external_masks(panel.static_mask(pixel_mask)?, &external, (w, h))?;
     let f = &params.spotfinder.filter;
-    if f.d_min.is_some() || f.d_max.is_some() {
+    if f.d_min.is_some() || f.d_max.is_some() || !f.resolution_range.is_empty() {
         let s0 = list
             .experiments
             .first()
             .and_then(|e| list.beam(e))
             .map(|b| b.s0())
-            .ok_or("spotfinder.filter.d_min/d_max: the experiments have no beam")?;
+            .ok_or("resolution masking requires an experiment with a beam")?;
         let masked = resolution_mask(
             panel,
             s0,
             f.d_min,
             f.d_max,
+            &f.resolution_range,
             static_mask.get_or_insert_with(|| vec![true; w * h]),
         )?;
         info!(
-            "Resolution mask (d_min {:?}, d_max {:?} Å): {masked} pixels",
-            f.d_min, f.d_max
+            "Resolution mask (d_min {:?}, d_max {:?}, excluded ranges {:?} Å): {masked} pixels",
+            f.d_min, f.d_max, f.resolution_range
         );
     }
     let mut trusted = (panel.trusted_range[0], panel.trusted_range[1]);
@@ -587,7 +591,8 @@ pub(crate) fn strong_pixels(
 }
 
 /// Mask (set `false`) the pixels whose resolution at the pixel centre is at most
-/// `d_min` or at least `d_max`, as DIALS' `ResolutionMaskGenerator` (parallax-corrected
+/// `d_min`, at least `d_max`, or inside an excluded range, as DIALS'
+/// `ResolutionMaskGenerator` (parallax-corrected
 /// pixel positions; at a pixel whose centre is on the beam, its corner). Returns the
 /// number of pixels masked that were not already.
 fn resolution_mask(
@@ -595,6 +600,7 @@ fn resolution_mask(
     s0: [f64; 3],
     d_min: Option<f64>,
     d_max: Option<f64>,
+    resolution_ranges: &[[f64; 2]],
     mask: &mut [bool],
 ) -> Result<usize, String> {
     if let (Some(lo), Some(hi)) = (d_min, d_max)
@@ -604,6 +610,17 @@ fn resolution_mask(
             "d_min = {lo} > d_max = {hi}: no spots would be found"
         ));
     }
+    let excluded = resolution_ranges
+        .iter()
+        .map(|&[a, b]| {
+            if !a.is_finite() || !b.is_finite() || a == b {
+                return Err(format!(
+                    "spotfinder.filter.resolution_range needs two distinct finite bounds: {a} {b}"
+                ));
+            }
+            Ok(a.min(b)..=a.max(b))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let parallax = match panel.px_mm_strategy {
         dx2rs::PxMmStrategy::ParallaxCorrectedPxMmStrategy => Some((panel.mu, panel.thickness)),
         dx2rs::PxMmStrategy::SimplePxMmStrategy => None,
@@ -633,7 +650,8 @@ fn resolution_mask(
         }
         let d = 1.0 / len;
         let out = d_min.is_some_and(|lo| d <= lo)
-            || d_max.is_some_and(|hi| hi <= d && d <= (hi + 1.0).max(1e9));
+            || d_max.is_some_and(|hi| hi <= d && d <= (hi + 1.0).max(1e9))
+            || excluded.iter().any(|range| range.contains(&d));
         if out && *m {
             *m = false;
             n += 1;
