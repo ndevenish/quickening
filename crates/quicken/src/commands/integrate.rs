@@ -18,14 +18,14 @@ use quicken_index::symmetry::SpaceGroup;
 use quicken_integrate::geometry::{PanelModel, Setup};
 use quicken_integrate::integrator::{self, Integrated, Strong, Symmetry};
 use quicken_integrate::model::Kind;
-use quicken_integrate::shoebox::PanelImage;
+use quicken_integrate::shoebox::{BackgroundModel, PanelImage};
 use quicken_reflection::refl;
 use quicken_reflection::table::{Column, ReflectionTable};
 use rayon::prelude::*;
 use tracing::{debug, info, warn};
 
 use super::CommandResult;
-use crate::params::integrate::Params;
+use crate::params::integrate::{BackgroundAlgorithm, Params};
 use phil_rs::Auto;
 
 fn inputs_of(inputs: &[PathBuf]) -> Result<(&Path, &Path), String> {
@@ -58,6 +58,7 @@ fn integrator_params(p: &Params) -> Result<integrator::Params, String> {
     };
     let r = &e.refinement;
     Ok(integrator::Params {
+        background: BackgroundModel::Glm,
         model,
         n_macro_cycles: r.n_macro_cycles,
         n_cycles: r.n_cycles,
@@ -139,7 +140,19 @@ struct Job {
     sym: std::sync::Arc<Symmetry>,
     setup: std::sync::Arc<Setup>,
     correction: (f64, f64),
+    background: BackgroundModel,
     spots: Vec<Strong>,
+}
+
+fn background_model(algorithm: BackgroundAlgorithm, panel: &dx2rs::Panel) -> BackgroundModel {
+    match algorithm {
+        BackgroundAlgorithm::Simple => BackgroundModel::Simple,
+        BackgroundAlgorithm::Glm => BackgroundModel::Glm,
+        BackgroundAlgorithm::Auto if panel.gain == 1.0 && panel.kind.contains("PAD") => {
+            BackgroundModel::Glm
+        }
+        BackgroundAlgorithm::Auto => BackgroundModel::Simple,
+    }
 }
 
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
@@ -229,20 +242,29 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 shoebox: shoeboxes[r].clone(),
             })
             .collect();
+        let panel = list
+            .detector(e)
+            .expect("detector checked in setup")
+            .panel(0);
         jobs.push(Job {
             expt: i,
             a,
             sym,
             setup,
-            correction: list
-                .detector(e)
-                .expect("detector checked in setup")
-                .panel(0)
-                .pixel_correction(),
+            correction: panel.pixel_correction(),
+            background: background_model(params.integration.background.algorithm, panel),
             spots,
         });
     }
     info!("{} crystals to integrate", jobs.len());
+    let n_simple = jobs
+        .iter()
+        .filter(|j| j.background == BackgroundModel::Simple)
+        .count();
+    info!(
+        "Integration background: {n_simple} crystals simple, {} GLM",
+        jobs.len() - n_simple
+    );
 
     // Crystals by image: (imageset, frame index in the file).
     let mut by_image: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
@@ -322,6 +344,8 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                     .par_iter()
                     .map(|&k| {
                         let j = &jobs[k];
+                        let mut ip = ip.clone();
+                        ip.background = j.background;
                         let image = Frame {
                             buf: &buf,
                             map,

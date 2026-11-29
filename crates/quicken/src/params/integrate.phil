@@ -5,6 +5,14 @@ algorithm = *ellipsoid stills
   .help = "The integration algorithm. quicken implements ellipsoid only."
 nproc = Auto
   .type = int(value_min=1, allow_none=True)
+integration {
+  background {
+    algorithm = *Auto simple glm
+      .type = choice
+      .help = "Auto follows DIALS' detector-based choice. simple fits a constant"
+              "mean; glm fits a robust constant Poisson background."
+  }
+}
 output {
   batch_size = 50
     .type = int(value_min=1)

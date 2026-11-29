@@ -44,6 +44,15 @@ The PHIL is `dials.ssx_integrate`'s, for what quicken implements:
   `profile.ellipsoid.prediction.probability`;
 - `prediction.d_min`. As in DIALS, the ellipsoid integrator uses neither
   `prediction.d_max` nor `profile.ellipsoid.prediction.d_min`; both are accepted;
+- `integration.background.algorithm` selects the background estimator for initial
+  and final integration. `Auto` (the default) follows DIALS SSX and uses `glm`
+  for `PAD` panels with unit gain and `simple` otherwise. `simple` fits a constant
+  arithmetic mean to valid background pixels with no outlier rejection, as in DIALS
+  SSX. `glm` fits a robust constant Poisson background and downweights outliers.
+  This can help on photon-counting data with occasional contamination in background
+  pixels. For the live detector data with gain 0.6, forcing `glm` shifts intensities
+  relative to the DIALS default. Use `Auto` for comparisons to the default DIALS
+  workflow.
 - `nproc`, `output.batch_size`.
 
 Other `dials.ssx_integrate` parameters (`output.html`, `json`, `nuggets`, `history`,
@@ -95,3 +104,12 @@ albion, DIALS' `indexed.expt`/`indexed.refl` (268 crystals, from `dials.find_spo
   thread, about a fifth of quicken's time is FAST-MCD and a fifth is image decoding.
 
 In xia2.ssx: [validation](validation.md) ("Inside xia2.ssx").
+
+On live runs 523, 526 and 555 (panel gain 0.6), DIALS SSX's `Auto` selected the
+simple background. Replaying the final integration for nine crystals in DIALS
+with Quickening's fixed profiles and predictions gave identical backgrounds
+and summed intensities for all 28,903 reflections when DIALS was forced to use
+`glm`. With `Auto` enabled in both programs, they integrated the same crystals
+on all three runs. For matched reflections with positive intensities in both
+outputs, the median intensity ratio was 1.000 on each run. Pearson correlations
+over all matched intensities ranged from 0.99993 to 0.99996.

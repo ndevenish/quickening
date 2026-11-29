@@ -18,6 +18,26 @@ pub struct Params {
     pub output: Output,
     pub profile: Profile,
     pub prediction: Prediction,
+    pub integration: Integration,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Integration {
+    pub background: Background,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Background {
+    pub algorithm: BackgroundAlgorithm,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub enum BackgroundAlgorithm {
+    Auto,
+    #[serde(rename = "simple")]
+    Simple,
+    #[serde(rename = "glm")]
+    Glm,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -90,6 +110,10 @@ mod tests {
         let r = MASTER.resolve(&[], &[]).unwrap();
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.algorithm, "ellipsoid");
+        assert_eq!(
+            p.integration.background.algorithm,
+            BackgroundAlgorithm::Auto
+        );
         assert_eq!(p.profile.ellipsoid.rlp_mosaicity.model, "simple6");
         assert_eq!(p.profile.ellipsoid.refinement.n_cycles, 1);
         assert_eq!(p.output.batch_size, 50);
@@ -100,6 +124,7 @@ mod tests {
                 &[
                     "nproc=4".into(),
                     "algorithm=ellipsoid".into(),
+                    "integration.background.algorithm=glm".into(),
                     "profile.ellipsoid.rlp_mosaicity.model=simple1".into(),
                     "prediction.d_min=1.8".into(),
                     "profile.ellipsoid.prediction.d_min=1.8".into(),
@@ -110,6 +135,7 @@ mod tests {
             .unwrap();
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.nproc, Some(Auto::Value(4)));
+        assert_eq!(p.integration.background.algorithm, BackgroundAlgorithm::Glm);
         assert_eq!(p.prediction.d_min, Some(1.8));
         assert_eq!(p.profile.ellipsoid.refinement.min_n_reflections, 7);
         assert_eq!(p.output.batch_size, 1000);

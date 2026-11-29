@@ -201,6 +201,55 @@ pub fn merge_strong(sb: &mut Shoebox, strong: &Shoebox) -> Result<(), String> {
     Ok(())
 }
 
+/// Background estimators supported by the stills integrator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundModel {
+    Simple,
+    Glm,
+}
+
+impl BackgroundModel {
+    pub(crate) fn fit(self, sb: &mut Shoebox) -> Result<(), String> {
+        match self {
+            Self::Simple => simple_background(sb, 10),
+            Self::Glm => glm_background(sb, 1.345, 100, 10),
+        }
+    }
+}
+
+fn is_background(mask: u8) -> bool {
+    let code = VALID | BACKGROUND;
+    mask & code == code && mask & OVERLAPPED == 0
+}
+
+/// DIALS' simple constant3d background with the SSX default of no outlier rejection.
+fn simple_background(sb: &mut Shoebox, min_pixels: usize) -> Result<(), String> {
+    let mut count = 0;
+    let mut mean = 0.0;
+    for (&value, mask) in sb.data.iter().zip(&mut sb.mask) {
+        if is_background(*mask) {
+            *mask |= BACKGROUND_USED;
+        }
+        if *mask & BACKGROUND_USED != 0 {
+            count += 1;
+            mean += (f64::from(value) - mean) / f64::from(count);
+        }
+    }
+    // The modeller needs two samples. DIALS fills the shoebox before checking
+    // the configured minimum and rejecting a negative mean.
+    if count < 2 {
+        return Err(format!("{count} background pixels"));
+    }
+    sb.background.fill(mean as f32);
+    if (count as usize) < min_pixels {
+        return Err(format!("{count} background pixels"));
+    }
+    if mean < 0.0 {
+        return Err("negative background mean".into());
+    }
+    Ok(())
+}
+
 /// The GLM `constant3d` background (DIALS `GLMBackgroundCreator`, robust Poisson mean,
 /// Huber tuning constant `c`, at most `max_iter` iterations): fills the background and
 /// marks the pixels used. On failure the shoebox is unchanged.
@@ -210,11 +259,9 @@ pub fn glm_background(
     max_iter: usize,
     min_pixels: usize,
 ) -> Result<(), String> {
-    let code = VALID | BACKGROUND;
-    let is_bg = |m: u8| m & code == code && m & OVERLAPPED == 0;
     let mut y: Vec<f64> = Vec::new();
     for (d, &m) in sb.data.iter().zip(&sb.mask) {
-        if is_bg(m) {
+        if is_background(m) {
             if *d < 0.0 {
                 return Err("negative background pixel".into());
             }
@@ -232,7 +279,7 @@ pub fn glm_background(
     let mean32 = mean as f32;
     for (b, m) in sb.background.iter_mut().zip(sb.mask.iter_mut()) {
         *b = mean32;
-        if is_bg(*m) {
+        if is_background(*m) {
             *m |= BACKGROUND_USED;
         }
     }
@@ -456,6 +503,23 @@ pub fn beam_divergence(setup: &Setup, spots: &[(&Shoebox, V3)]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simple_background_uses_signed_values_and_excludes_masked_pixels() {
+        let mut sb = allocate(0, [0, 4, 0, 1, 0, 1]);
+        sb.data.copy_from_slice(&[-2.0, 8.0, 100.0, 100.0]);
+        sb.mask.copy_from_slice(&[
+            VALID | BACKGROUND,
+            VALID | BACKGROUND,
+            VALID | BACKGROUND | OVERLAPPED,
+            BACKGROUND,
+        ]);
+        simple_background(&mut sb, 2).unwrap();
+        assert_eq!(sb.background, [3.0; 4]);
+        assert_eq!(mean_background(&sb), 3.0);
+        assert_eq!(sb.mask[2] & BACKGROUND_USED, 0);
+        assert_eq!(sb.mask[3] & BACKGROUND_USED, 0);
+    }
 
     #[test]
     fn glm_flat_background() {

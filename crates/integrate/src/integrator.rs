@@ -10,7 +10,7 @@ use crate::geometry::{Setup, angle};
 use crate::mcd::{fast_mcd, maha_dist_sq};
 use crate::model::{self, Kind, Mosaicity, Predicted};
 use crate::refiner::{self, Solver, SpotData, Stage};
-use crate::shoebox::{self, PanelImage};
+use crate::shoebox::{self, BackgroundModel, PanelImage};
 use crate::stats::{FULL_PARTIALITY, chisq_quantile};
 
 /// More DIALS reflection flags.
@@ -27,6 +27,7 @@ use more_flags::*;
 /// `profile.ellipsoid` parameters, and `prediction.d_min`.
 #[derive(Debug, Clone)]
 pub struct Params {
+    pub background: BackgroundModel,
     pub model: Kind,
     pub n_macro_cycles: usize,
     pub n_cycles: usize,
@@ -45,6 +46,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Params {
         Params {
+            background: BackgroundModel::Glm,
             model: Kind::Simple6,
             n_macro_cycles: 3,
             n_cycles: 1,
@@ -273,7 +275,7 @@ pub fn integrate(
             r.flags |= OVERLOADED;
         }
         model::mask(setup, &mut sb, r.pred.s2, &sigma, FULL_PARTIALITY)?;
-        if shoebox::glm_background(&mut sb, 1.345, 100, 10).is_err() {
+        if params.background.fit(&mut sb).is_err() {
             r.flags |= DONT_INTEGRATE | FAILED_DURING_BACKGROUND_MODELLING;
         }
         r.background_mean = shoebox::mean_background(&sb);
@@ -412,7 +414,7 @@ fn preprocess(
         shoebox::mask_2d(setup, &mut sb, s1_obs, sigma_d * 3.0);
         shoebox::merge_strong(&mut sb, &sp.shoebox)?;
         let mut fl = sp.flags | flags::INDEXED;
-        if shoebox::glm_background(&mut sb, 1.345, 100, 10).is_err() {
+        if params.background.fit(&mut sb).is_err() {
             fl |= DONT_INTEGRATE | FAILED_DURING_BACKGROUND_MODELLING;
         }
         let summed = shoebox::summation(&sb);
