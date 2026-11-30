@@ -335,6 +335,25 @@ same strong-reflection files. Per-image summaries matched exactly after
 excluding generated identifiers, and indexed reflection dataset chunks
 matched byte for byte. These are single replays on the shared host.
 
+#### AVX2 real-space grid scoring
+
+Replayed the same two 1,000-image batches at 20 threads with load-balanced
+scheduling, alternating the scalar and AVX2 run order. Both versions
+read the same strong-reflection files. Each batch's per-image summaries
+matched apart from generated identifiers, and the indexed reflection
+dataset chunks matched byte for byte.
+
+| Run | Scalar indexing wall | AVX2 indexing wall | Scalar grid basis worker time | AVX2 grid basis worker time |
+|---|---:|---:|---:|---:|
+| 635 | 29.20 s | 13.36 s | 331.9 s | 29.1 s |
+| 678 | 21.82 s | 11.24 s | 235.7 s | 21.7 s |
+
+The wall timer covers parallel indexing. Grid basis times sum elapsed
+worker time across calls, including repeated searches for further
+lattices. These are single paired replays on the shared PAL host.
+FFT basis search accounted for about 79–80% of the remaining summed
+attempt time.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so

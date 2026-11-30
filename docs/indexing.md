@@ -500,6 +500,19 @@ useful part of the powder pattern.
 
 ---
 
+### Real-space grid scoring on AVX2
+
+The real-space search caches its hemisphere directions. On AVX2 with FMA,
+it estimates four basis-vector scores at once using a range-reduced cosine
+polynomial. The fast path is limited to finite input whose component bounds
+keep every dot product within 3,072 turns and to at most 100,000 reflections.
+The comparison uses an error allowance of 1e-9 per reflection per score,
+covering polynomial truncation, range reduction, and accumulation. When two
+score intervals overlap, the comparison uses the original scalar cosine sums
+and preserves the original order for ties. Scalar scoring also serves CPUs
+without AVX2 and inputs outside these bounds. Use `QUICKEN_SIMD=scalar` to
+force scalar scoring when comparing results.
+
 ### Profiling still indexing
 
 Set `QUICKEN_INDEX_PROFILE=1` when running `quicken index` with the usual
