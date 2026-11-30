@@ -371,6 +371,26 @@ The wall timer covers parallel indexing. FFT basis time sums elapsed
 worker time across attempts. The mean indexing wall time fell by 39%
 on run 635 and 44% on run 678. The replays used the shared PAL host.
 
+#### Batched directional FFT projections
+
+Replayed the same two 1,000-image batches at 20 threads, twice per build
+with reversed run order. Repeated the comparison with both builds pinned
+to the same 20 PAL CPUs. Every comparison matched the indexed reflection
+dataset chunks byte for byte and matched the per-image summaries apart
+from generated identifiers.
+
+| Run | CPU affinity | Single-direction indexing wall | Four-direction indexing wall |
+|---|---|---:|---:|
+| 635 | Default | 7.67–7.74 s | 7.07–7.85 s |
+| 678 | Default | 5.97–6.55 s | 5.93–6.16 s |
+| 635 | Pinned | 9.67–9.80 s | 8.33–10.08 s |
+| 678 | Pinned | 5.73–6.67 s | 5.60–6.71 s |
+
+A standalone synthetic loop with 128 or 512 reflections sped up projection
+and extrema calculation by about 5×. On the shared-host indexing replays,
+the mean wall time fell by 1–5% across the four settings, with individual
+pairs moving in both directions.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so

@@ -509,6 +509,13 @@ scan narrows the peak candidates. The final comparison uses the original
 hypotenuse calculation on bins within roundoff of the maximum, in channel
 order, to preserve the reported score and the first-maximum tie rule.
 
+On AVX2, the FFT grid sampler also projects each reflection onto four
+directions together and tracks their extrema in the same pass. Separate
+multiply and add instructions preserve the scalar dot product's rounding.
+Each direction then uses the same histogram and FFT code as the scalar
+path, in the original order. Direction refinement, short batches, and
+`QUICKEN_SIMD=scalar` use single-direction projections.
+
 ### Real-space grid scoring on AVX2
 
 The real-space search caches its hemisphere directions. On AVX2 with FMA,
