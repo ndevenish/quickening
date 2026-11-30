@@ -1,0 +1,391 @@
+//! Observation preparation for joint KB scaling of stills.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use dx2rs::model::ExperimentKind;
+use quicken_reflection::{Column, ReflectionTable, flags};
+
+const EXCLUDED: u64 = flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceRow {
+    pub pair: usize,
+    pub row: usize,
+}
+
+#[derive(Debug)]
+pub struct Observation {
+    pub source: SourceRow,
+    pub hkl: [i32; 3],
+    pub flags: u64,
+    pub intensity: f64,
+    pub variance: f64,
+    pub d: f64,
+    pub inverse_scale: f64,
+    pub initial_outlier: bool,
+    /// Intensity-range selection before the outlier mask.
+    pub selected: bool,
+}
+
+impl Observation {
+    pub fn suitable(&self) -> bool {
+        self.flags & EXCLUDED == 0
+    }
+
+    pub fn fit(&self) -> bool {
+        self.selected && !self.initial_outlier
+    }
+}
+
+#[derive(Debug)]
+pub struct Dataset {
+    pub identifier: String,
+    pub k: f64,
+    pub b: f64,
+    pub warm: bool,
+    pub observations: Vec<Observation>,
+    /// Additional source rows for combined partials, keyed by representative row in this pair.
+    pub combined_partials: HashMap<usize, Vec<usize>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Prepared {
+    pub space_group_hall_symbol: String,
+    pub datasets: Vec<Dataset>,
+    pub dropped: Vec<String>,
+}
+
+/// Read one pair at a time. Numeric reflection IDs are local to the pair.
+pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<Prepared, String> {
+    if pairs.is_empty() {
+        return Err("scaling requires at least one input pair".into());
+    }
+    let mut prepared = Prepared::default();
+    let mut seen = HashSet::new();
+    let mut space_group = None;
+    let mut warm_state = None;
+    for (pair, (expt, refl)) in pairs.iter().enumerate() {
+        let expt = expt.as_ref();
+        let refl = refl.as_ref();
+        let list = dx2rs::serialize::read(expt).map_err(|e| e.to_string())?;
+        let mut tables = quicken_reflection::refl::read(refl).map_err(|e| e.to_string())?;
+        if tables.len() != 1 {
+            return Err(format!(
+                "{} must contain one reflection table",
+                refl.display()
+            ));
+        }
+        let table = tables.pop().unwrap();
+        let columns = Input::new(&table).map_err(|e| format!("{}: {e}", refl.display()))?;
+        let mut rows = HashMap::<u64, Vec<usize>>::new();
+        for (row, &id) in columns.id.iter().enumerate() {
+            if id == -1 {
+                continue;
+            }
+            if id < 0 || !table.identifiers.contains_key(&(id as u64)) {
+                return Err(format!("{} row {row} has unmapped id {id}", refl.display()));
+            }
+            rows.entry(id as u64).or_default().push(row);
+        }
+        let ids: HashMap<_, _> = table
+            .identifiers
+            .iter()
+            .map(|(&id, name)| (name.as_str(), id))
+            .collect();
+        if ids.len() != table.identifiers.len() || ids.len() != list.len() {
+            return Err(format!(
+                "{} and {} have inconsistent identifier maps",
+                expt.display(),
+                refl.display()
+            ));
+        }
+        for experiment in &list.experiments {
+            let name = &experiment.identifier;
+            let Some(id) = ids.get(name.as_str()) else {
+                return Err(format!(
+                    "{} has no reflection ID for {name:?}",
+                    refl.display()
+                ));
+            };
+            if name.is_empty() || !seen.insert(name.clone()) {
+                return Err(format!("empty or duplicate experiment identifier {name:?}"));
+            }
+            if list.kind(experiment) != ExperimentKind::Still {
+                return Err(format!("{name}: only stills are supported"));
+            }
+            let group = experiment
+                .crystal
+                .and_then(|i| list.crystals[i]["space_group_hall_symbol"].as_str())
+                .ok_or_else(|| format!("{name}: missing crystal space group"))?;
+            if space_group.get_or_insert_with(|| group.to_owned()) != group {
+                return Err(format!("{name}: inconsistent crystal space group"));
+            }
+            let (k, b, warm) = match experiment.scaling_model {
+                Some(i) => {
+                    let model = &list.scaling_models[i];
+                    if model["__id__"] != "KB" {
+                        return Err(format!("{name}: only KB scaling models are supported"));
+                    }
+                    let parameter = |component: &str| {
+                        model[component]["parameters"]
+                            .as_array()
+                            .filter(|p| p.len() == 1)
+                            .and_then(|p| p[0].as_f64())
+                            .ok_or_else(|| format!("{name}: expected one KB {component} parameter"))
+                    };
+                    (parameter("scale")?, parameter("decay")?, true)
+                }
+                None => (1.0, 0.0, false),
+            };
+            if *warm_state.get_or_insert(warm) != warm {
+                return Err("mixed scaled and unscaled KB inputs require targeted scaling".into());
+            }
+            let mut dataset = Dataset {
+                identifier: name.clone(),
+                k,
+                b,
+                warm,
+                observations: Vec::new(),
+                combined_partials: HashMap::new(),
+            };
+            columns
+                .prepare(pair, rows.remove(id).unwrap_or_default(), &mut dataset)
+                .map_err(|e| format!("{name}: {e}"))?;
+            if dataset.observations.iter().any(Observation::fit) {
+                prepared.datasets.push(dataset);
+            } else {
+                prepared.dropped.push(name.clone());
+            }
+        }
+    }
+    prepared.space_group_hall_symbol =
+        space_group.ok_or("scaling requires at least one crystal")?;
+    Ok(prepared)
+}
+
+struct Input<'a> {
+    id: &'a [i32],
+    flags: &'a [u64],
+    hkl: &'a [[i32; 3]],
+    intensity: &'a [f64],
+    variance: &'a [f64],
+    d: &'a [f64],
+    lp: Option<&'a [f64]>,
+    qe: Option<&'a [f64]>,
+    partiality: Option<&'a [f64]>,
+    partiality_inv_var: Option<&'a [f64]>,
+    partial_id: Option<&'a [u64]>,
+    prf_var: Option<&'a [f64]>,
+    scale_var: Option<&'a [f64]>,
+    inverse_scale: Option<&'a [f64]>,
+}
+
+impl<'a> Input<'a> {
+    fn new(table: &'a ReflectionTable) -> Result<Self, String> {
+        macro_rules! required {
+            ($kind:ident, $name:literal) => {
+                match table.get($name) {
+                    Some(Column::$kind(values)) => values,
+                    _ => return Err(format!("expected {} column {}", stringify!($kind), $name)),
+                }
+            };
+        }
+        macro_rules! optional {
+            ($kind:ident, $name:literal) => {
+                if table.get($name).is_some() {
+                    Some(required!($kind, $name).as_slice())
+                } else {
+                    None
+                }
+            };
+        }
+        Ok(Self {
+            id: required!(Int, "id"),
+            flags: required!(SizeT, "flags"),
+            hkl: required!(MillerIndex, "miller_index"),
+            intensity: required!(Double, "intensity.sum.value"),
+            variance: required!(Double, "intensity.sum.variance"),
+            d: required!(Double, "d"),
+            lp: optional!(Double, "lp"),
+            qe: if table.get("qe").is_some() {
+                optional!(Double, "qe")
+            } else {
+                optional!(Double, "dqe")
+            },
+            partiality: optional!(Double, "partiality"),
+            partiality_inv_var: optional!(Double, "partiality.inv.variance"),
+            partial_id: optional!(SizeT, "partial_id"),
+            prf_var: optional!(Double, "intensity.prf.variance"),
+            scale_var: optional!(Double, "intensity.scale.variance"),
+            inverse_scale: optional!(Double, "inverse_scale_factor"),
+        })
+    }
+
+    fn prepare(&self, pair: usize, rows: Vec<usize>, dataset: &mut Dataset) -> Result<(), String> {
+        let value = |column: Option<&[f64]>, row, default| column.map_or(default, |c| c[row]);
+        let mut partials = HashMap::<u64, Vec<usize>>::new();
+        if let (Some(partiality), Some(ids)) = (self.partiality, self.partial_id) {
+            for &row in &rows {
+                if partiality[row] < 0.99
+                    && self.variance[row] > 0.0
+                    && value(self.prf_var, row, 1.0) > 0.0
+                    && value(self.scale_var, row, 1.0) > 0.0
+                {
+                    partials.entry(ids[row]).or_default().push(row);
+                }
+            }
+        }
+        let mut absorbed = HashSet::new();
+        for parts in partials.into_values().filter(|parts| parts.len() > 1) {
+            absorbed.extend(parts[1..].iter().copied());
+            dataset
+                .combined_partials
+                .insert(parts[0], parts[1..].to_vec());
+        }
+        let reset_inverse_scale = rows
+            .iter()
+            .filter(|r| !absorbed.contains(r))
+            .all(|&r| value(self.inverse_scale, r, 0.0) == 0.0);
+        dataset.observations.reserve(rows.len() - absorbed.len());
+        let mut any_passes_cut = false;
+        for row in rows {
+            let lp = value(self.lp, row, 1.0);
+            let qe = value(self.qe, row, 1.0);
+            let mut partiality = value(self.partiality, row, 1.0);
+            let mut raw = self.intensity[row];
+            let mut raw_var = self.variance[row];
+            let mut row_flags =
+                self.flags[row] & !(EXCLUDED | flags::OUTLIER_IN_SCALING | flags::SCALED);
+            if partiality < 0.25 {
+                row_flags |= flags::USER_EXCLUDED_IN_SCALING;
+            }
+            // Export filtering uses division, then the scaler applies its own corrections.
+            let cut_correction = (1.0 / qe) * lp / partiality;
+            let cut_isigi = (raw * cut_correction) / (raw_var * cut_correction.powi(2)).sqrt();
+            if row_flags & flags::INTEGRATED_SUM == 0
+                || raw_var <= 0.0
+                || qe <= 0.0
+                || partiality < 0.25
+                || cut_isigi < -5.0
+            {
+                row_flags |= flags::EXCLUDED_FOR_SCALING;
+            } else {
+                any_passes_cut = true;
+            }
+            if absorbed.contains(&row) {
+                continue;
+            }
+            if let Some(parts) = dataset.combined_partials.get(&row) {
+                for &part in parts {
+                    raw += self.intensity[part];
+                    raw_var += self.variance[part];
+                    partiality += self.partiality.unwrap()[part];
+                }
+            }
+            let prescale = lp * if qe > 0.0 { 1.0 / qe } else { 1.0 };
+            let inv_partiality = if partiality > 0.0 {
+                1.0 / partiality
+            } else {
+                1.0
+            };
+            let intensity = raw * prescale * inv_partiality;
+            let mut variance = if self.partiality.is_some() {
+                raw_var * (prescale * inv_partiality).powi(2)
+            } else {
+                raw_var * prescale * prescale
+            };
+            if let Some(inv_var) = self
+                .partiality_inv_var
+                .filter(|_| self.partiality.is_some())
+            {
+                variance += (raw * prescale).powi(2) * inv_var[row];
+            }
+            let suitable = row_flags & EXCLUDED == 0;
+            dataset.observations.push(Observation {
+                source: SourceRow { pair, row },
+                hkl: self.hkl[row],
+                flags: row_flags,
+                intensity,
+                variance,
+                d: self.d[row],
+                inverse_scale: if reset_inverse_scale {
+                    1.0
+                } else {
+                    value(self.inverse_scale, row, 1.0)
+                },
+                initial_outlier: suitable
+                    && dataset.warm
+                    && row_flags & flags::OUTLIER_IN_SCALING != 0,
+                selected: suitable && partiality > 0.25 && intensity / variance.sqrt() > 2.0,
+            });
+        }
+        if !any_passes_cut {
+            dataset.observations.clear();
+        }
+        if dataset.observations.iter().filter(|o| o.suitable()).count() > 10_000 {
+            return Err(
+                "E² normalisation for more than 10,000 suitable rows per crystal is unsupported"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cuts_precede_partial_combination_and_fit_selection() {
+        let integrated = flags::INTEGRATED_SUM;
+        let input = Input {
+            id: &[0; 7],
+            flags: &[
+                integrated | flags::SCALED | flags::OUTLIER_IN_SCALING,
+                integrated,
+                integrated,
+                integrated,
+                integrated,
+                0,
+                integrated,
+            ],
+            hkl: &[[1, 0, 0]; 7],
+            intensity: &[10.0, 20.0, 10.0, 10.0, -20.0, 10.0, 10.0],
+            variance: &[4.0, 4.0, 4.0, 4.0, 4.0, 4.0, -1.0],
+            d: &[1.5; 7],
+            lp: Some(&[2.0; 7]),
+            qe: Some(&[0.5, 0.5, 0.5, 0.0, 0.5, 0.5, 0.5]),
+            partiality: Some(&[0.5, 0.2, 0.25, 1.0, 1.0, 1.0, 1.0]),
+            partiality_inv_var: None,
+            partial_id: Some(&[4, 4, 5, 6, 7, 8, 9]),
+            prf_var: None,
+            scale_var: None,
+            inverse_scale: Some(&[0.0; 7]),
+        };
+        let mut dataset = Dataset {
+            identifier: "test".into(),
+            k: 1.0,
+            b: 0.0,
+            warm: true,
+            observations: Vec::new(),
+            combined_partials: HashMap::new(),
+        };
+        input.prepare(3, (0..7).collect(), &mut dataset).unwrap();
+        assert_eq!(dataset.combined_partials[&0], [1]);
+        let rows = &dataset.observations;
+        assert_eq!(
+            rows.iter().map(|o| o.source.row).collect::<Vec<_>>(),
+            [0, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(rows[0].source.pair, 3);
+        assert_eq!(rows[0].flags, integrated);
+        assert_eq!(rows[0].intensity, 120.0 * (1.0 / 0.7));
+        assert_eq!(rows[0].variance, 8.0 * (4.0_f64 / 0.7).powi(2));
+        assert_eq!(rows[0].inverse_scale, 1.0);
+        assert!(rows[0].fit());
+        assert!(rows[1].suitable() && !rows[1].fit());
+        assert!(rows[2..].iter().all(|o| !o.suitable() && !o.fit()));
+    }
+}

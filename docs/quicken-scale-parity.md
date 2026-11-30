@@ -109,3 +109,49 @@ Require exact row and HKL membership, identifier sets, counts, masks, and determ
 - Fitted per-row predictions, error parameters, adjusted variances and final scaled columns: `rtol=1e-5, atol=1e-7`. MTZ intensities and uncertainties: `rtol=1e-5, atol=1e-5`. Headline merging statistics: `atol=1e-4` in their reported units before table formatting. Report threshold-adjacent rows if a discrete decision differs.
 - Treat timestamps, report timings and container bytes as metadata. Compare MTZ columns and numeric values, and reflection columns after source-row sorting.
 - Proposed full Quickening worker targets on a PAL 20-CPU worker, measured from boundary input load through scaled-file writing: **Helsinki ≤45 min / 64 GiB peak RSS**, **CcP ≤15 min / 24 GiB peak RSS**. Phase 7 should also run DIALS merge and time it separately. These targets are provisional. The original jobs requested 20 CPUs and 250G memory. Their scheduler logs show roughly 141 GiB (Helsinki) and 25 GiB (CcP) sampled RSS during final scaling. Full numerical acceptance uses completed subset baselines until the full joint DIALS jobs produce scaled outputs.
+
+## Packet 2 verification
+
+`quicken::scaling::prepare_pairs` reads the scale-boundary pairs in order and
+returns the compact observations and starting KB parameters. An observation's
+row offset is relative to the paired reflection file. The checker translates that
+offset through `parity_source_row` for the subset fixtures. For combined partials,
+the first contributing row is the representative and the dataset records the
+additional source offsets. The API uses the PAL cut and fit settings above and
+reports an error for crystals that would require E² normalisation.
+
+Build the checkpoint example in the Rust build environment and compare the saved 64- and 192-crystal cases:
+
+```bash
+set -o pipefail
+pal=/pal/data/dls/ue_261126_SFX
+bin="$pal/software/dials/experimental/dialsbin"
+root="$pal/scratch/nickd/quicken-scale-parity-v1"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+pixi run cargo test -p quicken --lib --features static-hdf5
+pixi run cargo build -p quicken --example scale_prepared --features static-hdf5
+for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
+  f="$root/$dataset"
+  target/debug/examples/scale_prepared "$f"/input-{0.expt,0.refl,1.expt,1.refl} |
+    "$bin/cctbx.python" tools/parity/compare_scale_prepared.py "$f" "$f/run-1" -
+done
+```
+
+The comparator checks identifier and row membership, starting k and B, HKLs,
+full flags, suitability, fit membership, corrected intensities and variances,
+stored d and initial inverse scales. The saved CcP checkpoint already includes
+the cold-start group-based outlier pass. The checker applies that captured mask
+to Quickening's cold fit candidates before comparing membership. Reproducing
+that mask belongs to packet 5a. Helsinki compares the warm-start masks directly.
+The Rust test exercises cuts before partial combination, representative-row
+provenance, and the strict fit partiality boundary.
+
+All four comparisons passed. Corrected intensity, corrected variance, stored d
+and inverse scale matched exactly on every row.
+
+| Fixture | Crystals | Matched rows |
+| --- | ---: | ---: |
+| CcP | 64 | 46,912 |
+| Helsinki | 64 | 94,860 |
+| CcP error-fit subset | 192 | 142,686 |
+| Helsinki error-fit subset | 192 | 290,531 |
