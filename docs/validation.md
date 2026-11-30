@@ -474,6 +474,43 @@ same `dispersion_extended` threshold, with decoding, masking, spot
 measurement and writing enabled. The PAL frames were uncompressed.
 Both paths used double precision in corrected threshold calculations.
 
+#### Raw integer moments prototype
+
+Compared release builds of the fused f64 path at `a262bf9` and the
+`experimental-integer-moments` build on `corrected-integer-prototype`
+(kernel commit `bd8b5dd`). Both used batch 01, gain 0.6, pedestal 10
+and 20 threads on the same PAL host. Each build ran twice per batch after
+warm-up, alternating both the build order within each pair and the run
+order between repeats. Wall time includes writing the reflection table
+and shoeboxes. Peak RSS is from GNU `time`.
+
+| Run | Repeat | Fused f64 wall | Integer wall | Fused f64 peak RSS | Integer peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 5.14 s | 5.19 s | 324 MiB | 310 MiB |
+| 635 | 2 | 4.81 s | 5.17 s | 324 MiB | 314 MiB |
+| 678 | 1 | 4.44 s | 5.15 s | 254 MiB | 251 MiB |
+| 678 | 2 | 4.16 s | 4.71 s | 255 MiB | 251 MiB |
+
+Across the four replays the f64 build took 18.55 s and the integer
+build took 20.22 s. A separate dual-kernel run compared the ordered
+strong pixels and their component membership before the spot filters.
+The saved shoebox data and masks differed on all 1,000 frames of each run.
+
+| Run | Frames with strong-pixel differences | Strong pixels removed | Strong pixels added | Fused f64 reflections | Integer reflections |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1,000 / 1,000 | 0 | 8,113,623 | 277,588 | 223,651 |
+| 678 | 1,000 / 1,000 | 15,288 | 3,201,901 | 180,372 | 155,500 |
+
+The prototype accumulates raw sums and squares in 64-bit row buffers.
+Cumulative rows wrap modulo 2⁶⁴, with a trusted-range and window-area
+check to ensure each extracted signed sum and unsigned square sum fits.
+It applies gain and pedestal to the extracted moments before the f64
+tests. The synthetic zero-sum test demonstrates one way this changes
+classification: a window whose raw mean equals the pedestal has an exact
+corrected sum of zero, while the f64 prefixes can round it below zero.
+The background test checks that sign before erosion. The fused f64 path
+remains the production implementation.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
