@@ -15,6 +15,8 @@
 //! Stored values are mapped by a [`Classifier`] (comparisons) where the value map
 //! allows, else by calling the map per pixel.
 
+mod corrected_extended;
+pub use corrected_extended::corrected_extended_components;
 mod poisson_components;
 pub use poisson_components::poisson_components;
 pub mod dispersion;

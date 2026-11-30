@@ -42,6 +42,13 @@ decoded a block at a time. The threshold retains a ring of summed-area rows
 and joins strong pixels to their left and above as it emits them. The
 labeller returns the ordered pixel lists used for measurement and shoeboxes.
 
+With gain or pedestal correction, `dispersion_extended` streams decoded
+pixels through dispersion, erosion and the final background-mean test.
+Each stage retains only the cumulative rows its window needs. The final
+mean ring stores counts and sums. The arithmetic follows the corrected
+scalar reference's floating-point prefix and subtraction order, and
+strong pixels go directly to the component labeller used by Poisson.
+
 More quicken algorithms may be added on the same terms. Each algorithm has a staged scalar
 reference (§3.1). The DIALS algorithms are as follows.
 Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:

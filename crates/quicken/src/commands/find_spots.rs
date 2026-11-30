@@ -301,7 +301,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         });
         let err = |e: dx2rs::image::ImageError| format!("image {}: {e}", frame + 1);
         source.read_raw(frame, &mut raw).map_err(err)?;
-        if matches!(threshold, Threshold::Dispersion { .. }) {
+        let correction = corrections[experiment];
+        if matches!(threshold, Threshold::Dispersion { .. })
+            && !(matches!(threshold, Threshold::Dispersion { extended: true, .. })
+                && correction.is_some())
+        {
             source
                 .decode_into_parts(&raw, &mut image, bands)
                 .map_err(err)?;
@@ -318,7 +322,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             }
             Ok(())
         };
-        let spots = match (&threshold, corrections[experiment]) {
+        let spots = match (&threshold, correction) {
             (Threshold::Dispersion { params, extended }, None) => {
                 let band = |rows: std::ops::Range<usize>| {
                     let mut pixels = Vec::new();
@@ -365,6 +369,26 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                     || chunk.read().map(|stored| map.value(stored)),
                     &mask,
                     correction.unwrap_or((1.0, 0.0)),
+                    params,
+                )
+                .map_err(err)?;
+                check_strong(n)?;
+                spots
+            }
+            (
+                Threshold::Dispersion {
+                    params,
+                    extended: true,
+                },
+                Some(correction),
+            ) => {
+                let mut chunk = source.chunk_pixels(&raw).map_err(err)?;
+                let (spots, n) = cpu::corrected_extended_components(
+                    (h, w),
+                    z,
+                    || chunk.read().map(|stored| map.value(stored)),
+                    &mask,
+                    correction,
                     params,
                 )
                 .map_err(err)?;

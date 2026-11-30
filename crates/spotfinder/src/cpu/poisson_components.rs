@@ -9,7 +9,7 @@ struct Prefix {
     sum: f64,
 }
 
-type LabelledPixels = (Vec<Vec<Pixel<f32>>>, usize);
+pub(super) type LabelledPixels = (Vec<Vec<Pixel<f32>>>, usize);
 
 /// Threshold decoded pixels in raster order and label four-connected components
 /// as they arrive. Keep only the summed-area rows needed by the current window.
@@ -85,7 +85,7 @@ pub fn poisson_components<E>(
 }
 
 #[derive(Default)]
-struct Components {
+pub(super) struct Components {
     pixels: Vec<Pixel<f32>>,
     parent: Vec<usize>,
     previous: std::ops::Range<usize>,
@@ -94,14 +94,14 @@ struct Components {
 }
 
 impl Components {
-    fn start_row(&mut self) {
+    pub(super) fn start_row(&mut self) {
         let end = self.pixels.len();
         self.previous = self.row_start..end;
         self.above = self.previous.start;
         self.row_start = end;
     }
 
-    fn push(&mut self, pixel: Pixel<f32>) {
+    pub(super) fn push(&mut self, pixel: Pixel<f32>) {
         let i = self.pixels.len();
         self.pixels.push(pixel);
         self.parent.push(i);
@@ -130,7 +130,7 @@ impl Components {
         self.parent[a.max(b)] = a.min(b);
     }
 
-    fn finish(mut self) -> (Vec<Vec<Pixel<f32>>>, usize) {
+    pub(super) fn finish(mut self) -> (Vec<Vec<Pixel<f32>>>, usize) {
         let n = self.pixels.len();
         let mut labels = vec![0; n];
         let mut spots = Vec::new();

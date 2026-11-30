@@ -454,6 +454,26 @@ taking 17.0 and 17.2 s. Times cover the spotfinding pool on the shared
 host. The two runs give mixed timing results and the replays do not
 establish a general speed advantage for plain dispersion.
 
+#### Fused gain- and pedestal-corrected extended dispersion
+
+Replayed batch 01 of PAL runs 635 and 678 at 20 threads, twice per build
+with opposite run orders. Both inputs used gain 0.6 and pedestal 10.
+Every pair matched all reflection-table attributes and stored HDF5
+dataset chunks, including the shoeboxes.
+
+| Run | Repeat | Whole-frame wall | Fused wall | Whole-frame peak RSS | Fused peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 22.81 s | 5.44 s | 1,816 MiB | 324 MiB |
+| 635 | 2 | 18.09 s | 5.50 s | 1,892 MiB | 322 MiB |
+| 678 | 1 | 18.05 s | 4.88 s | 1,847 MiB | 254 MiB |
+| 678 | 2 | 18.08 s | 4.67 s | 1,866 MiB | 255 MiB |
+
+Total command time fell from 77.0 s to 20.5 s, a 3.8× speedup
+across four 1,000-image replays on the shared host. This compares the
+same `dispersion_extended` threshold, with decoding, masking, spot
+measurement and writing enabled. The PAL frames were uncompressed.
+Both paths used double precision in corrected threshold calculations.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
