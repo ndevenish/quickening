@@ -8,11 +8,13 @@ The proposed command accepts one or more paired DIALS experiment and reflection 
 
 ```bash
 quicken scale input.expt input.refl \
-  --output-experiments scaled.expt \
-  --output-reflections scaled.refl
+  output.experiments=scaled.expt \
+  output.reflections=scaled.refl
 ```
 
-Settle the exact argument names in packet 1 using Quickening’s existing CLI conventions. The first milestone covers stills, the KB model, summed intensities, and the effective DIALS settings needed for the Helsinki and CcP Fe⁴⁺ Compound 1 replays. Fail clearly on unsupported options. Use existing filtering and cosym outputs as inputs. Reference scaling follows in packet 8. ΔCC½ filtering and other scaling models are outside this plan.
+The first milestone covers stills, the KB model, summed intensities, and the effective DIALS settings needed for the Helsinki and CcP Fe⁴⁺ Compound 1 replays. Fail clearly on unsupported options. Use existing filtering and cosym outputs as inputs, including the fitted batch models that Helsinki carries into final scaling. Reference scaling follows in packet 8. ΔCC½ filtering and other scaling models are outside this plan.
+
+The [packet 1 parity contract](quicken-scale-parity.md) records the PAL inputs, DIALS settings, replay commands, checkpoint fields and acceptance targets.
 
 ## Work packets
 

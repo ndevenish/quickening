@@ -1,0 +1,111 @@
+# DIALS parity checkpoints for `quicken scale`
+
+Use DIALS **3.dev.1587-g9d87d99cd** (Python 3.14.10, source `9d87d99cd`) and xia2 **`ca4dce5d`** from the PAL experimental installation at `software/dials/experimental`. The saved scale logs report DIALS `3.dev.1587-g9d87d99`. The xia2 source revision identifies the installed code used to reconstruct the workflow. The jobs' scripts load the PAL experimental module.
+
+## PAL replay inputs
+
+Paths below are relative to `/pal/data/dls/ue_261126_SFX`. In each job directory under `proc/reduce/nproc20-experimental-v1`, `job.sh` records the original command, `all/xia2.ssx_reduce.log` records the expanded input arguments and filtering, and `all/data_reduction/scale/dials.scale.log` records the final joint scaler's PHIL diff and dataset count. Each selected job passed only the integrated input paths and `nproc=20` to `xia2.ssx_reduce`.
+
+| Joint replay | Integrated inputs | Boundary for standalone scale |
+| --- | --- | --- |
+| **Helsinki**, `Helsinki-ff06e06e` | Runs 776–787, 121 file pairs, 79,537 integrated crystals. Median-cell filtering selected 72,856, with space group P 31 and an indexing ambiguity. | Use the 72 pairs `all/data_reduction/reindex/processed_{0..71}.{expt,refl}` in numeric order. These are the **final** BatchCosym outputs. They carry the KB models, inverse scale factors and scaling columns from the preliminary batch scales. |
+| **CcP Fe⁴⁺ Compound 1**, `CcP_Fe4_Compound_1-a728feb4` | Runs 670–674, 696–700, 719–723, 743–747, 754–758 and 788–792, 287 file pairs, 28,493 integrated crystals. Median-cell filtering selected 21,160, with P 2₁2₁2₁ and no indexing ambiguity. | Use the 305 ordered file slices reconstructed with xia2's `filter_` then `split_integrated_data`. A file can supply more than one slice. For each slice keep the listed identifiers and apply xia2's integrated-sum and strict partiality > 0.25 prefilter before calling DIALS. |
+
+The earlier CcP joint job `2ba2a461` used the same PHIL with the run list ending at 788 and selected 19,486 of 24,400 crystals. The `811dd884`, `fe99dfe4`, `634fde60`, `6f79ad46` and `eb5c5751` CcP jobs specify `reference=.../proc/pdb/CcP.pdb`; their scaled files belong to the targeted workflow.
+
+For Helsinki, `BaseDataReduction._reindex` runs individual cosym, scales each batch, and calls `cosym_reindex` with the temporary mean of the available per-batch CC½ resolution limits. It restores the user resolution setting before final scaling. `BatchCosym` writes the final `processed_N` pairs over the individual cosym names. The per-batch `scaled.batchNN` files are inputs to this second reindexing step. Preserve the final files' indexing and existing model state. With `overwrite_existing_models=False`, DIALS reuses fitted KB parameters while resetting the error model. Both all-scaled Helsinki and all-unscaled CcP take the joint `MultiScaler` path.
+
+## Effective settings at the scale boundary
+
+The reference path is `xia2.Modules.SSX.data_reduction_programs.scale_on_batches` → `_extract_scaling_params(final_scale=True)` → `ScalingAlgorithm(params, experiments, tables)`. The same call is used by the capture script.
+
+- `model=KB`, `anomalous=False`, `overwrite_existing_models=False`, no reference, no free set, no ΔCC½ filter, and no further indexing check. Cold KB models start at k=1, B=0.
+- `reflection_selection.intensity_choice=sum`, `method=intensity_ranges`, `Isigma_range=2,0`, `min_partiality=0.25`, `E2_range=0.8,5`. The zero I/σ upper bound disables that bound. At ≤10,000 suitable rows per crystal DIALS sets E² to one and skips its range check.
+- `cut_data.partiality_cutoff=0.25`, `min_isigi=-5`, `d_min=d_max=None`. Joint scaling resolves `small_scale_cutoff=Auto` to 0.001. `reflection_selection.best_unit_cell=None` lets DIALS derive the median cell for cuts/statistics. With no resolution cut, `prepare_input` leaves the input `d` column in place. Inspect the KB decay component's actual `1/(2d²)` argument when comparing the model.
+- `scaling_options.nproc=8` sets the refinement block count. xia2's outer `nproc=20` controls the parallel reduction work. Use eight DIALS blocks for these fixtures, with BLAS and OpenMP each limited to one thread.
+- `scaling_options.full_matrix=False`, `outlier_rejection=simple`, `outlier_zmax=4`, `emax=10`. Refinement uses concurrent `SimpleLBFGS`, `rmsd_tolerance=0.0001`, and `max_iterations=None`.
+- `weighting.weighting_scheme=invvar`, basic combined error model with reset enabled. Fit by `individual` minimisation, with 10 bins, minimum Ih 25, stills minimum I/σ 2 and minimum multiplicity 4. `output.additional_stats=True`.
+
+The generated `effective.phil` records the expanded PHIL before runtime resolutions such as `small_scale_cutoff`. The generated `scale.phil` is the narrower diff used to replay it. Settle the Quickening CLI on the repo's existing PHIL convention, with algorithm settings and named outputs as PHIL arguments and `--nproc` for the worker cap. A Quickening input pair is at the boundary described above. The future command form is:
+
+```bash
+quicken scale input-0.expt input-0.refl input-1.expt input-1.refl \
+  output.experiments=scaled.expt output.reflections=scaled.refl
+```
+
+Accept repeated pairs in argument order and a PHIL file for overrides. Validate identifier maps and reject unsupported scaling choices clearly. For the first milestone, use the supported settings above by default.
+
+## Capture and replay
+
+The small case is the 64-crystal CcP subset. Each small subset uses 32 eligible crystals from each of the first two selected file slices in stored order. The Helsinki subset comes from the first two final reindexed pairs. Compare both implementations on the same subset files and identifiers per case. These small slices preserve the input indexing and warm/cold model state of their respective full jobs.
+
+Run from the repo root. The commands use a new output root so the original inputs and captured baselines are preserved.
+
+```bash
+pal=/pal/data/dls/ue_261126_SFX
+jobs="$pal/proc/reduce/nproc20-experimental-v1"
+bin="$pal/software/dials/experimental/dialsbin"
+out="$pal/scratch/nickd/quicken-scale-parity-replay"
+mkdir -p "$out"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+
+"$bin/cctbx.python" tools/parity/scale_pal.py prepare \
+  "$jobs/Helsinki-ff06e06e" "$out/helsinki" --reindexed 72
+"$bin/cctbx.python" tools/parity/scale_pal.py prepare \
+  "$jobs/CcP_Fe4_Compound_1-a728feb4" "$out/ccp"
+
+for dataset in ccp helsinki; do
+  for repeat in 1 2; do
+    run="$out/$dataset/run-$repeat"
+    /usr/bin/time -v -o "$run.time" "$bin/cctbx.python" tools/parity/scale_pal.py run \
+      "$out/$dataset" "$run"
+    (cd "$run" && "$bin/dials.merge" scaled.expt scaled.refl \
+      partiality_threshold=0.25 combine_partials=False r_free_flags.generate=False \
+      output.mtz=merged.mtz output.html=None output.json=merge.json)
+  done
+  "$bin/cctbx.python" tools/parity/scale_pal.py compare \
+    "$out/$dataset/run-1" "$out/$dataset/run-2"
+done
+```
+
+For the error-model fit fixtures, repeat each `prepare` command with a separate output directory and `--crystals-per-pair 96`, then run scale and merge once on each. Use the 64-crystal fixtures to check the insufficient-observation path.
+
+`integrated.json` records the ordered job input pairs. `scaling-inputs.json` records the ordered full scale-boundary source pairs and retained identifiers. For CcP materialize one slice at a time with the same row prefilter as the subset capture. `subset.json` records the exact subset source paths, retained identifiers, and row counts. Bulk data and run products live outside Git.
+
+## Compare in checkpoint order
+
+Identify a row by experiment identifier, input pair ordinal, and zero-based source row. The subset reflection files carry the last two as `parity_pair` and `parity_source_row`. Resolve the identifier using the input table's ID map. At every checkpoint record missing identifiers and row keys explicitly. A combined partial needs a list of contributing rows and DIALS's representative row. Numeric dataset IDs, Ih block numbers and group offsets are local to a run.
+
+| Packet | Where to capture in DIALS | Compare |
+| --- | --- | --- |
+| **2, preparation** | `algorithm.prepare_input` for input flags/cuts. `SingleScalerFactory.create` after `filter_bad_reflections`, `sum_partial_reflections`, `choose_initial_scaling_intensities` and `quasi_normalisation` for the prepared rows. The harness writes the retained single-scaler tables and masks to `prepared.npz` immediately after the `ScalingAlgorithm` constructor. | Identifiers and row keys, original HKL, full flags and named exclusion reasons, suitability, raw summed intensity/variance, partiality, lp, qe or dqe, prescaling correction, corrected intensity/variance, stored d, E², input inverse scale, initial outlier, and fit selection. Missing crystals are found by comparing `datasets.json` with `subset.json`. Compare the starting models in `initial-models.json`. |
+| **3, symmetry groups** | `MultiScalerBase._create_global_Ih_table` and `_create_Ih_table`. The harness dumps both tables before the first fit. Recover source rows via each block's `dataset_id` and `loc_indices` into the single scaler's **suitable-row** list. Use the block's `asu_miller_index`. | Compare sorted membership tuples `(pair, source_row, h_asu, k_asu, l_asu)` from `groups-global.npy` and `groups-fit.npy`. Check the exact HKL set and each group's multiplicity and member keys. After masks change, compare projected active membership and count emptied groups. Exercise anomalous lookup on Friedel mates separately. |
+| **4a, objective** | `ScalingSimpleLBFGS.compute_functional_gradients_and_curvatures` in `scaling_refiner.py` (the LBFGS refinery) after updating model predictions, with the per-block calculation in `ScalingTarget.compute_functional_gradients` and `IhTableBlock.calc_Ih`. | Record the parameter vector and parameter-slot map by experiment and component at the initial vector and one fixed nontrivial perturbation. Compare per-row g, w, Ih, residual and weighted squared residual, per-group sums ΣwgI and Σwg², total objective and gradient in the same parameter order. Verify the derivative with central finite differences. |
+| **4b, refinement** | Before and after each `perform_scaling` in `algorithm.scaling_algorithm`, using the refinery journal and expanded predictions. | Starting/ending k and B, objective, RMSD history, step count, stop reason, active keys and inverse-scale predictions. For two solutions differing by a single global scale, fit one offset in log g and compare the remaining per-row differences. A shared B shift is a gauge only when the decay argument is common within each group. Use native predictions for the output checkpoint. |
+| **5a, outliers** | Initial `SingleScaler.__init__` (cold input) or imported outlier flags (warm input), then each `expand_and_do_outlier_rejection`, before and after `make_ready_for_scaling`. | Pass index, per-row prior and new outlier masks, leave-one-out score and threshold where defined, fit/suitable masks, active group members and any removed datasets. |
+| **5b, error model** | `do_error_analysis` → `MultiScalerBase.perform_error_optimisation`, and `prepare_reflection_tables_for_output`. | Each fit's population by row/group, bin edges, counts and deviations, a/b and fit status, per-row adjusted variances and weights, and final variance after any scale-uncertainty adjustment. DIALS runs fit → expand/reject → reselect → fit → expand/reject → error-fit/reselect → fit → expand/reject → final error fit → output adjustment. |
+| **6, outputs and merge** | `ScalingAlgorithm.run` then `finish`. Run `dials.merge` on the paired outputs as above. | Experiment identifiers, crystal symmetry/cell, model data, row identities and named flags, g and its variance, `intensity.scale.value` and `intensity.scale.variance`, and the actual merge inputs I/g and V/g². Compare MTZ I and σ(I), including anomalous mates if present, by HKL and column label. Compare overall and per-shell observation/unique counts, completeness, multiplicity, mean I/σ, Rmerge, Rmeas, Rpim and CC½ with identical merge PHIL. |
+
+Preparation uses DIALS's `calculate_prescaling_correction` (lp and inverse positive qe/dqe where supplied) and `choose_initial_scaling_intensities` (inverse positive partiality for summed observations). Apply the squared correction to variance. The xia2 prefilter and the DIALS flagging/fit selection are separate stages. In particular, the fit's I/σ > 2 cut does not shrink the global Ih table.
+
+For the fixed-vector check, take the parameters from `initial-models.json`. At zero-based dataset position `j` in `datasets.json`, set `s = (j % 5) - 2` and evaluate a second vector with `k' = k * (1 + 0.01*s)` and `B' = B + 0.2*s`. Keep fit membership and weights frozen and recompute g and Ih at each evaluation. Take central differences with `h = 1e-5 * max(1, abs(p))` for each parameter `p`.
+
+## Acceptance and repeatability
+
+The recorded artifacts are under `scratch/nickd/quicken-scale-parity-v1`. Both 64-crystal cases completed scale and merge twice. Source-keyed prepared columns, global/fit group membership, initial and final model data, scaled columns and MTZ values matched exactly in the repeat checks. The merge JSON reports also matched.
+
+| Small case | Input and output rows | Scale capture time, repeats 1 and 2 | Peak RSS, repeats 1 and 2 |
+| --- | ---: | ---: | ---: |
+| CcP | 46,912 | 19.23 s / 18.28 s | 396,524 / 399,552 KiB |
+| Helsinki | 94,860 | 21.55 s / 21.70 s | 518,268 / 518,260 KiB |
+
+Times include interpreter startup, checkpoint dumping and scaled-file writing. Both error-model passes in each small replay reached the minimum-size check with 81 eligible observations for CcP and 42 for Helsinki, below the DIALS minimum of 250.
+
+The 192-crystal `ccp-error-fit` and `helsinki-error-fit` fixtures each completed scaling and merging with both error-model fits. The CcP scale log reports `(a,b) = (2.68153, 0.03005)` then `(2.61886, 0.03340)`. Helsinki reports `(2.70816, 0.02842)` then `(2.63565, 0.03855)`. Use the full-precision model values in the scaled experiments for the final pass.
+
+Require exact row and HKL membership, identifier sets, counts, masks, and deterministic flags. For implementation parity, use `abs(actual - expected) <= atol + rtol * abs(expected)` for finite numbers. The initial budgets below are engineering targets for the first port. Record the worst discrepancy and its key at the first failing checkpoint.
+
+- Prepared double columns: `rtol=1e-12, atol=1e-12`. Objective, gradient and block reductions at fixed vectors: `rtol=1e-9, atol=1e-8`, also record the gradient norm. Use the same objective convention and parameter order.
+- Fitted per-row predictions, error parameters, adjusted variances and final scaled columns: `rtol=1e-5, atol=1e-7`. MTZ intensities and uncertainties: `rtol=1e-5, atol=1e-5`. Headline merging statistics: `atol=1e-4` in their reported units before table formatting. Report threshold-adjacent rows if a discrete decision differs.
+- Treat timestamps, report timings and container bytes as metadata. Compare MTZ columns and numeric values, and reflection columns after source-row sorting.
+- Proposed full Quickening worker targets on a PAL 20-CPU worker, measured from boundary input load through scaled-file writing: **Helsinki ≤45 min / 64 GiB peak RSS**, **CcP ≤15 min / 24 GiB peak RSS**. Phase 7 should also run DIALS merge and time it separately. These targets are provisional. The original jobs requested 20 CPUs and 250G memory. Their scheduler logs show roughly 141 GiB (Helsinki) and 25 GiB (CcP) sampled RSS during final scaling. Full numerical acceptance uses completed subset baselines until the full joint DIALS jobs produce scaled outputs.
