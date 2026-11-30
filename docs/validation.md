@@ -277,6 +277,28 @@ order across batches. The timings include command setup and output writing.
 The large indexing time increase on run 678 accounts for the pooled indexing
 slowdown.
 
+#### Fused Poisson reader, threshold and labeller
+
+Replayed the same 1,000-image batches from runs 635 and 731 twice, with
+20 threads, alternating scalar/fused order. Both datasets store 1440 × 1440
+uncompressed 16-bit frames. Each comparison matched all reflection-table
+attributes and stored dataset chunks byte for byte, including shoeboxes.
+Unit tests also exercised the reader on bitshuffle/LZ4-compressed 16-bit
+and 32-bit fixtures with partial blocks and raw tails.
+
+| Run | Repeat | Scalar wall | Fused wall | Scalar peak RSS | Fused peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 32.36 s | 5.22 s | 1,023 MiB | 213 MiB |
+| 635 | 2 | 16.51 s | 4.39 s | 1,610 MiB | 214 MiB |
+| 731 | 1 | 15.01 s | 23.88 s | 1,609 MiB | 195 MiB |
+| 731 | 2 | 14.86 s | 3.94 s | 1,613 MiB | 192 MiB |
+
+The first command to read each run took longer, consistent with shared
+storage and cache warm-up. On the second repeats the fused path was
+3.8× faster on both runs. Across all four comparisons, combined wall
+time was 78.7 s for scalar and 37.4 s for fused. This measures find-spots
+through reflection writing. Compressed-input throughput remains unmeasured.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
