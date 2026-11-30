@@ -33,6 +33,23 @@ impl<T: Copy + Default> Rows<T> {
         }
     }
 
+    fn write_rows(&mut self, y: usize) -> (&[T], &mut [T]) {
+        let above = y % self.depth;
+        let out = (y + 1) % self.depth;
+        let (earlier, later) = self.data.split_at_mut(above.max(out) * self.stride);
+        if above < out {
+            (
+                &earlier[above * self.stride..][..self.stride],
+                &mut later[..self.stride],
+            )
+        } else {
+            (
+                &later[..self.stride],
+                &mut earlier[out * self.stride..][..self.stride],
+            )
+        }
+    }
+
     fn window_rows(&self, y: usize, radius: usize, height: usize) -> (&[T], &[T]) {
         let top = y.saturating_sub(radius) % self.depth * self.stride;
         let bottom = (1 + (y + radius).min(height - 1)) % self.depth * self.stride;
@@ -65,17 +82,156 @@ impl Mean {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Moments {
-    mean: Mean,
-    squares: f64,
+struct VarianceRows {
+    count: Rows<u32>,
+    sum: Rows<f64>,
+    squares: Rows<f64>,
 }
 
-impl Moments {
-    fn add(a: Self, b: Self) -> Self {
+type PrefixRows<'a, T> = (&'a [T], &'a [T]);
+
+struct VarianceWindow<'a> {
+    count: PrefixRows<'a, u32>,
+    sum: PrefixRows<'a, f64>,
+    squares: PrefixRows<'a, f64>,
+}
+
+impl VarianceRows {
+    fn new(width: usize, radius: usize) -> Self {
         Self {
-            mean: Mean::add(a.mean, b.mean),
-            squares: a.squares + b.squares,
+            count: Rows::new(width, radius),
+            sum: Rows::new(width, radius),
+            squares: Rows::new(width, radius),
+        }
+    }
+
+    fn write(&mut self, y: usize, values: &[(f64, bool)]) {
+        let (above_n, out_n) = self.count.write_rows(y);
+        let (above_sum, out_sum) = self.sum.write_rows(y);
+        let (above_squares, out_squares) = self.squares.write_rows(y);
+        let (mut n, mut sum, mut squares) = (0, 0.0, 0.0);
+        for (x, &(v, valid)) in values.iter().enumerate() {
+            let (included, value) = if valid && v < f64::from(BIG) {
+                (1, v)
+            } else {
+                (0, 0.0)
+            };
+            n += included;
+            sum += value;
+            squares += value * value;
+            out_n[x + 1] = above_n[x + 1] + n;
+            out_sum[x + 1] = above_sum[x + 1] + sum;
+            out_squares[x + 1] = above_squares[x + 1] + squares;
+        }
+    }
+
+    fn window(&self, y: usize, radius: usize, height: usize) -> VarianceWindow<'_> {
+        VarianceWindow {
+            count: self.count.window_rows(y, radius, height),
+            sum: self.sum.window_rows(y, radius, height),
+            squares: self.squares.window_rows(y, radius, height),
+        }
+    }
+}
+
+impl VarianceWindow<'_> {
+    fn background(&self, values: &[(f64, bool)], roots: &[f64], p: &Dispersion, out: &mut [u32]) {
+        let width = values.len();
+        let radius = p.kernel_size.0;
+        let min_count = p.min_count();
+        let scalar = |x: usize| {
+            if !values[x].1 {
+                return 0;
+            }
+            let (l, r) = (x.saturating_sub(radius), (x + radius + 1).min(width));
+            let (top, bottom) = self.count;
+            let n = bottom[r] + top[l] - (bottom[l] + top[r]);
+            let moment =
+                |(top, bottom): PrefixRows<'_, f64>| (top[l] - (bottom[l] + top[r])) + bottom[r];
+            let sum = moment(self.sum);
+            u32::from(
+                !(n >= min_count
+                    && sum >= 0.0
+                    && p.dispersed(n, sum, moment(self.squares), roots[n as usize])),
+            )
+        };
+        #[cfg(target_arch = "x86_64")]
+        if quicken_accel::avx2() && width >= 2 * radius + 4 {
+            let interior = (width - 2 * radius) / 4 * 4;
+            let end = radius + interior;
+            // SAFETY: AVX2 was detected. All four lane windows stay inside the row.
+            unsafe { self.background_avx2(values, p, &mut out[radius..end]) };
+            for x in (0..radius).chain(end..width) {
+                out[x] = scalar(x);
+            }
+            return;
+        }
+        for (x, flag) in out.iter_mut().enumerate() {
+            *flag = scalar(x);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn background_avx2(&self, values: &[(f64, bool)], p: &Dispersion, out: &mut [u32]) {
+        use std::arch::x86_64::*;
+        let radius = p.kernel_size.0;
+        let one = _mm256_set1_pd(1.0);
+        let two = _mm256_set1_pd(2.0);
+        let zero = _mm256_setzero_pd();
+        let sigma = _mm256_set1_pd(p.sigma_background);
+        let min_count = _mm256_set1_pd(f64::from(p.min_count()));
+        for (block, flags) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let l = block * 4;
+            let r = l + 2 * radius + 1;
+            // The caller limits the vector loop to windows wholly inside the frame.
+            // Each prefix row includes the zero column, so r + 3 can be width.
+            let (count, sum, squares) = unsafe {
+                let (top, bottom) = self.count;
+                let load_n = |row: &[u32], x| _mm_loadu_si128(row.as_ptr().add(x).cast());
+                let n = _mm_sub_epi32(
+                    _mm_add_epi32(load_n(bottom, r), load_n(top, l)),
+                    _mm_add_epi32(load_n(bottom, l), load_n(top, r)),
+                );
+                let moment = |(top, bottom): PrefixRows<'_, f64>| {
+                    let load = |row: &[f64], x| _mm256_loadu_pd(row.as_ptr().add(x));
+                    _mm256_add_pd(
+                        _mm256_sub_pd(load(top, l), _mm256_add_pd(load(bottom, l), load(top, r))),
+                        load(bottom, r),
+                    )
+                };
+                (
+                    _mm256_cvtepi32_pd(n),
+                    moment(self.sum),
+                    moment(self.squares),
+                )
+            };
+            let degrees = _mm256_sub_pd(count, one);
+            let root = _mm256_sqrt_pd(_mm256_mul_pd(two, degrees));
+            let variance = _mm256_sub_pd(_mm256_mul_pd(count, squares), _mm256_mul_pd(sum, sum));
+            let (a, c) = match p.gain {
+                None => (
+                    _mm256_sub_pd(variance, _mm256_mul_pd(sum, degrees)),
+                    _mm256_mul_pd(_mm256_mul_pd(sum, sigma), root),
+                ),
+                Some(g) => (
+                    variance,
+                    _mm256_mul_pd(
+                        _mm256_mul_pd(_mm256_set1_pd(g), sum),
+                        _mm256_add_pd(degrees, _mm256_mul_pd(sigma, root)),
+                    ),
+                ),
+            };
+            let dispersed = _mm256_movemask_pd(_mm256_and_pd(
+                _mm256_and_pd(
+                    _mm256_cmp_pd::<_CMP_GE_OQ>(count, min_count),
+                    _mm256_cmp_pd::<_CMP_GE_OQ>(sum, zero),
+                ),
+                _mm256_cmp_pd::<_CMP_GT_OQ>(a, c),
+            ));
+            for (lane, flag) in flags.iter_mut().enumerate() {
+                *flag = u32::from(values[l + radius + lane].1 && (dispersed & (1 << lane)) == 0);
+            }
         }
     }
 }
@@ -90,18 +246,18 @@ pub fn corrected_extended_components<E>(
     (gain, pedestal): (f64, f64),
     p: &Dispersion,
 ) -> Result<LabelledPixels, E> {
-    let (kx, ky) = p.kernel_size;
+    let (_, ky) = p.kernel_size;
     let erosion = p.erosion_distance() - 1;
     let (mx, my) = p.mean_kernel();
     let value_rows = 1 + ky + erosion + my;
     let mean_rows = my + 1;
     let mut values = vec![(0.0, false); width * value_rows];
     let mut background = vec![false; width * mean_rows];
-    let mut moments = Rows::new(width, ky);
+    let mut moments = VarianceRows::new(width, ky);
+    let mut variance_background = vec![0u32; width];
     let mut erosion_counts = Rows::new(width, erosion);
     let mut means = Rows::new(width, my);
     let mut components = Components::default();
-    let min_count = p.min_count();
     let roots: Vec<_> = (0..=p.window_pixels())
         .map(Dispersion::dispersion_root)
         .collect();
@@ -124,48 +280,19 @@ pub fn corrected_extended_components<E>(
                             mask.valid(raw_y * width + x, stored),
                         );
                     }
-                    moments.write(
-                        raw_y,
-                        values[row..row + width].iter().map(|&(v, valid)| {
-                            if valid && v < f64::from(BIG) {
-                                Moments {
-                                    mean: Mean { count: 1, sum: v },
-                                    squares: v * v,
-                                }
-                            } else {
-                                Moments::default()
-                            }
-                        }),
-                        Moments::add,
-                    );
+                    moments.write(raw_y, &values[row..row + width]);
                     raw_y += 1;
                 }
-                let (top, bottom) = moments.window_rows(variance_y, ky, height);
                 let row = variance_y % value_rows * width;
-                erosion_counts.write(
-                    variance_y,
-                    (0..width).map(|x| {
-                        if !values[row + x].1 {
-                            return 0;
-                        }
-                        let (l, r) = (x.saturating_sub(kx), (x + kx + 1).min(width));
-                        let mean =
-                            Mean::window(top[l].mean, bottom[l].mean, top[r].mean, bottom[r].mean);
-                        let squares = (top[l].squares - (bottom[l].squares + top[r].squares))
-                            + bottom[r].squares;
-                        u32::from(
-                            !(mean.count >= min_count
-                                && mean.sum >= 0.0
-                                && p.dispersed(
-                                    mean.count,
-                                    mean.sum,
-                                    squares,
-                                    roots[mean.count as usize],
-                                )),
-                        )
-                    }),
-                    |a, b| a + b,
+                moments.window(variance_y, ky, height).background(
+                    &values[row..row + width],
+                    &roots,
+                    p,
+                    &mut variance_background,
                 );
+                erosion_counts.write(variance_y, variance_background.iter().copied(), |a, b| {
+                    a + b
+                });
                 variance_y += 1;
             }
 
