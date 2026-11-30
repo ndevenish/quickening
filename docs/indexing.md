@@ -500,6 +500,15 @@ useful part of the powder pattern.
 
 ---
 
+### FFT basis search
+
+The directional FFT reuses its scratch buffer and the search caches the
+fixed hemisphere grids. It computes angular coordinates only for directions
+that survive the score filter during grid sampling. A cheap squared-magnitude
+scan narrows the peak candidates. The final comparison uses the original
+hypotenuse calculation on bins within roundoff of the maximum, in channel
+order, to preserve the reported score and the first-maximum tie rule.
+
 ### Real-space grid scoring on AVX2
 
 The real-space search caches its hemisphere directions. On AVX2 with FMA,

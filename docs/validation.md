@@ -354,6 +354,23 @@ lattices. These are single paired replays on the shared PAL host.
 FFT basis search accounted for about 79–80% of the remaining summed
 attempt time.
 
+#### FFT basis search buffer and peak selection improvements
+
+Replayed the same two 1,000-image batches at 20 threads, twice per build
+with the run order reversed on the second pair. Both builds used
+load-balanced scheduling and AVX2 grid scoring. All four comparisons
+matched the indexed reflection dataset chunks byte for byte and matched
+the per-image summaries apart from generated identifiers.
+
+| Run | Original indexing wall | Optimized indexing wall | Original FFT basis worker time | Optimized FFT basis worker time |
+|---|---:|---:|---:|---:|
+| 635 | 12.56–13.34 s | 7.13–8.62 s | 195.8–207.5 s | 87.3–107.4 s |
+| 678 | 10.50–11.65 s | 5.76–6.75 s | 166.1–185.5 s | 72.4–85.7 s |
+
+The wall timer covers parallel indexing. FFT basis time sums elapsed
+worker time across attempts. The mean indexing wall time fell by 39%
+on run 635 and 44% on run 678. The replays used the shared PAL host.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
