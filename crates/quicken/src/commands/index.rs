@@ -268,11 +268,17 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         info!("index profile setup_s={:.6}", t.elapsed().as_secs_f64());
     }
     let t0 = std::time::Instant::now();
-    // Each image: the methods in order, until one indexes it (`index_one`).
-    let results: Vec<Result<(StillResult, Method), String>> = pool.install(|| {
-        frames
-            .par_iter()
-            .map(|f| {
+    // Groups of dense frames can dominate the cost. Dispatch those frames first
+    // and let each worker pull one frame at a time, independent of image order.
+    let mut order: Vec<_> = (0..frames.len()).collect();
+    order.sort_unstable_by_key(|&i| std::cmp::Reverse(frames[i].obs.len()));
+    let mut results: Vec<_> = pool.install(|| {
+        order
+            .into_iter()
+            .par_bridge()
+            .map(|i| {
+                let f = &frames[i];
+                // Try each method in order until one succeeds.
                 let mut last = Err(String::new());
                 for p in &per_method {
                     let result = if profile {
@@ -291,14 +297,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                         stills::index_still(&f.geom, &f.obs, p)
                     };
                     match result {
-                        Ok(r) => return Ok((r, p.method)),
+                        Ok(r) => return (i, Ok((r, p.method))),
                         Err(e) => last = Err(format!("{}: {e}", method_name(p.method))),
                     }
                 }
-                last
+                (i, last)
             })
             .collect()
     });
+    results.sort_unstable_by_key(|(i, _)| *i);
     let elapsed = t0.elapsed().as_secs_f64();
 
     // Output experiments: one per lattice, in image order.
@@ -331,7 +338,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         Some(Column::SizeT(v)) => Some(v),
         _ => None,
     };
-    for (f, r) in frames.iter().zip(&results) {
+    for (f, (_, r)) in frames.iter().zip(&results) {
         let name = image_name(&list, f.expt);
         let n_strong = strong_flags.map_or(f.rows.len(), |fl| {
             f.rows

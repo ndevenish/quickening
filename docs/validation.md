@@ -299,6 +299,42 @@ storage and cache warm-up. On the second repeats the fused path was
 time was 78.7 s for scalar and 37.4 s for fused. This measures find-spots
 through reflection writing. Compressed-input throughput remains unmeasured.
 
+#### Where PAL Poisson indexing spends its time
+
+Replayed batch 01 of runs 635 and 678 with fused Poisson spotfinding
+and the same 20-thread indexing settings as above. Per-image indexing
+summaries agreed with the earlier replay apart from generated identifiers.
+The reflection handoff was measured by timing the strong-reflection
+write and its subsequent read in the indexing process.
+
+| Run | Strong table write | Strong table read | Original indexing wall | Indexed images |
+|---|---:|---:|---:|---:|
+| 635 | 0.246 s | 0.209 s | 29.07 s | 195 |
+| 678 | 0.223 s | 0.235 s | 98.05 s | 11 |
+
+Worker elapsed times add up across parallel attempts. Basis search
+accounted for about 95% of each batch's worker time. These basis and
+refinement totals include attempts at additional lattices.
+
+| Run | Worker time | FFT basis | Grid basis | Candidate selection | Candidate and joint refinement |
+|---|---:|---:|---:|---:|---:|
+| 635 | 544.7 s | 199.8 s | 317.4 s | 21.2 s | 6.1 s |
+| 678 | 461.9 s | 198.2 s | 239.9 s | 23.2 s | 0.5 s |
+
+Run 678's first eight frames each had roughly 7,100–7,200 spots. They
+consumed 86.9 worker-seconds and all failed. Although run 678 used less
+total worker time than run 635, work on its early frames formed a long
+tail. Failed method attempts accounted for 358.5 worker-seconds on run
+635 and 457.8 on run 678. The grid fallback also delivered 122 of the
+195 indexed images on run 635 and 10 of the 11 on run 678.
+
+Dispatching frames by descending spot count and letting workers pull one
+frame at a time brought run 678's indexing wall time from 98.05 s to
+20.65 s, and run 635's from 29.07 s to 28.56 s. The replays used the
+same strong-reflection files. Per-image summaries matched exactly after
+excluding generated identifiers, and indexed reflection dataset chunks
+matched byte for byte. These are single replays on the shared host.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
