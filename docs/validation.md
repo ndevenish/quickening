@@ -391,6 +391,49 @@ and extrema calculation by about 5×. On the shared-host indexing replays,
 the mean wall time fell by 1–5% across the four settings, with individual
 pairs moving in both directions.
 
+#### Integration after Poisson and dispersion spotfinding
+
+Replayed the saved indexed tables for batch 01 of PAL runs 635 and 678
+with the same production ellipsoid `simple6` integration settings and
+20 threads. Each batch contains 1,000 raw images. Two replays per threshold
+used opposite orders. Both repeats produced identical reflection dataset
+chunks. The profiler also matched the uninstrumented binary byte for
+byte on the run 635 Poisson input.
+
+| Run | Threshold | Input images | Output images | Crystals out / in | Summation-integrated reflections | Pool ms/raw image | Pool ms/input image | Command wall |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 635 | Dispersion extended | 143 | 123 | 154 / 184 | 604,982 | 4.79 | 33.5 | 6.57 s |
+| 635 | Poisson local | 195 | 184 | 237 / 256 | 806,019 | 6.21 | 31.8 | 8.18 s |
+| 678 | Dispersion extended | 35 | 13 | 14 / 38 | 144,105 | 3.03 | 86.6 | 3.57 s |
+| 678 | Poisson local | 11 | 6 | 6 / 11 | 40,537 | 1.56 | 141.4 | 1.80 s |
+
+Output images have at least one summation-integrated reflection. Reflection
+counts use the summation success flags, since output tables also carry
+failed predictions. The pool timer includes image reads and integration.
+The command timer also includes setup and output. Timing values are
+means over the two replays.
+
+| Run | Threshold | Read and decode | Preprocess | Ellipsoid refinement | Prediction | Final integration |
+|---|---|---:|---:|---:|---:|---:|
+| 635 | Dispersion extended | 3.18 s | 37.34 s | 1.98 s | 11.64 s | 28.44 s |
+| 635 | Poisson local | 1.50 s | 50.57 s | 2.59 s | 17.39 s | 39.19 s |
+| 678 | Dispersion extended | 9.89 s | 0.91 s | 0.04 s | 1.30 s | 21.02 s |
+| 678 | Poisson local | 1.04 s | 0.28 s | 0.01 s | 0.44 s | 4.35 s |
+
+The phase times sum elapsed time across workers and can exceed batch
+wall time. Shared-storage effects and the different input frames make
+the read times unsuitable for attributing a speed difference to the threshold.
+
+Run 635 integrated 116 images in common. Matching refined crystal
+orientations within 1° modulo the known cell's metric symmetry gave
+128 matched crystals on 110 images. Relative to dispersion, Poisson's
+median paired change was +0.39 in per-crystal mean I/σ and −551
+summation-integrated reflections. Poisson produced more total
+summation-integrated reflections by keeping more crystals. Run 678
+retained only one common integrated image, so this comparison does not
+establish intensity quality there. The replays ended before scaling and
+merging.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
