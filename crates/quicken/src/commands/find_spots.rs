@@ -578,7 +578,16 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         tracing::warn!("No reflections found");
         return Ok(());
     }
+    let write_started = std::env::var_os("QUICKEN_INDEX_PROFILE")
+        .is_some()
+        .then(Instant::now);
     refl::write(Path::new(out), &[table]).map_err(|e| e.to_string())?;
+    if let Some(t) = write_started {
+        info!(
+            "index profile write_strong_s={:.6}",
+            t.elapsed().as_secs_f64()
+        );
+    }
     info!("Saved {n_spots} reflections to {out}");
     Ok(())
 }

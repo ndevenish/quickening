@@ -500,6 +500,16 @@ useful part of the powder pattern.
 
 ---
 
+### Profiling still indexing
+
+Set `QUICKEN_INDEX_PROFILE=1` when running `quicken index` with the usual
+arguments to log reflection loading and setup wall time. Each method attempt
+also logs the frame index, input spot count, success, and elapsed time spent
+on basis search, candidate generation and selection, candidate refinement, and
+joint refinement. Attempts on different workers overlap, so their times add up
+to worker time and can exceed wall time. Set the same variable on
+`quicken find_spots` to time writing its strong-reflection table.
+
 ## 5. Validation
 
 The powder likelihood is a `screen` feature, judged by usefulness

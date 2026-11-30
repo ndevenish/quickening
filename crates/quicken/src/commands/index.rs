@@ -82,6 +82,8 @@ struct Frame {
 }
 
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
+    let profile = std::env::var_os("QUICKEN_INDEX_PROFILE").is_some();
+    let started = profile.then(std::time::Instant::now);
     let (expt_path, refl_path) = inputs_of(inputs)?;
     let list =
         dx2rs::serialize::read(expt_path).map_err(|e| format!("{}: {e}", expt_path.display()))?;
@@ -92,7 +94,14 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     {
         return Err("index handles still sequences only (rotation data: not yet)".into());
     }
+    let read_started = profile.then(std::time::Instant::now);
     let tables = refl::read(refl_path).map_err(|e| e.to_string())?;
+    if let Some(t) = read_started {
+        info!(
+            "index profile read_reflections_s={:.6}",
+            t.elapsed().as_secs_f64()
+        );
+    }
     let [table] = &tables[..] else {
         return Err(format!(
             "{}: expected one reflection table, found {}",
@@ -255,6 +264,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         })
         .collect();
 
+    if let Some(t) = started {
+        info!("index profile setup_s={:.6}", t.elapsed().as_secs_f64());
+    }
     let t0 = std::time::Instant::now();
     // Each image: the methods in order, until one indexes it (`index_one`).
     let results: Vec<Result<(StillResult, Method), String>> = pool.install(|| {
@@ -263,7 +275,22 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             .map(|f| {
                 let mut last = Err(String::new());
                 for p in &per_method {
-                    match stills::index_still(&f.geom, &f.obs, p) {
+                    let result = if profile {
+                        let mut work = stills::Profile::default();
+                        let t = std::time::Instant::now();
+                        let result = stills::index_still_profiled(&f.geom, &f.obs, p, Some(&mut work));
+                        info!(
+                            "index attempt frame={} spots={} method={} success={} total_s={:.6} basis_s={:.6} candidates_s={:.6} candidate_refine_s={:.6} joint_refine_s={:.6}",
+                            f.expt, f.obs.len(), method_name(p.method), result.is_ok(),
+                            t.elapsed().as_secs_f64(), work.basis_search.as_secs_f64(),
+                            work.candidate_selection.as_secs_f64(), work.candidate_refinement.as_secs_f64(),
+                            work.joint_refinement.as_secs_f64(),
+                        );
+                        result
+                    } else {
+                        stills::index_still(&f.geom, &f.obs, p)
+                    };
+                    match result {
                         Ok(r) => return Ok((r, p.method)),
                         Err(e) => last = Err(format!("{}: {e}", method_name(p.method))),
                     }
