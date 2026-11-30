@@ -233,6 +233,50 @@ For `screen` and non-DIALS algorithms:
 
 ---
 
+### PAL Rayonix find-spots threshold comparison
+
+On 2026-11-30, replayed batch 01 (1,000 images each) of four production
+`quicken-v1` jobs. Both thresholds used the same imported experiment,
+panel gain 0.6 and pedestal 10, external and resolution masks, 3–20 pixel
+spot-size filter, `label_3d`, and shoebox output. Each pair used the same
+`quicken index` binary and production arguments (minimum 10 spots, up to
+three lattices, and the job's known cell and space group). Both stages used
+20 threads. Poisson used the default threshold parameters.
+
+| Job workdir | Indexed, dispersion | Indexed, Poisson | Both | Dispersion only | Poisson only |
+|---|---:|---:|---:|---:|---:|
+| `0000635-28fb0913` | 143 | 195 | 117 | 26 | 78 |
+| `0000678-96b5af51` | 35 | 11 | 1 | 34 | 10 |
+| `0000702-1b36722d` | 106 | 111 | 86 | 20 | 25 |
+| `0000731-795a67aa` | 290 | 318 | 249 | 41 | 69 |
+| Total | 574 | 635 | 453 | 121 | 182 |
+
+Poisson found fewer spots (700,917 vs 870,462), but yielded more indexed
+lattices (774 vs 700) and reflections (93,367 vs 80,213) in aggregate. All
+4,000 images passed the 10-spot cutoff with either method. The weak run 678
+lost most of its indexed images with Poisson.
+
+For the 453 jointly indexed images, comparing first lattices, the median
+paired Poisson-minus-dispersion change was +11 indexed reflections,
++0.003 px in X RMSD, −0.022 px in Y RMSD, and −0.0015° in ΔΨ RMSD.
+At least one lattice pair agreed within 1° on 438 of the 453 images
+after accounting for the known cell's metric symmetry. The median
+first-lattice misorientation was 0.048°. These are indexing outcomes and
+fit diagnostics. The experiment ended at indexing.
+
+Wall time per input image across the four paired runs:
+
+| Stage | Dispersion extended | Poisson local |
+|---|---:|---:|
+| Find spots | 31.5 ms | 22.6 ms |
+| Index | 41.6 ms | 48.5 ms |
+| Combined | 73.0 ms | 71.1 ms |
+
+Each method ran once per batch on the same shared host, alternating the
+order across batches. The timings include command setup and output writing.
+The large indexing time increase on run 678 accounts for the pooled indexing
+slowdown.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
