@@ -139,7 +139,30 @@ struct Reference {
     shoebox: Shoebox,
 }
 
-/// Integrate one crystal (`a`: columns `a*, b*, c*`) on its image.
+/// Elapsed worker time accumulated for one crystal, including failed stages.
+#[derive(Debug, Default)]
+pub struct Profile {
+    pub preprocess: std::time::Duration,
+    pub refinement: std::time::Duration,
+    pub prediction: std::time::Duration,
+    pub summation: std::time::Duration,
+}
+
+struct Phase<'a>(&'a mut std::time::Duration, std::time::Instant);
+
+impl<'a> Phase<'a> {
+    fn start(slot: Option<&'a mut std::time::Duration>) -> Option<Self> {
+        slot.map(|slot| Self(slot, std::time::Instant::now()))
+    }
+}
+
+impl Drop for Phase<'_> {
+    fn drop(&mut self) {
+        *self.0 += self.1.elapsed();
+    }
+}
+
+/// Integrate one still crystal (`a`: columns `a*, b*, c*`) on its image.
 pub fn integrate(
     setup: &Setup,
     image: &[&dyn PanelImage],
@@ -147,6 +170,19 @@ pub fn integrate(
     sym: &Symmetry,
     spots: &[Strong],
     params: &Params,
+) -> Result<Integrated, String> {
+    integrate_profiled(setup, image, a, sym, spots, params, None)
+}
+
+/// Integrate a single still crystal and optionally time its stages.
+pub fn integrate_profiled(
+    setup: &Setup,
+    image: &[&dyn PanelImage],
+    a: M3,
+    sym: &Symmetry,
+    spots: &[Strong],
+    params: &Params,
+    mut profile: Option<&mut Profile>,
 ) -> Result<Integrated, String> {
     let mut a = a;
     let mut init: Vec<Strong> = spots.to_vec();
@@ -158,7 +194,10 @@ pub fn integrate(
         ll_tolerance: params.ll_tolerance,
     };
     for _ in 0..params.n_macro_cycles {
+        let prep = Phase::start(profile.as_deref_mut().map(|p| &mut p.preprocess));
         let (refs, sigma_d) = preprocess(setup, image, &a, &mut init, params)?;
+        drop(prep);
+        let _refinement = Phase::start(profile.as_deref_mut().map(|p| &mut p.refinement));
         let mut data = refs
             .iter()
             .map(|r| {
@@ -235,6 +274,7 @@ pub fn integrate(
     let sigma = model.sigma();
 
     // Predict.
+    let prediction = Phase::start(profile.as_deref_mut().map(|p| &mut p.prediction));
     let d_min = params.d_min.unwrap_or_else(|| setup.max_resolution());
     let hkls = index_generator(&a, &sym.group, d_min);
     let predicted = model::predict(setup, &a, &sigma, &hkls, params.prediction_probability);
@@ -257,6 +297,8 @@ pub fn integrate(
         });
     }
 
+    drop(prediction);
+    let _summation = Phase::start(profile.map(|p| &mut p.summation));
     // Integrate (`final_integrator`).
     for r in &mut rows {
         r.bbox = model::bbox(setup, r.pred.panel, r.pred.s2, &sigma, FULL_PARTIALITY, 4)?;

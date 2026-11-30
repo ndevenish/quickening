@@ -4,6 +4,7 @@
 //! outlier passes, and the greedy multiple-lattice loop.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::assign::assign;
 use crate::combinations::candidate_crystals;
@@ -15,6 +16,26 @@ use crate::linalg::{V3, mat_vec, norm};
 use crate::outliers::{nave, sauter_poon};
 use crate::real_space::real_space_grid_search;
 use crate::refine::{Indexed, Prediction, predict, refine_constrained};
+
+/// Elapsed worker time within an indexing attempt.
+#[derive(Debug, Default)]
+pub struct Profile {
+    pub basis_search: Duration,
+    pub candidate_selection: Duration,
+    pub candidate_refinement: Duration,
+    pub joint_refinement: Duration,
+}
+
+fn measure<T>(slot: Option<&mut Duration>, f: impl FnOnce() -> T) -> T {
+    if let Some(slot) = slot {
+        let start = Instant::now();
+        let result = f();
+        *slot += start.elapsed();
+        result
+    } else {
+        f()
+    }
+}
 
 /// The DIALS defaults `dials.ssx_index` runs with.
 #[derive(Debug, Clone, PartialEq)]
@@ -271,43 +292,55 @@ impl Frame<'_> {
         unindexed: &[bool],
         existing: &[Crystal],
         d_min: &mut Option<f64>,
+        mut profile: Option<&mut Profile>,
     ) -> Result<Crystal, String> {
         let idx: Vec<usize> = (0..self.obs.len()).filter(|&i| unindexed[i]).collect();
         let rlps: Vec<V3> = idx.iter().map(|&i| self.obs[i].rlp).collect();
         let sym = self.params.symmetry.as_deref();
-        let vectors: Vec<V3> = match self.params.method {
-            Method::Fft1d => {
-                if rlps.len() <= 7 {
-                    return Err(format!("too few spots ({}) for fft1d", rlps.len()));
-                }
-                let sols = Dps::new(&rlps, self.params.max_cell).search();
-                tracing::trace!(
-                    "fft1d on {} spots: {} vectors {:?}",
-                    rlps.len(),
-                    sols.len(),
-                    sols.iter()
-                        .map(|d| format!("{:.1}({:.0})", d.real, d.kval))
-                        .collect::<Vec<_>>()
-                );
-                sols.iter().map(|d| d.bvec()).collect()
-            }
-            Method::RealSpaceGridSearch => {
-                let lengths = sym
-                    .and_then(KnownSymmetry::primitive_lengths)
-                    .ok_or("real_space_grid_search needs a unit cell")?;
-                real_space_grid_search(&rlps, &lengths)
-            }
-        };
+        let vectors: Vec<V3> =
+            measure(profile.as_deref_mut().map(|p| &mut p.basis_search), || {
+                Ok::<_, String>(match self.params.method {
+                    Method::Fft1d => {
+                        if rlps.len() <= 7 {
+                            return Err(format!("too few spots ({}) for fft1d", rlps.len()));
+                        }
+                        let sols = Dps::new(&rlps, self.params.max_cell).search();
+                        tracing::trace!(
+                            "fft1d on {} spots: {} vectors {:?}",
+                            rlps.len(),
+                            sols.len(),
+                            sols.iter()
+                                .map(|d| format!("{:.1}({:.0})", d.real, d.kval))
+                                .collect::<Vec<_>>()
+                        );
+                        sols.iter().map(|d| d.bvec()).collect()
+                    }
+                    Method::RealSpaceGridSearch => {
+                        let lengths = sym
+                            .and_then(KnownSymmetry::primitive_lengths)
+                            .ok_or("real_space_grid_search needs a unit cell")?;
+                        real_space_grid_search(&rlps, &lengths)
+                    }
+                })
+            })?;
         *d_min = idx.iter().map(|&i| self.obs[i].d()).reduce(f64::min);
-        let candidates = candidate_crystals(&vectors)
+        let candidates = measure(
+            profile.as_deref_mut().map(|p| &mut p.candidate_selection),
+            || candidate_crystals(&vectors),
+        );
+        let mut candidates = candidates
             .filter(|c| sym.is_none_or(|s| s.find(c).is_some()))
             .filter(|c| {
                 existing
                     .iter()
                     .all(|e| e.misorientation_deg(c) >= self.params.min_angular_separation)
-            });
+            })
+            .take(self.params.max_refine);
         let mut best: Option<(f64, Crystal)> = None;
-        for cand in candidates.take(self.params.max_refine) {
+        while let Some(cand) = measure(
+            profile.as_deref_mut().map(|p| &mut p.candidate_selection),
+            || candidates.next(),
+        ) {
             let hkls = assign_within(self.obs, &idx, &[cand], self.params.hkl_tolerance, *d_min);
             let refl: Vec<Refl> = hkls
                 .iter()
@@ -320,7 +353,10 @@ impl Frame<'_> {
                     })
                 })
                 .collect();
-            let (crystals, kept) = match self.refine_cycle(&[cand], &refl) {
+            let (crystals, kept) = match measure(
+                profile.as_deref_mut().map(|p| &mut p.candidate_refinement),
+                || self.refine_cycle(&[cand], &refl),
+            ) {
                 Ok(r) => r,
                 Err(e) => {
                     tracing::trace!(
@@ -387,6 +423,16 @@ pub fn index_still(
     obs: &[Observation],
     params: &Params,
 ) -> Result<StillResult, String> {
+    index_still_profiled(geom, obs, params, None)
+}
+
+/// Index one still, optionally accumulating elapsed work by stage.
+pub fn index_still_profiled(
+    geom: &Geometry,
+    obs: &[Observation],
+    params: &Params,
+    mut profile: Option<&mut Profile>,
+) -> Result<StillResult, String> {
     let f = Frame { geom, obs, params };
     let n = obs.len();
     let d: Vec<f64> = obs.iter().map(Observation::d).collect();
@@ -413,7 +459,7 @@ pub fn index_still(
         let unindexed: Vec<bool> = ids.iter().map(Option::is_none).collect();
         let existing = refined.as_ref().map_or(&[][..], |(c, _)| c.as_slice());
         let mut d_min = None;
-        match f.find_lattice(&unindexed, existing, &mut d_min) {
+        match f.find_lattice(&unindexed, existing, &mut d_min, profile.as_deref_mut()) {
             Ok(c) => crystals.push(c),
             Err(e) if crystals.is_empty() => return Err(e),
             Err(_) => {}
@@ -466,7 +512,10 @@ pub fn index_still(
             crystals.len(),
             crystals.iter().map(Crystal::unit_cell).collect::<Vec<_>>()
         );
-        match f.refine_cycle(&crystals, &refl) {
+        match measure(
+            profile.as_deref_mut().map(|p| &mut p.joint_refinement),
+            || f.refine_cycle(&crystals, &refl),
+        ) {
             Ok(r) => {
                 crystals = r.0.clone();
                 refined = Some(r);

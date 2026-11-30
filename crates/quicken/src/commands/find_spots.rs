@@ -1,6 +1,7 @@
 //! `quicken find_spots` (PLAN M5–M7, docs/spotfinding.md §1–3): DIALS' threshold
 //! algorithms through the fused kernels (`cpu::dispersion`, bit-identical to the staged
-//! references), spots measured as `dials.find_spots` measures them, written to a DIALS
+//! references), or quicken's Poisson local threshold. Spots are measured as
+//! `dials.find_spots` measures them, written to a DIALS
 //! `.refl`.
 //!
 //! Each image is thresholded and labelled in 2D on its own. Serial data: spots are
@@ -21,7 +22,7 @@ use quicken_spotfinder::filter::SpotFilter;
 use quicken_spotfinder::measure::{DialsFilter, Measured, Pixel, measure, raster_key};
 use quicken_spotfinder::merge::Merger;
 use quicken_spotfinder::values::Classifier;
-use quicken_spotfinder::{Dispersion, PixelMask, reference};
+use quicken_spotfinder::{Dispersion, PixelMask, PoissonLocal, reference};
 use rayon::prelude::*;
 use tracing::info;
 
@@ -30,8 +31,8 @@ use crate::params::find_spots::{Algorithm, Params};
 
 /// The threshold to run.
 enum Threshold {
-    Dispersion(Dispersion),
-    DispersionExtended(Dispersion),
+    Dispersion { params: Dispersion, extended: bool },
+    PoissonLocal(PoissonLocal),
 }
 
 /// DIALS' dispersion parameters from PHIL (`kernel_size` is `(slow, fast)`); also used
@@ -49,16 +50,26 @@ pub(crate) fn dispersion(d: &crate::params::find_spots::Dispersion) -> Result<Di
     Ok(p)
 }
 
+/// Shared PHIL conversion for the screening and integration thresholds.
+pub(crate) fn poisson_local(
+    pl: &crate::params::find_spots::PoissonLocal,
+) -> Result<PoissonLocal, String> {
+    let p = PoissonLocal {
+        kernel_size: (pl.kernel_size[1] as usize, pl.kernel_size[0] as usize),
+        sigma_strong: pl.sigma_strong,
+        gain: pl.gain.unwrap_or(1.0),
+        min_local: pl.min_local,
+        min_count: pl.min_count,
+    };
+    p.validate()?;
+    Ok(p)
+}
+
 /// Refuse parameters quicken does not implement yet, rather than ignore them.
 fn check_supported(params: &Params) -> Result<(), String> {
     let s = &params.spotfinder;
     if !s.scan_range.is_empty() {
         return Err("spotfinder.scan_range is not supported yet".into());
-    }
-    if s.threshold.algorithm == Algorithm::PoissonLocal {
-        return Err("find_spots supports the DIALS algorithms (dispersion, \
-                    dispersion_extended) so far; poisson_local is in quicken screen"
-            .into());
     }
     Ok(())
 }
@@ -195,14 +206,13 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         static_mask: static_mask.as_deref(),
         trusted_range: trusted,
     };
-    let threshold = match params.spotfinder.threshold.algorithm {
-        Algorithm::Dispersion => {
-            Threshold::Dispersion(dispersion(&params.spotfinder.threshold.dispersion)?)
-        }
-        Algorithm::DispersionExtended => {
-            Threshold::DispersionExtended(dispersion(&params.spotfinder.threshold.dispersion)?)
-        }
-        Algorithm::PoissonLocal => unreachable!("refused above"),
+    let th = &params.spotfinder.threshold;
+    let threshold = match th.algorithm {
+        Algorithm::Dispersion | Algorithm::DispersionExtended => Threshold::Dispersion {
+            params: dispersion(&th.dispersion)?,
+            extended: th.algorithm == Algorithm::DispersionExtended,
+        },
+        Algorithm::PoissonLocal => Threshold::PoissonLocal(poisson_local(&th.poisson_local)?),
     };
     let f = &params.spotfinder.filter;
     let min_spot_size = match f.min_spot_size {
@@ -266,14 +276,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .map(|p| TableWriter::with_columns(Path::new(p), spot_columns()))
         .transpose()?;
     let classifier = super::screen::classifier(&source, trusted);
-    let (extended, p) = match &threshold {
-        Threshold::Dispersion(p) => (false, p),
-        Threshold::DispersionExtended(p) => (true, p),
-    };
     // Images are split into this many row bands, thresholded in parallel, when there
     // are too few images to keep every thread busy (docs/spotfinding.md §3.2).
     let threads = pool.current_num_threads();
-    let min_band = (4 * cpu::dispersion::halo(p, extended)).max(64);
+    let min_band = match &threshold {
+        Threshold::Dispersion { params, extended } => {
+            (4 * cpu::dispersion::halo(params, *extended)).max(64)
+        }
+        Threshold::PoissonLocal(_) => h,
+    };
     let bands_for = |n_images: usize| {
         (2 * threads)
             .div_ceil(n_images)
@@ -290,78 +301,124 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         });
         let err = |e: dx2rs::image::ImageError| format!("image {}: {e}", frame + 1);
         source.read_raw(frame, &mut raw).map_err(err)?;
-        source
-            .decode_into_parts(&raw, &mut image, bands)
-            .map_err(err)?;
-        let band = |rows: std::ops::Range<usize>| {
-            let mut pixels = Vec::new();
-            let counts = SCRATCH.with_borrow_mut(|scratch| {
-                strong_pixels(
-                    &image,
-                    &map,
-                    classifier.as_ref(),
-                    w,
-                    rows,
-                    z,
-                    &mask,
-                    p,
-                    extended,
-                    scratch,
-                    &mut pixels,
-                )
-            });
-            (pixels, counts.n_strong)
+        let correction = corrections[experiment];
+        if matches!(threshold, Threshold::Dispersion { .. })
+            && !(matches!(threshold, Threshold::Dispersion { extended: true, .. })
+                && correction.is_some())
+        {
+            source
+                .decode_into_parts(&raw, &mut image, bands)
+                .map_err(err)?;
+        }
+        let check_strong = |n_strong| {
+            if let Some(max) = max_strong
+                && n_strong > max
+            {
+                return Err(format!(
+                    "image {}: the number of strong pixels found ({n_strong}) is greater \
+                 than the maximum allowed ({max}). Try changing spot finding parameters",
+                    frame + 1
+                ));
+            }
+            Ok(())
         };
-        let (pixels, n_strong) = if let Some((gain, pedestal)) = corrections[experiment] {
-            let mut valid = Vec::with_capacity(w * h);
-            let values: Vec<_> = (0..w * h)
-                .map(|i| {
-                    let raw = map.value(image.get(i));
-                    valid.push(mask.valid(i, raw));
-                    (f64::from(raw) - pedestal) / gain
-                })
-                .collect();
-            let strong = reference::corrected_dispersion_mask(&values, &valid, w, p, extended);
-            let pixels: Vec<_> = strong
-                .iter()
-                .enumerate()
-                .filter(|&(_, &is_strong)| is_strong)
-                .map(|(i, _)| ((i % w) as u32, (i / w) as u32, z, values[i] as f32))
-                .collect();
-            let n = pixels.len();
-            (pixels, n)
-        } else {
-            let (pixels, n) = if bands == 1 {
-                band(0..h)
-            } else {
-                // Bands in order: their pixels concatenate in raster order.
-                let parts: Vec<_> = (0..bands)
-                    .into_par_iter()
-                    .map(|i| band(i * h / bands..(i + 1) * h / bands))
-                    .collect();
-                let n = parts.iter().map(|(_, n)| n).sum();
-                (parts.into_iter().flat_map(|(px, _)| px).collect(), n)
-            };
-            (
-                pixels
+        let spots = match (&threshold, correction) {
+            (Threshold::Dispersion { params, extended }, None) => {
+                let band = |rows: std::ops::Range<usize>| {
+                    let mut pixels = Vec::new();
+                    let counts = SCRATCH.with_borrow_mut(|scratch| {
+                        strong_pixels(
+                            &image,
+                            &map,
+                            classifier.as_ref(),
+                            w,
+                            rows,
+                            z,
+                            &mask,
+                            params,
+                            *extended,
+                            scratch,
+                            &mut pixels,
+                        )
+                    });
+                    (pixels, counts.n_strong)
+                };
+                let (pixels, n) = if bands == 1 {
+                    band(0..h)
+                } else {
+                    // Bands in order: their pixels concatenate in raster order.
+                    let parts: Vec<_> = (0..bands)
+                        .into_par_iter()
+                        .map(|i| band(i * h / bands..(i + 1) * h / bands))
+                        .collect();
+                    let n = parts.iter().map(|(_, n)| n).sum();
+                    (parts.into_iter().flat_map(|(px, _)| px).collect(), n)
+                };
+                let pixels: Vec<_> = pixels
                     .into_iter()
                     .map(|(x, y, z, v)| (x, y, z, v as f32))
-                    .collect(),
-                n,
-            )
+                    .collect();
+                check_strong(n)?;
+                reference::label_3d(&pixels)
+            }
+            (Threshold::PoissonLocal(params), correction) => {
+                let mut chunk = source.chunk_pixels(&raw).map_err(err)?;
+                let (spots, n) = cpu::poisson_components(
+                    (h, w),
+                    z,
+                    || chunk.read().map(|stored| map.value(stored)),
+                    &mask,
+                    correction.unwrap_or((1.0, 0.0)),
+                    params,
+                )
+                .map_err(err)?;
+                check_strong(n)?;
+                spots
+            }
+            (
+                Threshold::Dispersion {
+                    params,
+                    extended: true,
+                },
+                Some(correction),
+            ) => {
+                let mut chunk = source.chunk_pixels(&raw).map_err(err)?;
+                let (spots, n) = cpu::corrected_extended_components(
+                    (h, w),
+                    z,
+                    || chunk.read().map(|stored| map.value(stored)),
+                    &mask,
+                    correction,
+                    params,
+                )
+                .map_err(err)?;
+                check_strong(n)?;
+                spots
+            }
+            (Threshold::Dispersion { params, extended }, Some((gain, pedestal))) => {
+                let mut valid = Vec::with_capacity(w * h);
+                let values: Vec<_> = (0..w * h)
+                    .map(|i| {
+                        let raw = map.value(image.get(i));
+                        valid.push(mask.valid(i, raw));
+                        (f64::from(raw) - pedestal) / gain
+                    })
+                    .collect();
+                let strong =
+                    reference::corrected_dispersion_mask(&values, &valid, w, params, *extended);
+                let pixels: Vec<_> = strong
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &is_strong)| is_strong)
+                    .map(|(i, _)| ((i % w) as u32, (i / w) as u32, z, values[i] as f32))
+                    .collect();
+                let n = pixels.len();
+                check_strong(n)?;
+                reference::label_3d(&pixels)
+            }
         };
         BUFFERS.with_borrow_mut(|b| *b = Buffers { raw, image });
 
-        if let Some(max) = max_strong
-            && n_strong > max
-        {
-            return Err(format!(
-                "image {}: the number of strong pixels found ({n_strong}) is greater \
-                 than the maximum allowed ({max}). Try changing spot finding parameters",
-                frame + 1
-            ));
-        }
-        let spots = reference::label_3d(&pixels);
         let found = if rotation {
             Found::Pixels(spots)
         } else {
@@ -545,7 +602,16 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         tracing::warn!("No reflections found");
         return Ok(());
     }
+    let write_started = std::env::var_os("QUICKEN_INDEX_PROFILE")
+        .is_some()
+        .then(Instant::now);
     refl::write(Path::new(out), &[table]).map_err(|e| e.to_string())?;
+    if let Some(t) = write_started {
+        info!(
+            "index profile write_strong_s={:.6}",
+            t.elapsed().as_secs_f64()
+        );
+    }
     info!("Saved {n_spots} reflections to {out}");
     Ok(())
 }

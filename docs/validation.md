@@ -233,6 +233,343 @@ For `screen` and non-DIALS algorithms:
 
 ---
 
+### PAL Rayonix find-spots threshold comparison
+
+On 2026-11-30, replayed batch 01 (1,000 images each) of four production
+`quicken-v1` jobs. Both thresholds used the same imported experiment,
+panel gain 0.6 and pedestal 10, external and resolution masks, 3–20 pixel
+spot-size filter, `label_3d`, and shoebox output. Each pair used the same
+`quicken index` binary and production arguments (minimum 10 spots, up to
+three lattices, and the job's known cell and space group). Both stages used
+20 threads. Poisson used the default threshold parameters.
+
+| Job workdir | Indexed, dispersion | Indexed, Poisson | Both | Dispersion only | Poisson only |
+|---|---:|---:|---:|---:|---:|
+| `0000635-28fb0913` | 143 | 195 | 117 | 26 | 78 |
+| `0000678-96b5af51` | 35 | 11 | 1 | 34 | 10 |
+| `0000702-1b36722d` | 106 | 111 | 86 | 20 | 25 |
+| `0000731-795a67aa` | 290 | 318 | 249 | 41 | 69 |
+| Total | 574 | 635 | 453 | 121 | 182 |
+
+Poisson found fewer spots (700,917 vs 870,462), but yielded more indexed
+lattices (774 vs 700) and reflections (93,367 vs 80,213) in aggregate. All
+4,000 images passed the 10-spot cutoff with either method. The weak run 678
+lost most of its indexed images with Poisson.
+
+For the 453 jointly indexed images, comparing first lattices, the median
+paired Poisson-minus-dispersion change was +11 indexed reflections,
++0.003 px in X RMSD, −0.022 px in Y RMSD, and −0.0015° in ΔΨ RMSD.
+At least one lattice pair agreed within 1° on 438 of the 453 images
+after accounting for the known cell's metric symmetry. The median
+first-lattice misorientation was 0.048°. These are indexing outcomes and
+fit diagnostics. The experiment ended at indexing.
+
+Wall time per input image across the four paired runs:
+
+| Stage | Dispersion extended | Poisson local |
+|---|---:|---:|
+| Find spots | 31.5 ms | 22.6 ms |
+| Index | 41.6 ms | 48.5 ms |
+| Combined | 73.0 ms | 71.1 ms |
+
+Each method ran once per batch on the same shared host, alternating the
+order across batches. The timings include command setup and output writing.
+The large indexing time increase on run 678 accounts for the pooled indexing
+slowdown.
+
+#### Fused Poisson reader, threshold and labeller
+
+Replayed the same 1,000-image batches from runs 635 and 731 twice, with
+20 threads, alternating scalar/fused order. Both datasets store 1440 × 1440
+uncompressed 16-bit frames. Each comparison matched all reflection-table
+attributes and stored dataset chunks byte for byte, including shoeboxes.
+Unit tests also exercised the reader on bitshuffle/LZ4-compressed 16-bit
+and 32-bit fixtures with partial blocks and raw tails.
+
+| Run | Repeat | Scalar wall | Fused wall | Scalar peak RSS | Fused peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 32.36 s | 5.22 s | 1,023 MiB | 213 MiB |
+| 635 | 2 | 16.51 s | 4.39 s | 1,610 MiB | 214 MiB |
+| 731 | 1 | 15.01 s | 23.88 s | 1,609 MiB | 195 MiB |
+| 731 | 2 | 14.86 s | 3.94 s | 1,613 MiB | 192 MiB |
+
+The first command to read each run took longer, consistent with shared
+storage and cache warm-up. On the second repeats the fused path was
+3.8× faster on both runs. Across all four comparisons, combined wall
+time was 78.7 s for scalar and 37.4 s for fused. This measures find-spots
+through reflection writing. Compressed-input throughput remains unmeasured.
+
+#### Where PAL Poisson indexing spends its time
+
+Replayed batch 01 of runs 635 and 678 with fused Poisson spotfinding
+and the same 20-thread indexing settings as above. Per-image indexing
+summaries agreed with the earlier replay apart from generated identifiers.
+The reflection handoff was measured by timing the strong-reflection
+write and its subsequent read in the indexing process.
+
+| Run | Strong table write | Strong table read | Original indexing wall | Indexed images |
+|---|---:|---:|---:|---:|
+| 635 | 0.246 s | 0.209 s | 29.07 s | 195 |
+| 678 | 0.223 s | 0.235 s | 98.05 s | 11 |
+
+Worker elapsed times add up across parallel attempts. Basis search
+accounted for about 95% of each batch's worker time. These basis and
+refinement totals include attempts at additional lattices.
+
+| Run | Worker time | FFT basis | Grid basis | Candidate selection | Candidate and joint refinement |
+|---|---:|---:|---:|---:|---:|
+| 635 | 544.7 s | 199.8 s | 317.4 s | 21.2 s | 6.1 s |
+| 678 | 461.9 s | 198.2 s | 239.9 s | 23.2 s | 0.5 s |
+
+Run 678's first eight frames each had roughly 7,100–7,200 spots. They
+consumed 86.9 worker-seconds and all failed. Although run 678 used less
+total worker time than run 635, work on its early frames formed a long
+tail. Failed method attempts accounted for 358.5 worker-seconds on run
+635 and 457.8 on run 678. The grid fallback also delivered 122 of the
+195 indexed images on run 635 and 10 of the 11 on run 678.
+
+Dispatching frames by descending spot count and letting workers pull one
+frame at a time brought run 678's indexing wall time from 98.05 s to
+20.65 s, and run 635's from 29.07 s to 28.56 s. The replays used the
+same strong-reflection files. Per-image summaries matched exactly after
+excluding generated identifiers, and indexed reflection dataset chunks
+matched byte for byte. These are single replays on the shared host.
+
+#### AVX2 real-space grid scoring
+
+Replayed the same two 1,000-image batches at 20 threads with load-balanced
+scheduling, alternating the scalar and AVX2 run order. Both versions
+read the same strong-reflection files. Each batch's per-image summaries
+matched apart from generated identifiers, and the indexed reflection
+dataset chunks matched byte for byte.
+
+| Run | Scalar indexing wall | AVX2 indexing wall | Scalar grid basis worker time | AVX2 grid basis worker time |
+|---|---:|---:|---:|---:|
+| 635 | 29.20 s | 13.36 s | 331.9 s | 29.1 s |
+| 678 | 21.82 s | 11.24 s | 235.7 s | 21.7 s |
+
+The wall timer covers parallel indexing. Grid basis times sum elapsed
+worker time across calls, including repeated searches for further
+lattices. These are single paired replays on the shared PAL host.
+FFT basis search accounted for about 79–80% of the remaining summed
+attempt time.
+
+#### FFT basis search buffer and peak selection improvements
+
+Replayed the same two 1,000-image batches at 20 threads, twice per build
+with the run order reversed on the second pair. Both builds used
+load-balanced scheduling and AVX2 grid scoring. All four comparisons
+matched the indexed reflection dataset chunks byte for byte and matched
+the per-image summaries apart from generated identifiers.
+
+| Run | Original indexing wall | Optimized indexing wall | Original FFT basis worker time | Optimized FFT basis worker time |
+|---|---:|---:|---:|---:|
+| 635 | 12.56–13.34 s | 7.13–8.62 s | 195.8–207.5 s | 87.3–107.4 s |
+| 678 | 10.50–11.65 s | 5.76–6.75 s | 166.1–185.5 s | 72.4–85.7 s |
+
+The wall timer covers parallel indexing. FFT basis time sums elapsed
+worker time across attempts. The mean indexing wall time fell by 39%
+on run 635 and 44% on run 678. The replays used the shared PAL host.
+
+#### Batched directional FFT projections
+
+Replayed the same two 1,000-image batches at 20 threads, twice per build
+with reversed run order. Repeated the comparison with both builds pinned
+to the same 20 PAL CPUs. Every comparison matched the indexed reflection
+dataset chunks byte for byte and matched the per-image summaries apart
+from generated identifiers.
+
+| Run | CPU affinity | Single-direction indexing wall | Four-direction indexing wall |
+|---|---|---:|---:|
+| 635 | Default | 7.67–7.74 s | 7.07–7.85 s |
+| 678 | Default | 5.97–6.55 s | 5.93–6.16 s |
+| 635 | Pinned | 9.67–9.80 s | 8.33–10.08 s |
+| 678 | Pinned | 5.73–6.67 s | 5.60–6.71 s |
+
+A standalone synthetic loop with 128 or 512 reflections sped up projection
+and extrema calculation by about 5×. On the shared-host indexing replays,
+the mean wall time fell by 1–5% across the four settings, with individual
+pairs moving in both directions.
+
+#### Integration after Poisson and dispersion spotfinding
+
+Replayed the saved indexed tables for batch 01 of PAL runs 635 and 678
+with the same production ellipsoid `simple6` integration settings and
+20 threads. Each batch contains 1,000 raw images. Two replays per threshold
+used opposite orders. Both repeats produced identical reflection dataset
+chunks. The profiler also matched the uninstrumented binary byte for
+byte on the run 635 Poisson input.
+
+| Run | Threshold | Input images | Output images | Crystals out / in | Summation-integrated reflections | Pool ms/raw image | Pool ms/input image | Command wall |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 635 | Dispersion extended | 143 | 123 | 154 / 184 | 604,982 | 4.79 | 33.5 | 6.57 s |
+| 635 | Poisson local | 195 | 184 | 237 / 256 | 806,019 | 6.21 | 31.8 | 8.18 s |
+| 678 | Dispersion extended | 35 | 13 | 14 / 38 | 144,105 | 3.03 | 86.6 | 3.57 s |
+| 678 | Poisson local | 11 | 6 | 6 / 11 | 40,537 | 1.56 | 141.4 | 1.80 s |
+
+Output images have at least one summation-integrated reflection. Reflection
+counts use the summation success flags, since output tables also carry
+failed predictions. The pool timer includes image reads and integration.
+The command timer also includes setup and output. Timing values are
+means over the two replays.
+
+| Run | Threshold | Read and decode | Preprocess | Ellipsoid refinement | Prediction | Final integration |
+|---|---|---:|---:|---:|---:|---:|
+| 635 | Dispersion extended | 3.18 s | 37.34 s | 1.98 s | 11.64 s | 28.44 s |
+| 635 | Poisson local | 1.50 s | 50.57 s | 2.59 s | 17.39 s | 39.19 s |
+| 678 | Dispersion extended | 9.89 s | 0.91 s | 0.04 s | 1.30 s | 21.02 s |
+| 678 | Poisson local | 1.04 s | 0.28 s | 0.01 s | 0.44 s | 4.35 s |
+
+The phase times sum elapsed time across workers and can exceed batch
+wall time. Shared-storage effects and the different input frames make
+the read times unsuitable for attributing a speed difference to the threshold.
+
+Run 635 integrated 116 images in common. Matching refined crystal
+orientations within 1° modulo the known cell's metric symmetry gave
+128 matched crystals on 110 images. Relative to dispersion, Poisson's
+median paired change was +0.39 in per-crystal mean I/σ and −551
+summation-integrated reflections. Poisson produced more total
+summation-integrated reflections by keeping more crystals. Run 678
+retained only one common integrated image, so this comparison does not
+establish intensity quality there. The replays ended before scaling and
+merging.
+
+#### Plain dispersion comparison
+
+Replayed the same two 1,000-image batches with
+`spotfinder.threshold.algorithm=dispersion`, the original production masks,
+detector corrections, geometry, spot filter, indexer and integration
+parameters, and 20 threads. Extended dispersion and Poisson integration
+results are given above.
+
+| Run | Spots found | Indexed images | Integrated images | Summation-integrated reflections |
+|---|---:|---:|---:|---:|
+| 635 | 198,567 | 191 | 179 | 758,029 |
+| 678 | 205,065 | 13 | 4 | 31,710 |
+
+The first plain dispersion spotfinding timings were 23.8 and 31.3 s for
+runs 635 and 678. Later repeats took 20.1 and 14.0 s, respectively.
+Extended dispersion replayed on the same build between those passes,
+taking 17.0 and 17.2 s. Times cover the spotfinding pool on the shared
+host. The two runs give mixed timing results and the replays do not
+establish a general speed advantage for plain dispersion.
+
+#### Fused gain- and pedestal-corrected extended dispersion
+
+Replayed batch 01 of PAL runs 635 and 678 at 20 threads, twice per build
+with opposite run orders. Both inputs used gain 0.6 and pedestal 10.
+Every pair matched all reflection-table attributes and stored HDF5
+dataset chunks, including the shoeboxes.
+
+| Run | Repeat | Whole-frame wall | Fused wall | Whole-frame peak RSS | Fused peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 22.81 s | 5.44 s | 1,816 MiB | 324 MiB |
+| 635 | 2 | 18.09 s | 5.50 s | 1,892 MiB | 322 MiB |
+| 678 | 1 | 18.05 s | 4.88 s | 1,847 MiB | 254 MiB |
+| 678 | 2 | 18.08 s | 4.67 s | 1,866 MiB | 255 MiB |
+
+Total command time fell from 77.0 s to 20.5 s, a 3.8× speedup
+across four 1,000-image replays on the shared host. This compares the
+same `dispersion_extended` threshold, with decoding, masking, spot
+measurement and writing enabled. The PAL frames were uncompressed.
+Both paths used double precision in corrected threshold calculations.
+
+#### Raw integer moments prototype
+
+Compared release builds of the fused f64 path at `a262bf9` and the
+`experimental-integer-moments` build on `corrected-integer-prototype`
+(kernel commit `bd8b5dd`). Both used batch 01, gain 0.6, pedestal 10
+and 20 threads on the same PAL host. Each build ran twice per batch after
+warm-up, alternating both the build order within each pair and the run
+order between repeats. Wall time includes writing the reflection table
+and shoeboxes. Peak RSS is from GNU `time`.
+
+| Run | Repeat | Fused f64 wall | Integer wall | Fused f64 peak RSS | Integer peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 5.14 s | 5.19 s | 324 MiB | 310 MiB |
+| 635 | 2 | 4.81 s | 5.17 s | 324 MiB | 314 MiB |
+| 678 | 1 | 4.44 s | 5.15 s | 254 MiB | 251 MiB |
+| 678 | 2 | 4.16 s | 4.71 s | 255 MiB | 251 MiB |
+
+Across the four replays the f64 build took 18.55 s and the integer
+build took 20.22 s. A separate dual-kernel run compared the ordered
+strong pixels and their component membership before the spot filters.
+The saved shoebox data and masks differed on all 1,000 frames of each run.
+
+| Run | Frames with strong-pixel differences | Strong pixels removed | Strong pixels added | Fused f64 reflections | Integer reflections |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1,000 / 1,000 | 0 | 8,113,623 | 277,588 | 223,651 |
+| 678 | 1,000 / 1,000 | 15,288 | 3,201,901 | 180,372 | 155,500 |
+
+The prototype accumulates raw sums and squares in 64-bit row buffers.
+Cumulative rows wrap modulo 2⁶⁴, with a trusted-range and window-area
+check to ensure each extracted signed sum and unsigned square sum fits.
+It applies gain and pedestal to the extracted moments before the f64
+tests. The synthetic zero-sum test demonstrates one way this changes
+classification: a window whose raw mean equals the pedestal has an exact
+corrected sum of zero, while the f64 prefixes can round it below zero.
+The background test checks that sign before erosion. The production implementation retains f64 moments.
+
+#### Exact f64 kernel follow-ups
+
+Replayed PAL batches 635/01 and 678/01 with gain 0.6, pedestal 10,
+20 threads and shoebox writing enabled. Each comparison used two replays
+per batch in alternating order, with the `a262bf9` kernel and a candidate
+in one release probe binary (final crate built with `-C lto=off`).
+Wall time includes reading and writing. The timed reflection-table
+attributes and stored HDF5 chunks matched, and separate dual-kernel
+replays matched the ordered strong pixels and component membership on
+all 2,000 frames for each candidate.
+
+| Candidate | Fused f64 wall, four replays | Candidate wall, four replays | Wall change |
+|---|---:|---:|---:|
+| Byte erosion | 17.45 s | 18.19 s | +4.3% |
+| Decode and moment-write fusion | 17.85 s | 17.99 s | +0.8% |
+| AVX2 dispersion windows | 17.99 s | 16.80 s | -6.6% |
+| AVX2 dispersion windows, repeat | 18.55 s | 16.70 s | -10.0% |
+| Split moment layout with scalar SIMD override | 17.87 s | 18.86 s | +5.6% |
+| AVX2 dispersion and final strong tests | 18.09 s | 16.71 s | -7.6% |
+| AVX2 dispersion windows with original scalar fallback | 17.63 s | 18.08 s | +2.6% |
+| AVX2 dispersion windows with original scalar fallback, repeat | 17.99 s | 17.32 s | -3.7% |
+
+Byte erosion replaced prefix counts with separable byte ANDs for small
+radii. Fused decode updated the moment prefixes in the pixel ingest loop.
+Neither improved wall time across the two runs. AVX2 parallelized four
+dispersion windows in the row interior while retaining the f64 operation
+grouping and scalar edge tests. The final strong-pixel test evaluates
+relatively few windows, and giving it a separate AVX2 pass did not improve
+on vectorizing dispersion alone. Splitting the moment layout regressed
+the forced-scalar replay. The version with separate dispatch matched
+ordered strong pixels for both PAL batches with SIMD forced off.
+The AVX2-dispatched version with the original scalar fallback returned
+mixed timings, from a 2.6% slowdown to a 3.7% speedup.
+
+| Run | Replay | Fused f64 wall | AVX2 with fallback wall | Fused f64 peak RSS | AVX2 with fallback peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 4.56 s | 4.84 s | 325 MiB | 320 MiB |
+| 635 | 2 | 4.43 s | 4.47 s | 325 MiB | 322 MiB |
+| 678 | 1 | 4.36 s | 4.50 s | 254 MiB | 254 MiB |
+| 678 | 2 | 4.28 s | 4.27 s | 255 MiB | 253 MiB |
+
+#### Dispersion-only AVX2 release replay
+
+Applied the dispersion-only prototype in `93c452f`. It uses the split
+moment buffers in the corrected extended-dispersion path, including for
+the scalar fallback. The final strong-pixel comparison remains scalar.
+
+Compared separate standard release builds of `a262bf9` and `93c452f`
+with the same PAL batches and settings as above. Reflection-table
+attributes and stored HDF5 chunks, including shoeboxes, matched in all
+four pairs. Total command wall time was 18.68 s for the baseline
+and 15.83 s for dispersion-only AVX2.
+
+| Run | Replay | Baseline wall | AVX2 wall | Baseline peak RSS | AVX2 peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 5.45 s | 4.13 s | 324 MiB | 320 MiB |
+| 635 | 2 | 4.53 s | 4.13 s | 324 MiB | 320 MiB |
+| 678 | 1 | 4.41 s | 3.73 s | 254 MiB | 251 MiB |
+| 678 | 2 | 4.28 s | 3.83 s | 255 MiB | 252 MiB |
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so

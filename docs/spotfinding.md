@@ -30,6 +30,25 @@ the ≥ 30-spot proxy called nearly every frame a hit. With 3 the proxy's precis
 from 0.21/0.18 to 0.50/0.58 at recall ≥ 0.97, and the albion results were unchanged
 ([validation §3](validation.md#3-usefulness-metrics)).
 
+In `quicken find_spots`, select it with
+`spotfinder.threshold.algorithm=poisson_local` and tune it in
+`spotfinder.threshold.poisson_local`. It uses the usual find-spots labelling,
+filtering, and reflection/optional shoebox output. It evaluates the threshold in
+corrected pixel units after applying the experiment's panel gain and pedestal,
+with trusted-range checks on raw pixels. Its optional threshold gain is a noise
+multiplier in those corrected units (default 1). The NeXus frame reader feeds
+stored pixels directly into the row-streamed threshold. Compressed input is
+decoded a block at a time. The threshold retains a ring of summed-area rows
+and joins strong pixels to their left and above as it emits them. The
+labeller returns the ordered pixel lists used for measurement and shoeboxes.
+
+With gain or pedestal correction, `dispersion_extended` streams decoded
+pixels through dispersion, erosion and the final background-mean test.
+Each stage retains only the cumulative rows its window needs. The final
+mean ring stores counts and sums. The arithmetic follows the corrected
+scalar reference's floating-point prefix and subtraction order, and
+strong pixels go directly to the component labeller used by Poisson.
+
 More quicken algorithms may be added on the same terms. Each algorithm has a staged scalar
 reference (§3.1). The DIALS algorithms are as follows.
 Parameters and defaults follow `dials/extensions/dispersion*_threshold_ext.py`:
@@ -336,7 +355,7 @@ approximations are fine as long as they give useful results
   threshold is `poisson_local`, fused with the labelling. `algorithm=dispersion` or
   `dispersion_extended` (parameters in `spotfinder.threshold.dispersion`, as in `fs`;
   setting the other algorithm's scope is an error, since a bare `sigma_strong=` means
-  `poisson_local.sigma_strong`) runs `fs`' fused threshold, then labels its strong-pixel
+  `poisson_local.sigma_strong`) runs the shared integer dispersion threshold, then labels its strong-pixel
   list (`label::label_pixel_list`, visiting only strong pixels). That labelling is not
   fused: it costs well under 1% of the 90–135 ms threshold, so fusing would save nothing
   measurable. The strong pixels and the connected components are exactly `fs`' (same

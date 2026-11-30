@@ -156,6 +156,8 @@ fn background_model(algorithm: BackgroundAlgorithm, panel: &dx2rs::Panel) -> Bac
 }
 
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
+    let profile = std::env::var_os("QUICKEN_INTEGRATE_PROFILE").is_some();
+    let started = profile.then(std::time::Instant::now);
     let ip = integrator_params(params)?;
     let (expt_path, refl_path) = inputs_of(inputs)?;
     let list =
@@ -322,6 +324,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         by_image.len(),
         pool.current_num_threads()
     );
+    if let Some(t) = started {
+        info!("integrate profile setup_s={:.6}", t.elapsed().as_secs_f64());
+    }
     let t0 = std::time::Instant::now();
     let groups: Vec<((usize, usize), Vec<usize>)> = by_image.into_iter().collect();
     let results: Vec<Vec<(usize, Result<Integrated, String>)>> = pool.install(|| {
@@ -329,7 +334,19 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             .par_iter()
             .map(|((iset, frame), members)| {
                 let (source, mask) = &sources[*iset];
-                let buf = match read_image(source, *frame) {
+                let mut decode = None;
+                let load = profile.then(std::time::Instant::now);
+                let buf = read_image(source, *frame, profile.then_some(&mut decode));
+                if let Some(t) = load {
+                    let elapsed = t.elapsed();
+                    let decode = decode.unwrap_or_default();
+                    info!(
+                        "integration image frame={} crystals={} read_s={:.6} decode_s={:.6}",
+                        frame + 1, members.len(), elapsed.saturating_sub(decode).as_secs_f64(),
+                        decode.as_secs_f64(),
+                    );
+                }
+                let buf = match buf {
                     Ok(buf) => buf,
                     Err(e) => {
                         return members
@@ -354,10 +371,22 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                             correction: j.correction,
                             size: (w, h),
                         };
-                        (
-                            k,
-                            integrator::integrate(&j.setup, &[&image], j.a, &j.sym, &j.spots, &ip),
-                        )
+                        let mut timing = integrator::Profile::default();
+                        let result = integrator::integrate_profiled(
+                            &j.setup, &[&image], j.a, &j.sym, &j.spots, &ip,
+                            profile.then_some(&mut timing),
+                        );
+                        if profile {
+                            info!(
+                                "integration crystal frame={} crystal={} success={} integrated={} mean_ios={:.6} preprocess_s={:.6} refinement_s={:.6} prediction_s={:.6} summation_s={:.6}",
+                                frame + 1, j.expt + 1, result.is_ok(),
+                                result.as_ref().map_or(0, Integrated::n_integrated),
+                                result.as_ref().map_or(0.0, Integrated::i_over_sigma),
+                                timing.preprocess.as_secs_f64(), timing.refinement.as_secs_f64(),
+                                timing.prediction.as_secs_f64(), timing.summation.as_secs_f64(),
+                            );
+                        }
+                        (k, result)
                     })
                     .collect()
             })
@@ -370,6 +399,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     }
     let elapsed = t0.elapsed().as_secs_f64();
 
+    let output_started = profile.then(std::time::Instant::now);
     // Report and write, in batches of input experiments.
     let batch = params.output.batch_size.max(1);
     let mut n_refl = 0;
@@ -422,6 +452,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         info!("Saved {} reflections to {refl_name}", out.n_rows);
         written += 1;
     }
+    if let Some(t) = output_started {
+        info!(
+            "integrate profile output_s={:.6}",
+            t.elapsed().as_secs_f64()
+        );
+    }
     let failed = by_job.iter().filter(|r| matches!(r, Some(Err(_)))).count();
     info!(
         "{n_refl} reflections integrated from {n_cryst} crystals ({failed} failed, {:.2} s)",
@@ -456,15 +492,24 @@ impl PanelImage for Frame<'_> {
     }
 }
 
-fn read_image(source: &NexusImageSource, frame: usize) -> Result<ImageBuf, String> {
+fn read_image(
+    source: &NexusImageSource,
+    frame: usize,
+    decode: Option<&mut Option<std::time::Duration>>,
+) -> Result<ImageBuf, String> {
     let mut raw = RawChunk::default();
     source
         .read_raw(frame, &mut raw)
         .map_err(|e| e.to_string())?;
     let mut buf = ImageBuf::U16(Vec::new());
-    source
+    let start = decode.is_some().then(std::time::Instant::now);
+    let result = source
         .decode_into(&raw, &mut buf)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string());
+    if let Some((slot, start)) = decode.zip(start) {
+        *slot = Some(start.elapsed());
+    }
+    result?;
     Ok(buf)
 }
 

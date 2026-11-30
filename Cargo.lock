@@ -1436,6 +1436,7 @@ dependencies = [
 name = "quicken-index"
 version = "0.1.0"
 dependencies = [
+ "quicken-accel",
  "rayon",
  "realfft",
  "serde_json",
