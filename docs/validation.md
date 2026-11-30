@@ -511,6 +511,46 @@ corrected sum of zero, while the f64 prefixes can round it below zero.
 The background test checks that sign before erosion. The fused f64 path
 remains the production implementation.
 
+#### Exact f64 kernel follow-ups
+
+Replayed PAL batches 635/01 and 678/01 with gain 0.6, pedestal 10,
+20 threads and shoebox writing enabled. Each comparison used two replays
+per batch in alternating order, with the `a262bf9` kernel and a candidate
+in one release probe binary (final crate built with `-C lto=off`).
+Wall time includes reading and writing. The timed reflection-table
+attributes and stored HDF5 chunks matched, and separate dual-kernel
+replays matched the ordered strong pixels and component membership on
+all 2,000 frames for each candidate.
+
+| Candidate | Fused f64 wall, four replays | Candidate wall, four replays | Wall change |
+|---|---:|---:|---:|
+| Byte erosion | 17.45 s | 18.19 s | +4.3% |
+| Decode and moment-write fusion | 17.85 s | 17.99 s | +0.8% |
+| AVX2 dispersion windows | 17.99 s | 16.80 s | -6.6% |
+| AVX2 dispersion windows, repeat | 18.55 s | 16.70 s | -10.0% |
+| Split moment layout with scalar SIMD override | 17.87 s | 18.86 s | +5.6% |
+| AVX2 dispersion and final strong tests | 18.09 s | 16.71 s | -7.6% |
+| AVX2 dispersion windows with original scalar fallback | 17.63 s | 18.08 s | +2.6% |
+| AVX2 dispersion windows with original scalar fallback, repeat | 17.99 s | 17.32 s | -3.7% |
+
+Byte erosion replaced prefix counts with separable byte ANDs for small
+radii. Fused decode updated the moment prefixes in the pixel ingest loop.
+Neither improved wall time across the two runs. AVX2 parallelized four
+dispersion windows in the row interior while retaining the f64 operation
+grouping and scalar edge tests. The final strong-pixel test evaluates
+relatively few windows, and giving it a separate AVX2 pass did not improve
+on vectorizing dispersion alone. Splitting the moment layout regressed
+the forced-scalar replay. The version with separate dispatch matched
+ordered strong pixels for both PAL batches with SIMD forced off.
+The AVX2-dispatched version with the original scalar fallback did not reproduce the layout prototype’s speedup consistently. The fused implementation remains the production path.
+
+| Run | Replay | Fused f64 wall | AVX2 with fallback wall | Fused f64 peak RSS | AVX2 with fallback peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 4.56 s | 4.84 s | 325 MiB | 320 MiB |
+| 635 | 2 | 4.43 s | 4.47 s | 325 MiB | 322 MiB |
+| 678 | 1 | 4.36 s | 4.50 s | 254 MiB | 254 MiB |
+| 678 | 2 | 4.28 s | 4.27 s | 255 MiB | 253 MiB |
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
