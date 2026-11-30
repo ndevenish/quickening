@@ -508,8 +508,7 @@ It applies gain and pedestal to the extracted moments before the f64
 tests. The synthetic zero-sum test demonstrates one way this changes
 classification: a window whose raw mean equals the pedestal has an exact
 corrected sum of zero, while the f64 prefixes can round it below zero.
-The background test checks that sign before erosion. The fused f64 path
-remains the production implementation.
+The background test checks that sign before erosion. The production implementation retains f64 moments.
 
 #### Exact f64 kernel follow-ups
 
@@ -542,7 +541,8 @@ relatively few windows, and giving it a separate AVX2 pass did not improve
 on vectorizing dispersion alone. Splitting the moment layout regressed
 the forced-scalar replay. The version with separate dispatch matched
 ordered strong pixels for both PAL batches with SIMD forced off.
-The AVX2-dispatched version with the original scalar fallback did not reproduce the layout prototype’s speedup consistently. The fused implementation remains the production path.
+The AVX2-dispatched version with the original scalar fallback returned
+mixed timings, from a 2.6% slowdown to a 3.7% speedup.
 
 | Run | Replay | Fused f64 wall | AVX2 with fallback wall | Fused f64 peak RSS | AVX2 with fallback peak RSS |
 |---|---:|---:|---:|---:|---:|
@@ -550,6 +550,25 @@ The AVX2-dispatched version with the original scalar fallback did not reproduce 
 | 635 | 2 | 4.43 s | 4.47 s | 325 MiB | 322 MiB |
 | 678 | 1 | 4.36 s | 4.50 s | 254 MiB | 254 MiB |
 | 678 | 2 | 4.28 s | 4.27 s | 255 MiB | 253 MiB |
+
+#### Dispersion-only AVX2 release replay
+
+Applied the dispersion-only prototype in `93c452f`. It uses the split
+moment buffers in the corrected extended-dispersion path, including for
+the scalar fallback. The final strong-pixel comparison remains scalar.
+
+Compared separate standard release builds of `a262bf9` and `93c452f`
+with the same PAL batches and settings as above. Reflection-table
+attributes and stored HDF5 chunks, including shoeboxes, matched in all
+four pairs. Total command wall time was 18.68 s for the baseline
+and 15.83 s for dispersion-only AVX2.
+
+| Run | Replay | Baseline wall | AVX2 wall | Baseline peak RSS | AVX2 peak RSS |
+|---|---:|---:|---:|---:|---:|
+| 635 | 1 | 5.45 s | 4.13 s | 324 MiB | 320 MiB |
+| 635 | 2 | 4.53 s | 4.13 s | 324 MiB | 320 MiB |
+| 678 | 1 | 4.41 s | 3.73 s | 254 MiB | 251 MiB |
+| 678 | 2 | 4.28 s | 3.83 s | 255 MiB | 252 MiB |
 
 ## 4. Benchmarks
 
