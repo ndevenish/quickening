@@ -1544,16 +1544,7 @@ pub fn threshold_and_filter(
 ) -> Result<(Threshold, SpotFilter), String> {
     let th = &params.spotfinder.threshold;
     check_threshold_scope(params)?;
-    let pl = &th.poisson_local;
-    let poisson_local = PoissonLocal {
-        // PHIL kernel_size is (slow, fast), as in DIALS (`local.h`).
-        kernel_size: (pl.kernel_size[1] as usize, pl.kernel_size[0] as usize),
-        sigma_strong: pl.sigma_strong,
-        gain: pl.gain.unwrap_or(1.0),
-        min_local: pl.min_local,
-        min_count: pl.min_count,
-    };
-    poisson_local.validate()?;
+    let poisson_local = super::find_spots::poisson_local(&th.poisson_local)?;
     let threshold = match th.algorithm {
         Algorithm::PoissonLocal => Threshold::PoissonLocal(poisson_local),
         Algorithm::Dispersion | Algorithm::DispersionExtended => Threshold::Dispersion {
