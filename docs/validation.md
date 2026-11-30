@@ -434,6 +434,26 @@ retained only one common integrated image, so this comparison does not
 establish intensity quality there. The replays ended before scaling and
 merging.
 
+#### Plain dispersion comparison
+
+Replayed the same two 1,000-image batches with
+`spotfinder.threshold.algorithm=dispersion`, the original production masks,
+detector corrections, geometry, spot filter, indexer and integration
+parameters, and 20 threads. Extended dispersion and Poisson integration
+results are given above.
+
+| Run | Spots found | Indexed images | Integrated images | Summation-integrated reflections |
+|---|---:|---:|---:|---:|
+| 635 | 198,567 | 191 | 179 | 758,029 |
+| 678 | 205,065 | 13 | 4 | 31,710 |
+
+The first plain dispersion spotfinding timings were 23.8 and 31.3 s for
+runs 635 and 678. Later repeats took 20.1 and 14.0 s, respectively.
+Extended dispersion replayed on the same build between those passes,
+taking 17.0 and 17.2 s. Times cover the spotfinding pool on the shared
+host. The two runs give mixed timing results and the replays do not
+establish a general speed advantage for plain dispersion.
+
 ## 4. Benchmarks
 
 `quicken bench` (M4c) is the cross-machine benchmark. It is part of the one binary, so
