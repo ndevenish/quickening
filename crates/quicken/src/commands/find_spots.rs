@@ -301,10 +301,24 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         });
         let err = |e: dx2rs::image::ImageError| format!("image {}: {e}", frame + 1);
         source.read_raw(frame, &mut raw).map_err(err)?;
-        source
-            .decode_into_parts(&raw, &mut image, bands)
-            .map_err(err)?;
-        let (pixels, n_strong) = match (&threshold, corrections[experiment]) {
+        if matches!(threshold, Threshold::Dispersion { .. }) {
+            source
+                .decode_into_parts(&raw, &mut image, bands)
+                .map_err(err)?;
+        }
+        let check_strong = |n_strong| {
+            if let Some(max) = max_strong
+                && n_strong > max
+            {
+                return Err(format!(
+                    "image {}: the number of strong pixels found ({n_strong}) is greater \
+                 than the maximum allowed ({max}). Try changing spot finding parameters",
+                    frame + 1
+                ));
+            }
+            Ok(())
+        };
+        let spots = match (&threshold, corrections[experiment]) {
             (Threshold::Dispersion { params, extended }, None) => {
                 let band = |rows: std::ops::Range<usize>| {
                     let mut pixels = Vec::new();
@@ -336,16 +350,28 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                     let n = parts.iter().map(|(_, n)| n).sum();
                     (parts.into_iter().flat_map(|(px, _)| px).collect(), n)
                 };
-                (
-                    pixels
-                        .into_iter()
-                        .map(|(x, y, z, v)| (x, y, z, v as f32))
-                        .collect(),
-                    n,
-                )
+                let pixels: Vec<_> = pixels
+                    .into_iter()
+                    .map(|(x, y, z, v)| (x, y, z, v as f32))
+                    .collect();
+                check_strong(n)?;
+                reference::label_3d(&pixels)
             }
-            (threshold, correction) => {
-                let (gain, pedestal) = correction.unwrap_or((1.0, 0.0));
+            (Threshold::PoissonLocal(params), correction) => {
+                let mut chunk = source.chunk_pixels(&raw).map_err(err)?;
+                let (spots, n) = cpu::poisson_components(
+                    (h, w),
+                    z,
+                    || chunk.read().map(|stored| map.value(stored)),
+                    &mask,
+                    correction.unwrap_or((1.0, 0.0)),
+                    params,
+                )
+                .map_err(err)?;
+                check_strong(n)?;
+                spots
+            }
+            (Threshold::Dispersion { params, extended }, Some((gain, pedestal))) => {
                 let mut valid = Vec::with_capacity(w * h);
                 let values: Vec<_> = (0..w * h)
                     .map(|i| {
@@ -354,14 +380,8 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                         (f64::from(raw) - pedestal) / gain
                     })
                     .collect();
-                let strong = match threshold {
-                    Threshold::Dispersion { params, extended } => {
-                        reference::corrected_dispersion_mask(&values, &valid, w, params, *extended)
-                    }
-                    Threshold::PoissonLocal(params) => {
-                        reference::corrected_poisson_mask(&values, &valid, w, params)
-                    }
-                };
+                let strong =
+                    reference::corrected_dispersion_mask(&values, &valid, w, params, *extended);
                 let pixels: Vec<_> = strong
                     .iter()
                     .enumerate()
@@ -369,21 +389,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                     .map(|(i, _)| ((i % w) as u32, (i / w) as u32, z, values[i] as f32))
                     .collect();
                 let n = pixels.len();
-                (pixels, n)
+                check_strong(n)?;
+                reference::label_3d(&pixels)
             }
         };
         BUFFERS.with_borrow_mut(|b| *b = Buffers { raw, image });
 
-        if let Some(max) = max_strong
-            && n_strong > max
-        {
-            return Err(format!(
-                "image {}: the number of strong pixels found ({n_strong}) is greater \
-                 than the maximum allowed ({max}). Try changing spot finding parameters",
-                frame + 1
-            ));
-        }
-        let spots = reference::label_3d(&pixels);
         let found = if rotation {
             Found::Pixels(spots)
         } else {

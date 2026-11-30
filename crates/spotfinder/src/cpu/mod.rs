@@ -15,6 +15,8 @@
 //! Stored values are mapped by a [`Classifier`] (comparisons) where the value map
 //! allows, else by calling the map per pixel.
 
+mod poisson_components;
+pub use poisson_components::poisson_components;
 pub mod dispersion;
 
 /// The row passes of the fused kernels, public only for the `criterion` benches

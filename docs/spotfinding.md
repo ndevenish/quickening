@@ -36,8 +36,11 @@ In `quicken find_spots`, select it with
 filtering, and reflection/optional shoebox output. It evaluates the threshold in
 corrected pixel units after applying the experiment's panel gain and pedestal,
 with trusted-range checks on raw pixels. Its optional threshold gain is a noise
-multiplier in those corrected units (default 1). The threshold uses one scalar
-summed-area pass in find-spots. Screening retains its own fused path.
+multiplier in those corrected units (default 1). The NeXus frame reader feeds
+stored pixels directly into the row-streamed threshold. Compressed input is
+decoded a block at a time. The threshold retains a ring of summed-area rows
+and joins strong pixels to their left and above as it emits them. The
+labeller returns the ordered pixel lists used for measurement and shoeboxes.
 
 More quicken algorithms may be added on the same terms. Each algorithm has a staged scalar
 reference (§3.1). The DIALS algorithms are as follows.
