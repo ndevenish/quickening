@@ -1,0 +1,452 @@
+//! The joint KB scaling objective and its analytic gradient (packet 4a).
+//!
+//! The fit table is the DIALS `IhTable` layout: the fit rows of every dataset
+//! are stably sorted by their asymmetric-unit (ASU) index, the joint ASU set is
+//! split lexicographically into equal-count blocks, and each block's rows carry
+//! the column of their value's home block. `Ih` is the weighted group intensity
+//! `sum(g·I·w) / sum(g²·w)` per (block, column). The objective is
+//! `sum w·(I − g·Ih)²` over all fit rows and the gradient follows the DIALS
+//! `ScalingTarget.calculate_gradients` identity
+//!
+//! ```text
+//! grad[p] = Σ_r (−2w(I − Ih·g))·Ih·∂g_r/∂p
+//!        + Σ_c (Σ_{r∈c} (−2w(I − Ih·g))·g_r)
+//!              · (Σ_{r∈c} (I − 2·Ih·g)·w·∂g_r/∂p / sumgsq_c)
+//! ```
+//!
+//! where `c` runs over columns. The KB model is `g = k·exp(B/(2d²))` with
+//! `∂g/∂k = exp(B/(2d²))` and `∂g/∂B = (exp(B/(2d²))/(2d²))·k`.
+//!
+//! Parameter order is `[k₀, B₀, k₁, B₁, …]` in dataset order; `nproc` (8 in the
+//! parity fixtures) is the DIALS `scaling_options.nproc` block count.
+
+use std::collections::{BTreeSet, HashMap};
+
+use quicken_index::scale_asu;
+
+use super::{Observation, Prepared, SourceRow};
+
+/// The sentinel boundary DIALS appends after the last block.
+const SENTINEL: [i32; 3] = [10000, 10000, 10000];
+
+/// The joint KB objective over the prepared observations.
+#[derive(Debug)]
+pub struct KbObjective {
+    /// Total fit rows.
+    pub n_rows: usize,
+    /// Block count, `min(nproc, n_unique)`.
+    pub n_blocks: usize,
+    /// Dataset count.
+    pub n_datasets: usize,
+    /// The source row of each fit row, in block order.
+    pub source: Vec<SourceRow>,
+    /// The ASU index of each fit row.
+    pub asu: Vec<[i32; 3]>,
+    /// The corrected intensity of each fit row.
+    pub intensity: Vec<f64>,
+    /// The weight `1/(variance + (0.02·I)²)` of each fit row.
+    pub weight: Vec<f64>,
+    /// The model scale `g` of each row, set by [`KbObjective::evaluate`].
+    pub g: Vec<f64>,
+    /// The `Ih` of each row's group, set by [`KbObjective::evaluate`].
+    pub ih: Vec<f64>,
+    /// The residual `I − g·Ih` of each row, set by [`KbObjective::evaluate`].
+    pub residual: Vec<f64>,
+    /// The ASU index of each group, in DIALS (block, column) order.
+    pub group_asu: Vec<[i32; 3]>,
+    /// `Σ g·I·w` per group, set by [`KbObjective::evaluate`].
+    pub group_sum_gi: Vec<f64>,
+    /// `Σ g²·w` per group, set by [`KbObjective::evaluate`].
+    pub group_sum_gsq: Vec<f64>,
+    /// `d²` of each row.
+    d2: Vec<f64>,
+    /// The dataset of each row.
+    dataset: Vec<u32>,
+    /// The group (joint ASU position) of each row.
+    group: Vec<u32>,
+    /// CSR: group `c`'s members are `group_rows[group_offsets[c]..+1]` in row
+    /// (ascending) order.
+    group_offsets: Vec<u32>,
+    group_rows: Vec<u32>,
+    /// Per-group state, set by [`KbObjective::evaluate`].
+    group_ih: Vec<f64>,
+}
+
+impl KbObjective {
+    /// Build the fit-table layout from the prepared observations.
+    ///
+    /// The rows are the fit observations of every dataset (see
+    /// [`Observation::fit`]) in the DIALS `IhTable` order: block-major, then
+    /// dataset order, then stable ASU order within each dataset's block chunk.
+    pub fn build(prepared: &Prepared, anomalous: bool, nproc: usize) -> Result<Self, String> {
+        let asu = scale_asu::entry(&prepared.space_group_hall_symbol).ok_or_else(|| {
+            format!(
+                "no asymmetric unit for {}",
+                prepared.space_group_hall_symbol
+            )
+        })?;
+        if nproc == 0 {
+            return Err("objective requires at least one block".into());
+        }
+        // Fit rows per dataset, with ASU indices, in observation order.
+        let mut per_dataset: Vec<Vec<(usize, [i32; 3])>> =
+            Vec::with_capacity(prepared.datasets.len());
+        let mut unique: BTreeSet<[i32; 3]> = BTreeSet::new();
+        for dataset in &prepared.datasets {
+            let mut rows = Vec::new();
+            for (i, obs) in dataset.observations.iter().enumerate() {
+                if obs.fit() {
+                    let a = asu.map(obs.hkl, anomalous);
+                    rows.push((i, a));
+                    unique.insert(a);
+                }
+            }
+            per_dataset.push(rows);
+        }
+        let n_unique = unique.len();
+        if n_unique == 0 {
+            return Err("objective has no fit rows".into());
+        }
+        let group_asu: Vec<[i32; 3]> = unique.into_iter().collect();
+        let asu_to_group: HashMap<[i32; 3], u32> = group_asu
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (*a, i as u32))
+            .collect();
+        let n_blocks = nproc.min(n_unique);
+        // DIALS: int(i * n_unique / n_blocks) for i in 0..n_blocks, plus the end.
+        let bounds: Vec<usize> = (0..=n_blocks)
+            .map(|i| (i as u64 * n_unique as u64 / n_blocks as u64) as usize)
+            .collect();
+        let boundary_values: Vec<[i32; 3]> = (1..n_blocks)
+            .map(|j| group_asu[bounds[j]])
+            .chain(std::iter::once(SENTINEL))
+            .collect();
+        // Stable ASU sort per dataset, then the DIALS boundary scan.
+        // `chunks[b][j]` is the fit-row positions of dataset `j` in block `b`.
+        let mut chunks: Vec<Vec<Vec<usize>>> =
+            vec![vec![Vec::new(); prepared.datasets.len()]; n_blocks];
+        for (j, rows) in per_dataset.iter().enumerate() {
+            let mut sorted: Vec<usize> = (0..rows.len()).collect();
+            sorted.sort_by_key(|&i| rows[i].1); // stable
+            let mut splits = vec![0usize];
+            let mut boundary_id = 0usize;
+            let mut boundary = boundary_values[0];
+            let mut prev: Option<[i32; 3]> = None;
+            for (i, (_, v)) in sorted.iter().map(|&i| (i, rows[i].1)).enumerate() {
+                if Some(v) != prev {
+                    while v >= boundary {
+                        splits.push(i);
+                        boundary_id += 1;
+                        boundary = boundary_values[boundary_id];
+                    }
+                    prev = Some(v);
+                }
+            }
+            while splits.len() < n_blocks + 1 {
+                splits.push(sorted.len());
+            }
+            for (b, chunk) in chunks.iter_mut().enumerate() {
+                let (lo, hi) = (splits[b], splits[b + 1]);
+                chunk[j] = sorted[lo..hi].to_vec();
+            }
+        }
+        // Assemble the rows block-major, then in dataset order.
+        let mut source = Vec::new();
+        let mut asu_rows = Vec::new();
+        let mut intensity = Vec::new();
+        let mut weight = Vec::new();
+        let mut d2 = Vec::new();
+        let mut dataset_of = Vec::new();
+        let mut group_of = Vec::new();
+        let mut nper = vec![0u32; n_unique];
+        for blocks in &chunks {
+            for (j, dataset) in prepared.datasets.iter().enumerate() {
+                for &pos in &blocks[j] {
+                    let (obs_i, a) = per_dataset[j][pos];
+                    let obs: &Observation = &dataset.observations[obs_i];
+                    let c = asu_to_group[&a];
+                    nper[c as usize] += 1;
+                    // DIALS error model: (a²)·(variance + (b·I)²) with a = 1, b = 0.02.
+                    let sigmaprimesq =
+                        1.0 * (obs.variance + (0.02 * obs.intensity) * (0.02 * obs.intensity));
+                    source.push(obs.source);
+                    asu_rows.push(a);
+                    intensity.push(obs.intensity);
+                    weight.push(1.0 / sigmaprimesq);
+                    d2.push(obs.d * obs.d);
+                    dataset_of.push(j as u32);
+                    group_of.push(c);
+                }
+            }
+        }
+        let n_rows = source.len();
+        let mut group_offsets = vec![0u32; n_unique + 1];
+        for (i, &n) in nper.iter().enumerate() {
+            group_offsets[i + 1] = group_offsets[i] + n;
+        }
+        let mut next = group_offsets[..n_unique].to_vec();
+        let mut group_rows = vec![0u32; n_rows];
+        for (r, &c) in group_of.iter().enumerate() {
+            group_rows[next[c as usize] as usize] = r as u32;
+            next[c as usize] += 1;
+        }
+        Ok(Self {
+            n_rows,
+            n_blocks,
+            n_datasets: prepared.datasets.len(),
+            source,
+            asu: asu_rows,
+            intensity,
+            weight,
+            g: vec![0.0; n_rows],
+            ih: vec![0.0; n_rows],
+            residual: vec![0.0; n_rows],
+            group_asu,
+            group_sum_gi: vec![0.0; n_unique],
+            group_sum_gsq: vec![0.0; n_unique],
+            d2,
+            dataset: dataset_of,
+            group: group_of,
+            group_offsets,
+            group_rows,
+            group_ih: vec![0.0; n_unique],
+        })
+    }
+
+    /// The fit rows of group `c`, in ascending row order.
+    pub fn group_members(&self, c: usize) -> &[u32] {
+        &self.group_rows[self.group_offsets[c] as usize..self.group_offsets[c + 1] as usize]
+    }
+
+    /// Evaluate the objective and its analytic gradient at the parameter
+    /// vector `[k₀, B₀, k₁, B₁, …]`.
+    pub fn evaluate(&mut self, x: &[f64]) -> (f64, Vec<f64>) {
+        assert_eq!(
+            x.len(),
+            2 * self.n_datasets,
+            "expected one k and B per dataset"
+        );
+        let n_rows = self.n_rows;
+        // g and ∂g/∂k per row.
+        let mut s = vec![0.0f64; n_rows];
+        for r in 0..n_rows {
+            let j = self.dataset[r] as usize;
+            let decay = x[2 * j + 1] / (2.0 * self.d2[r]);
+            let sd = decay.exp();
+            s[r] = sd;
+            self.g[r] = x[2 * j] * sd;
+        }
+        // Weighted group intensities.
+        for c in 0..self.group_asu.len() {
+            let (mut sum_gi, mut sum_gsq) = (0.0f64, 0.0f64);
+            for &r in self.group_members(c) {
+                let r = r as usize;
+                let gr = self.g[r];
+                sum_gsq += gr * gr * self.weight[r];
+                sum_gi += gr * self.intensity[r] * self.weight[r];
+            }
+            self.group_sum_gsq[c] = sum_gsq;
+            self.group_sum_gi[c] = sum_gi;
+            self.group_ih[c] = sum_gi / sum_gsq;
+        }
+        // Objective, first gradient term and the per-group prefactor sums.
+        let mut f = 0.0f64;
+        let mut grad = vec![0.0f64; 2 * self.n_datasets];
+        let mut group_pref = vec![0.0f64; self.group_asu.len()];
+        for r in 0..n_rows {
+            let j = self.dataset[r] as usize;
+            let c = self.group[r] as usize;
+            let ihc = self.group_ih[c];
+            let gr = self.g[r];
+            let resid = self.intensity[r] - ihc * gr;
+            self.ih[r] = ihc;
+            self.residual[r] = resid;
+            f += (resid * resid) * self.weight[r];
+            let pref = -2.0 * self.weight[r] * resid;
+            let k = x[2 * j];
+            let dgdk = s[r];
+            let dgdb = (s[r] / (2.0 * self.d2[r])) * k;
+            grad[2 * j] += pref * ihc * dgdk;
+            grad[2 * j + 1] += pref * ihc * dgdb;
+            group_pref[c] += pref * gr;
+        }
+        // The dIh/∂p term, accumulated per group as DIALS' C++ does:
+        // d_ih_by_dpi[c][p] = Σ_{r∈c} (dIh_r · ∂g_r/∂p) / sumgsq_c, in row
+        // order, then grad[p] += (Σ_{r∈c} pref_r · g_r) · d_ih_by_dpi[c][p] in
+        // group order.
+        let n_params = 2 * self.n_datasets;
+        let mut d_ih_by_dpi = vec![0.0f64; n_params];
+        let mut mark = vec![u32::MAX; n_params];
+        let mut touched: Vec<usize> = Vec::new();
+        for (c, &sumgsq) in self.group_sum_gsq.iter().enumerate() {
+            touched.clear();
+            for &r in self.group_members(c) {
+                let r = r as usize;
+                let j = self.dataset[r] as usize;
+                let (p1, p2) = (2 * j, 2 * j + 1);
+                let dih = (self.intensity[r] - self.group_ih[c] * 2.0 * self.g[r]) * self.weight[r];
+                if mark[p1] != c as u32 {
+                    mark[p1] = c as u32;
+                    touched.push(p1);
+                }
+                if mark[p2] != c as u32 {
+                    mark[p2] = c as u32;
+                    touched.push(p2);
+                }
+                d_ih_by_dpi[p1] += (dih * s[r]) / sumgsq;
+                d_ih_by_dpi[p2] += (dih * ((s[r] / (2.0 * self.d2[r])) * x[2 * j])) / sumgsq;
+            }
+            for &p in &touched {
+                grad[p] += group_pref[c] * d_ih_by_dpi[p];
+                d_ih_by_dpi[p] = 0.0;
+            }
+        }
+        (f, grad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::super::{Dataset, Observation, Prepared, SourceRow};
+    use super::KbObjective;
+
+    fn obs(
+        pair: usize,
+        row: usize,
+        hkl: [i32; 3],
+        intensity: f64,
+        variance: f64,
+        d: f64,
+    ) -> Observation {
+        Observation {
+            source: SourceRow { pair, row },
+            hkl,
+            flags: 0,
+            intensity,
+            variance,
+            d,
+            inverse_scale: 1.0,
+            initial_outlier: false,
+            selected: true,
+        }
+    }
+
+    fn prepared() -> Prepared {
+        Prepared {
+            space_group_hall_symbol: "P 1".into(),
+            files: 2,
+            datasets: vec![
+                Dataset {
+                    identifier: "a".into(),
+                    k: 1.0,
+                    b: 0.0,
+                    warm: false,
+                    observations: {
+                        // The non-selected row makes the fit-row positions
+                        // differ from the observation indices.
+                        let mut extra = obs(0, 4, [3, 3, 1], 5.0, 1.0, 1.1);
+                        extra.selected = false;
+                        vec![
+                            obs(0, 0, [1, 1, 1], 120.0, 16.0, 2.24),
+                            obs(0, 1, [1, 1, 2], 40.0, 4.0, 1.8),
+                            obs(0, 2, [1, 2, 2], 90.0, 9.0, 1.73),
+                            extra,
+                            obs(0, 5, [2, 2, 1], 25.0, 4.0, 1.87),
+                        ]
+                    },
+                    combined_partials: HashMap::new(),
+                },
+                Dataset {
+                    identifier: "b".into(),
+                    k: 0.8,
+                    b: -0.1,
+                    warm: false,
+                    observations: vec![
+                        obs(1, 0, [1, 1, 1], 135.0, 25.0, 2.24),
+                        obs(1, 1, [1, 1, 2], 60.0, 9.0, 1.8),
+                        obs(1, 2, [2, 1, 1], 55.0, 16.0, 2.0),
+                        obs(1, 3, [2, 2, 2], 10.0, 1.0, 1.44),
+                    ],
+                    combined_partials: HashMap::new(),
+                },
+            ],
+            dropped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn analytic_gradient_matches_finite_differences() {
+        let mut obj = KbObjective::build(&prepared(), false, 8).unwrap();
+        let x = vec![1.0, 0.05, 0.8, -0.1];
+        let (f, grad) = obj.evaluate(&x);
+        for p in 0..x.len() {
+            let h = 1e-5 * x[p].abs().max(1.0);
+            let mut xp = x.clone();
+            xp[p] += h;
+            let mut xm = x.clone();
+            xm[p] -= h;
+            let fd = (obj.evaluate(&xp).0 - obj.evaluate(&xm).0) / (2.0 * h);
+            let err = (grad[p] - fd).abs();
+            assert!(
+                err < 1e-5 * (1.0 + fd.abs()),
+                "parameter {p}: grad {} finite-difference {fd} (f = {f})",
+                grad[p]
+            );
+        }
+    }
+
+    #[test]
+    fn exact_data_has_zero_objective_and_gradient_at_any_relative_scale() {
+        // I_r = g_true(r)·C for the group of r: Ih equals C/c at any global
+        // scale c·k, so the objective and gradient vanish at c·k_true, B_true.
+        let k_true = [1.3, 0.7];
+        let b_true = [0.05, -0.03];
+        let c = 1.7;
+        let hkl0: [[i32; 3]; 3] = [[1, 0, 0], [0, 2, 0], [0, 0, 3]];
+        let rows0: Vec<([i32; 3], f64)> = hkl0.into_iter().zip([2.0, 1.5, 3.0]).collect();
+        let c0 = [100.0, 250.0, 75.0];
+        let hkl1: [[i32; 3]; 3] = [[2, 0, 0], [0, 1, 0], [0, 3, 0]];
+        let rows1: Vec<([i32; 3], f64)> = hkl1.into_iter().zip([2.5, 1.8, 2.2]).collect();
+        let c1 = [180.0, 300.0, 40.0];
+        let observations = |pair: usize, rows: &[([i32; 3], f64)], cvec: &[f64], k: f64, b: f64| {
+            rows.iter()
+                .enumerate()
+                .map(|(row, &(hkl, d))| {
+                    let g = k * (b / (2.0 * d * d)).exp();
+                    obs(pair, row, hkl, g * cvec[row], 1.0, d)
+                })
+                .collect()
+        };
+        let prepared = Prepared {
+            space_group_hall_symbol: "P 1".into(),
+            files: 2,
+            datasets: vec![
+                Dataset {
+                    identifier: "a".into(),
+                    k: 1.0,
+                    b: 0.0,
+                    warm: false,
+                    observations: observations(0, &rows0, &c0, k_true[0], b_true[0]),
+                    combined_partials: HashMap::new(),
+                },
+                Dataset {
+                    identifier: "b".into(),
+                    k: 1.0,
+                    b: 0.0,
+                    warm: false,
+                    observations: observations(1, &rows1, &c1, k_true[1], b_true[1]),
+                    combined_partials: HashMap::new(),
+                },
+            ],
+            dropped: Vec::new(),
+        };
+        let mut obj = KbObjective::build(&prepared, false, 8).unwrap();
+        let x = [c * k_true[0], b_true[0], c * k_true[1], b_true[1]];
+        let (f, grad) = obj.evaluate(&x);
+        assert!(f < 1e-18, "f = {f}");
+        assert!(grad.iter().all(|g| g.abs() < 1e-9), "grad = {grad:?}");
+    }
+}

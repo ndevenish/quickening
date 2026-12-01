@@ -219,3 +219,67 @@ non-anomalous, separate anomalous), groups emptied by filtering, and mapping
 stability when the fit set changes. Grouping on the 64-crystal subsets (debug
 build): CcP 115 ms / 18,104 KiB peak RSS, Helsinki 319 ms / 31,628 KiB peak
 RSS.
+
+## Packet 4a verification
+
+`quicken::scaling::objective::KbObjective` builds the DIALS fit table from the
+prepared observations: the fit rows are the suitable, scaling-selected
+observations; each dataset's fit rows are stably sorted by ASU index; the joint
+unique ASU list is lexicographically sorted; with `nblocks = min(nproc,
+n_unique)` the per-ASU block boundaries come from DIALS' scan (boundaries at
+`U[bounds[j]]` plus a terminal sentinel), and each block holds the per-dataset
+fit-row positions. Rows carry `g = k·exp(B/(2d²))`, weight
+`w = 1/(variance + (0.02·I)²)`, the group's Ih `Σ(gIw)/Σ(g²w)`, and residual
+`I − Ih·g`. `evaluate` returns the total `Σ w·resid²` and the gradient in
+DIALS' operation order (the per-row term in row order, then the Ih-derivative
+term in block order with its touched-parameter tracking). The unit tests
+compare the analytic gradient against central finite differences and check that
+exact data (generated from the model itself) gives zero objective and gradient
+at arbitrary relative scales.
+
+The DIALS constructor's cold-start group-outlier pass removes rows before the
+first fit, so the objective checkpoint includes those rows as dropped.
+`tools/parity/cold_mask.py` lists the `suitable && initial_outlier` rows of
+`run-1/prepared.npz` in refl-file coordinates, and the example's `--drop-mask`
+flag applies that list. `--x <file>` evaluates at an arbitrary parameter
+vector (JSON array) instead of the fixed-vector rule of the table above; the
+rule's perturbation is applied through `run-1/slots.json` global indices.
+
+Build the checkpoint example in the Rust build environment and compare the
+saved 64- and 192-crystal cases:
+
+```bash
+set -o pipefail
+pal=/pal/data/dls/ue_261126_SFX
+bin="$pal/software/dials/experimental/dialsbin"
+root="$pal/scratch/nickd/quicken-scale-parity-v1"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+pixi run cargo test -p quicken --lib --features static-hdf5 scaling::objective
+pixi run cargo build -p quicken --example scale_objective --features static-hdf5
+for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
+  f="$root/$dataset"
+  mask="/tmp/$dataset-cold-mask.txt"
+  "$bin/cctbx.python" tools/parity/cold_mask.py "$f" --out "$mask"
+  for tag in initial perturbed; do
+    extra=()
+    [ -s "$mask" ] && extra+=(--drop-mask "$mask")
+    target/debug/examples/scale_objective \
+      "$f"/input-{0.expt,0.refl,1.expt,1.refl} \
+      "$f"/run-1/initial-models.json "$f"/run-1/slots.json "$tag" "${extra[@]}" |
+      "$bin/cctbx.python" tools/parity/compare_scale_objective.py "$f" "$f/run-1" "$tag" -
+  done
+done
+```
+
+The comparator compares in capture order — per-row `intensity, g, w, Ih,
+residual, w·resid²` in Ih-table order, then per-group `Σ(gIw)` and `Σ(g²w)` in
+joint ASU order — with exact HKLs, plus the header's `f`, gradient, gradient
+norm and parameter vector, at `rtol=1e-9, atol=1e-8`. All eight comparisons
+passed.
+
+| Fixture | Fit rows | Groups | f (initial) | ‖g‖ (initial) | f (perturbed) | ‖g‖ (perturbed) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CcP | 16,758 | 12,626 | 562827.249216 | 55481.318156 | 561478.744713 | 55321.113648 |
+| Helsinki | 23,184 | 19,509 | 353024.932707 | 22496.346096 | 352795.829144 | 22359.317201 |
+| CcP error-fit subset | 48,432 | 24,739 | 2558584.460638 | 153563.846835 | 2556934.544057 | 153566.408524 |
+| Helsinki error-fit subset | 69,219 | 45,245 | 1918586.865912 | 55393.578987 | 1920197.426909 | 55744.647392 |

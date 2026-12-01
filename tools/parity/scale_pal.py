@@ -197,6 +197,159 @@ def run(fixture, output):
     table.as_file(output / "scaled.refl")
 
 
+def build_apm(scaler):
+    """Build the concurrent multi active parameter manager, as _perform_scaling does."""
+    from dials.algorithms.scaling.parameter_handler import (
+        ScalingParameterManagerGenerator,
+    )
+    from dials.algorithms.scaling.target_function import ScalingTarget
+
+    target = ScalingTarget()
+    shared = scaler.determine_shared_model_components()
+    pmg = ScalingParameterManagerGenerator(
+        scaler.active_scalers, target, "concurrent", shared=shared
+    )
+    return pmg.parameter_managers()[0]
+
+
+def slot_map(apm, scaler):
+    """Per-dataset parameter slot map: global index of each component's parameters."""
+    out = []
+    for i, s in enumerate(scaler.active_scalers):
+        gstart = apm.apm_data[i]["start_idx"]
+        gend = apm.apm_data[i]["end_idx"]
+        comps = []
+        for name, c in apm.apm_list[i].components.items():
+            comps.append(
+                {
+                    "name": name,
+                    "global_start": gstart + c["start_idx"],
+                    "global_end": gstart + c["end_idx"],
+                }
+            )
+        out.append(
+            {
+                "identifier": s.experiment.identifier,
+                "global_start": gstart,
+                "global_end": gend,
+                "components": comps,
+            }
+        )
+    return out
+
+
+def suitable_keys(scaler):
+    """Per-dataset (pair, source_row) keys of the suitable rows, in table order."""
+    keys = []
+    for s in scaler.active_scalers:
+        table = s.reflection_table
+        suitable = s.suitable_refl_for_scaling_sel.as_numpy_array()
+        keys.append(row_keys(table)[suitable])
+    return keys
+
+
+def block_row_keys(block, valid_keys):
+    """(pair, source_row) per block row, via dataset_id and loc_indices."""
+    frame = block.Ih_table
+    dataset_id = frame["dataset_id"].to_numpy()
+    loc = frame["loc_indices"].to_numpy()
+    keys = np.empty((len(frame), 2), dtype=np.uint64)
+    for i, vk in enumerate(valid_keys):
+        mask = dataset_id == i
+        keys[mask] = vk[loc[mask].astype(np.intp)]
+    return keys
+
+
+def capture_objective(scaler, apm, vector, output, tag):
+    """Dump per-row/per-group objective quantities and the total at a parameter vector."""
+    from dials.algorithms.scaling.target_function import ScalingTarget
+
+    apm.set_param_vals(flex.double(vector))
+    blocks = scaler.get_blocks_for_minimisation()
+    for block_id, block in enumerate(blocks):
+        scaler.update_for_minimisation(apm, block_id)
+    valid_keys = suitable_keys(scaler)
+    rows, groups = [], []
+    for block in blocks:
+        frame = block.Ih_table
+        intensity = frame["intensity"].to_numpy()
+        g = frame["inverse_scale_factor"].to_numpy()
+        w = frame["weights"].to_numpy()
+        ih = frame["Ih_values"].to_numpy()
+        resid = intensity - g * ih
+        keys = block_row_keys(block, valid_keys)
+        asu = np.array(block.asu_miller_index)
+        rows.append(
+            np.column_stack(
+                [
+                    keys[:, 0], keys[:, 1], asu[:, 0], asu[:, 1], asu[:, 2],
+                    intensity, g, w, ih, resid, w * resid**2,
+                ]
+            )
+        )
+        sum_gi = block.sum_in_groups(g * intensity * w)
+        sum_gsq = block.sum_in_groups(g**2 * w)
+        csc = block._csc_h_index_matrix
+        group_asu = np.empty((block.n_groups, 3), dtype=np.int64)
+        for gg in range(block.n_groups):
+            group_asu[gg] = asu[csc.getcol(gg).indices[0]]
+        groups.append(np.column_stack([group_asu, sum_gi, sum_gsq]))
+    row_data = np.concatenate(rows)
+    group_data = np.concatenate(groups)
+    # The functional and gradient, summed over blocks as the refinery does.
+    f_total = 0.0
+    g_total = None
+    for block in blocks:
+        functional, gradient = apm.compute_functional_gradients(block)
+        f_total += functional
+        gradient = np.asarray(gradient, dtype=np.float64)
+        g_total = gradient if g_total is None else g_total + gradient
+    np.savez_compressed(
+        output / f"objective-{tag}.npz",
+        key_pair=row_data[:, 0].astype(np.uint64),
+        key_source=row_data[:, 1].astype(np.uint64),
+        h=row_data[:, 2].astype(np.int64),
+        k=row_data[:, 3].astype(np.int64),
+        l=row_data[:, 4].astype(np.int64),
+        intensity=row_data[:, 5],
+        g=row_data[:, 6],
+        w=row_data[:, 7],
+        ih=row_data[:, 8],
+        residual=row_data[:, 9],
+        w_r2=row_data[:, 10],
+        grp_h=group_data[:, 0].astype(np.int64),
+        grp_k=group_data[:, 1].astype(np.int64),
+        grp_l=group_data[:, 2].astype(np.int64),
+        grp_sum_gi=group_data[:, 3],
+        grp_sum_gsq=group_data[:, 4],
+    )
+    save_json(
+        output / f"objective-{tag}-total.json",
+        {
+            "f": float(f_total),
+            "gradient": [float(v) for v in g_total],
+            "gradient_norm": float(np.linalg.norm(g_total)),
+            "param": [float(v) for v in vector],
+            "n_active_params": len(vector),
+        },
+    )
+
+
+def perturb_vector(x0, slots):
+    """The fixed nontrivial perturbation: s=(j%5)-2, k' = k(1+0.01s), B' = B+0.2s."""
+    x1 = list(x0)
+    for j, slot in enumerate(slots):
+        s = (j % 5) - 2
+        if s == 0:
+            continue
+        for comp in slot["components"]:
+            if comp["name"] == "scale":
+                x1[comp["global_start"]] = x0[comp["global_start"]] * (1 + 0.01 * s)
+            elif comp["name"] == "decay":
+                x1[comp["global_start"]] = x0[comp["global_start"]] + 0.2 * s
+    return x1
+
+
 def compare(first, second):
     """Check repeatability of the captured DIALS data, keyed by source row."""
     import gemmi

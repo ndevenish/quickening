@@ -1,6 +1,7 @@
 //! Observation preparation for joint KB scaling of stills.
 
 pub mod groups;
+pub mod objective;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
