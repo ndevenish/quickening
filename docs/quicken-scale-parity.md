@@ -423,28 +423,88 @@ and the three joint multi passes). All matched exactly.
 
 ## Remaining 5a/5b work
 
-The "simple" rejection above is complete and verified. What is **not** yet
-done, in dependency order:
+The "simple" (norm-dev) rejection above is complete and verified. What is
+**not** yet done, in dependency order.
 
-- **5a — E² (emax) rejection.** The remaining component of the per-pass mask.
-  DIALS' `determine_Esq_outlier_index_arrays` (outlier_rejection.py:80) builds
-  a Miller array of the intensities, quasi-normalises it, and rejects rows
-  where the quasi-normalised E² `> emax²` (100 here). `quasi_normalisation`
-  (dials/util/normalisation.py) clips negatives, bins `d_star_sq` into
-  `n_refl_shells` equal-width bins, and divides each reflection by the
-  cctbx `intensity_quasi_normalisations` bin value — the epsilons and the
-  `interpolate` scheme are the bit-exactness-critical detail still being
-  nailed down. The Rust has per-row `d` (so `d_star_sq = 1/d²`) and the space
-  group, but will need the unit cell for the `d_star_sq` range. Once in, the
-  example should emit `e2` and the **union** (norm-dev ∪ E²) and the comparator
-  should check both, plus the derived **active** set (subset ∩ ¬union) and
-  **groups emptied** by rejection, which the capture already records.
-- **5b — error model.** `do_error_analysis` → `perform_error_optimisation`
-  (the a/b combined-error fit, binned per the parity table) plus the
-  `prepare_reflection_tables_for_output` variance/weight updates, reusing the
-  groups as the weights change. This completes the joint pass sequence:
-  fit → expand/reject → reselect → fit → expand/reject → error-fit/reselect →
-  fit → expand/reject → final error fit → output. Compare the fitted a/b, the
-  adjusted variances/weights, and the final scaled intensities against the
-  baseline (the error-model fixtures already report DIALS' `(a,b)` pairs in the
-  acceptance table above).
+### 5a — E² (`emax`) rejection (the critical remaining piece)
+
+The per-pass mask DIALS records is the **union** of the norm-dev and the E²
+rejections, and the E² component is not a minor add-on. Across the four
+fixtures the captured per-pass totals are:
+
+| Fixture | norm-dev | E² | union |
+| --- | ---: | ---: | ---: |
+| CcP | 3 | 6 | 9 |
+| Helsinki | 0 | 18 | 18 |
+| CcP error-fit | 20 | 24 | 41 |
+| Helsinki error-fit | 0 | 44 | 44 |
+
+For the Helsinki cases the norm-dev pass rejects **nothing** — every outlier
+is an E² rejection. So 5a is not finished until E² is reproduced.
+
+The E² path is DIALS' `determine_Esq_outlier_index_arrays`
+(outlier_rejection.py:80): build a Miller array of the intensities,
+quasi-normalise it, and reject rows where the quasi-normalised E² `> emax²`
+(100 here). The full chain, verified against the installed sources:
+
+- **`quasi_normalisation`** (dials/util/normalisation.py:7):
+  `work = intensities.deep_copy()`; `work.data[work.data<0] = 0`;
+  `n_refl_shells` = 20 if size>20000, 15 if size>15000, else 10;
+  `d_star_sq = work.d_star_sq().data()` (computed **from the unit cell**, not
+  `1/d²`); `span = max-min`, pad `max += span*1e-6`, `min -= span*1e-6`,
+  `step = (max-min)/n_refl_shells`;
+  `setup_binner_d_star_sq_step(d_min=d_star_sq_as_d(min),
+  d_max=d_star_sq_as_d(max), d_star_sq_step=step, auto_binning=False)` (equal-
+  width `d_star_sq` bins); `N = intensity_quasi_normalisations()`; return
+  `data/N`, `sigmas/N`.
+- **`intensity_quasi_normalisations`** (cctbx/miller/__init__.py:3986,
+  `d_star_power=1`): `epsilons = space_group().epsilon(indices).data()`; for
+  each used bin `v[bin] = mean(I[bin]/epsilons[bin])` (0 for an empty bin);
+  `N = binner().interpolate(v, 1)`.
+- **`binner().interpolate`** (cctbx/miller/bins.h:193, power 1): the bin
+  centres are `a + (b-a)/2` over consecutive bin limits (already in
+  `d_star_sq` units). For reflection `i` in bin `i_bin`:
+  `x = unit_cell().d_star_sq(index_i)`; pick the two bracketing bin centres
+  (`l_bin = i_bin-1` if `x < centre` else `i_bin`, `s_bin = l_bin+1`);
+  `N[i] = linear_interpolation(x, ctr[l], ctr[s], v[l], v[s])`.
+- **`linear_interpolation(x,x1,x2,y1,y2)`** (scitbx/math/linear_interpolation.h:11):
+  `dx = x2-x1; dy = y2-y1; return y1 + dy*(x-x1)/dx`.
+
+Bit-exactness-critical, still to verify before trusting a port:
+
+- **`unit_cell().d_star_sq(indices)`** vs the stored `d`: does `1/d²` from the
+  stored `d` reproduce DIALS' unit-cell `d_star_sq` bit-for-bit, or must the
+  **unit cell** be added to `Prepared` and the metrical matrix computed? cctbx'
+  metrical matrix is a parameterisation round-trip (`G` →
+  `a,b,c,cosθ` via `sqrt`/`acos` → `cos`/`sin` → `G`), so `cos(90°)=6.12e-17`
+  leaks into `G`; a per-crystal cell average accumulates with sequential `+=`
+  and a single `/n` at the end (verified to the ULP against cctbx). This
+  decides whether 5a needs the unit cell at all.
+- **`space_group().epsilon(indices)`**: the exact per-reflection point-group
+  epsilon (the count of point-group-equivalent indices).
+- **`setup_binner_d_star_sq_step`**: exact bin-limit placement and the bin
+  assignment of a reflection that lands exactly on a limit.
+- The E² value only needs to be right enough that the `> 100` decision is
+  bit-identical; the threshold is not tight on these fixtures, so a ULP
+  difference that does not flip a decision is tolerable — but record any
+  threshold-adjacent rows.
+
+Rust work: add the unit cell to `Prepared` (from the expt crystal) if the
+`d_star_sq` check above requires it, plus `d_star_sq` and the epsilons;
+implement `quasi_normalisation` + `intensity_quasi_normalisations` as a new
+`e2` entry point in `outlier.rs`; extend `scale_outlier.rs` to emit `e2` and
+`union = norm_dev | e2`; extend `compare_scale_outlier.py` to set-compare
+`e2` and `union` and the derived `active` (`subset ∩ ¬union`) and
+`groups_emptied`, which the capture already records.
+
+### 5b — error model
+
+`do_error_analysis` → `perform_error_optimisation` (the a/b combined-error
+fit, binned per the parity table) plus the
+`prepare_reflection_tables_for_output` variance/weight updates, reusing the
+groups as the weights change. This completes the joint pass sequence:
+fit → expand/reject → reselect → fit → expand/reject → error-fit/reselect →
+fit → expand/reject → final error fit → output. Compare the fitted a/b, the
+adjusted variances/weights, and the final scaled intensities against the
+baseline (the error-model fixtures already report DIALS' `(a,b)` pairs in the
+acceptance table above).
