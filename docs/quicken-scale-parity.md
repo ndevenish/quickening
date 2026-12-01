@@ -449,13 +449,21 @@ The E² path is DIALS' `determine_Esq_outlier_index_arrays`
 and compared **bit-exactly** (==, not ≈) against compiled cctbx-base 2026.10
 with 0 mismatches (the ULP checklist at the end is the porting reference).
 
-- **Unit cell (the hard part).** `as_miller_array` calls
-  `crystal.symmetry(unit_cell, space_group)`, whose default
-  `force_compatible_unit_cell=True` replaces the cell with
-  `space_group().average_unit_cell(unit_cell)` — the **symmetry-averaged**
-  cell, *not* the input cell. Every downstream `d_star_sq` uses this averaged
-  cell, so the Rust needs the **per-crystal unit cell** (from the expt) and
-  the space group, and must reproduce the averaging chain (bit-exact):
+- **Unit cell (the hard part).** `as_miller_array`
+  (Ih_table.py:836, `_reflection_table_to_iobs`) builds a `miller.set` from
+  the table's **`asu_miller_index` column** (the packet-3 ASU map — the same
+  one `quicken_index::scale_asu` reproduces) with
+  `anomalous_flag=False`, under
+  `crystal.symmetry(unit_cell, space_group,
+  assert_is_compatible_unit_cell=False)`. `crystal.symmetry` is a Python
+  class whose default `force_compatible_unit_cell=True` replaces the cell
+  with `space_group().average_unit_cell(unit_cell)` — the
+  **symmetry-averaged** cell, *not* the input cell (e.g. an orthorhombic
+  group averages the angle cosines to exactly 0). Every downstream
+  `d_star_sq` — the bin limits' padded range *and* the interpolation x —
+  uses this averaged cell, so the Rust needs the **per-crystal unit cell**
+  (from the expt) and the space group, and must reproduce the averaging
+  chain (bit-exact):
   `G_avg = Σ_{op in smx_ order} tensor_transpose_transform(G, R)` (R the exact
   ±1/0 rotation; each of the 9 `ctt` terms a left-to-right 3-term dot) then a
   single `/n_ops`; `a=sqrt(G[0])`…, `alpha = acos((G[5]/b)/c)/pi_180` (note
@@ -484,18 +492,33 @@ with 0 mismatches (the ULP checklist at the end is the porting reference).
   `q < limits[0]`, else the smallest `i≥1` with `q < limits[i]`, else
   overflow; the 1e-6 padding guarantees 0 overflow.
 - **`intensity_quasi_normalisations`** (cctbx/miller/__init__.py:3986, power 1):
-  `epsilons = space_group().epsilon(indices)` — a **pure integer** count over
-  the smx_ table (1 plus the number of non-identity ops mapping `h→h`, or
-  `h→−h` for centric); for each real bin `i` in `1..n_bins_used` **inclusive**
-  (empty or not): `v[i] = mean(I[i]/epsilons[i])` where
-  `flex.mean(x) = (x[0]+…+x[n-1]) * (1.0/n)` (sequential sum, then **multiply
-  by the reciprocal**, not divide), and `0.0` for an empty bin; then
-  `N = binner().interpolate(v, 1)`.
+  `epsilons = space_group().epsilon(indices)` — a **pure integer** count
+  (sgtbx/miller.cpp:132) over the smx_ table: `1 + #{i ≥ 1 : op_i maps
+  h→h, or (centric) h→−h}`. Two traps: (1) the C++ applies
+  `miller_index * smx_[i].r()` with the index a **row vector**, i.e. the
+  operation applied to `h` is **Rᵀ** — `hr[j] = Σ_k h[k]·R[k][j]`; for
+  groups whose rotations are all symmetric (P1, D2, D2h) this coincides
+  with R, but for e.g. hexagonal groups it differs (R3₂ (100): the row
+  convention gives 1, the naive R convention gives 2); (2) the smx_ table
+  holds the **representative** rotation matrices (`n_smx =
+  order_z/(n_ltr·f_inv)` — for centric groups one of each Friedel pair,
+  which is why the centric `h→−h` branch exists); Python's `sg.smx()` is
+  exactly that table. For each real bin `i` in `1..n_bins_used`
+  **inclusive** (empty or not): `v[i] = mean(I[i]/epsilons[i])` where
+  `flex.mean(x) = (x[0]+…+x[n-1]) * (1.0/n)` (sequential sum, then
+  **multiply by the reciprocal**, not divide), and `0.0` for an empty bin;
+  then `N = binner().interpolate(v, 1)`.
 - **`interpolate`** (cctbx/miller/bins.h:193, power 1) — **in `sqrt(q) = 1/d`
-  space, not q-space** (`d_star_to_the(q,1) = sqrt(q)`): `x = sqrt(q_i)`;
-  `c = centre[i_bin]`; `l_bin = i_bin-1 if x < c else i_bin`; `s_bin =
-  l_bin+1`; `l_bin = s_bin-1`; `N[i] = linear_interpolation(x, ctr[l], ctr[s],
-  v[l], v[s])`. Bin centres: `a = sqrt(limits[0])`; per bin `b =
+  space, not q-space** (`d_star_to_the(q,1) = sqrt(q)`). It runs over the
+  **binner's own** `miller_indices_` (the set's ASU indices) and
+  `unit_cell_` (the averaged cell): `x = sqrt(d_star_sq(unit_cell_,
+  miller_indices_[i]))`; `i_bin` is the **precomputed** `bin_indices_[i]`
+  (bins.cpp:144: built at setup by `get_i_bin` on the set's own d_star_sq —
+  *not* an on-demand re-binning of the raw hkl); `c = centre[i_bin-1]`
+  (0-based); `l_bin = max(i_bin-1, 1) if x < c else i_bin`; `s_bin =
+  min(l_bin+1, n_bins_used)`; `l_bin = s_bin-1`; `N[i] =
+  linear_interpolation(x, ctr[l_bin-1], ctr[s_bin-1], v[l_bin-1],
+  v[s_bin-1])`. Bin centres: `a = sqrt(limits[0])`; per bin `b =
   sqrt(limits[i])`, `centre = a + (b-a)/2` (**`a+(b-a)/2`, not `(a+b)/2`**),
   then `a = b`.
 - **`linear_interpolation(x,x1,x2,y1,y2)`** (scitbx/math/linear_interpolation.h:11):
@@ -508,13 +531,19 @@ go through the same libm, so on a given machine `f64::cos`/`f64::sin` are
 bit-identical to cctbx. Aim for the full chain above; if a shortcut is taken,
 record any threshold-adjacent rows.
 
-**Verification (vs compiled cctbx-base 2026.10):** unit-cell averaging — 0
-mismatches across P1, P2₁2₁2₁, P2₁/c, P4, P4₂2, I4₁32, including a genuine ULP
-accumulation artifact; epsilons — 0 mismatches over 22 space groups; bin limits
-and `get_i_bin` — 0 mismatches (281 reflections + boundary probes); the full
-`quasi_normalisation` reimplementation — 0 mismatches (P2₁2₁2₁/P1/P2₁/c × 400
-random reflections), with the `d_star_sq` polynomial bit-exact vs
-`unit_cell.d_star_sq`.
+**Verification (vs compiled cctbx-base 2026.10):** the Python reference
+reimplementations live in `tools/parity/e2spec/` (one script per stage; each
+exits non-zero on any mismatch or if nothing was verified; run them with the
+DIALS conda python, see that dir's README). As of this writing all report 0
+mismatches: unit-cell averaging — 0 across P1, P2₁2₁2₁, P2₁/c, P4, P4₂2,
+I4₁32, including a genuine ULP accumulation artifact; epsilons — 0 over 17
+space groups × 14 reflections (the hexagonal cases are what catch the
+row-vector convention); bin limits, `get_i_bin`, `bin_indices` and
+`interpolate` — 0 (281 reflections + boundary probes); the full
+`quasi_normalisation` reimplementation — 0 (P2₁2₁2₁/P1/P2₁/c × 400 random
+reflections), with the `d_star_sq` polynomial bit-exact vs
+`unit_cell.d_star_sq`. The cited C++ is the cctbx/cctbx_project tag
+v2026.10 source (a scratch copy is at `/tmp/e2src/dl/cctbx_project-2026.10`).
 
 Rust work: add the **unit cell** (per-crystal, from the expt) and the space
 group to `Prepared`; reproduce the averaging chain (or a threshold-sufficient
@@ -523,7 +552,12 @@ per-bin `mean(I/ε)`, the `1/d`-space interpolation) as a new `e2` entry point
 in `outlier.rs`; extend `scale_outlier.rs` to emit `e2` and `union = norm_dev |
 e2`; extend `compare_scale_outlier.py` to set-compare `e2`/`union` and the
 derived `active` (`subset ∩ ¬union`) and `groups_emptied`, which the capture
-already records.
+already records. The miller array has **one row per Ih row** — `miller.set`
+preserves the duplicate ASU indices (one per row, the group's ASU index), so
+the per-bin means sum `I/ε` over **all** rows (each group member contributes
+its own intensity with the group's ε), and the E² value is per row, constant
+within a group; the `> 100` selection maps back to Ih rows (loc_indices)
+directly.
 
 ### 5b — error model
 
