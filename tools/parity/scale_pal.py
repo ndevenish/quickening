@@ -464,6 +464,235 @@ def capture4(fixture, output):
     capture_objective(scaler, apm, x1, output, "perturbed")
 
 
+def _loc_to_keys(loc, dataset, valid_keys):
+    """Map (loc_indices, dataset_id) pairs to (pair, source_row) keys."""
+    n = len(loc)
+    keys = np.zeros((n, 2), dtype=np.uint64)
+    for i, vk in enumerate(valid_keys):
+        mask = dataset == i
+        keys[mask] = vk[loc[mask].astype(np.intp)]
+    return keys
+
+
+def _e2_to_keys(e2_lists, valid_keys):
+    """Map the per-dataset E2 loc-index arrays to (pair, source_row) keys."""
+    out = []
+    for i, arr in enumerate(e2_lists):
+        out.append(valid_keys[i][np.asarray(arr, dtype=np.intp)])
+    return np.concatenate(out) if out else np.zeros((0, 2), dtype=np.uint64)
+
+
+def capture5a(fixture, output):
+    """Capture per-pass outlier-rejection checkpoints (packet 5a).
+
+    For every rejection round (the per-dataset cold-start pass, then each joint
+    multi round) record the global-Ih-table input state (key, ASU, group id,
+    intensity I, model scale g, weight w), the normalised-deviation / E2 /
+    combined outlier masks, the scaling subset and selection, the current model
+    and the groups emptied by the selection.
+    """
+    import dials.algorithms.scaling.outlier_rejection as orj
+    import dials.algorithms.scaling.scaler as scaler_mod
+
+    state = {
+        "passes": [], "scope": None, "valid_keys": None,
+        "simple": None, "e2": None,
+    }
+
+    orig_init = orj.SimpleNormDevOutlierRejection.__init__
+    orig_do = orj.SimpleNormDevOutlierRejection._do_outlier_rejection
+    orig_esq = orj.determine_Esq_outlier_index_arrays
+
+    def cap_init(self, Ih_table, zmax):
+        orig_init(self, Ih_table, zmax)
+        block = self._Ih_table_block
+        frame = block.Ih_table
+        csc = block._csc_h_index_matrix
+        group_id = np.zeros(block.size, dtype=np.int64)
+        for g in range(block.n_groups):
+            group_id[csc.getcol(g).indices] = g
+        asu = np.array(block.asu_miller_index, dtype=np.int64)
+        group_asu = np.zeros((block.n_groups, 3), dtype=np.int64)
+        for g in range(block.n_groups):
+            rows = np.where(group_id == g)[0]
+            if len(rows):
+                group_asu[g] = asu[rows[0]]
+        state["simple"] = {
+            "key": block_row_keys(block, state["valid_keys"]),
+            "asu": asu,
+            "group_id": group_id,
+            "group_asu": group_asu,
+            "intensity": frame["intensity"].to_numpy().copy(),
+            "g": frame["inverse_scale_factor"].to_numpy().copy(),
+            "w": frame["weights"].to_numpy().copy(),
+            "variance": frame["variance"].to_numpy().copy(),
+            "loc": frame["loc_indices"].to_numpy().copy(),
+            "dataset": frame["dataset_id"].to_numpy().copy(),
+            "n_groups": int(block.n_groups),
+            "n_refl": int(block.size),
+            "zmax": float(zmax),
+        }
+
+    def cap_do(self):
+        orig_do(self)
+        state["simple"]["normdev_loc"] = np.asarray(self._outlier_indices, dtype=np.int64)
+        state["simple"]["normdev_dataset"] = np.asarray(self._datasets, dtype=np.int64)
+
+    def cap_esq(Ih_table, experiment, emax=10.0):
+        res = orig_esq(Ih_table, experiment, emax)
+        state["e2"] = [np.asarray(r, dtype=np.int64) for r in res]
+        return res
+
+    def _finalize(scaler, scope):
+        simple = state["simple"]
+        e2 = state["e2"] or []
+        valid_keys = state["valid_keys"]
+        if scope == "multi":
+            actives = list(scaler.active_scalers)
+        else:
+            actives = [scaler]
+        union, subset, sel = [], [], []
+        for i, s in enumerate(actives):
+            vk = valid_keys[i]
+            outl = s.outliers.as_numpy_array()
+            union.append(vk[outl])
+            if scope == "multi":
+                ss = s.scaling_subset_sel.as_numpy_array()
+                sel_i = s.scaling_selection.as_numpy_array()
+            else:
+                # Cold-start single pass: the selection is ~outliers, set right
+                # after this round in SingleScaler.__init__.
+                ss = ~outl
+                sel_i = ~outl
+            subset.append(vk[ss])
+            sel.append(vk[sel_i])
+        # Groups emptied by the selection: a group with no selected member.
+        dataset = simple["dataset"]
+        loc = simple["loc"]
+        group_id = simple["group_id"]
+        n_refl = simple["n_refl"]
+        sel_bools = []
+        for s in actives:
+            if scope == "multi":
+                sel_bools.append(s.scaling_selection.as_numpy_array())
+            else:
+                sel_bools.append(~s.outliers.as_numpy_array())
+        active = np.zeros(n_refl, dtype=bool)
+        for i in range(len(actives)):
+            m = dataset == i
+            active[m] = np.asarray(sel_bools[i])[loc[m].astype(np.intp)]
+        group_counts = np.bincount(group_id, weights=active, minlength=simple["n_groups"])
+        emptied = simple["group_asu"][group_counts == 0]
+        model = []
+        for s in actives:
+            d = s.experiment.scaling_model.to_dict()
+            k = d["scale"]["parameters"][0]
+            b = d["decay"]["parameters"][0]
+            model.append({"identifier": s.experiment.identifier, "k": float(k), "B": float(b)})
+        rec = {
+            "scope": scope,
+            "n_refl": simple["n_refl"],
+            "n_groups": simple["n_groups"],
+            "zmax": simple["zmax"],
+            "emax": 10.0,
+            "model": model,
+            "norm_dev": _loc_to_keys(
+                simple["normdev_loc"], simple["normdev_dataset"], valid_keys
+            ).tolist(),
+            "e2": _e2_to_keys(e2, valid_keys).tolist(),
+            "union": np.concatenate(union).tolist() if union else [],
+            "subset": np.concatenate(subset).tolist() if subset else [],
+            "active": np.concatenate(sel).tolist() if sel else [],
+            "groups_emptied": emptied.tolist(),
+        }
+        np.savez_compressed(
+            output / f"outlier-pass-{len(state['passes'])}.npz",
+            key_pair=simple["key"][:, 0].astype(np.uint64),
+            key_source=simple["key"][:, 1].astype(np.uint64),
+            h=simple["asu"][:, 0],
+            k=simple["asu"][:, 1],
+            l=simple["asu"][:, 2],
+            group=simple["group_id"],
+            intensity=simple["intensity"],
+            g=simple["g"],
+            w=simple["w"],
+            variance=simple["variance"],
+        )
+        # The Ih-table state for the Quickening rejection example to consume.
+        save_json(
+            output / f"outlier-pass-{len(state['passes'])}-input.json",
+            {
+                "n_rows": int(simple["n_refl"]),
+                "n_groups": int(simple["n_groups"]),
+                "zmax": simple["zmax"],
+                "emax": 10.0,
+                "scope": scope,
+                "key_pair": simple["key"][:, 0].astype(np.int64).tolist(),
+                "key_source": simple["key"][:, 1].astype(np.int64).tolist(),
+                "group": simple["group_id"].tolist(),
+                "intensity": simple["intensity"].tolist(),
+                "g": simple["g"].tolist(),
+                "weight": simple["w"].tolist(),
+                "variance": simple["variance"].tolist(),
+            },
+        )
+        save_json(output / f"outlier-pass-{len(state['passes'])}.json", rec)
+        state["passes"].append(rec["scope"])
+        state["simple"] = None
+        state["e2"] = None
+
+    def cap_single_round(self):
+        state["scope"] = "single"
+        state["valid_keys"] = [
+            row_keys(self.reflection_table)[
+                self.suitable_refl_for_scaling_sel.as_numpy_array()
+            ]
+        ]
+        state["simple"] = None
+        state["e2"] = None
+        orig_single(self)
+        _finalize(self, "single")
+
+    def cap_multi_round(self, target=None):
+        state["scope"] = "multi"
+        state["valid_keys"] = suitable_keys(self)
+        state["simple"] = None
+        state["e2"] = None
+        orig_multi(self, target)
+        _finalize(self, "multi")
+
+    orj.SimpleNormDevOutlierRejection.__init__ = cap_init
+    orj.SimpleNormDevOutlierRejection._do_outlier_rejection = cap_do
+    orj.determine_Esq_outlier_index_arrays = cap_esq
+    scaler_mod.determine_Esq_outlier_index_arrays = cap_esq
+    orig_single = scaler_mod.SingleScaler.round_of_outlier_rejection
+    orig_multi = scaler_mod.MultiScaler._round_of_outlier_rejection
+    scaler_mod.SingleScaler.round_of_outlier_rejection = cap_single_round
+    scaler_mod.MultiScaler._round_of_outlier_rejection = cap_multi_round
+
+    output.mkdir(parents=True, exist_ok=True)
+    log.config(verbosity=0, logfile=str(output / "capture5a.log"))
+    params = scale_phil.fetch(source=parse((fixture / "scale.phil").read_text())).extract()
+    try:
+        experiments = ExperimentList()
+        tables = []
+        for i in range(2):
+            experiments.extend(
+                load.experiment_list(fixture / f"input-{i}.expt", check_format=False)
+            )
+            tables.append(flex.reflection_table.from_file(fixture / f"input-{i}.refl"))
+        algorithm = ScalingAlgorithm(params, experiments, tables)
+        algorithm.run()
+    finally:
+        orj.SimpleNormDevOutlierRejection.__init__ = orig_init
+        orj.SimpleNormDevOutlierRejection._do_outlier_rejection = orig_do
+        orj.determine_Esq_outlier_index_arrays = orig_esq
+        scaler_mod.determine_Esq_outlier_index_arrays = orig_esq
+        scaler_mod.SingleScaler.round_of_outlier_rejection = orig_single
+        scaler_mod.MultiScaler._round_of_outlier_rejection = orig_multi
+    save_json(output / "outlier-passes.json", {"passes": state["passes"]})
+
+
 def compare(first, second):
     """Check repeatability of the captured DIALS data, keyed by source row."""
     import gemmi
@@ -528,6 +757,9 @@ def main():
     cap = commands.add_parser("capture4")
     cap.add_argument("fixture", type=Path)
     cap.add_argument("output", type=Path)
+    cap5a = commands.add_parser("capture5a")
+    cap5a.add_argument("fixture", type=Path)
+    cap5a.add_argument("output", type=Path)
     check = commands.add_parser("compare")
     check.add_argument("first", type=Path)
     check.add_argument("second", type=Path)
@@ -542,6 +774,8 @@ def main():
         run(args.fixture.resolve(), args.output.resolve())
     elif args.command == "capture4":
         capture4(args.fixture.resolve(), args.output.resolve())
+    elif args.command == "capture5a":
+        capture5a(args.fixture.resolve(), args.output.resolve())
     else:
         compare(args.first, args.second)
 

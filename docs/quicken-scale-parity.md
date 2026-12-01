@@ -355,3 +355,96 @@ and the stop reason in every case was
 | Helsinki | 10 | 335246.67 → 321780.25 |
 | CcP error-fit subset | 17 | 2416971.01 → 1878486.83 |
 | Helsinki error-fit subset | 6 | 1873164.04 → 1834291.31 |
+
+## Packet 5a verification (simple rejection)
+
+`quicken::scaling::outlier` ports the "simple" normalised-deviation rejection
+— `SimpleNormDevOutlierRejection` (outlier_rejection.py:289) and its
+weight-clamp helper `limit_outlier_weights` (scaling_helper.h:130). All three
+entry points operate on the rows of an Ih-table-like table (`intensity`,
+`g` the model scale, `weight`), with the symmetry groups given as a CSR whose
+members are row indices in ascending order — the order DIALS accumulates the
+group sums in.
+
+`build_row_csr` builds that CSR from a row-to-group map, emitting each group's
+members in ascending row order. `limit_outlier_weights` clamps each group's
+member weights to `10.0 *` the group median, where the median is the scitbx
+order statistic (the central value for odd group size, the mean of the two
+central values for even) and the comparison is strict (`>`).
+`norm_dev_outliers` runs the "simple" pass: per group it sums `w·g·I` and
+`w·g²` over **all** members including the test row (this is what distinguishes
+"simple" from the leave-one-out "standard" method), then per row computes
+`(I − g·ΣwgI/Σwg²) / √(1/w + (g/Σwg²)²)`, sets it to 1000 where `Σwg²` is zero,
+and marks a row an outlier when `|·| > zmax`. The six unit tests cover the
+CSR member order, even/odd medians, per-group strict clamping, the lone-member
+case, and an obvious deviant.
+
+The weight is the raw Ih-table weight at each pass: the cold-start single pass
+applies the basic error model first (`w = 1/(var + (0.02·I)²)`); the joint
+multi passes before the error-model fit use `w = 1/var`. The capture
+(`scale_pal.py capture5a`) records, per rejection round, the Ih-table state —
+row keys, group id, intensity, `g`, weight, variance, `zmax`, `emax`, scope —
+to `outlier-pass-N-input.json`, and DIALS' own norm-dev, E², union, subset,
+active and groups-emptied masks to `outlier-pass-N.json`. The comparison runs
+the `scale_outlier` example on each input and set-compares the emitted mask
+against the DIALS mask.
+
+This subdivision reproduces only the **norm-dev** component. The per-pass
+outlier mask DIALS records is the union of the norm-dev and the E² (`emax`)
+rejections; the E² component and the derived active/groups-emptied masks are
+the remaining 5a work (see "Remaining 5a/5b work" below).
+
+Build the checkpoint example in the Rust build environment and compare the
+saved 64- and 192-crystal cases:
+
+```bash
+set -o pipefail
+pal=/pal/data/dls/ue_261126_SFX
+bin="$pal/software/dials/experimental/dialsbin"
+root="$pal/scratch/nickd/quicken-scale-parity-v1"
+pixi run cargo test -p quicken --lib --features static-hdf5 scaling::outlier
+pixi run cargo build -p quicken --example scale_outlier --features static-hdf5
+for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
+  "$bin/cctbx.python" tools/parity/compare_scale_outlier.py \
+    "$root/$dataset/cap5a" target/debug/examples/scale_outlier
+done
+```
+
+The comparator set-compares the emitted `norm_dev` mask against DIALS' on
+every captured rejection round (cold-start single per dataset for cold inputs,
+and the three joint multi passes). All matched exactly.
+
+| Fixture | Rejection rounds | norm-dev matches |
+| --- | ---: | ---: |
+| CcP | 67 | 67 |
+| Helsinki | 3 | 3 |
+| CcP error-fit subset | 195 | 195 |
+| Helsinki error-fit subset | 3 | 3 |
+
+## Remaining 5a/5b work
+
+The "simple" rejection above is complete and verified. What is **not** yet
+done, in dependency order:
+
+- **5a — E² (emax) rejection.** The remaining component of the per-pass mask.
+  DIALS' `determine_Esq_outlier_index_arrays` (outlier_rejection.py:80) builds
+  a Miller array of the intensities, quasi-normalises it, and rejects rows
+  where the quasi-normalised E² `> emax²` (100 here). `quasi_normalisation`
+  (dials/util/normalisation.py) clips negatives, bins `d_star_sq` into
+  `n_refl_shells` equal-width bins, and divides each reflection by the
+  cctbx `intensity_quasi_normalisations` bin value — the epsilons and the
+  `interpolate` scheme are the bit-exactness-critical detail still being
+  nailed down. The Rust has per-row `d` (so `d_star_sq = 1/d²`) and the space
+  group, but will need the unit cell for the `d_star_sq` range. Once in, the
+  example should emit `e2` and the **union** (norm-dev ∪ E²) and the comparator
+  should check both, plus the derived **active** set (subset ∩ ¬union) and
+  **groups emptied** by rejection, which the capture already records.
+- **5b — error model.** `do_error_analysis` → `perform_error_optimisation`
+  (the a/b combined-error fit, binned per the parity table) plus the
+  `prepare_reflection_tables_for_output` variance/weight updates, reusing the
+  groups as the weights change. This completes the joint pass sequence:
+  fit → expand/reject → reselect → fit → expand/reject → error-fit/reselect →
+  fit → expand/reject → final error fit → output. Compare the fitted a/b, the
+  adjusted variances/weights, and the final scaled intensities against the
+  baseline (the error-model fixtures already report DIALS' `(a,b)` pairs in the
+  acceptance table above).

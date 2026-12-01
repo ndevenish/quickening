@@ -2,6 +2,7 @@
 
 pub mod groups;
 pub mod objective;
+pub mod outlier;
 pub mod refinery;
 
 use std::collections::{HashMap, HashSet};
