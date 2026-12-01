@@ -443,59 +443,87 @@ For the Helsinki cases the norm-dev pass rejects **nothing** — every outlier
 is an E² rejection. So 5a is not finished until E² is reproduced.
 
 The E² path is DIALS' `determine_Esq_outlier_index_arrays`
-(outlier_rejection.py:80): build a Miller array of the intensities,
-quasi-normalise it, and reject rows where the quasi-normalised E² `> emax²`
-(100 here). The full chain, verified against the installed sources:
+(outlier_rejection.py:80): `as_miller_array(unit_cell)` →
+`quasi_normalisation` → reject rows where the quasi-normalised E² `> emax²`
+(strictly; emax=10 → 100). The full chain below was reimplemented in Python
+and compared **bit-exactly** (==, not ≈) against compiled cctbx-base 2026.10
+with 0 mismatches (the ULP checklist at the end is the porting reference).
 
+- **Unit cell (the hard part).** `as_miller_array` calls
+  `crystal.symmetry(unit_cell, space_group)`, whose default
+  `force_compatible_unit_cell=True` replaces the cell with
+  `space_group().average_unit_cell(unit_cell)` — the **symmetry-averaged**
+  cell, *not* the input cell. Every downstream `d_star_sq` uses this averaged
+  cell, so the Rust needs the **per-crystal unit cell** (from the expt) and
+  the space group, and must reproduce the averaging chain (bit-exact):
+  `G_avg = Σ_{op in smx_ order} tensor_transpose_transform(G, R)` (R the exact
+  ±1/0 rotation; each of the 9 `ctt` terms a left-to-right 3-term dot) then a
+  single `/n_ops`; `a=sqrt(G[0])`…, `alpha = acos((G[5]/b)/c)/pi_180` (note
+  the `(G[5]/b)/c` division order); the **reciprocal** metric is built from
+  reciprocal **parameters** (Kleber) with `r_cos = cos(acos(raw))` applied to
+  the radian value (not `rad_as_deg`); `pi_180 = atan(1.)/45`,
+  `rad_as_deg = x/pi_180`. Then
+  `d_star_sq(h,k,l) = h²r[0]+k²r[1]+l²r[2]+2hk·r[3]+2hl·r[4]+2kl·r[5]`
+  (left-to-right; = 1/d²).
 - **`quasi_normalisation`** (dials/util/normalisation.py:7):
   `work = intensities.deep_copy()`; `work.data[work.data<0] = 0`;
-  `n_refl_shells` = 20 if size>20000, 15 if size>15000, else 10;
-  `d_star_sq = work.d_star_sq().data()` (computed **from the unit cell**, not
-  `1/d²`); `span = max-min`, pad `max += span*1e-6`, `min -= span*1e-6`,
-  `step = (max-min)/n_refl_shells`;
-  `setup_binner_d_star_sq_step(d_min=d_star_sq_as_d(min),
-  d_max=d_star_sq_as_d(max), d_star_sq_step=step, auto_binning=False)` (equal-
-  width `d_star_sq` bins); `N = intensity_quasi_normalisations()`; return
-  `data/N`, `sigmas/N`.
-- **`intensity_quasi_normalisations`** (cctbx/miller/__init__.py:3986,
-  `d_star_power=1`): `epsilons = space_group().epsilon(indices).data()`; for
-  each used bin `v[bin] = mean(I[bin]/epsilons[bin])` (0 for an empty bin);
+  `n_refl_shells` = 20 if size>20000, 15 if >15000, else 10;
+  `q = work.d_star_sq().data()` (from the averaged cell);
+  `qmax,qmin = max,min`; `span=qmax-qmin`; `qmax += span*1e-6`;
+  `qmin -= span*1e-6`; `step=(qmax-qmin)/n_refl_shells`;
+  `setup_binner_d_star_sq_step(d_min=d_star_sq_as_d(qmin),
+  d_max=d_star_sq_as_d(qmax), step, auto_binning=False)`;
+  `N = intensity_quasi_normalisations()`; return `intensities.data()/N` —
+  the division is on the **original** intensities, not `work`;
+  `d_star_sq_as_d(q) = 1/sqrt(q)`.
+- **binning** (cctbx/miller/bins.cpp:90): `qmin = 1/(d_max²)`,
+  `qmax = 1/(d_min²)` (with `d_min/d_max` the padded d-values); limits are
+  `qmin + k*step` for `k = 0,1,2,…` (recomputed per k, not accumulated) until
+  `>= qmax`. A limit is `1/(d*d)` with `d = 1/sqrt(padded_q)`, so it can be
+  **1 ULP off** from the padded q. A reflection with value q goes to bin 0 if
+  `q < limits[0]`, else the smallest `i≥1` with `q < limits[i]`, else
+  overflow; the 1e-6 padding guarantees 0 overflow.
+- **`intensity_quasi_normalisations`** (cctbx/miller/__init__.py:3986, power 1):
+  `epsilons = space_group().epsilon(indices)` — a **pure integer** count over
+  the smx_ table (1 plus the number of non-identity ops mapping `h→h`, or
+  `h→−h` for centric); for each real bin `i` in `1..n_bins_used` **inclusive**
+  (empty or not): `v[i] = mean(I[i]/epsilons[i])` where
+  `flex.mean(x) = (x[0]+…+x[n-1]) * (1.0/n)` (sequential sum, then **multiply
+  by the reciprocal**, not divide), and `0.0` for an empty bin; then
   `N = binner().interpolate(v, 1)`.
-- **`binner().interpolate`** (cctbx/miller/bins.h:193, power 1): the bin
-  centres are `a + (b-a)/2` over consecutive bin limits (already in
-  `d_star_sq` units). For reflection `i` in bin `i_bin`:
-  `x = unit_cell().d_star_sq(index_i)`; pick the two bracketing bin centres
-  (`l_bin = i_bin-1` if `x < centre` else `i_bin`, `s_bin = l_bin+1`);
-  `N[i] = linear_interpolation(x, ctr[l], ctr[s], v[l], v[s])`.
+- **`interpolate`** (cctbx/miller/bins.h:193, power 1) — **in `sqrt(q) = 1/d`
+  space, not q-space** (`d_star_to_the(q,1) = sqrt(q)`): `x = sqrt(q_i)`;
+  `c = centre[i_bin]`; `l_bin = i_bin-1 if x < c else i_bin`; `s_bin =
+  l_bin+1`; `l_bin = s_bin-1`; `N[i] = linear_interpolation(x, ctr[l], ctr[s],
+  v[l], v[s])`. Bin centres: `a = sqrt(limits[0])`; per bin `b =
+  sqrt(limits[i])`, `centre = a + (b-a)/2` (**`a+(b-a)/2`, not `(a+b)/2`**),
+  then `a = b`.
 - **`linear_interpolation(x,x1,x2,y1,y2)`** (scitbx/math/linear_interpolation.h:11):
   `dx = x2-x1; dy = y2-y1; return y1 + dy*(x-x1)/dx`.
 
-Bit-exactness-critical, still to verify before trusting a port:
+**Threshold note.** The outlier decision is a **strict `> 100.0`** boolean,
+and 100 is not tight on these fixtures, so the Rust does not need bit-exact E²
+values — it needs them close enough that no reflection's decision flips. cos/sin
+go through the same libm, so on a given machine `f64::cos`/`f64::sin` are
+bit-identical to cctbx. Aim for the full chain above; if a shortcut is taken,
+record any threshold-adjacent rows.
 
-- **`unit_cell().d_star_sq(indices)`** vs the stored `d`: does `1/d²` from the
-  stored `d` reproduce DIALS' unit-cell `d_star_sq` bit-for-bit, or must the
-  **unit cell** be added to `Prepared` and the metrical matrix computed? cctbx'
-  metrical matrix is a parameterisation round-trip (`G` →
-  `a,b,c,cosθ` via `sqrt`/`acos` → `cos`/`sin` → `G`), so `cos(90°)=6.12e-17`
-  leaks into `G`; a per-crystal cell average accumulates with sequential `+=`
-  and a single `/n` at the end (verified to the ULP against cctbx). This
-  decides whether 5a needs the unit cell at all.
-- **`space_group().epsilon(indices)`**: the exact per-reflection point-group
-  epsilon (the count of point-group-equivalent indices).
-- **`setup_binner_d_star_sq_step`**: exact bin-limit placement and the bin
-  assignment of a reflection that lands exactly on a limit.
-- The E² value only needs to be right enough that the `> 100` decision is
-  bit-identical; the threshold is not tight on these fixtures, so a ULP
-  difference that does not flip a decision is tolerable — but record any
-  threshold-adjacent rows.
+**Verification (vs compiled cctbx-base 2026.10):** unit-cell averaging — 0
+mismatches across P1, P2₁2₁2₁, P2₁/c, P4, P4₂2, I4₁32, including a genuine ULP
+accumulation artifact; epsilons — 0 mismatches over 22 space groups; bin limits
+and `get_i_bin` — 0 mismatches (281 reflections + boundary probes); the full
+`quasi_normalisation` reimplementation — 0 mismatches (P2₁2₁2₁/P1/P2₁/c × 400
+random reflections), with the `d_star_sq` polynomial bit-exact vs
+`unit_cell.d_star_sq`.
 
-Rust work: add the unit cell to `Prepared` (from the expt crystal) if the
-`d_star_sq` check above requires it, plus `d_star_sq` and the epsilons;
-implement `quasi_normalisation` + `intensity_quasi_normalisations` as a new
-`e2` entry point in `outlier.rs`; extend `scale_outlier.rs` to emit `e2` and
-`union = norm_dev | e2`; extend `compare_scale_outlier.py` to set-compare
-`e2` and `union` and the derived `active` (`subset ∩ ¬union`) and
-`groups_emptied`, which the capture already records.
+Rust work: add the **unit cell** (per-crystal, from the expt) and the space
+group to `Prepared`; reproduce the averaging chain (or a threshold-sufficient
+`d_star_sq`); implement `quasi_normalisation` (binning, integer epsilons,
+per-bin `mean(I/ε)`, the `1/d`-space interpolation) as a new `e2` entry point
+in `outlier.rs`; extend `scale_outlier.rs` to emit `e2` and `union = norm_dev |
+e2`; extend `compare_scale_outlier.py` to set-compare `e2`/`union` and the
+derived `active` (`subset ∩ ¬union`) and `groups_emptied`, which the capture
+already records.
 
 ### 5b — error model
 
