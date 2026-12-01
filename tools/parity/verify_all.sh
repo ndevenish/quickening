@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Re-run every packet's DIALS parity comparison against a relocated data bundle.
+#
+#   QUICKEN_PARITY_ROOT  directory holding fixtures/ and captures/ (the bundle)
+#   DIALS_PYTHON         a python with dials, dxtbx, numpy (e.g. <dialsbin>/cctbx.python)
+#   BUILD                command prefix for cargo (default: "pixi run")
+#
+# Needs only the bundle's own files: the comparators read input-N.{expt,refl},
+# subset.json and the capture dirs, never the absolute /pal paths embedded in the
+# provenance files (those matter only for re-capture with scale_pal.py).
+set -euo pipefail
+: "${QUICKEN_PARITY_ROOT:?set QUICKEN_PARITY_ROOT}" "${DIALS_PYTHON:?set DIALS_PYTHON}"
+BUILD=${BUILD:-pixi run}
+root=$QUICKEN_PARITY_ROOT
+py=$DIALS_PYTHON
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+cases="ccp helsinki ccp-error-fit helsinki-error-fit"
+feat="--features static-hdf5"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+$BUILD cargo build -p quicken $feat \
+  --example scale_prepared --example scale_groups --example scale_objective \
+  --example scale_refine --example scale_outlier --example scale_error
+ex=target/debug/examples
+
+for d in $cases; do
+  f=$root/fixtures/$d
+  in=("$f"/input-{0.expt,0.refl,1.expt,1.refl})
+  echo "== $d: prepared";  $ex/scale_prepared "${in[@]}" | $py tools/parity/compare_scale_prepared.py "$f" "$f/run-1" -
+  echo "== $d: groups";    $ex/scale_groups "${in[@]}"   | $py tools/parity/compare_scale_groups.py "$f" "$f/run-1" -
+  mask=$tmp/$d-cold-mask.txt
+  $py tools/parity/cold_mask.py "$f" --out "$mask"
+  extra=(); [ -s "$mask" ] && extra=(--drop-mask "$mask")
+  for tag in initial perturbed; do
+    echo "== $d: objective/$tag"
+    $ex/scale_objective "${in[@]}" "$f/run-1/initial-models.json" "$f/run-1/slots.json" "$tag" ${extra[@]+"${extra[@]}"} |
+      $py tools/parity/compare_scale_objective.py "$f" "$f/run-1" "$tag" -
+  done
+  echo "== $d: refine"
+  $ex/scale_refine "${in[@]}" "$f/run-1/initial-models.json" ${extra[@]+"${extra[@]}"} |
+    $py tools/parity/compare_scale_refine.py "$f" "$f/run-1" -
+  echo "== $d: outlier"
+  $py tools/parity/compare_scale_outlier.py "$f/cap5a" $ex/scale_outlier
+done
+for c in cap5b-ccp cap5b-helsinki cap5b-ccp-error-fit-fixed2 cap5b-helsinki-error-fit-fixed2; do
+  echo "== $c: error model"
+  $py tools/parity/compare_scale_error_model.py "$root/captures/$c" $ex/scale_error
+done
+echo "ALL COMPARATORS RAN"
