@@ -51,10 +51,7 @@ pub fn quasi_normalised(
     let work: Vec<f64> = intensities.iter().map(|&v| v.max(0.0)).collect();
 
     // d_star_sq of the (averaged) cell, in cctbx's exact order.
-    let qs: Vec<f64> = indices
-        .iter()
-        .map(|h| d_star_sq(h, &r_metr))
-        .collect();
+    let qs: Vec<f64> = indices.iter().map(|h| d_star_sq(h, &r_metr)).collect();
 
     // flex.min / flex.max (sequential).
     let mut q_min = qs[0];
@@ -193,8 +190,7 @@ pub fn e2_outliers(
 /// reciprocal metric `r_metr`.
 fn d_star_sq(h: &[i32; 3], r: &[f64; 6]) -> f64 {
     let (h0, h1, h2) = (h[0] as f64, h[1] as f64, h[2] as f64);
-    (((((h0 * h0 * r[0]) + (h1 * h1 * r[1])) + (h2 * h2 * r[2]))
-        + (2.0 * h0 * h1 * r[3]))
+    (((((h0 * h0 * r[0]) + (h1 * h1 * r[1])) + (h2 * h2 * r[2])) + (2.0 * h0 * h1 * r[3]))
         + (2.0 * h0 * h2 * r[4]))
         + (2.0 * h1 * h2 * r[5])
 }
@@ -245,7 +241,14 @@ fn averaged_cell(unit_cell: [f64; 6], smx: &[[[i32; 3]; 3]]) -> Result<[f64; 6],
 
 /// `construct_metrical_matrix` (uctbx.cpp:63-76), left-assoc order.
 fn metrical_from(a: f64, b: f64, c: f64, cosa: f64, cosb: f64, cosg: f64) -> [f64; 6] {
-    [a * a, b * b, c * c, a * b * cosg, a * c * cosb, b * c * cosa]
+    [
+        a * a,
+        b * b,
+        c * c,
+        a * b * cosg,
+        a * c * cosb,
+        b * c * cosa,
+    ]
 }
 
 /// `average_tensor` (rt_mx.h:650-668): per-op sum, then a single division by
@@ -319,12 +322,7 @@ fn parameters_from_metrical_matrix(g: &[f64; 6]) -> [f64; 6] {
 fn rebuild(params: [f64; 6]) -> ([f64; 6], [f64; 6]) {
     let pi_180 = f64::atan(1.0) / 45.0;
     let (a, b, c, al, be, ga) = (
-        params[0],
-        params[1],
-        params[2],
-        params[3],
-        params[4],
-        params[5],
+        params[0], params[1], params[2], params[3], params[4], params[5],
     );
     let cosa = (al * pi_180).cos();
     let sina = (al * pi_180).sin();
@@ -359,7 +357,14 @@ fn rebuild(params: [f64; 6]) -> ([f64; 6], [f64; 6]) {
     r_params[1] = rp[1];
     r_params[2] = rp[2];
     let g = metrical_from(a, b, c, cosa, cosb, cosg);
-    let r_metr = metrical_from(r_params[0], r_params[1], r_params[2], r_cos[0], r_cos[1], r_cos[2]);
+    let r_metr = metrical_from(
+        r_params[0],
+        r_params[1],
+        r_params[2],
+        r_cos[0],
+        r_cos[1],
+        r_cos[2],
+    );
     (g, r_metr)
 }
 
@@ -507,31 +512,53 @@ mod tests {
         // Golden values from cctbx (P212121 and P31), verified bit-exactly by
         // tools/parity/e2spec/verify_e2_unit_cell.py.
         let p = quicken_index::scale_asu::entry("P 2ac 2ab").unwrap();
-        let r = averaged_cell(
-            [31.7, 42.3, 55.9, 91.2, 88.7, 94.1],
-            p.smx(),
-        )
-        .unwrap();
-        assert_eq!(r, [0.000995133795738837, 0.0005588808968920634, 0.0003200194571829967, -1.199277095164207e-19, -9.075030612781028e-20, -6.800909466315807e-20]);
+        let r = averaged_cell([31.7, 42.3, 55.9, 91.2, 88.7, 94.1], p.smx()).unwrap();
+        assert_eq!(
+            r,
+            [
+                0.000995133795738837,
+                0.0005588808968920634,
+                0.0003200194571829967,
+                -1.199277095164207e-19,
+                -9.075030612781028e-20,
+                -6.800909466315807e-20
+            ]
+        );
 
         let p = quicken_index::scale_asu::entry("P 31").unwrap();
-        let r = averaged_cell(
-            [45.0, 45.0, 15.2, 90.0, 90.0, 120.0],
-            p.smx(),
-        )
-        .unwrap();
-        assert_eq!(r, [0.0006584362139917698, 0.0006584362139917698, 0.0043282548476454305, 0.0003292181069958851, -2.7147662125167855e-19, -2.7147662125167855e-19]);
+        let r = averaged_cell([45.0, 45.0, 15.2, 90.0, 90.0, 120.0], p.smx()).unwrap();
+        assert_eq!(
+            r,
+            [
+                0.0006584362139917698,
+                0.0006584362139917698,
+                0.0043282548476454305,
+                0.0003292181069958851,
+                -2.7147662125167855e-19,
+                -2.7147662125167855e-19
+            ]
+        );
     }
 
     #[test]
     fn e2_epsilon_matches_cctbx() {
         // Golden values from sg.epsilon() against cctbx-base 2026.10.
         let p = quicken_index::scale_asu::entry("P 2ac 2ab").unwrap();
-        for (h, want) in [([1, 1, 1], 1), ([1, 0, 0], 2), ([3, 2, 1], 1), ([-1, 2, 3], 1)] {
+        for (h, want) in [
+            ([1, 1, 1], 1),
+            ([1, 0, 0], 2),
+            ([3, 2, 1], 1),
+            ([-1, 2, 3], 1),
+        ] {
             assert_eq!(epsilon(&h, p.smx(), p.centric()), want, "P212121 {h:?}");
         }
         let p = quicken_index::scale_asu::entry("P 31").unwrap();
-        for (h, want) in [([1, 1, 1], 1), ([1, 0, 0], 1), ([3, 2, 1], 1), ([-1, 2, 3], 1)] {
+        for (h, want) in [
+            ([1, 1, 1], 1),
+            ([1, 0, 0], 1),
+            ([3, 2, 1], 1),
+            ([-1, 2, 3], 1),
+        ] {
             assert_eq!(epsilon(&h, p.smx(), p.centric()), want, "P31 {h:?}");
         }
     }

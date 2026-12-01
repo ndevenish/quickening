@@ -82,9 +82,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut unit_cell = [0.0f64; 6];
     unit_cell.copy_from_slice(&input.unit_cell);
-    let asu = scale_asu::entry(&input.space_group).ok_or_else(|| {
-        format!("no asymmetric unit for {}", input.space_group)
-    })?;
+    let asu = scale_asu::entry(&input.space_group)
+        .ok_or_else(|| format!("no asymmetric unit for {}", input.space_group))?;
 
     let (offsets, members) = build_row_csr(&input.group);
     let norm_dev = norm_dev_outliers(
@@ -103,9 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let e2 = e2_outliers(&input.asu, &unscaled, unit_cell, asu, input.emax)?;
 
-    let union: Vec<bool> = (0..norm_dev.len())
-        .map(|i| norm_dev[i] || e2[i])
-        .collect();
+    let union: Vec<bool> = (0..norm_dev.len()).map(|i| norm_dev[i] || e2[i]).collect();
     let active: Vec<bool> = (0..norm_dev.len())
         .map(|i| input.subset[i] && !union[i])
         .collect();
