@@ -11,7 +11,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !paths.len().is_multiple_of(2) {
         return Err("expected alternating .expt and .refl paths".into());
     }
-    let pairs: Vec<_> = paths.chunks_exact(2).map(|p| (&p[0], &p[1])).collect();
+    let pairs: Vec<_> = paths
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (&p[0], &p[1]))
+        .collect();
     let prepared = prepare_pairs(&pairs)?;
     let mut out = BufWriter::new(std::io::stdout().lock());
     for dataset in prepared.datasets {

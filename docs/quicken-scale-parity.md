@@ -155,3 +155,67 @@ and inverse scale matched exactly on every row.
 | Helsinki | 64 | 94,860 |
 | CcP error-fit subset | 192 | 142,686 |
 | Helsinki error-fit subset | 192 | 290,531 |
+
+## Packet 3 verification
+
+`quicken_index::scale_asu` maps a Miller index to the asymmetric-unit
+representative, matching DIALS' `miller.set.map_to_asu`. The per-setting
+parameters (reference-ASU predicate, centricity, the doubled
+`cb_op().c_inv().r()` change of basis, and the Laue-group rotation coset) are
+tabulated in `crates/index/src/data/scale_asu.txt` for all 564 settings and
+captured by `tools/parity/gen_scale_asu.py`. The `scale_asu` unit test compares
+every setting's mapping against the captured oracle
+(`crates/index/tests/data/scale_asu_oracle.{npy,raw}`) on a (−3..=3)³ probe
+grid, so the mapping is verified against DIALS on all 564 settings, not just
+the fixture space groups.
+
+`quicken::scaling::groups::build` groups the prepared observations by their ASU
+Miller index. The global table spans every suitable observation; the fit table
+spans the fit observations (`selected && !initial_outlier`). A group's id is its
+position in the sorted unique ASU index of the suitable set, so the
+observation-to-group mapping is stable when the active (fit) set changes: the
+group structure is built once over the suitable observations and the fit set is
+a mask within it. `Counts` reports the file, crystal, observation, suitable,
+fit, group, and fit-group numbers during construction.
+
+Because the DIALS constructor runs a group-based outlier pass on cold inputs
+before the first fit, `groups-fit.npy` omits the rejected rows while Quickening
+still lists them as fit candidates (that mask is packet 5a). The checker drops
+the captured `initial_outlier` rows from the fit table before comparing,
+mirroring the packet 2 prepared comparison.
+
+Build the checkpoint example in the Rust build environment and compare the
+saved 64- and 192-crystal cases:
+
+```bash
+set -o pipefail
+pal=/pal/data/dls/ue_261126_SFX
+bin="$pal/software/dials/experimental/dialsbin"
+root="$pal/scratch/nickd/quicken-scale-parity-v1"
+pixi run cargo test -p quicken-index scale_asu --features static-hdf5
+pixi run cargo build -p quicken --example scale_groups --features static-hdf5
+for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
+  f="$root/$dataset"
+  target/debug/examples/scale_groups "$f"/input-{0.expt,0.refl,1.expt,1.refl} |
+    "$bin/cctbx.python" tools/parity/compare_scale_groups.py "$f" "$f/run-1" -
+done
+```
+
+The comparator multiset-compares the sorted membership tuples
+`(pair, source_row, h_asu, k_asu, l_asu)` against `groups-global.npy` and
+`groups-fit.npy`, checks each group's multiplicity and member keys, and
+asserts the reported counts agree with the checkpoint row counts. All four
+comparisons matched exactly.
+
+| Fixture | Crystals | Global rows | Global groups | Fit rows | Fit groups | Cold outliers dropped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CcP | 64 | 46,197 | 30,322 | 16,758 | 12,626 | 2 |
+| Helsinki | 64 | 93,180 | 71,477 | 23,184 | 19,509 | 0 |
+| CcP error-fit subset | 192 | 140,305 | 51,535 | 48,432 | 24,739 | 6 |
+| Helsinki error-fit subset | 192 | 285,313 | 143,557 | 69,219 | 45,245 | 0 |
+
+The unit tests exercise repeated observations and Friedel mates (shared group
+non-anomalous, separate anomalous), groups emptied by filtering, and mapping
+stability when the fit set changes. Grouping on the 64-crystal subsets (debug
+build): CcP 115 ms / 18,104 KiB peak RSS, Helsinki 319 ms / 31,628 KiB peak
+RSS.

@@ -19,5 +19,6 @@ pub mod outliers;
 pub mod powder;
 pub mod real_space;
 pub mod refine;
+pub mod scale_asu;
 pub mod stills;
 pub mod symmetry;

@@ -1,5 +1,7 @@
 //! Observation preparation for joint KB scaling of stills.
 
+pub mod groups;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -14,7 +16,7 @@ pub struct SourceRow {
     pub row: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Observation {
     pub source: SourceRow,
     pub hkl: [i32; 3],
@@ -52,6 +54,8 @@ pub struct Dataset {
 #[derive(Debug, Default)]
 pub struct Prepared {
     pub space_group_hall_symbol: String,
+    /// Number of input file pairs read.
+    pub files: usize,
     pub datasets: Vec<Dataset>,
     pub dropped: Vec<String>,
 }
@@ -61,7 +65,10 @@ pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<P
     if pairs.is_empty() {
         return Err("scaling requires at least one input pair".into());
     }
-    let mut prepared = Prepared::default();
+    let mut prepared = Prepared {
+        files: pairs.len(),
+        ..Default::default()
+    };
     let mut seen = HashSet::new();
     let mut space_group = None;
     let mut warm_state = None;
