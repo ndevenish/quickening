@@ -686,5 +686,7 @@ fit → expand/reject → reselect → fit → expand/reject → error-fit/resel
 fit → expand/reject → final error fit → output. Compare the fitted a/b, the
 adjusted variances/weights, and the final scaled intensities against the
 baseline. Verified — see the Packet 5b verification section above. The
-final scaled intensities themselves remain outstanding (they are downstream
-of the joint pass sequence, noted below as the final packet).
+final scaled intensities themselves remain outstanding — they are
+produced by the output steps the joint pass sequence ends in, and are
+part of the final packet (6, outputs and merge, in the Acceptance table
+above; see PLAN.md M14).
