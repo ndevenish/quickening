@@ -283,3 +283,75 @@ passed.
 | Helsinki | 23,184 | 19,509 | 353024.932707 | 22496.346096 | 352795.829144 | 22359.317201 |
 | CcP error-fit subset | 48,432 | 24,739 | 2558584.460638 | 153563.846835 | 2556934.544057 | 153566.408524 |
 | Helsinki error-fit subset | 69,219 | 45,245 | 1918586.865912 | 55393.578987 | 1920197.426909 | 55744.647392 |
+
+## Packet 4b verification
+
+`quicken::scaling::refinery::refine` wires the verified objective into
+`quicken_index::lbfgs::minimise` — the scitbx LBFGS port, extended with a
+per-accepted-step callback and scitbx' exact post-step order (callback,
+traditional test, max-iterations, max-calls) — and matches the supported DIALS
+stopping rules. After each accepted step the callback records a journal row
+(`num_reflections`, `rmsd = √(f/n)`, objective, and the accepted parameter
+vector) and then tests RMSD convergence, `|rmsdₙ₋₁ − rmsdₙ| / rmsdₙ <
+0.0001` (DIALS' `rmsd_tolerance`; fewer than two rows never converges); the
+traditional test (`‖g‖ ≤ 1e-5·max(1, ‖x‖)`, `min_iterations=0`) and the
+iteration/call caps (unset in DIALS' settings) can also stop the run. The
+journal row is recorded before the termination tests, so the last row is the
+stopping step. The recorded stop reason is compared as an exact string.
+
+The joint objective is exactly invariant under `k → c·k` for all datasets at
+once (Ih scales as `1/c`, residuals are unchanged); B is gauge-invariant. The
+refinery's gauge is pinned only by the optimizer path from the initial vector,
+so the comparator fits the gauge `c = exp(mean(log k_quicken − log k_dials))`
+across datasets and compares `k/(c·k_dials)` against 1, B directly, and the
+per-row gauge-corrected `g` against 1.
+
+The DIALS checkpoint's per-step parameter vectors needed a capture fix: the
+multi-dataset APM's `set_param_vals` stores the refinery's live `x` flex by
+reference, so the journal's `parameter_vector` cell aliased the live vector and
+every saved row held the final vector (the immutable objective and rmsd cells
+were unaffected). The capture now snapshots `x` inside
+`callback_after_step`, which fires once per journal row, in order, at the
+accepted point, and asserts one snapshot per row. With the fixed capture, a
+live instrumented DIALS run of the CcP case reproduced the refinery's exact
+trajectory — every step's objective and parameter vector, 16 steps, agreeing
+to ~1e-6.
+
+Build the checkpoint example in the Rust build environment and compare the
+saved 64- and 192-crystal cases:
+
+```bash
+set -o pipefail
+pal=/pal/data/dls/ue_261126_SFX
+bin="$pal/software/dials/experimental/dialsbin"
+root="$pal/scratch/nickd/quicken-scale-parity-v1"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+pixi run cargo test -p quicken-index lbfgs
+pixi run cargo test -p quicken --lib --features static-hdf5 scaling::refinery
+pixi run cargo build -p quicken --example scale_refine --features static-hdf5
+for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
+  f="$root/$dataset"
+  extra=()
+  [ -s "/tmp/$dataset-cold-mask.txt" ] && extra+=(--drop-mask "/tmp/$dataset-cold-mask.txt")
+  target/debug/examples/scale_refine \
+    "$f"/input-{0.expt,0.refl,1.expt,1.refl} "$f"/run-1/initial-models.json "${extra[@]}" |
+    "$bin/cctbx.python" tools/parity/compare_scale_refine.py "$f" "$f/run-1" -
+done
+```
+
+The comparator asserts the step count and stop reason exactly, the row count
+against DIALS' first journal row, and the initial parameter vector; per step
+it checks `num_reflections` exactly and the objective, rmsd and parameter
+vector at `rtol=1e-5, atol=1e-7`; finally the fitted predictions as described
+above, in capture order. All four comparisons passed with gauge `c = 1.000000`
+(the shared initial vector and deterministic LBFGS give the same trajectory),
+and the stop reason in every case was
+`RMSD no longer decreasing` followed by
+`lbfgs minimizer stop: callback_after_step is True`.
+
+| Fixture | Steps | Objective, first step → final step |
+| --- | ---: | ---: |
+| CcP | 16 | 513744.28 → 387996.72 |
+| Helsinki | 10 | 335246.67 → 321780.25 |
+| CcP error-fit subset | 17 | 2416971.01 → 1878486.83 |
+| Helsinki error-fit subset | 6 | 1873164.04 → 1834291.31 |

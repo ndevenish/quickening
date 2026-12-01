@@ -350,6 +350,120 @@ def perturb_vector(x0, slots):
     return x1
 
 
+def run_first_round(scaler):
+    """Run the real perform_scaling, returning the refinery and a snapshot of
+    the parameter vector at each refinement step.
+
+    The DIALS history table stores get_param_vals() by reference (the
+    refinery's live x flex, aliased into the APM via set_param_vals), so
+    after the run every journal row's parameter_vector is the final vector.
+    The callback fires once per journal row, in order, with x at the
+    accepted point, so snapshotting there recovers the per-step vectors.
+    """
+    import dials.algorithms.scaling.scaler as scaler_mod
+
+    created = {}
+    original = scaler_mod.scaling_refinery
+
+    def capturing(*args, **kwargs):
+        refinery = original(*args, **kwargs)
+        snapshots = []
+        original_cb = refinery.callback_after_step
+
+        def callback(minimizer):
+            snapshots.append([float(v) for v in refinery.x])
+            return original_cb(minimizer)
+
+        refinery.callback_after_step = callback
+        created["refinery"] = refinery
+        created["snapshots"] = snapshots
+        return refinery
+
+    scaler_mod.scaling_refinery = capturing
+    try:
+        scaler.perform_scaling()
+    finally:
+        scaler_mod.scaling_refinery = original
+    return created["refinery"], created["snapshots"]
+
+
+def capture4(fixture, output):
+    """Capture the packet 4a objective checkpoints and the packet 4b refinery journal."""
+    output.mkdir(parents=True, exist_ok=True)
+    log.config(verbosity=0, logfile=str(output / "capture4.log"))
+    params = scale_phil.fetch(source=parse((fixture / "scale.phil").read_text())).extract()
+    experiments = ExperimentList()
+    tables = []
+    for i in range(2):
+        experiments.extend(
+            load.experiment_list(fixture / f"input-{i}.expt", check_format=False)
+        )
+        tables.append(flex.reflection_table.from_file(fixture / f"input-{i}.refl"))
+    algorithm = ScalingAlgorithm(params, experiments, tables)
+    scaler = algorithm.scaler
+    apm = build_apm(scaler)
+    x0 = [float(v) for v in apm.get_param_vals()]
+    slots = slot_map(apm, scaler)
+    save_json(output / "slots.json", slots)
+    # 4b first: the real first refinement pass, on the fresh Ih table (the
+    # 4a captures below mutate it, so the refinery must run before them).
+    refinery, snapshots = run_first_round(scaler)
+    r_apm = refinery._parameters
+    history = refinery.history
+    assert len(snapshots) == history.get_nrows(), (
+        len(snapshots),
+        history.get_nrows(),
+    )
+    steps = []
+    for i in range(history.get_nrows()):
+        steps.append(
+            {
+                "step": i,
+                "num_reflections": int(history["num_reflections"][i]),
+                "objective": float(history["objective"][i]),
+                "rmsd": float(list(history["rmsd"][i])[0]),
+                "parameter_vector": snapshots[i],
+            }
+        )
+    r_final = [float(v) for v in r_apm.get_param_vals()]
+    save_json(
+        output / "refinery.json",
+        {
+            "initial_param": x0,
+            "final_param": r_final,
+            "steps": steps,
+            "n_steps": len(steps),
+            "reason": history.reason_for_termination,
+        },
+    )
+    # The fitted per-row inverse-scale predictions at the final vector.
+    r_apm.set_param_vals(flex.double(r_final))
+    blocks = scaler.get_blocks_for_minimisation()
+    for block_id, block in enumerate(blocks):
+        scaler.update_for_minimisation(r_apm, block_id)
+    valid_keys = suitable_keys(scaler)
+    key, g_final = [], []
+    for block in blocks:
+        keys = block_row_keys(block, valid_keys)
+        g = block.Ih_table["inverse_scale_factor"].to_numpy()
+        key.append(keys)
+        g_final.append(g)
+    key = np.concatenate(key)
+    g_final = np.concatenate(g_final)
+    np.savez_compressed(
+        output / "predictions-final.npz",
+        key_pair=key[:, 0].astype(np.uint64),
+        key_source=key[:, 1].astype(np.uint64),
+        g=g_final,
+    )
+    # 4a after: the initial vector and the fixed perturbation. Each
+    # capture_objective call resets g, the derivatives and Ih at its vector,
+    # so the refinery run above does not affect these values.
+    x1 = perturb_vector(x0, slots)
+    capture_objective(scaler, apm, x0, output, "initial")
+    capture_objective(scaler, apm, x1, output, "perturbed")
+
+
 def compare(first, second):
     """Check repeatability of the captured DIALS data, keyed by source row."""
     import gemmi
@@ -411,6 +525,9 @@ def main():
     replay = commands.add_parser("run")
     replay.add_argument("fixture", type=Path)
     replay.add_argument("output", type=Path)
+    cap = commands.add_parser("capture4")
+    cap.add_argument("fixture", type=Path)
+    cap.add_argument("output", type=Path)
     check = commands.add_parser("compare")
     check.add_argument("first", type=Path)
     check.add_argument("second", type=Path)
@@ -423,6 +540,8 @@ def main():
         )
     elif args.command == "run":
         run(args.fixture.resolve(), args.output.resolve())
+    elif args.command == "capture4":
+        capture4(args.fixture.resolve(), args.output.resolve())
     else:
         compare(args.first, args.second)
 
