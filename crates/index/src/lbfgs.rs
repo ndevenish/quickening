@@ -532,6 +532,14 @@ where
                     Failure::LowerBound => {
                         return Err(Error("line search: step at the lower bound".into()));
                     }
+                    Failure::Other(m)
+                        if m.contains("The search direction is not a descent direction.")
+                            && traditional(&x_min, &g, 1e-5) =>
+                    {
+                        StopReason::LineSearch(
+                            "The search direction is not a descent direction.".into(),
+                        )
+                    }
                     Failure::Other(m) => return Err(Error(format!("line search: {m}"))),
                 };
                 return Ok(Outcome {

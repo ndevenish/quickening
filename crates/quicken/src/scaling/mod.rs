@@ -1,5 +1,6 @@
 //! Observation preparation for joint KB scaling of stills.
 
+pub mod error_model;
 pub mod groups;
 pub mod objective;
 pub mod outlier;

@@ -27,6 +27,7 @@ terminal_size.workspace = true
 dx2rs.workspace = true
 phil-rs.workspace = true
 serde.workspace = true
+libm.workspace = true
 schemars.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

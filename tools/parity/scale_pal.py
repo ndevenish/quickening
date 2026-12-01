@@ -713,6 +713,390 @@ def capture5a(fixture, output):
     save_json(output / "outlier-passes.json", {"passes": state["passes"]})
 
 
+def capture5b(fixture, output):
+    """Capture per-pass error-model checkpoints (packet 5b).
+
+    For each do_error_analysis pass (the mid pass with reselect=True and the
+    final pass with reselect=False) record the fresh Ih-table input to
+    run_error_model_refinement (per-row key, group id, intensity, variance,
+    model scale g, Ih value, partiality, min_partiality, use_stills_filtering,
+    n_bins, min_Isigma, min_multiplicity, min_Ih and the model's initial
+    a/b), the post-refinement state (status, error message, final a/b,
+    n_filtered, binner outputs, sortedx/sortedy and the filtered-row keys),
+    the global-Ih-table rows and weights after the pass's update_weights, and
+    the output-side state of prepare_reflection_tables_for_output (per-scaler
+    intensity, variance before/after, inverse_scale_factor_variance, g, outlier
+    flags, var_cov non_zeroes and the error-model parameters).
+
+    Writes error-pass-N-input.json (per-pass fresh-table input),
+    error-pass-N.json/.npz (per-pass post-fit state), error-passes.json and
+    error-output-input.json/.npz (the output-side state).
+    """
+    import dials.algorithms.scaling.scaler as scaler_mod
+
+    state = {
+        "active_scalers": [],
+        "valid_keys": None,
+        "outliers": None,
+        "passes": [],
+        "current_pass": None,
+        "output_records": None,
+    }
+
+    def _setup_pass(scaler):
+        state["active_scalers"] = list(scaler.active_scalers)
+        state["valid_keys"] = [
+            row_keys(s.reflection_table)[
+                s.suitable_refl_for_scaling_sel.as_numpy_array()
+            ]
+            for s in state["active_scalers"]
+        ]
+        state["outliers"] = [
+            s.outliers.as_numpy_array() for s in state["active_scalers"]
+        ]
+
+    def _fresh_keys(block):
+        frame = block.Ih_table
+        dataset = frame["dataset_id"].to_numpy()
+        loc = frame["loc_indices"].to_numpy()
+        keys = np.zeros((len(frame), 2), dtype=np.uint64)
+        for i, vk in enumerate(state["valid_keys"]):
+            filtered = vk[~state["outliers"][i]]
+            mask = dataset == i
+            keys[mask] = filtered[loc[mask].astype(np.intp)]
+        return keys
+
+    def _global_rows(scaler):
+        keys, intensities, variances, weights = [], [], [], []
+        for block in scaler.global_Ih_table.blocked_data_list:
+            frame = block.Ih_table
+            dataset = frame["dataset_id"].to_numpy()
+            loc = frame["loc_indices"].to_numpy()
+            keys_block = np.zeros((len(frame), 2), dtype=np.uint64)
+            for i, vk in enumerate(state["valid_keys"]):
+                mask = dataset == i
+                keys_block[mask] = vk[loc[mask].astype(np.intp)]
+            keys.append(keys_block)
+            intensities.append(frame["intensity"].to_numpy())
+            variances.append(frame["variance"].to_numpy())
+            weights.append(frame["weights"].to_numpy())
+        return (
+            np.concatenate(keys),
+            np.concatenate(intensities),
+            np.concatenate(variances),
+            np.concatenate(weights),
+        )
+
+    orig_refine = scaler_mod.run_error_model_refinement
+
+    def cap_refine(model, Ih_table, min_partiality=0.4, use_stills_filtering=False):
+        block = Ih_table.blocked_data_list[0]
+        frame = block.Ih_table
+        csc = block._csc_h_index_matrix
+        group_id = np.zeros(block.size, dtype=np.int64)
+        for g in range(block.n_groups):
+            group_id[csc.getcol(g).indices] = g
+        keys = _fresh_keys(block)
+        intensity = frame["intensity"].to_numpy().copy()
+        variance = frame["variance"].to_numpy().copy()
+        gvals = frame["inverse_scale_factor"].to_numpy().copy()
+        partiality = (
+            frame["partiality"].to_numpy().copy() if "partiality" in frame else None
+        )
+        ih = block.Ih_values.copy()
+        initial_a, initial_b = [float(v) for v in model.parameters]
+        pass_idx = len(state["passes"])
+        rec = {
+            "pass_idx": pass_idx,
+            "input": {
+                "n_rows": int(block.size),
+                "n_groups": int(block.n_groups),
+                "min_partiality": float(min_partiality),
+                "use_stills_filtering": bool(use_stills_filtering),
+                "n_bins": int(model.params.n_bins),
+                "min_Isigma": float(model.params.stills.min_Isigma),
+                "min_multiplicity": int(model.params.stills.min_multiplicity),
+                "min_Ih": float(model.params.min_Ih),
+                "initial_a": initial_a,
+                "initial_b": initial_b,
+                "key_pair": keys[:, 0].astype(np.int64).tolist(),
+                "key_source": keys[:, 1].astype(np.int64).tolist(),
+                "group": group_id.tolist(),
+                "intensity": intensity.tolist(),
+                "variance": variance.tolist(),
+                "g": gvals.tolist(),
+                "ih": ih.tolist(),
+                "partiality": partiality.tolist() if partiality is not None else None,
+            },
+        }
+        state["current_pass"] = rec
+        status, error = "ok", None
+        try:
+            result = orig_refine(
+                model, Ih_table, min_partiality, use_stills_filtering
+            )
+            return result
+        except (ValueError, RuntimeError) as e:
+            status, error = "failed", str(e)
+            raise
+        finally:
+            _record_pass(rec, model, status, error)
+
+    def _record_pass(rec, model, status, error):
+        pass_idx = rec["pass_idx"]
+        save_json(output / f"error-pass-{pass_idx}-input.json", rec["input"])
+        rec["status"] = status
+        rec["error"] = error
+        rec["final_a"], rec["final_b"] = [float(v) for v in model.parameters]
+        rec["n_filtered"] = None
+        rec["bin_boundaries"] = None
+        rec["refl_per_bin"] = None
+        rec["mean_intensities"] = None
+        rec["bin_variances"] = None
+        rec["initial_variances"] = None
+        rec["sortedx"] = None
+        rec["sortedy"] = None
+        rec["filtered_keys"] = None
+        rec["filtered_group"] = None
+        if status == "ok":
+            binner = model.binner
+            rec["n_filtered"] = int(model.n_refl)
+            rec["bin_boundaries"] = [
+                float(v) for v in binner.binning_info["bin_boundaries"]
+            ]
+            rec["refl_per_bin"] = [
+                float(v) for v in binner.binning_info["refl_per_bin"]
+            ]
+            rec["mean_intensities"] = [
+                float(v) for v in binner.binning_info["mean_intensities"]
+            ]
+            rec["bin_variances"] = [
+                float(v) for v in binner.binning_info["bin_variances"]
+            ]
+            rec["initial_variances"] = [
+                float(v) for v in binner.binning_info["initial_variances"]
+            ]
+            rec["sortedx"] = np.asarray(flumpy.to_numpy(model.sortedx)).tolist()
+            rec["sortedy"] = np.asarray(flumpy.to_numpy(model.sortedy)).tolist()
+            filtered = model.filtered_Ih_table
+            fframe = filtered.Ih_table
+            floc = fframe["loc_indices"].to_numpy()
+            f_dataset = fframe["dataset_id"].to_numpy()
+            fkeys = np.zeros((len(fframe), 2), dtype=np.uint64)
+            for i, vk in enumerate(state["valid_keys"]):
+                filtered_keys = vk[~state["outliers"][i]]
+                mask = f_dataset == i
+                fkeys[mask] = filtered_keys[floc[mask].astype(np.intp)]
+            rec["filtered_keys"] = fkeys
+            csc = filtered._csc_h_index_matrix
+            rec["filtered_group"] = np.zeros(filtered.size, dtype=np.int64)
+            for g in range(filtered.n_groups):
+                rec["filtered_group"][csc.getcol(g).indices] = g
+
+    def _record_global(scaler, pass_idx):
+        rec = state["current_pass"]
+        keys, intensities, variances, weights = _global_rows(scaler)
+        rec["global_key_pair"] = keys[:, 0].astype(np.int64).tolist()
+        rec["global_key_source"] = keys[:, 1].astype(np.int64).tolist()
+        rec["global_intensity"] = intensities
+        rec["global_variance"] = variances
+        rec["global_weights"] = weights
+        np.savez_compressed(
+            output / f"error-pass-{pass_idx}.npz",
+            sortedx=np.array(rec["sortedx"] if rec["sortedx"] is not None else []),
+            sortedy=np.array(rec["sortedy"] if rec["sortedy"] is not None else []),
+            filtered_key_pair=(
+                rec["filtered_keys"][:, 0]
+                if rec["filtered_keys"] is not None
+                else np.array([], dtype=np.uint64)
+            ),
+            filtered_key_source=(
+                rec["filtered_keys"][:, 1]
+                if rec["filtered_keys"] is not None
+                else np.array([], dtype=np.uint64)
+            ),
+            filtered_group=(
+                rec["filtered_group"]
+                if rec["filtered_group"] is not None
+                else np.array([], dtype=np.int64)
+            ),
+            global_key_pair=np.array(rec["global_key_pair"], dtype=np.int64),
+            global_key_source=np.array(rec["global_key_source"], dtype=np.int64),
+            global_intensity=np.asarray(rec["global_intensity"]),
+            global_variance=np.asarray(rec["global_variance"]),
+            global_weights=np.asarray(rec["global_weights"]),
+        )
+        save_json(
+            output / f"error-pass-{pass_idx}.json",
+            {
+                "pass_idx": pass_idx,
+                "status": rec["status"],
+                "error": rec["error"],
+                "initial_a": rec["input"]["initial_a"],
+                "initial_b": rec["input"]["initial_b"],
+                "final_a": rec["final_a"],
+                "final_b": rec["final_b"],
+                "n_filtered": rec["n_filtered"],
+                "n_rows": rec["input"]["n_rows"],
+                "n_groups": rec["input"]["n_groups"],
+                "bin_boundaries": rec["bin_boundaries"],
+                "refl_per_bin": rec["refl_per_bin"],
+                "mean_intensities": rec["mean_intensities"],
+                "bin_variances": rec["bin_variances"],
+                "initial_variances": rec["initial_variances"],
+            },
+        )
+        state["passes"].append(rec)
+        state["current_pass"] = None
+
+    orig_multi_opt = scaler_mod.MultiScalerBase.perform_error_optimisation
+    orig_single_opt = scaler_mod.SingleScaler.perform_error_optimisation
+
+    def cap_multi_opt(self, update_Ih=True):
+        _setup_pass(self)
+        orig_multi_opt(self, update_Ih)
+        _record_global(self, len(state["passes"]))
+
+    def cap_single_opt(self, update_Ih=True):
+        _setup_pass(self)
+        orig_single_opt(self, update_Ih)
+        _record_global(self, len(state["passes"]))
+
+    orig_output = scaler_mod.ScalerBase.prepare_reflection_tables_for_output
+
+    def cap_output(self):
+        records = []
+        for s in self.active_scalers:
+            table = s.reflection_table
+            records.append(
+                {
+                    "identifier": s.experiment.identifier,
+                    "key": row_keys(table),
+                    "intensity": flumpy.to_numpy(table["intensity"]).copy(),
+                    "variance_before": flumpy.to_numpy(table["variance"]).copy(),
+                    "isfv_before": flumpy.to_numpy(
+                        table["inverse_scale_factor_variance"]
+                    ).copy(),
+                    "g": flumpy.to_numpy(table["inverse_scale_factor"]).copy(),
+                    "outlier_before": np.asarray(
+                        table.get_flags(table.flags.outlier_in_scaling)
+                    ).copy(),
+                    "var_cov_non_zeroes": int(s.var_cov_matrix.non_zeroes),
+                    "error_model": [
+                        float(v)
+                        for v in s.experiment.scaling_model.error_model.parameters
+                    ],
+                }
+            )
+        result = orig_output(self)
+        for j, s in enumerate(self.active_scalers):
+            table = s.reflection_table
+            records[j]["variance_after"] = flumpy.to_numpy(table["variance"]).copy()
+            records[j]["outlier_after"] = np.asarray(
+                table.get_flags(table.flags.outlier_in_scaling)
+            ).copy()
+        state["output_records"] = records
+        return result
+
+    scaler_mod.run_error_model_refinement = cap_refine
+    scaler_mod.MultiScalerBase.perform_error_optimisation = cap_multi_opt
+    scaler_mod.SingleScaler.perform_error_optimisation = cap_single_opt
+    scaler_mod.ScalerBase.prepare_reflection_tables_for_output = cap_output
+
+    output.mkdir(parents=True, exist_ok=True)
+    log.config(verbosity=0, logfile=str(output / "capture5b.log"))
+    params = scale_phil.fetch(source=parse((fixture / "scale.phil").read_text())).extract()
+    # The observer/plots step at the end of algorithm.run() may fail (e.g. with
+    # a report-generation KeyError on the scaled tables); the scaling state we
+    # capture is complete by then, so tolerate and record it.
+    run_error = None
+    try:
+        experiments = ExperimentList()
+        tables = []
+        for i in range(2):
+            experiments.extend(
+                load.experiment_list(fixture / f"input-{i}.expt", check_format=False)
+            )
+            tables.append(flex.reflection_table.from_file(fixture / f"input-{i}.refl"))
+        algorithm = ScalingAlgorithm(params, experiments, tables)
+        algorithm.run()
+    except Exception as e:
+        import traceback
+
+        run_error = f"{type(e).__name__}: {e}"
+        (output / "capture5b-traceback.log").write_text(traceback.format_exc())
+    finally:
+        scaler_mod.run_error_model_refinement = orig_refine
+        scaler_mod.MultiScalerBase.perform_error_optimisation = orig_multi_opt
+        scaler_mod.SingleScaler.perform_error_optimisation = orig_single_opt
+        scaler_mod.ScalerBase.prepare_reflection_tables_for_output = orig_output
+    save_json(
+        output / "error-passes.json",
+        {
+            "run_error": run_error,
+            "passes": [
+                {
+                    "pass_idx": rec["pass_idx"],
+                    "status": rec["status"],
+                    "error": rec["error"],
+                    "initial_a": rec["input"]["initial_a"],
+                    "initial_b": rec["input"]["initial_b"],
+                    "final_a": rec["final_a"],
+                    "final_b": rec["final_b"],
+                    "n_filtered": rec["n_filtered"],
+                }
+                for rec in state["passes"]
+            ]
+        },
+    )
+    output_records = state["output_records"] or []
+    save_json(
+        output / "error-output-input.json",
+        {
+            "n_scalers": len(output_records),
+            "scalers": [
+                {
+                    "identifier": rec["identifier"],
+                    "n_rows": len(rec["key"]),
+                    "var_cov_non_zeroes": rec["var_cov_non_zeroes"],
+                    "error_model": rec["error_model"],
+                }
+                for rec in output_records
+            ],
+        },
+    )
+    np.savez_compressed(
+        output / "error-output-input.npz",
+        **{
+            f"{i}_key_pair": rec["key"][:, 0].astype(np.int64)
+            for i, rec in enumerate(output_records)
+        },
+        **{
+            f"{i}_key_source": rec["key"][:, 1].astype(np.int64)
+            for i, rec in enumerate(output_records)
+        },
+        **{f"{i}_intensity": rec["intensity"] for i, rec in enumerate(output_records)},
+        **{
+            f"{i}_variance_before": rec["variance_before"]
+            for i, rec in enumerate(output_records)
+        },
+        **{
+            f"{i}_variance_after": rec["variance_after"]
+            for i, rec in enumerate(output_records)
+        },
+        **{f"{i}_isfv_before": rec["isfv_before"] for i, rec in enumerate(output_records)},
+        **{f"{i}_g": rec["g"] for i, rec in enumerate(output_records)},
+        **{
+            f"{i}_outlier_before": rec["outlier_before"]
+            for i, rec in enumerate(output_records)
+        },
+        **{
+            f"{i}_outlier_after": rec["outlier_after"]
+            for i, rec in enumerate(output_records)
+        },
+    )
+
+
 def compare(first, second):
     """Check repeatability of the captured DIALS data, keyed by source row."""
     import gemmi
@@ -780,6 +1164,9 @@ def main():
     cap5a = commands.add_parser("capture5a")
     cap5a.add_argument("fixture", type=Path)
     cap5a.add_argument("output", type=Path)
+    cap5b = commands.add_parser("capture5b")
+    cap5b.add_argument("fixture", type=Path)
+    cap5b.add_argument("output", type=Path)
     check = commands.add_parser("compare")
     check.add_argument("first", type=Path)
     check.add_argument("second", type=Path)
@@ -796,6 +1183,8 @@ def main():
         capture4(args.fixture.resolve(), args.output.resolve())
     elif args.command == "capture5a":
         capture5a(args.fixture.resolve(), args.output.resolve())
+    elif args.command == "capture5b":
+        capture5b(args.fixture.resolve(), args.output.resolve())
     else:
         compare(args.first, args.second)
 

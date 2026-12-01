@@ -430,10 +430,111 @@ One implementation note: the E² path builds the miller array from the
 `e2` entry point takes `intensity / g` per row, exactly as
 `Ih_table._reflection_table_to_iobs` does (Ih_table.py:851).
 
+## Packet 5b verification (error model)
+
+`quicken::scaling::error_model` ports the DIALS basic error model
+(`BasicErrorModel`, `ErrorModelBinner`, `calculate_sorted_deviations`,
+`ErrorModelRefinery` and `update_variances`) for the stills path:
+
+- **Stills filter** (`filter_unsuitable_reflections_stills`): partiality
+  `> min_partiality` (strict) → I/√variance `>= min_Isigma` (strict) →
+  `Ih * g * partiality > min_Ih` (strict) → `|delta_hl| < 6.0` (strict, using
+  sigmaprime `[1.0, 0.0]` and post-stage-3 multiplicities) → multiplicity
+  `>= min_multiplicity` (recomputed over survivors, strict) → the 250-reflection
+  minimum, whose failure message is reproduced exactly:
+  `Insufficient reflections (N < 250) to perform error modelling.` The final
+  table carries the per-row multiplicity and internal group id (position in
+  the sorted unique original group ids).
+- **Binner** (`ErrorModelBinner`): scaled `Ih` (`ih * g * partiality`),
+  log-spaced bin bounds on ln(ih) with the same nudge rule for sparse bins and
+  deletion of bins with fewer than `min_per_bin - 5` members; the post-nudge
+  means (or, when bins are deleted, the means recomputed over the new bounds)
+  and `bin_variances` at the current a/b. `calc_bin_variances` uses
+  `sum(delta^2)/n - sum(delta)^2/n^2`.
+- **Refinement** (`ErrorModelRefinery`): `calculate_sorted_deviations` cuts
+  the central bulk with `norm_cdf(±1.5)`, ceiling the bin count at `n_bins`;
+  then 50 cycles of refine-a → refine-b with `avals` convergence at 1%, then
+  (when converged and the final a is > 0.4) an extra a-refine, else the fixed
+  `[1.0, 0.02]` fallback with a fresh b-refine. Each LBFGS run mirrors DIALS'
+  `SimpleLBFGS` stopping rules — including the descent-direction swallow
+  (`crates/index/src/lbfgs.rs`: `Failure::Other` whose message is the descent
+  direction message is treated as a soft stop when `traditional(&x_min, &g,
+  1e-5)` passes). The normal CDF/PPF are `libm::erfc` and Acklam's rational
+  approximation with one Newton refinement (~1e-12 vs scipy). `update_variances`
+  is `a^2 * (var + (b*I)^2)`; the output side additionally multiplies by
+  `1 + sqrt(isfv)/g` when the crystal's variance-covariance matrix is non-zero.
+- **Global weights** (the `global_Ih_table.update_weights` call): `1 /
+  sigmaprime` per row, with the same model.
+
+The capture (`scale_pal.py capture5b`) records, per `perform_error_optimisation`
+pass, the fresh Ih-table input (per-row key, group id, intensity, variance, `g`,
+`ih`, partiality, min_partiality, `use_stills_filtering`, `n_bins`, `min_Isigma`,
+`min_multiplicity`, `min_Ih` and the initial a/b) to `error-pass-N-input.json`,
+and DIALS' post-fit state — final a/b, n_filtered, binned outputs, sortedx/sortedy
+and the filtered-row keys (via the filtered table's retained `loc_indices`,
+mapped back per dataset) — to `error-pass-N.json` / `.npz`. The output-side
+state (per-scaler intensity, variance before/after, inverse-scale-factor
+variance, `g`, outlier flags, var-cov non-zero count and the final error
+model) is recorded to `error-output-input.json` / `.npz`. `scale_error.rs`
+consumes the capture: `fit` runs the input through the Rust error model and
+prints the same checkpoint as JSON; `output` re-applies the final model to the
+captured per-scaler variances and global weights.
+
+The comparator (`tools/parity/compare_scale_error_model.py`) compares, for
+every pass with status `ok`: status, final a/b (`rtol=1e-5, atol=1e-7`),
+n_filtered, bin boundaries/counts/means/variances/initial variances,
+sortedx/sortedy (`rtol=1e-5`), and the filtered row keys and internal group
+ids (exact match). Failed passes are compared on status and the exact error
+message. The output side compares the per-scaler adjusted variances for every
+scaler (`rtol=1e-5, atol=1e-7`) and, when present, the global weights. The
+echoed outlier-after flags are reported informationally — the output-side
+masks are not reconstructed by the example (they are compared exactly in
+packet 5a).
+
+Two capture-side bugs were fixed while landing this packet: `_record_pass`
+indexed the input keys with the filtered table's `loc_indices` — which are
+per-dataset local indices, not block-row positions — so the recorded keys for
+non-first-dataset rows were wrong; and the comparator read sortedx/sortedy —
+which live in the per-pass npz, not the pass JSON — from the wrong source.
+
+Build the checkpoint example in the Rust build environment and compare the saved
+64- and 192-crystal cases:
+
+```bash
+set -o pipefail
+pal=/pal/data/dls/ue_261126_SFX
+bin="$pal/software/dials/experimental/dialsbin"
+pixi run cargo test -p quicken --lib --features static-hdf5 scaling::error_model
+pixi run cargo build -p quicken --example scale_error --features static-hdf5
+for cap in /tmp/cap5b-ccp /tmp/cap5b-helsinki \
+           /tmp/cap5b-ccp-error-fit-fixed2 /tmp/cap5b-helsinki-error-fit-fixed2; do
+  "$bin/cctbx.python" tools/parity/compare_scale_error_model.py \
+    "$cap" target/debug/examples/scale_error
+done
+```
+
+All four fixtures pass:
+
+| Fixture | Fits | checks |
+| --- | ---: | ---: |
+| CcP error-fit subset | 2 ok | 219/219 |
+| Helsinki error-fit subset | 2 ok | 219/219 |
+| CcP | 2 failed (81 < 250) | 68/68 |
+| Helsinki | 2 failed (42 < 250) | 68/68 |
+
+The failing-fit fixtures record DIALS' exact `ValueError`
+(`Insufficient reflections (N < 250) to perform error modelling.`) and match
+it byte-for-byte, along with every output-side adjusted variance for the 64
+scalers each. The outlier-flag echo diverges informationally on a handful of
+rows (2/46,912 CcP, 6/94,860 Helsinki, 3/142,686 CcP error-fit,
+14/290,531 Helsinki error-fit — DIALS' own `_set_outliers` re-sets
+suitable∩outliers after the adjustment; masks are compared exactly in
+packet 5a).
+
 ## Remaining work
 
-Both the norm-dev and the E² (emax) rejections above are complete and
-verified. What is **not** yet done, in dependency order.
+The norm-dev, E² (emax) rejections and the error model above are complete
+and verified. What is **not** yet done, in dependency order.
 
 ### 5a — E² (`emax`) rejection (done)
 
@@ -575,7 +676,7 @@ table `intensity` by the model scale (`inverse_scale_factor`), so the Rust
 `e2` entry point consumes `intensity / g` per row (the example computes that
 division; the input JSON still carries the raw scaled values and `g`).
 
-### 5b — error model
+### 5b — error model (done)
 
 `do_error_analysis` → `perform_error_optimisation` (the a/b combined-error
 fit, binned per the parity table) plus the
@@ -584,5 +685,6 @@ groups as the weights change. This completes the joint pass sequence:
 fit → expand/reject → reselect → fit → expand/reject → error-fit/reselect →
 fit → expand/reject → final error fit → output. Compare the fitted a/b, the
 adjusted variances/weights, and the final scaled intensities against the
-baseline (the error-model fixtures already report DIALS' `(a,b)` pairs in the
-acceptance table above).
+baseline. Verified — see the Packet 5b verification section above. The
+final scaled intensities themselves remain outstanding (they are downstream
+of the joint pass sequence, noted below as the final packet).

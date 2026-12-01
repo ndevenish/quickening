@@ -1390,6 +1390,7 @@ dependencies = [
  "dx2rs",
  "indicatif",
  "jsonschema",
+ "libm",
  "phil-rs",
  "quicken-accel",
  "quicken-codecs",
