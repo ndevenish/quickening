@@ -558,7 +558,10 @@ def capture5a(fixture, output):
             union.append(vk[outl])
             if scope == "multi":
                 ss = s.scaling_subset_sel.as_numpy_array()
-                sel_i = s.scaling_selection.as_numpy_array()
+                # The current-round selection is the subset minus the outliers
+                # just set by this round; `scaling_selection` is stale (only
+                # refreshed by `make_ready_for_scaling` after the round).
+                sel_i = ss & ~outl
             else:
                 # Cold-start single pass: the selection is ~outliers, set right
                 # after this round in SingleScaler.__init__.
@@ -574,13 +577,21 @@ def capture5a(fixture, output):
         sel_bools = []
         for s in actives:
             if scope == "multi":
-                sel_bools.append(s.scaling_selection.as_numpy_array())
+                ss = s.scaling_subset_sel.as_numpy_array()
+                sel_bools.append(ss & ~s.outliers.as_numpy_array())
             else:
                 sel_bools.append(~s.outliers.as_numpy_array())
         active = np.zeros(n_refl, dtype=bool)
+        subset_row = np.zeros(n_refl, dtype=bool)
         for i in range(len(actives)):
+            s = actives[i]
             m = dataset == i
             active[m] = np.asarray(sel_bools[i])[loc[m].astype(np.intp)]
+            if scope == "multi":
+                ss_i = s.scaling_subset_sel.as_numpy_array()
+            else:
+                ss_i = ~s.outliers.as_numpy_array()
+            subset_row[m] = ss_i[loc[m].astype(np.intp)]
         group_counts = np.bincount(group_id, weights=active, minlength=simple["n_groups"])
         emptied = simple["group_asu"][group_counts == 0]
         model = []
@@ -619,6 +630,11 @@ def capture5a(fixture, output):
             variance=simple["variance"],
         )
         # The Ih-table state for the Quickening rejection example to consume.
+        # The unit cell and space group come from the first active scaler's
+        # experiment, exactly as `determine_Esq_outlier_index_arrays`
+        # receives it.
+        first_active = actives[0]
+        crystal = first_active.experiment.crystal
         save_json(
             output / f"outlier-pass-{len(state['passes'])}-input.json",
             {
@@ -634,6 +650,10 @@ def capture5a(fixture, output):
                 "g": simple["g"].tolist(),
                 "weight": simple["w"].tolist(),
                 "variance": simple["variance"].tolist(),
+                "asu": [[int(v) for v in row] for row in simple["asu"]],
+                "subset": subset_row.tolist(),
+                "unit_cell": [float(v) for v in crystal.get_unit_cell().parameters()],
+                "space_group": crystal.to_dict().get("space_group_hall_symbol", ""),
             },
         )
         save_json(output / f"outlier-pass-{len(state['passes'])}.json", rec)

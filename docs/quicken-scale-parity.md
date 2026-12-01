@@ -356,7 +356,7 @@ and the stop reason in every case was
 | CcP error-fit subset | 17 | 2416971.01 → 1878486.83 |
 | Helsinki error-fit subset | 6 | 1873164.04 → 1834291.31 |
 
-## Packet 5a verification (simple rejection)
+## Packet 5a verification (norm-dev and E² rejection)
 
 `quicken::scaling::outlier` ports the "simple" normalised-deviation rejection
 — `SimpleNormDevOutlierRejection` (outlier_rejection.py:289) and its
@@ -389,10 +389,11 @@ active and groups-emptied masks to `outlier-pass-N.json`. The comparison runs
 the `scale_outlier` example on each input and set-compares the emitted mask
 against the DIALS mask.
 
-This subdivision reproduces only the **norm-dev** component. The per-pass
-outlier mask DIALS records is the union of the norm-dev and the E² (`emax`)
-rejections; the E² component and the derived active/groups-emptied masks are
-the remaining 5a work (see "Remaining 5a/5b work" below).
+This subdivision reproduces the **norm-dev** component. The per-pass
+outlier mask DIALS records is the **union** of the norm-dev and the E²
+(`emax`) rejections; the E² component and the derived active/groups-emptied
+masks were the remaining 5a work, and are now done (see "Remaining
+work" below).
 
 Build the checkpoint example in the Rust build environment and compare the
 saved 64- and 192-crystal cases:
@@ -410,27 +411,34 @@ for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
 done
 ```
 
-The comparator set-compares the emitted `norm_dev` mask against DIALS' on
-every captured rejection round (cold-start single per dataset for cold inputs,
-and the three joint multi passes). All matched exactly.
+The comparator set-compares the emitted `norm_dev`, `e2`, `union`, `subset`,
+`active` and `groups_emptied` masks against DIALS' on every captured
+rejection round (cold-start single per dataset for cold inputs, and the
+joint multi passes). All matched exactly — every mask on every pass, all
+four fixtures:
 
-| Fixture | Rejection rounds | norm-dev matches |
-| --- | ---: | ---: |
-| CcP | 67 | 67 |
-| Helsinki | 3 | 3 |
-| CcP error-fit subset | 195 | 195 |
-| Helsinki error-fit subset | 3 | 3 |
+| Fixture | Rejection rounds | norm-dev | E² | union | subset | active | groups-emptied |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CcP | 67 | 67 | 67 | 67 | 67 | 67 | 67 |
+| Helsinki | 3 | 3 | 3 | 3 | 3 | 3 | 3 |
+| CcP error-fit subset | 195 | 195 | 195 | 195 | 195 | 195 | 195 |
+| Helsinki error-fit subset | 3 | 3 | 3 | 3 | 3 | 3 | 3 |
 
-## Remaining 5a/5b work
+One implementation note: the E² path builds the miller array from the
+**unscaled** Ih-table intensities — `as_miller_array` divides the table
+`intensity` by the model scale (`inverse_scale_factor`), so the Rust
+`e2` entry point takes `intensity / g` per row, exactly as
+`Ih_table._reflection_table_to_iobs` does (Ih_table.py:851).
 
-The "simple" (norm-dev) rejection above is complete and verified. What is
-**not** yet done, in dependency order.
+## Remaining work
 
-### 5a — E² (`emax`) rejection (the critical remaining piece)
+Both the norm-dev and the E² (emax) rejections above are complete and
+verified. What is **not** yet done, in dependency order.
+
+### 5a — E² (`emax`) rejection (done)
 
 The per-pass mask DIALS records is the **union** of the norm-dev and the E²
-rejections, and the E² component is not a minor add-on. Across the four
-fixtures the captured per-pass totals are:
+rejections. Across the four fixtures the captured per-pass totals are:
 
 | Fixture | norm-dev | E² | union |
 | --- | ---: | ---: | ---: |
@@ -440,7 +448,8 @@ fixtures the captured per-pass totals are:
 | Helsinki error-fit | 0 | 44 | 44 |
 
 For the Helsinki cases the norm-dev pass rejects **nothing** — every outlier
-is an E² rejection. So 5a is not finished until E² is reproduced.
+is an E² rejection. Both components are now reproduced and match DIALS
+exactly (see the Packet 5a table above).
 
 The E² path is DIALS' `determine_Esq_outlier_index_arrays`
 (outlier_rejection.py:80): `as_miller_array(unit_cell)` →
@@ -545,19 +554,26 @@ reflections), with the `d_star_sq` polynomial bit-exact vs
 `unit_cell.d_star_sq`. The cited C++ is the cctbx/cctbx_project tag
 v2026.10 source (a scratch copy is at `/tmp/e2src/dl/cctbx_project-2026.10`).
 
-Rust work: add the **unit cell** (per-crystal, from the expt) and the space
-group to `Prepared`; reproduce the averaging chain (or a threshold-sufficient
-`d_star_sq`); implement `quasi_normalisation` (binning, integer epsilons,
-per-bin `mean(I/ε)`, the `1/d`-space interpolation) as a new `e2` entry point
-in `outlier.rs`; extend `scale_outlier.rs` to emit `e2` and `union = norm_dev |
-e2`; extend `compare_scale_outlier.py` to set-compare `e2`/`union` and the
-derived `active` (`subset ∩ ¬union`) and `groups_emptied`, which the capture
-already records. The miller array has **one row per Ih row** — `miller.set`
-preserves the duplicate ASU indices (one per row, the group's ASU index), so
-the per-bin means sum `I/ε` over **all** rows (each group member contributes
-its own intensity with the group's ε), and the E² value is per row, constant
-within a group; the `> 100` selection maps back to Ih rows (loc_indices)
-directly.
+Rust work (done): the **unit cell** (per-crystal, from the expt — reconstructed
+from the crystal's `real_space_a/b/c` vectors, matching dxtbx's
+`set_unit_cell` bit-for-bit) and the space group are on `Prepared`; the
+symmetry-averaging chain (averaged cell, G-matrix averaging, reciprocal metric
+rebuild) is reproduced in `crates/index::scale_asu`; `quasi_normalisation`
+(binning, integer epsilons, per-bin `mean(I/ε)`, the `1/d`-space interpolation)
+is the `e2` entry point in `crates/quicken/src/scaling/outlier.rs`. The example
+(`scale_outlier.rs`) emits `e2` and `union = norm_dev | e2`, plus the derived
+`active` (`subset ∩ ¬union`) and `groups_emptied`; `compare_scale_outlier.py`
+set-compares all six masks against the capture. The miller array has
+**one row per Ih row** — `miller.set` preserves the duplicate ASU indices (one
+per row, the group's ASU index), so the per-bin means sum `I/ε` over **all**
+rows (each group member contributes its own intensity with the group's ε), and
+the E² value is per row, constant within a group; the `> 100` selection maps
+back to Ih rows (loc_indices) directly. One detail the spec does not spell
+out and that is easy to miss: the E² path builds the miller array from the
+**unscaled** Ih-table intensities — `Ih_table.as_miller_array` divides the
+table `intensity` by the model scale (`inverse_scale_factor`), so the Rust
+`e2` entry point consumes `intensity / g` per row (the example computes that
+division; the input JSON still carries the raw scaled values and `g`).
 
 ### 5b — error model
 

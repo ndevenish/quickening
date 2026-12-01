@@ -344,6 +344,8 @@ mod tests {
                     k: 1.0,
                     b: 0.0,
                     warm: false,
+                    space_group_hall_symbol: "P 1".into(),
+                    unit_cell: [40.0, 50.0, 60.0, 90.0, 90.0, 90.0],
                     observations: {
                         // The non-selected row makes the fit-row positions
                         // differ from the observation indices.
@@ -364,6 +366,8 @@ mod tests {
                     k: 0.8,
                     b: -0.1,
                     warm: false,
+                    space_group_hall_symbol: "P 1".into(),
+                    unit_cell: [40.0, 50.0, 60.0, 90.0, 90.0, 90.0],
                     observations: vec![
                         obs(1, 0, [1, 1, 1], 135.0, 25.0, 2.24),
                         obs(1, 1, [1, 1, 2], 60.0, 9.0, 1.8),
@@ -429,6 +433,8 @@ mod tests {
                     k: 1.0,
                     b: 0.0,
                     warm: false,
+                    space_group_hall_symbol: "P 1".into(),
+                    unit_cell: [40.0, 50.0, 60.0, 90.0, 90.0, 90.0],
                     observations: observations(0, &rows0, &c0, k_true[0], b_true[0]),
                     combined_partials: HashMap::new(),
                 },
@@ -437,6 +443,8 @@ mod tests {
                     k: 1.0,
                     b: 0.0,
                     warm: false,
+                    space_group_hall_symbol: "P 1".into(),
+                    unit_cell: [40.0, 50.0, 60.0, 90.0, 90.0, 90.0],
                     observations: observations(1, &rows1, &c1, k_true[1], b_true[1]),
                     combined_partials: HashMap::new(),
                 },

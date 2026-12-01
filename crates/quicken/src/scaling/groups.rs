@@ -188,6 +188,8 @@ mod tests {
                 k: 1.0,
                 b: 0.0,
                 warm: true,
+                space_group_hall_symbol: hall.into(),
+                unit_cell: [40.0, 50.0, 60.0, 90.0, 90.0, 90.0],
                 observations: obs,
                 combined_partials: Default::default(),
             }],

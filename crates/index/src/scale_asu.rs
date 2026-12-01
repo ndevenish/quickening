@@ -21,6 +21,16 @@ pub struct Asu {
 }
 
 impl Asu {
+    /// The representative Laue-group rotations (row-major 3x3), identity first.
+    pub fn smx(&self) -> &[[[i32; 3]; 3]] {
+        &self.smx
+    }
+
+    /// Whether the space group is centric.
+    pub fn centric(&self) -> bool {
+        self.centric
+    }
+
     /// The asymmetric-unit representative for `hkl`, matching cctbx
     /// `map_to_asu` for the given anomalous flag.
     pub fn map(&self, hkl: [i32; 3], anomalous: bool) -> [i32; 3] {

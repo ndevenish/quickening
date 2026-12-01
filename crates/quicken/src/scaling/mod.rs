@@ -49,9 +49,51 @@ pub struct Dataset {
     pub k: f64,
     pub b: f64,
     pub warm: bool,
+    /// The per-crystal space group hall symbol (shared across datasets).
+    pub space_group_hall_symbol: String,
+    /// The per-crystal unit cell as `(a, b, c, alpha, beta, gamma)` in degrees,
+    /// reconstructed from the crystal's real-space vectors the way dxtbx does
+    /// (unclamped `acos`, `rad_as_deg` conversion).
+    pub unit_cell: [f64; 6],
     pub observations: Vec<Observation>,
     /// Additional source rows for combined partials, keyed by representative row in this pair.
     pub combined_partials: HashMap<usize, Vec<usize>>,
+}
+
+/// Reconstruct the double6 unit cell parameters from the crystal's
+/// `real_space_a/b/c` vectors, matching the dxtbx C++ `Crystal::set_unit_cell`
+/// chain bit-for-bit: `a, b, c` are the vector lengths and the angles are
+/// `rad_as_deg(std::acos(dot / (|u| |v|)))`, unclamped.
+fn unit_cell_parameters(crystal: &serde_json::Value) -> Result<[f64; 6], String> {
+    let read_vec = |key: &str| -> Result<[f64; 3], String> {
+        let arr = crystal
+            .get(key)
+            .and_then(|v| v.as_array())
+            .filter(|a| a.len() == 3)
+            .ok_or_else(|| format!("missing {key} (a 3-element vector)"))?;
+        let mut out = [0.0; 3];
+        for (i, v) in arr.iter().enumerate() {
+            out[i] = v.as_f64().ok_or_else(|| format!("bad {key}[{i}]"))?;
+        }
+        Ok(out)
+    };
+    let a = read_vec("real_space_a")?;
+    let b = read_vec("real_space_b")?;
+    let c = read_vec("real_space_c")?;
+    let pi_180 = f64::atan(1.0) / 45.0;
+    let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let angle = |u: [f64; 3], v: [f64; 3]| -> f64 {
+        let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        f64::acos(dot / (length(u) * length(v))) / pi_180
+    };
+    Ok([
+        length(a),
+        length(b),
+        length(c),
+        angle(b, c),
+        angle(c, a),
+        angle(a, b),
+    ])
 }
 
 #[derive(Debug, Default)]
@@ -124,13 +166,16 @@ pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<P
             if list.kind(experiment) != ExperimentKind::Still {
                 return Err(format!("{name}: only stills are supported"));
             }
-            let group = experiment
-                .crystal
-                .and_then(|i| list.crystals[i]["space_group_hall_symbol"].as_str())
+            let Some(crystal) = experiment.crystal.and_then(|i| list.crystals.get(i)) else {
+                return Err(format!("{name}: missing crystal"));
+            };
+            let group = crystal["space_group_hall_symbol"]
+                .as_str()
                 .ok_or_else(|| format!("{name}: missing crystal space group"))?;
             if space_group.get_or_insert_with(|| group.to_owned()) != group {
                 return Err(format!("{name}: inconsistent crystal space group"));
             }
+            let unit_cell = unit_cell_parameters(crystal).map_err(|e| format!("{name}: {e}"))?;
             let (k, b, warm) = match experiment.scaling_model {
                 Some(i) => {
                     let model = &list.scaling_models[i];
@@ -156,6 +201,8 @@ pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<P
                 k,
                 b,
                 warm,
+                space_group_hall_symbol: group.to_owned(),
+                unit_cell,
                 observations: Vec::new(),
                 combined_partials: HashMap::new(),
             };
@@ -379,6 +426,8 @@ mod tests {
             k: 1.0,
             b: 0.0,
             warm: true,
+            space_group_hall_symbol: "P 1".into(),
+            unit_cell: [40.0, 50.0, 60.0, 90.0, 90.0, 90.0],
             observations: Vec::new(),
             combined_partials: HashMap::new(),
         };
