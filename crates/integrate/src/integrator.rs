@@ -9,6 +9,7 @@ use quicken_reflection::table::{Shoebox, flags};
 use crate::geometry::{Setup, angle};
 use crate::mcd::{fast_mcd, maha_dist_sq};
 use crate::model::{self, Kind, Mosaicity, Predicted};
+use crate::radial::RadialProfile;
 use crate::refiner::{self, Solver, SpotData, Stage};
 use crate::shoebox::{self, BackgroundModel, PanelImage};
 use crate::stats::{FULL_PARTIALITY, chisq_quantile};
@@ -148,6 +149,8 @@ pub fn integrate(
     spots: &[Strong],
     params: &Params,
 ) -> Result<Integrated, String> {
+    let radial = radial_profile(setup, image, params)?;
+    let radial = radial.as_ref();
     let mut a = a;
     let mut init: Vec<Strong> = spots.to_vec();
     let mut model: Option<Mosaicity> = None;
@@ -158,7 +161,7 @@ pub fn integrate(
         ll_tolerance: params.ll_tolerance,
     };
     for _ in 0..params.n_macro_cycles {
-        let (refs, sigma_d) = preprocess(setup, image, &a, &mut init, params)?;
+        let (refs, sigma_d) = preprocess(setup, image, &a, &mut init, params, radial)?;
         let mut data = refs
             .iter()
             .map(|r| {
@@ -275,7 +278,7 @@ pub fn integrate(
             r.flags |= OVERLOADED;
         }
         model::mask(setup, &mut sb, r.pred.s2, &sigma, FULL_PARTIALITY)?;
-        if params.background.fit(&mut sb).is_err() {
+        if params.background.fit(&mut sb, radial).is_err() {
             r.flags |= DONT_INTEGRATE | FAILED_DURING_BACKGROUND_MODELLING;
         }
         r.background_mean = shoebox::mean_background(&sb);
@@ -316,6 +319,25 @@ pub fn integrate(
     })
 }
 
+/// The image's radial background profile, if `params` asks for one: around the beam
+/// centre, so a single panel the beam meets is needed.
+fn radial_profile(
+    setup: &Setup,
+    image: &[&dyn PanelImage],
+    params: &Params,
+) -> Result<Option<RadialProfile>, String> {
+    if params.background != BackgroundModel::Radial {
+        return Ok(None);
+    }
+    if image.len() != 1 || setup.panels.len() != 1 {
+        return Err("the radial background supports single-panel detectors only".into());
+    }
+    let centre = setup.panels[0]
+        .ray_px(setup.s0)
+        .ok_or("the direct beam does not meet the panel")?;
+    RadialProfile::build(image[0], centre).map(Some)
+}
+
 fn volume(a: &M3) -> f64 {
     // The real-space volume: 1 / det(A).
     1.0 / quicken_index::linalg::det(a).abs()
@@ -328,6 +350,7 @@ fn preprocess(
     a: &M3,
     init: &mut [Strong],
     params: &Params,
+    radial: Option<&RadialProfile>,
 ) -> Result<(Vec<Reference>, f64), String> {
     let s0 = setup.s0;
     let s0_len = norm(s0);
@@ -414,7 +437,7 @@ fn preprocess(
         shoebox::mask_2d(setup, &mut sb, s1_obs, sigma_d * 3.0);
         shoebox::merge_strong(&mut sb, &sp.shoebox)?;
         let mut fl = sp.flags | flags::INDEXED;
-        if params.background.fit(&mut sb).is_err() {
+        if params.background.fit(&mut sb, radial).is_err() {
             fl |= DONT_INTEGRATE | FAILED_DURING_BACKGROUND_MODELLING;
         }
         let summed = shoebox::summation(&sb);

@@ -7,10 +7,13 @@ nproc = Auto
   .type = int(value_min=1, allow_none=True)
 integration {
   background {
-    algorithm = *Auto simple glm
+    algorithm = *Auto simple glm radial
       .type = choice
       .help = "Auto follows DIALS' detector-based choice. simple fits a constant"
-              "mean; glm fits a robust constant Poisson background."
+              "mean; glm fits a robust constant Poisson background; radial scales"
+              "the image's radial profile (about the beam centre) to each shoebox,"
+              "which removes the bias a constant background has where the image"
+              "background is curved. radial supports single-panel detectors only."
   }
 }
 output {

@@ -148,6 +148,7 @@ fn background_model(algorithm: BackgroundAlgorithm, panel: &dx2rs::Panel) -> Bac
     match algorithm {
         BackgroundAlgorithm::Simple => BackgroundModel::Simple,
         BackgroundAlgorithm::Glm => BackgroundModel::Glm,
+        BackgroundAlgorithm::Radial => BackgroundModel::Radial,
         BackgroundAlgorithm::Auto if panel.gain == 1.0 && panel.kind.contains("PAD") => {
             BackgroundModel::Glm
         }
@@ -257,13 +258,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         });
     }
     info!("{} crystals to integrate", jobs.len());
-    let n_simple = jobs
-        .iter()
-        .filter(|j| j.background == BackgroundModel::Simple)
-        .count();
+    let count = |m: BackgroundModel| jobs.iter().filter(|j| j.background == m).count();
     info!(
-        "Integration background: {n_simple} crystals simple, {} GLM",
-        jobs.len() - n_simple
+        "Integration background: {} crystals simple, {} GLM, {} radial",
+        count(BackgroundModel::Simple),
+        count(BackgroundModel::Glm),
+        count(BackgroundModel::Radial)
     );
 
     // Crystals by image: (imageset, frame index in the file).
