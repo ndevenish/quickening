@@ -5,6 +5,7 @@ pub mod geometry;
 pub mod integrator;
 pub mod mcd;
 pub mod model;
+pub mod radial;
 pub mod refiner;
 pub mod shoebox;
 pub mod stats;

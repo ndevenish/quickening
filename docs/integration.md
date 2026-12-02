@@ -52,13 +52,39 @@ The PHIL is `dials.ssx_integrate`'s, for what quicken implements:
   This can help on photon-counting data with occasional contamination in background
   pixels. For the live detector data with gain 0.6, forcing `glm` shifts intensities
   relative to the DIALS default. Use `Auto` for comparisons to the default DIALS
-  workflow.
+  workflow. `radial` is a quicken extension (also in DIALS as
+  `integration.background.algorithm=radial`); see "Radial background" below. It is
+  never chosen by `Auto`.
 - `nproc`, `output.batch_size`.
 
 Other `dials.ssx_integrate` parameters (`output.html`, `json`, `nuggets`, `history`,
 `image_range`, `debug.output.shoeboxes`, the general integration scopes) are reported as
 known DIALS parameters that quicken doesn't support. There is no HTML report and no
 per-image statistics. Detectors must have one panel.
+
+### Radial background
+
+`simple` and `glm` subtract a constant over the shoebox. Where the image background
+is curved (convex, falling away from the beam, on Rayonix data) the mean over the box
+exceeds the true level at the box centre, where the foreground is. Every summed
+intensity is then biased low by about `½ b'' (⟨x²⟩_bg − ⟨x²⟩_fg)` per foreground pixel
+(~0.14 counts/px, ~0.07σ on run 590). That is small per reflection but accumulates as
+N against noise as √N, so beyond the resolution of the real signal mean I < 0 and
+Rmerge and Rpim in the top shells go negative. Boxes cut by the image edge are far worse
+(about −5 counts/px).
+
+`radial` takes the *shape* of the background from the whole image and the *level* from
+the shoebox. The profile is the mean in 1 px annuli about the beam centre (two passes,
+the second clipping ±4σ of the first, then a 7-annulus boxcar). In each shoebox the
+background is `profile(r) · (a + b·dx + c·dy)`, fitted by least squares to the same
+background pixels `simple` uses (a plain scale when the fit is degenerate or not
+positive). The profile supplies the curvature; the three parameters cost no extra noise,
+whereas a local quadratic costs about 30–60%. A pure scale alone still over-corrects at
+the image edge, hence the gradient. It needs a single-panel detector.
+
+On 40 run-590 crystals (d < 1.75 Å): mean I/σ −0.43 (`simple`) → −0.02 (`radial`),
+fraction of negative intensities 0.57 → 0.51, and the edge-clipped boxes −5.5 → −0.1
+counts/px. DIALS `radial` gives the same result.
 
 ## 3. Differences from DIALS
 

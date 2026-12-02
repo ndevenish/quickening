@@ -11,6 +11,7 @@ use quicken_index::linalg::{V3, normalize, scale};
 use quicken_reflection::table::Shoebox;
 
 use crate::geometry::{Kabsch2d, PanelModel, Setup, angle};
+use crate::radial::{RadialProfile, radial_background};
 use crate::stats::{poisson_cdf, poisson_pdf};
 
 pub const VALID: u8 = 1;
@@ -206,18 +207,31 @@ pub fn merge_strong(sb: &mut Shoebox, strong: &Shoebox) -> Result<(), String> {
 pub enum BackgroundModel {
     Simple,
     Glm,
+    /// A per-image radial profile scaled to the shoebox ([`crate::radial`]). Needs the
+    /// image's [`RadialProfile`].
+    Radial,
 }
 
 impl BackgroundModel {
-    pub(crate) fn fit(self, sb: &mut Shoebox) -> Result<(), String> {
+    /// Fit this model to `sb`. `radial` is the image's profile, required by `Radial`.
+    pub(crate) fn fit(
+        self,
+        sb: &mut Shoebox,
+        radial: Option<&RadialProfile>,
+    ) -> Result<(), String> {
         match self {
             Self::Simple => simple_background(sb, 10),
             Self::Glm => glm_background(sb, 1.345, 100, 10),
+            Self::Radial => radial_background(
+                sb,
+                radial.ok_or("the radial background needs the image's radial profile")?,
+                10,
+            ),
         }
     }
 }
 
-fn is_background(mask: u8) -> bool {
+pub(crate) fn is_background(mask: u8) -> bool {
     let code = VALID | BACKGROUND;
     mask & code == code && mask & OVERLAPPED == 0
 }

@@ -38,6 +38,8 @@ pub enum BackgroundAlgorithm {
     Simple,
     #[serde(rename = "glm")]
     Glm,
+    #[serde(rename = "radial")]
+    Radial,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -139,6 +141,14 @@ mod tests {
         assert_eq!(p.prediction.d_min, Some(1.8));
         assert_eq!(p.profile.ellipsoid.refinement.min_n_reflections, 7);
         assert_eq!(p.output.batch_size, 1000);
+        let r = MASTER
+            .resolve(&[], &["integration.background.algorithm=radial".into()])
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(
+            p.integration.background.algorithm,
+            BackgroundAlgorithm::Radial
+        );
         let e = MASTER
             .resolve(&[], &["output.nuggets=/tmp".into()])
             .unwrap_err();
