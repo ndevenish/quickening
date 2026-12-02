@@ -112,6 +112,14 @@ counts/px. DIALS `radial` gives the same result.
 - Arithmetic DIALS does in `float` (shoebox data, summation, the centroid's pixel sums)
   is done in `f32`, in DIALS' order, so those results are bit-identical.
 
+### Profiling integration
+
+Set `QUICKEN_INTEGRATE_PROFILE=1` to log setup and output wall time, elapsed
+read and decode time per distinct input image, and preprocessing, ellipsoid
+refinement, prediction and summation time per crystal. Failed crystals
+record the time spent up to the failure. Crystal records include summation
+success counts and mean I/σ. Worker times can overlap within a batch.
+
 ## 4. Validation
 
 albion, DIALS' `indexed.expt`/`indexed.refl` (268 crystals, from `dials.find_spots` and

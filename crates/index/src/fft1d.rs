@@ -2,7 +2,10 @@
 //! docs/dials-indexing.md §3.1): 1D FFTs of the rlps projected onto directions over a
 //! hemisphere, adaptive sampling, and direction refinement.
 
-use std::sync::Arc;
+#[cfg(target_arch = "x86_64")]
+mod simd;
+
+use std::sync::{Arc, OnceLock};
 
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
@@ -99,11 +102,17 @@ pub(crate) fn ring_directions(rings: &[(f64, usize)]) -> Vec<(f64, f64)> {
 pub struct Dps<'a> {
     rlps: &'a [V3],
     max_cell: f64,
+    workspace: FftWorkspace,
+    proj: Vec<f64>,
+}
+
+#[derive(Default)]
+struct FftWorkspace {
     planner: RealFftPlanner<f64>,
     plans: Vec<(usize, Arc<dyn RealToComplex<f64>>)>,
     hist: Vec<f64>,
     spectrum: Vec<Complex<f64>>,
-    proj: Vec<f64>,
+    scratch: Vec<Complex<f64>>,
 }
 
 impl std::fmt::Debug for Dps<'_> {
@@ -120,62 +129,76 @@ impl<'a> Dps<'a> {
         Dps {
             rlps,
             max_cell,
-            planner: RealFftPlanner::new(),
-            plans: Vec::new(),
-            hist: Vec::new(),
-            spectrum: Vec::new(),
+            workspace: FftWorkspace::default(),
             proj: Vec::new(),
         }
     }
 
-    fn plan(&mut self, m: usize) -> Arc<dyn RealToComplex<f64>> {
-        if let Some((_, p)) = self.plans.iter().find(|(n, _)| *n == m) {
-            return p.clone();
-        }
-        let p = self.planner.plan_fft_forward(m);
-        self.plans.push((m, p.clone()));
-        p
-    }
-
     /// rstbx `Directional_FFT` along the unit vector `d`.
     pub fn sample(&mut self, d: V3) -> Direction {
-        let (psi, phi) = psi_phi(d);
-        self.proj.clear();
-        self.proj.extend(self.rlps.iter().map(|r| dot(*r, d)));
-        let pmin = self.proj.iter().copied().fold(f64::INFINITY, f64::min);
-        let pmax = self.proj.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let m = smooth(1 + ((pmax - pmin) * GRANULARITY * self.max_cell) as usize).max(2);
-        let delta_p = (pmax - pmin) / (m - 1) as f64;
-        self.hist.clear();
-        self.hist.resize(m, 0.0);
-        for p in &self.proj {
-            let i = if delta_p > 0.0 {
-                ((p - pmin) / delta_p + 0.5) as usize
-            } else {
-                0
-            };
-            self.hist[i.min(m - 1)] += 1.0;
-        }
-        let plan = self.plan(m);
-        self.spectrum.resize(m / 2 + 1, Complex::default());
-        plan.process(&mut self.hist, &mut self.spectrum)
-            .expect("FFT buffer sizes");
-        let (mut kval, mut kmax) = (0.0, 0);
-        for (k, c) in self.spectrum.iter().enumerate().skip(F0_CUTOFF) {
-            let a = c.norm();
-            if a > kval {
-                kval = a;
-                kmax = k;
-            }
-        }
+        Self::direction(d, self.sample_fft(d))
+    }
+
+    fn direction(dvec: V3, (kval, kmax, real): (f64, usize, f64)) -> Direction {
+        let (psi, phi) = psi_phi(dvec);
         Direction {
-            dvec: d,
+            dvec,
             psi,
             phi,
             kval,
             kmax,
-            real: kmax as f64 / (m as f64 * delta_p),
+            real,
         }
+    }
+
+    fn sample_fft(&mut self, d: V3) -> (f64, usize, f64) {
+        self.proj.clear();
+        self.proj.extend(self.rlps.iter().map(|r| dot(*r, d)));
+        let pmin = self.proj.iter().copied().fold(f64::INFINITY, f64::min);
+        let pmax = self.proj.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        self.workspace
+            .sample(self.proj.iter().copied(), pmin, pmax, self.max_cell)
+    }
+
+    fn sample_grid(
+        &mut self,
+        directions: &[V3],
+        accept: impl Fn(f64, f64) -> bool,
+    ) -> Vec<Direction> {
+        let mut sols = Vec::new();
+        #[cfg(target_arch = "x86_64")]
+        let mut tail = directions;
+        #[cfg(not(target_arch = "x86_64"))]
+        let tail = directions;
+        let mut save = |direction, peak: (f64, usize, f64)| {
+            if accept(peak.0, peak.2) {
+                sols.push(Self::direction(direction, peak));
+            }
+        };
+        #[cfg(target_arch = "x86_64")]
+        if quicken_accel::avx2() {
+            let (groups, remainder) = directions.as_chunks::<4>();
+            let mut projections = Vec::new();
+            for group in groups {
+                // SAFETY: quicken_accel checked AVX2 support above.
+                let (lows, highs) =
+                    unsafe { simd::project_four(self.rlps, group, &mut projections) };
+                for (lane, &direction) in group.iter().enumerate() {
+                    let peak = self.workspace.sample(
+                        projections.iter().map(|row| row[lane]),
+                        lows[lane],
+                        highs[lane],
+                        self.max_cell,
+                    );
+                    save(direction, peak);
+                }
+            }
+            tail = remainder;
+        }
+        for &direction in tail {
+            save(direction, self.sample_fft(direction));
+        }
+        sols
     }
 
     /// rstbx `refine_direction`: 5 × 5 searches around the best direction, the step
@@ -208,13 +231,9 @@ impl<'a> Dps<'a> {
     }
 
     /// The top directions with `kval > N / divisor`, by kval (`SimpleSampler`).
-    fn top(&mut self, dirs: &[(f64, f64)], size: usize, divisor: f64) -> Vec<Direction> {
+    fn top(&mut self, dirs: &[V3], size: usize, divisor: f64) -> Vec<Direction> {
         let cutoff = self.rlps.len() as f64 / divisor;
-        let mut sols: Vec<Direction> = dirs
-            .iter()
-            .map(|&(psi, phi)| self.sample(polar(psi, phi)))
-            .filter(|d| d.kval > cutoff)
-            .collect();
+        let mut sols = self.sample_grid(dirs, |kval, _| kval > cutoff);
         if sols.len() < 3 {
             return sols;
         }
@@ -225,14 +244,10 @@ impl<'a> Dps<'a> {
 
     /// The top directions with `real < max_cell` and `kval > N/4`, one per 5° cluster,
     /// up to 30 clusters (`HemisphereSampler.get_top_solutions`).
-    fn top_clustered(&mut self, dirs: &[(f64, f64)], size: usize) -> Vec<Direction> {
+    fn top_clustered(&mut self, dirs: &[V3], size: usize) -> Vec<Direction> {
         let cutoff = self.rlps.len() as f64 / 4.0;
         let max_cell = self.max_cell;
-        let mut sols: Vec<Direction> = dirs
-            .iter()
-            .map(|&(psi, phi)| self.sample(polar(psi, phi)))
-            .filter(|d| d.real < max_cell && d.kval > cutoff)
-            .collect();
+        let mut sols = self.sample_grid(dirs, |kval, real| real < max_cell && kval > cutoff);
         if sols.len() < 3 {
             return sols;
         }
@@ -262,18 +277,22 @@ impl<'a> Dps<'a> {
         let d_min_obs = 1.0 / self.rlps.iter().map(|r| norm(*r)).fold(0.0, f64::max);
         let characteristic = MAX_GRID.min(2.0 * d_min_obs / self.max_cell);
         let incr = MAX_GRID.min(characteristic);
-        let rings = hemisphere_rings(incr);
-        let angles = if QUICK_GRID >= incr {
+        static COARSE_DIRECTIONS: OnceLock<Vec<V3>> = OnceLock::new();
+        static QUICK_DIRECTIONS: OnceLock<Vec<V3>> = OnceLock::new();
+        let unrefined = if QUICK_GRID >= incr {
             let quick_n = 2.0 * std::f64::consts::PI / (QUICK_GRID * QUICK_GRID);
             let second_round = std::f64::consts::PI * QUICK_GRID * QUICK_GRID / (incr * incr);
             let size = (quick_n / 2.0 / second_round) as usize;
-            let quick = ring_directions(&hemisphere_rings(QUICK_GRID));
-            let winners = self.top(&quick, size, 10.0);
-            restrict(&rings, &winners)
+            let quick = QUICK_DIRECTIONS.get_or_init(|| unit_directions(QUICK_GRID));
+            let winners = self.top(quick, size, 10.0);
+            let directions = restrict(&hemisphere_rings(incr), &winners);
+            self.top_clustered(&directions, 30)
+        } else if incr == MAX_GRID {
+            let directions = COARSE_DIRECTIONS.get_or_init(|| unit_directions(MAX_GRID));
+            self.top_clustered(directions, 30)
         } else {
-            ring_directions(&rings)
+            self.top_clustered(&unit_directions(incr), 30)
         };
-        let unrefined = self.top_clustered(&angles, 30);
         let target = characteristic / 100.0;
         let refined: Vec<Direction> = unrefined
             .into_iter()
@@ -283,10 +302,85 @@ impl<'a> Dps<'a> {
     }
 }
 
+impl FftWorkspace {
+    fn plan(&mut self, m: usize) -> Arc<dyn RealToComplex<f64>> {
+        if let Some((_, p)) = self.plans.iter().find(|(n, _)| *n == m) {
+            return p.clone();
+        }
+        let p = self.planner.plan_fft_forward(m);
+        self.plans.push((m, p.clone()));
+        p
+    }
+
+    fn sample(
+        &mut self,
+        projections: impl Iterator<Item = f64>,
+        pmin: f64,
+        pmax: f64,
+        max_cell: f64,
+    ) -> (f64, usize, f64) {
+        let m = smooth(1 + ((pmax - pmin) * GRANULARITY * max_cell) as usize).max(2);
+        let delta_p = (pmax - pmin) / (m - 1) as f64;
+        self.hist.clear();
+        self.hist.resize(m, 0.0);
+        for p in projections {
+            let i = if delta_p > 0.0 {
+                ((p - pmin) / delta_p + 0.5) as usize
+            } else {
+                0
+            };
+            self.hist[i.min(m - 1)] += 1.0;
+        }
+        let plan = self.plan(m);
+        self.spectrum.resize(m / 2 + 1, Complex::default());
+        self.scratch
+            .resize(plan.get_scratch_len(), Complex::default());
+        plan.process_with_scratch(&mut self.hist, &mut self.spectrum, &mut self.scratch)
+            .expect("FFT buffer sizes");
+        let (kval, kmax) = spectrum_peak(&self.spectrum);
+        (kval, kmax, kmax as f64 / (m as f64 * delta_p))
+    }
+}
+
+fn unit_directions(increment: f64) -> Vec<V3> {
+    ring_directions(&hemisphere_rings(increment))
+        .into_iter()
+        .map(|(psi, phi)| polar(psi, phi))
+        .collect()
+}
+
+/// Find the same first maximum as the scalar hypot scan. Squared magnitudes
+/// cheaply narrow the candidates. Near ties use the original hypot and order.
+fn spectrum_peak(spectrum: &[Complex<f64>]) -> (f64, usize) {
+    let candidates = spectrum.iter().enumerate().skip(F0_CUTOFF);
+    let peak2 = candidates
+        .clone()
+        .map(|(_, c)| c.norm_sqr())
+        .fold(0.0, f64::max);
+    // Include values within roundoff of the largest squared magnitude. A
+    // non-finite maximum uses the complete hypot scan, avoiding inf - inf.
+    let floor = if peak2.is_finite() {
+        peak2 - peak2 * (8.0 * f64::EPSILON)
+    } else {
+        0.0
+    };
+    let (mut kval, mut kmax) = (0.0, 0);
+    for (k, c) in candidates {
+        if c.norm_sqr() >= floor {
+            let amplitude = c.norm();
+            if amplitude > kval {
+                kval = amplitude;
+                kmax = k;
+            }
+        }
+    }
+    (kval, kmax)
+}
+
 /// The hemisphere directions within `QUICK_GRID` (chord) of any quick-pass winner
 /// (`restrict_target_angles_to_quick_winners`; equatorial winners also count
 /// reversed).
-fn restrict(rings: &[(f64, usize)], winners: &[Direction]) -> Vec<(f64, f64)> {
+fn restrict(rings: &[(f64, usize)], winners: &[Direction]) -> Vec<V3> {
     let mut queries: Vec<V3> = Vec::new();
     for w in winners {
         queries.push(w.dvec);
@@ -315,7 +409,7 @@ fn restrict(rings: &[(f64, usize)], winners: &[Direction]) -> Vec<(f64, f64)> {
                 .iter()
                 .any(|q| norm([0, 1, 2].map(|i| q[i] - v[i])) < QUICK_GRID)
             {
-                out.push((psi, phi));
+                out.push(v);
             }
         }
     }
@@ -339,6 +433,53 @@ fn set_solutions(mut sols: Vec<Direction>) -> Vec<Direction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batched_grid_matches_scalar_direction_peaks() {
+        let rlps: Vec<_> = (0..153)
+            .map(|i| {
+                let t = f64::from(i);
+                [t.sin() / 3.0, (2.1 * t).cos() / 4.0, (0.7 * t).sin() / 8.0]
+            })
+            .collect();
+        let dirs: Vec<_> = (0..19)
+            .map(|i| polar(f64::from(i) * 0.079, f64::from(i) * 0.377))
+            .collect();
+        let mut scalar = Dps::new(&rlps, 90.0);
+        let expected: Vec<_> = dirs.iter().map(|&d| scalar.sample(d)).collect();
+        let mut batched = Dps::new(&rlps, 90.0);
+        assert_eq!(batched.sample_grid(&dirs, |_, _| true), expected);
+    }
+
+    #[test]
+    fn squared_peak_uses_scalar_hypot_and_first_tie() {
+        let check = |bins: &[Complex<f64>]| {
+            let mut full = vec![Complex::new(f64::MAX, 0.0); F0_CUTOFF];
+            full.extend_from_slice(bins);
+            let expected = bins.iter().enumerate().fold((0.0, 0), |best, (i, v)| {
+                let amplitude = v.norm();
+                if amplitude > best.0 {
+                    (amplitude, i + F0_CUTOFF)
+                } else {
+                    best
+                }
+            });
+            assert_eq!(spectrum_peak(&full), expected);
+        };
+        check(&[]);
+        check(&[Complex::new(0.0, 0.0)]);
+        check(&[Complex::new(3.0, 4.0), Complex::new(5.0, 0.0)]);
+        check(&[Complex::new(3.0, 4.0), Complex::new(5.0_f64.next_up(), 0.0)]);
+        for scale in [1e-180, 1.0, 1e180] {
+            let bins: Vec<_> = (0..127)
+                .map(|i| {
+                    let angle = f64::from(i);
+                    Complex::new(angle.sin() * scale, angle.cos() * scale)
+                })
+                .collect();
+            check(&bins);
+        }
+    }
 
     #[test]
     fn smooth_sizes() {

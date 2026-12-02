@@ -474,6 +474,118 @@ impl ImageSource for NexusImageSource {
     }
 }
 
+impl NexusImageSource {
+    /// Read stored pixels in order, decoding one bitshuffle block at a time.
+    pub fn chunk_pixels<'a>(&self, raw: &'a RawChunk) -> Result<ChunkPixels<'a>> {
+        let size = self.chunk_elem_size(raw)?;
+        if size != self.pixel_type.size() {
+            return Err(ierr(format!(
+                "frame {}: {size}-byte pixels, but the dataset's frames are {}-byte",
+                raw.index,
+                self.pixel_type.size(),
+            )));
+        }
+        ChunkPixels::new(raw, size, self.frame_pixels())
+    }
+}
+
+/// Sequential stored pixel reader for a raw NeXus frame.
+#[derive(Debug)]
+pub struct ChunkPixels<'a> {
+    raw: &'a RawChunk,
+    size: usize,
+    index: Option<bslz4::BlockIndex>,
+    scratch: Vec<u8>,
+    decoded: Vec<u8>,
+    block: usize,
+    offset: usize,
+    end: usize,
+}
+
+impl<'a> ChunkPixels<'a> {
+    fn new(raw: &'a RawChunk, size: usize, pixels: usize) -> Result<Self> {
+        let index = if raw.compressed {
+            Some(
+                bslz4::BlockIndex::build(&raw.bytes, size)
+                    .map_err(|e| ierr(format!("frame {}: {e}", raw.index)))?,
+            )
+        } else {
+            None
+        };
+        let bytes = index.as_ref().map_or(raw.bytes.len(), |i| i.n_elems * size);
+        if bytes != pixels * size {
+            return Err(ierr(format!(
+                "frame {}: expected {} bytes, got {bytes}",
+                raw.index,
+                pixels * size,
+            )));
+        }
+        let scratch = index
+            .as_ref()
+            .map_or_else(Vec::new, |i| vec![0; i.scratch_len()]);
+        let decoded = index
+            .as_ref()
+            .map_or_else(Vec::new, |i| vec![0; i.block_elems * size]);
+        Ok(Self {
+            raw,
+            size,
+            scratch,
+            decoded,
+            block: 0,
+            offset: 0,
+            end: if index.is_none() { bytes } else { 0 },
+            index,
+        })
+    }
+
+    /// Return the next stored pixel, or an error for truncated or corrupt data.
+    #[inline]
+    pub fn read(&mut self) -> Result<u32> {
+        if self.offset == self.end {
+            self.refill()?;
+        }
+        let bytes = if self.index.is_some() {
+            &self.decoded
+        } else {
+            &self.raw.bytes
+        };
+        let i = self.offset;
+        self.offset += self.size;
+        Ok(if self.size == 2 {
+            u32::from(u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap()))
+        } else {
+            u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
+        })
+    }
+
+    #[cold]
+    fn refill(&mut self) -> Result<()> {
+        let exhausted = || ierr(format!("frame {}: no more pixels", self.raw.index));
+        let index = self.index.as_ref().ok_or_else(exhausted)?;
+        let block = if self.block == index.blocks.len() {
+            &index.leftover
+        } else {
+            index.blocks.get(self.block).ok_or_else(exhausted)?
+        };
+        if block.elems.is_empty() {
+            return Err(exhausted());
+        }
+        let end = block.elems.len() * self.size;
+        bslz4::decode_blocks(
+            &self.raw.bytes,
+            index,
+            self.block..self.block + 1,
+            &mut self.decoded[..end],
+            &mut self.scratch,
+        )
+        .map_err(|e| ierr(format!("frame {}: {e}", self.raw.index)))?;
+        self.block += 1;
+        self.end = end;
+        self.offset = 0;
+        Ok(())
+    }
+}
+
 /// [`bslz4::decode`] as up to `parts` runs of whole blocks, decoded in parallel on the
 /// current rayon pool; the same bytes.
 fn decode_parallel(chunk: &[u8], es: usize, out: &mut [u8], parts: usize) -> bslz4::Result<()> {
@@ -526,6 +638,32 @@ fn decode_parallel(chunk: &[u8], es: usize, out: &mut [u8], parts: usize) -> bsl
 #[cfg(test)]
 mod decode_parallel_tests {
     use super::*;
+
+    #[test]
+    fn chunk_reader_matches_raw_pixels() {
+        for size in [2, 4] {
+            let count = 1237;
+            let bytes: Vec<u8> = (0..count * size).map(|i| (i % 251) as u8).collect();
+            for compressed in [false, true] {
+                let raw = RawChunk {
+                    index: 12,
+                    bytes: if compressed {
+                        bslz4::encode(&bytes, size, 128)
+                    } else {
+                        bytes.clone()
+                    },
+                    compressed,
+                };
+                let mut reader = ChunkPixels::new(&raw, size, count).unwrap();
+                for pixel in bytes.chunks_exact(size) {
+                    let mut padded = [0; 4];
+                    padded[..size].copy_from_slice(pixel);
+                    assert_eq!(reader.read().unwrap(), u32::from_le_bytes(padded));
+                }
+                assert!(reader.read().is_err());
+            }
+        }
+    }
 
     #[test]
     fn equals_the_serial_decode() {

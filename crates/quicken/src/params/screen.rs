@@ -158,18 +158,9 @@ pub enum Algorithm {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Threshold {
     pub algorithm: Algorithm,
-    pub poisson_local: PoissonLocal,
+    pub poisson_local: super::find_spots::PoissonLocal,
     /// DIALS' parameters, as in `find_spots`.
     pub dispersion: super::find_spots::Dispersion,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct PoissonLocal {
-    pub kernel_size: [u32; 2],
-    pub sigma_strong: f64,
-    pub gain: Option<f64>,
-    pub min_local: u32,
-    pub min_count: i32,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

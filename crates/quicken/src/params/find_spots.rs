@@ -71,6 +71,7 @@ pub enum Algorithm {
 pub struct Threshold {
     pub algorithm: Algorithm,
     pub dispersion: Dispersion,
+    pub poisson_local: PoissonLocal,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -81,6 +82,15 @@ pub struct Dispersion {
     pub sigma_strong: f64,
     pub min_local: i64,
     pub global_threshold: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct PoissonLocal {
+    pub kernel_size: [u32; 2],
+    pub sigma_strong: f64,
+    pub gain: Option<f64>,
+    pub min_local: u32,
+    pub min_count: i32,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -113,6 +123,28 @@ mod tests {
         assert!(p.spotfinder.scan_range.is_empty());
         assert!(p.spotfinder.filter.resolution_range.is_empty());
         assert_eq!(p.hits.min_spots, 30);
+    }
+
+    #[test]
+    fn poisson_local_overrides() {
+        let resolved = MASTER
+            .resolve(
+                &[],
+                &[
+                    "algorithm=poisson_local".into(),
+                    "poisson_local.sigma_strong=4".into(),
+                    "poisson_local.min_count=5".into(),
+                ],
+            )
+            .unwrap();
+        let threshold = Params::from_value(&resolved.value)
+            .unwrap()
+            .spotfinder
+            .threshold;
+        assert_eq!(threshold.algorithm, Algorithm::PoissonLocal);
+        assert_eq!(threshold.poisson_local.sigma_strong, 4.0);
+        assert_eq!(threshold.poisson_local.min_count, 5);
+        assert_eq!(threshold.dispersion.sigma_strong, 3.0);
     }
 
     #[test]

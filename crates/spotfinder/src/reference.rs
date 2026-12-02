@@ -282,6 +282,30 @@ struct FloatMoments {
     squares: f64,
 }
 
+/// Poisson local threshold on gain/pedestal-corrected values. The caller supplies
+/// the trusted mask evaluated on raw values, as for corrected dispersion.
+pub fn corrected_poisson_mask(
+    values: &[f64],
+    valid: &[bool],
+    width: usize,
+    p: &PoissonLocal,
+) -> Vec<bool> {
+    let mut table = vec![FloatMoments::default(); values.len()];
+    float_summed_area(values, valid, width, &mut table);
+    let k2g = p.k2g();
+    (0..values.len())
+        .map(|i| {
+            if !valid[i] || values[i] < f64::from(p.min_count) {
+                return false;
+            }
+            let FloatMoments { count, sum, .. } = float_window(&table, width, i, p.kernel_size);
+            let n = f64::from(count);
+            let d = values[i] * n - sum;
+            count > 0 && count >= p.min_local && d >= 0.0 && d * d >= k2g * (sum * n)
+        })
+        .collect()
+}
+
 /// DIALS' dispersion thresholds on corrected values. The trusted-range mask is
 /// supplied by the caller, since dxtbx evaluates it on the raw values.
 pub fn corrected_dispersion_mask(
@@ -512,6 +536,30 @@ pub fn dials_spots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrected_poisson_preserves_fractional_values_and_respects_the_raw_mask() {
+        let p = PoissonLocal {
+            kernel_size: (1, 1),
+            ..PoissonLocal::default()
+        };
+        let mut values = vec![0.99; 25];
+        values[12] = 4.1;
+        let mut valid = vec![true; 25];
+        // Truncating the background to integers would make this peak strong.
+        assert!(!corrected_poisson_mask(&values, &valid, 5, &p)[12]);
+
+        values[12] = 6.5;
+        let strong = corrected_poisson_mask(&values, &valid, 5, &p);
+        assert!(strong[12]);
+        assert_eq!(strong.iter().filter(|&&b| b).count(), 1);
+        valid[12] = false;
+        assert!(
+            corrected_poisson_mask(&values, &valid, 5, &p)
+                .iter()
+                .all(|&b| !b)
+        );
+    }
 
     #[test]
     fn corrected_dispersion_preserves_fractional_values_and_respects_the_raw_mask() {

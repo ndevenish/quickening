@@ -96,6 +96,31 @@ spotfinder
     algorithm = dispersion *dispersion_extended poisson_local
       .help = "The choice of algorithm. poisson_local is quicken's own (docs/spotfinding.md)"
       .type = choice
+    poisson_local
+      .help = "A pixel is strong if v >= m + k*sqrt(g*m), m the window mean."
+    {
+      kernel_size = 3 3
+        .help = "Half-sizes (slow, fast) of the window, as in DIALS: (2*ny+1) x (2*nx+1)"
+                "pixels for kernel_size = ny nx; at most 5 5."
+        .type = ints(size=2, value_min=0, value_max=5)
+        .expert_level = 2
+      sigma_strong = 3
+        .help = "k: standard deviations above the local mean."
+        .type = float(value_min=0)
+        .expert_level = 2
+      gain = None
+        .help = "g: noise gain in corrected pixel units (None = 1)."
+        .type = float(value_min=0, allow_none=True)
+        .expert_level = 2
+      min_local = 2
+        .help = "Minimum usable pixels in the window."
+        .type = int(value_min=0)
+        .expert_level = 2
+      min_count = 3
+        .help = "Minimum corrected pixel value for a strong pixel."
+        .type = int
+        .expert_level = 2
+    }
     dispersion
       .help = "Extensions to do dispersion threshold."
     {

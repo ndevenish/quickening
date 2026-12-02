@@ -500,6 +500,45 @@ useful part of the powder pattern.
 
 ---
 
+### FFT basis search
+
+The directional FFT reuses its scratch buffer and the search caches the
+fixed hemisphere grids. It computes angular coordinates only for directions
+that survive the score filter during grid sampling. A cheap squared-magnitude
+scan narrows the peak candidates. The final comparison uses the original
+hypotenuse calculation on bins within roundoff of the maximum, in channel
+order, to preserve the reported score and the first-maximum tie rule.
+
+On AVX2, the FFT grid sampler also projects each reflection onto four
+directions together and tracks their extrema in the same pass. Separate
+multiply and add instructions preserve the scalar dot product's rounding.
+Each direction then uses the same histogram and FFT code as the scalar
+path, in the original order. Direction refinement, short batches, and
+`QUICKEN_SIMD=scalar` use single-direction projections.
+
+### Real-space grid scoring on AVX2
+
+The real-space search caches its hemisphere directions. On AVX2 with FMA,
+it estimates four basis-vector scores at once using a range-reduced cosine
+polynomial. The fast path is limited to finite input whose component bounds
+keep every dot product within 3,072 turns and to at most 100,000 reflections.
+The comparison uses an error allowance of 1e-9 per reflection per score,
+covering polynomial truncation, range reduction, and accumulation. When two
+score intervals overlap, the comparison uses the original scalar cosine sums
+and preserves the original order for ties. Scalar scoring also serves CPUs
+without AVX2 and inputs outside these bounds. Use `QUICKEN_SIMD=scalar` to
+force scalar scoring when comparing results.
+
+### Profiling still indexing
+
+Set `QUICKEN_INDEX_PROFILE=1` when running `quicken index` with the usual
+arguments to log reflection loading and setup wall time. Each method attempt
+also logs the frame index, input spot count, success, and elapsed time spent
+on basis search, candidate generation and selection, candidate refinement, and
+joint refinement. Attempts on different workers overlap, so their times add up
+to worker time and can exceed wall time. Set the same variable on
+`quicken find_spots` to time writing its strong-reflection table.
+
 ## 5. Validation
 
 The powder likelihood is a `screen` feature, judged by usefulness
