@@ -18,6 +18,7 @@ use quicken_index::symmetry::SpaceGroup;
 use quicken_integrate::geometry::{PanelModel, Setup};
 use quicken_integrate::integrator::{self, Integrated, Strong, Symmetry};
 use quicken_integrate::model::Kind;
+use quicken_integrate::radial::RadialProfile;
 use quicken_integrate::shoebox::{BackgroundModel, PanelImage};
 use quicken_reflection::refl;
 use quicken_reflection::table::{Column, ReflectionTable};
@@ -357,23 +358,49 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 };
                 let (h, w) = source.shape();
                 let map = source.value_map();
+                let frame_of = |j: &Job| Frame {
+                    buf: &buf,
+                    map,
+                    mask: mask.as_deref(),
+                    trusted: j.setup.panels[0].trusted_range,
+                    correction: j.correction,
+                    size: (w, h),
+                };
+                // One radial profile per image and setup: the profile depends on the
+                // beam centre and the pixel correction, both fixed by the shared setup
+                // (beam, detector), so crystals on one image share it.
+                let radial_start = profile.then(std::time::Instant::now);
+                let mut radial: HashMap<usize, Result<RadialProfile, String>> =
+                    HashMap::new();
+                for &k in members {
+                    let j = &jobs[k];
+                    if j.background == BackgroundModel::Radial {
+                        radial.entry(std::sync::Arc::as_ptr(&j.setup).addr()).or_insert_with(|| {
+                            integrator::radial_profile(&j.setup, &[&frame_of(j)])
+                        });
+                    }
+                }
+                if let Some(t) = radial_start.filter(|_| !radial.is_empty()) {
+                    info!(
+                        "integration image frame={} radial_profiles={} radial_s={:.6}",
+                        frame + 1, radial.len(), t.elapsed().as_secs_f64(),
+                    );
+                }
                 members
                     .par_iter()
                     .map(|&k| {
                         let j = &jobs[k];
                         let mut ip = ip.clone();
                         ip.background = j.background;
-                        let image = Frame {
-                            buf: &buf,
-                            map,
-                            mask: mask.as_deref(),
-                            trusted: j.setup.panels[0].trusted_range,
-                            correction: j.correction,
-                            size: (w, h),
+                        let image = frame_of(j);
+                        let radial = match radial.get(&std::sync::Arc::as_ptr(&j.setup).addr()) {
+                            Some(Err(e)) => return (k, Err(e.clone())),
+                            Some(Ok(p)) => Some(p),
+                            None => None,
                         };
                         let mut timing = integrator::Profile::default();
                         let result = integrator::integrate_profiled(
-                            &j.setup, &[&image], j.a, &j.sym, &j.spots, &ip,
+                            &j.setup, &[&image], j.a, &j.sym, &j.spots, &ip, radial,
                             profile.then_some(&mut timing),
                         );
                         if profile {

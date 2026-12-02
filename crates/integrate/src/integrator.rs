@@ -172,10 +172,17 @@ pub fn integrate(
     spots: &[Strong],
     params: &Params,
 ) -> Result<Integrated, String> {
-    integrate_profiled(setup, image, a, sym, spots, params, None)
+    let radial = match params.background {
+        BackgroundModel::Radial => Some(radial_profile(setup, image)?),
+        _ => None,
+    };
+    integrate_profiled(setup, image, a, sym, spots, params, radial.as_ref(), None)
 }
 
-/// Integrate a single still crystal and optionally time its stages.
+/// Integrate a single still crystal and optionally time its stages. `radial` is the
+/// image's [`radial_profile`], required by the `Radial` background and ignored otherwise:
+/// crystals on one image share it.
+#[allow(clippy::too_many_arguments)]
 pub fn integrate_profiled(
     setup: &Setup,
     image: &[&dyn PanelImage],
@@ -183,10 +190,12 @@ pub fn integrate_profiled(
     sym: &Symmetry,
     spots: &[Strong],
     params: &Params,
+    radial: Option<&RadialProfile>,
     mut profile: Option<&mut Profile>,
 ) -> Result<Integrated, String> {
-    let radial = radial_profile(setup, image, params)?;
-    let radial = radial.as_ref();
+    if params.background == BackgroundModel::Radial && radial.is_none() {
+        return Err("the radial background needs the image's radial profile".into());
+    }
     let mut a = a;
     let mut init: Vec<Strong> = spots.to_vec();
     let mut model: Option<Mosaicity> = None;
@@ -361,23 +370,16 @@ pub fn integrate_profiled(
     })
 }
 
-/// The image's radial background profile, if `params` asks for one: around the beam
+/// The image's radial background profile, for the `Radial` background: around the beam
 /// centre, so a single panel the beam meets is needed.
-fn radial_profile(
-    setup: &Setup,
-    image: &[&dyn PanelImage],
-    params: &Params,
-) -> Result<Option<RadialProfile>, String> {
-    if params.background != BackgroundModel::Radial {
-        return Ok(None);
-    }
+pub fn radial_profile(setup: &Setup, image: &[&dyn PanelImage]) -> Result<RadialProfile, String> {
     if image.len() != 1 || setup.panels.len() != 1 {
         return Err("the radial background supports single-panel detectors only".into());
     }
     let centre = setup.panels[0]
         .ray_px(setup.s0)
         .ok_or("the direct beam does not meet the panel")?;
-    RadialProfile::build(image[0], centre).map(Some)
+    RadialProfile::build(image[0], centre)
 }
 
 fn volume(a: &M3) -> f64 {

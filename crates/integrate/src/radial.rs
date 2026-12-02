@@ -160,17 +160,28 @@ pub(crate) fn radial_background(
     if count < 2 {
         return Err(format!("{count} background pixels"));
     }
-    if model <= 0.0 || data < 0.0 {
-        return Err("negative background mean".into());
-    }
-    let scale = data / model;
-    let h = sb.data.len() / w;
-    let factor = gradient_factor(sb, &prof, w, h, count).unwrap_or_else(|| vec![scale; w * h]);
-    for ((b, &p), f) in sb.background.iter_mut().zip(&prof).zip(&factor) {
-        *b = (f * p) as f32;
+    // As `simple` (and DIALS): fill the shoebox before checking the minimum count and
+    // rejecting a negative level. Where the profile cannot be scaled (a negative level,
+    // or a non-positive profile), the fill is the constant mean `simple` would use.
+    let mean = data / count as f64;
+    if model > 0.0 && data >= 0.0 {
+        let scale = data / model;
+        let h = sb.data.len() / w;
+        let factor = gradient_factor(sb, &prof, w, h, count).unwrap_or_else(|| vec![scale; w * h]);
+        for ((b, &p), f) in sb.background.iter_mut().zip(&prof).zip(&factor) {
+            *b = (f * p) as f32;
+        }
+    } else {
+        sb.background.fill(mean as f32);
     }
     if count < min_pixels {
         return Err(format!("{count} background pixels"));
+    }
+    if mean < 0.0 {
+        return Err("negative background mean".into());
+    }
+    if model <= 0.0 {
+        return Err("non-positive radial profile".into());
     }
     Ok(())
 }
@@ -390,5 +401,7 @@ mod tests {
         let mut sb = shoebox_on(&image(1.0), 100, 40);
         sb.data.fill(-1.0);
         assert!(radial_background(&mut sb, &profile, 10).is_err());
+        // Filled with the (negative) mean before the rejection, as `simple` does.
+        assert!(sb.background.iter().all(|&b| b == -1.0));
     }
 }
