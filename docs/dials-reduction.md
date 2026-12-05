@@ -476,7 +476,7 @@ Each item: what it does, its size in DIALS, and an assessment.
    cycle, not O(N²). Then the cut, and rescaling in a loop. **Easy to moderate**, once 6
    and 8 exist.
 
-8. **`quicken merge`** — §6. It needs:
+8. **`quicken merge`** — §6 (work packets: [merge plan](quicken-merge-plan.md)). It needs:
    - the merge-input stage (§3.6 step 3: trim, d from the best cell, filter): small;
    - merging equivalents, normal and anomalous: small, given the ASU of item 6;
    - iotbx merging statistics: equal-volume binning, the complete set per bin

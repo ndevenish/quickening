@@ -103,8 +103,13 @@ CcP replay remain (parity doc, "Packet 7: full Helsinki (PAL)").
     Remaining: drop one of the duplicate `scale_asu_oracle.{npy,raw}` test files.
 11. **Docs.** `docs/quicken-scale-parity.md` has grown into a lab notebook with stale states
     ("(re-run needed)", TEMP debug prints, `/tmp/cap5b-*` paths) and repeated facts.
-    Reduce it to the contract, commands and current results, move history to git, and list
-    the scaling docs in `CLAUDE.md`.
+    Reduce it to the contract, commands and current results, and move history to git.
+    (`CLAUDE.md` now lists the scaling docs.)
+
+## Next: `quicken merge`
+
+The [merge plan](quicken-merge-plan.md) has the work packets (decided 2026-12-06, after the
+full Helsinki replay showed merging is now the larger cost).
 
 ## After parity
 
