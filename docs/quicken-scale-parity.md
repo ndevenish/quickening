@@ -848,3 +848,29 @@ output-build (~18–23 %), write-outputs (~15–16 %), prepare (~12–16 %), and
 error-fits (~8–9 % each) dominate; the three pass-1/2/3 and outlier rejects
 are each a few percent. Error-fit and pass costs scale roughly linearly with
 observations (CcP→Helsinki ≈ 2×, Helsinki→error-fit cases ≈ 2–3×).
+
+### Streaming I/O (2026-12-05)
+
+`quicken scale` reads each `.expt` once. Preparation decodes only
+`scaling::PREPARE_COLUMNS` of each `.refl`, one pair at a time. The output
+re-reads one pair at a time, decoding only the kept columns, and appends its
+rows to `refl::TableWriter`, which writes chunk by chunk. No input table and no
+whole output table is held in memory. The outputs are column-for-column
+identical to the earlier whole-table writer. Peak RSS (`/usr/bin/time`),
+release build, same machine:
+
+| Fixture | Before | After |
+| --- | ---: | ---: |
+| CcP | 63 MB | 45 MB |
+| Helsinki | 126 MB | 81 MB |
+| CcP error-fit | 180 MB | 107 MB |
+| Helsinki error-fit | 381 MB | 180 MB |
+
+Wall time on Helsinki error-fit fell from 1.22 s to 0.86 s (median of three).
+
+Across the fixtures the marginal cost falls from about 1,340 to about 520 bytes
+per observation. These fixtures have two pairs, so one pair is half the data
+and per-pair buffers are still a large share of that figure. With the 72
+Helsinki or 305 CcP pairs, the per-pair share becomes small. Measure the real
+figure in packet 7.
+

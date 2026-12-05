@@ -59,16 +59,14 @@ packet it must close before. Do them in this order; strike an item through when 
 
 **Before packet 7 (full PAL replays)**
 
-5. **Streaming I/O and memory.** `run()` reads every `.expt`/`.refl` in full and holds all
-   tables for the whole run, and `prepare_pairs` then reads every pair again. Packet 2
-   intended one pair at a time. Full Helsinki is ~100M rows (about 1,500 per crystal), so
-   holding the input tables alone threatens the 64 GiB target. Read each pair once to
-   prepare; at output, re-read one pair at a time and gather typed columns directly
-   (drop the `Vec<Cell>` intermediate, which doubles a column transiently).
+5. ~~**Streaming I/O and memory.**~~ Done: each `.expt` is read once, preparation and
+   output each read one `.refl` at a time and only the columns they use, and the output
+   streams through `refl::TableWriter`. Peak RSS on the largest fixture fell from 381 to
+   180 MB (parity doc, "Streaming I/O").
 6. **One grouping structure.** Grouping is built four times: `groups::build` once,
    `KbObjective::build` from scratch each fit pass, a scoped map in
-   `dataset_outlier_pass`, and `groups::build(anomalous=true)` plus a `HashMap` of sums in
-   `error_model_input` each error pass. Packet 3's stable, mask-reusable structure is
+   `pipeline::Run::dataset_round`, and `groups::build(anomalous=true)` in
+   `pipeline::error_model_input` each error pass. Packet 3's stable, mask-reusable structure is
    barely used (and its `obs_fit` goes stale after rejection). Build the non-anomalous
    and anomalous groupings once and derive the fit/outlier/error-model views as masks,
    keeping the DIALS block row order where the objective needs it for parity.

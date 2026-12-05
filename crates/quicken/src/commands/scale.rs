@@ -67,9 +67,6 @@ const KEEP_COLUMNS: &[&str] = &[
     "xyzobs.px.variance",
 ];
 
-/// Columns whose input values are replaced by the output's rewritten values.
-const REWRITTEN_COLUMNS: &[&str] = &["flags", "id", "imageset_id"];
-
 /// The alternating-pairs loader: `(.expt, .refl)` pairs, two files each.
 fn load_pairs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     if inputs.is_empty() {
@@ -273,125 +270,6 @@ fn scaled_flags(obs_flags: u64, suitable: bool, outlier: bool, isf: f64) -> u64 
     f
 }
 
-/// A type-erased cell for the verbatim columns (the source table's column
-/// type is recovered from the first cell).
-#[derive(Clone, Debug)]
-enum Cell {
-    Int(i32),
-    U64(u64),
-    F64(f64),
-    V3([f64; 3]),
-    I6([i32; 6]),
-    Miller([i32; 3]),
-    Bool(bool),
-}
-
-fn cell_of(col: &Column, row: usize) -> Cell {
-    match col {
-        Column::Int(v) => Cell::Int(v[row]),
-        Column::SizeT(v) => Cell::U64(v[row]),
-        Column::Double(v) => Cell::F64(v[row]),
-        Column::Vec3Double(v) => Cell::V3(v[row]),
-        Column::Int6(v) => Cell::I6(v[row]),
-        Column::MillerIndex(v) => Cell::Miller(v[row]),
-        Column::Bool(v) => Cell::Bool(v[row]),
-        Column::Shoebox(_) => panic!("unsupported column type: Shoebox"),
-    }
-}
-
-fn cells_to_column(cells: Vec<Cell>) -> Result<Column, String> {
-    let column = match cells.first() {
-        Some(Cell::Int(_)) => Column::Int(
-            cells
-                .into_iter()
-                .map(|c| match c {
-                    Cell::Int(v) => v,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        ),
-        Some(Cell::U64(_)) => Column::SizeT(
-            cells
-                .into_iter()
-                .map(|c| match c {
-                    Cell::U64(v) => v,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        ),
-        Some(Cell::F64(_)) => Column::Double(
-            cells
-                .into_iter()
-                .map(|c| match c {
-                    Cell::F64(v) => v,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        ),
-        Some(Cell::V3(_)) => Column::Vec3Double(
-            cells
-                .into_iter()
-                .map(|c| match c {
-                    Cell::V3(v) => v,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        ),
-        Some(Cell::I6(_)) => Column::Int6(
-            cells
-                .into_iter()
-                .map(|c| match c {
-                    Cell::I6(v) => v,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        ),
-        Some(Cell::Miller(_)) => Column::MillerIndex(
-            cells
-                .into_iter()
-                .map(|c| match c {
-                    Cell::Miller(v) => v,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        ),
-        Some(Cell::Bool(_)) => Column::Bool(
-            cells
-                .into_iter()
-                .map(|c| match c {
-                    Cell::Bool(v) => v,
-                    _ => unreachable!(),
-                })
-                .collect(),
-        ),
-        None => Column::Double(Vec::new()),
-    };
-    Ok(column)
-}
-
-/// Copy one verbatim column across every dataset's observations. `Ok(None)` if
-/// no input table has the column; an error if a single pair is missing it.
-fn collect_verbatim(
-    tables: &[ReflectionTable],
-    name: &str,
-    prepared: &quicken::scaling::Prepared,
-    layout: &Layout,
-) -> Result<Option<Vec<Cell>>, String> {
-    if !tables.iter().any(|t| t.get(name).is_some()) {
-        return Ok(None);
-    }
-    let mut cells = Vec::with_capacity(layout.total);
-    for flat in 0..layout.total {
-        let obs = layout.obs(prepared, flat);
-        let (pair, row) = (obs.source.pair, obs.source.row);
-        let col = tables[pair]
-            .get(name)
-            .ok_or_else(|| format!("{name:?} is missing from pair {pair}'s reflection table"))?;
-        cells.push(cell_of(col, row));
-    }
-    Ok(Some(cells))
-}
-
 /// A fresh KB scaling model JSON for the final fits, matching DIALS's
 /// serialized KB format (scale and decay each carrying one parameter).
 fn kb_scaling_model(k: f64, b: f64, a: f64, b_err: f64) -> serde_json::Value {
@@ -513,102 +391,114 @@ fn build_expt(
     Ok(out)
 }
 
-/// Build the scaled `.refl` table: input columns preserved verbatim (flags,
-/// id and imageset_id rewritten) plus the five output columns. Row order is
-/// the prepared order (dataset order, then input order); `original_index` is
-/// the dense per-experiment 0-based position.
-fn build_refl(
-    tables: &[ReflectionTable],
+/// Write the scaled `.refl`: the input's [`KEEP_COLUMNS`] verbatim plus the
+/// rewritten `flags`, `id`, `imageset_id` and the output columns. Rows are in
+/// prepared order (dataset order, then input order), so each input pair's rows
+/// are contiguous: the pairs are re-read one at a time, decoding only the kept
+/// columns, and streamed to the file. `original_index` is the dense
+/// per-experiment 0-based position.
+fn write_refl(
+    path: &Path,
+    refls: &[PathBuf],
     prepared: &quicken::scaling::Prepared,
     layout: &Layout,
     per_dataset_imageset: &[usize],
     fitted: &[(f64, f64)],
-    error_a: f64,
-    error_b: f64,
-) -> Result<ReflectionTable, String> {
-    let mut table = ReflectionTable::new();
-
-    // Verbatim columns.
-    for &name in KEEP_COLUMNS {
-        if REWRITTEN_COLUMNS.contains(&name) {
+    (error_a, error_b): (f64, f64),
+) -> Result<usize, String> {
+    let identifiers: BTreeMap<u64, String> = prepared
+        .datasets
+        .iter()
+        .enumerate()
+        .map(|(j, d)| (j as u64, d.identifier.clone()))
+        .collect();
+    let mut writer =
+        refl::TableWriter::create(path, layout.total, &identifiers).map_err(|e| e.to_string())?;
+    let mut flat = 0;
+    for (pair, refl_path) in refls.iter().enumerate() {
+        // This pair's flats: the contiguous run whose observations come from it.
+        let first = flat;
+        while flat < layout.total && layout.obs(prepared, flat).source.pair == pair {
+            flat += 1;
+        }
+        if flat == first {
             continue;
         }
-        if let Some(cells) = collect_verbatim(tables, name, prepared, layout)? {
-            let col = cells_to_column(cells)?;
-            table.insert(name, col)?;
+        let flats = first..flat;
+        let mut tables = refl::read_columns(refl_path, |name| KEEP_COLUMNS.contains(&name))
+            .map_err(|e| format!("{}: {e}", refl_path.display()))?;
+        if tables.len() != 1 {
+            return Err(format!(
+                "{}: expected one reflection table",
+                refl_path.display()
+            ));
         }
+        let input = tables.pop().unwrap();
+        let rows: Vec<usize> = flats
+            .clone()
+            .map(|f| layout.obs(prepared, f).source.row)
+            .collect();
+        let mut part = ReflectionTable::new();
+        for (name, column) in input.columns() {
+            part.insert(name, column.select(&rows))?;
+        }
+        drop(input);
+
+        let n = rows.len();
+        let mut variances = Vec::with_capacity(n);
+        let mut intensities = Vec::with_capacity(n);
+        let mut id = Vec::with_capacity(n);
+        let mut imageset_id = Vec::with_capacity(n);
+        let mut original_index = Vec::with_capacity(n);
+        let mut inverse_scale = Vec::with_capacity(n);
+        let mut flags_v = Vec::with_capacity(n);
+        for f in flats {
+            let dataset = layout.dataset_of[f];
+            let obs = layout.obs(prepared, f);
+            let prep_excluded =
+                obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
+            let isf = if prep_excluded {
+                obs.inverse_scale
+            } else {
+                kb_scale(obs.d, fitted[dataset])
+            };
+            variances.push(obs.variance);
+            intensities.push(obs.intensity);
+            id.push(dataset as i32);
+            imageset_id.push(per_dataset_imageset[dataset] as i32);
+            original_index.push(layout.pos_in_dataset[f] as u64);
+            inverse_scale.push(isf);
+            flags_v.push(scaled_flags(obs.flags, obs.suitable(), obs.outlier, isf));
+        }
+        let adjusted = error_model::output_adjusted_variance(
+            error_a,
+            error_b,
+            &variances,
+            &intensities,
+            &[],
+            &[],
+            0,
+        );
+        part.insert("flags", Column::SizeT(flags_v))?;
+        part.insert("id", Column::Int(id))?;
+        part.insert("imageset_id", Column::Int(imageset_id))?;
+        part.insert("original_index", Column::SizeT(original_index))?;
+        part.insert("inverse_scale_factor", Column::Double(inverse_scale))?;
+        part.insert(
+            "inverse_scale_factor_variance",
+            Column::Double(vec![0.0; n]),
+        )?;
+        part.insert("intensity.scale.value", Column::Double(intensities))?;
+        part.insert("intensity.scale.variance", Column::Double(adjusted))?;
+        writer
+            .append(&part)
+            .map_err(|e| format!("{}: {e}", refl_path.display()))?;
     }
-
-    let total = layout.total;
-    let n_datasets = prepared.datasets.len();
-
-    let variances: Vec<f64> = (0..total)
-        .map(|flat| layout.obs(prepared, flat).variance)
-        .collect();
-    let intensities: Vec<f64> = (0..total)
-        .map(|flat| layout.obs(prepared, flat).intensity)
-        .collect();
-    let adjusted = error_model::output_adjusted_variance(
-        error_a,
-        error_b,
-        &variances,
-        &intensities,
-        &[],
-        &[],
-        0,
-    );
-
-    let mut id: Vec<i32> = Vec::with_capacity(total);
-    let mut imageset_id: Vec<i32> = Vec::with_capacity(total);
-    let mut original_index: Vec<u64> = Vec::with_capacity(total);
-    let mut scaled_value: Vec<f64> = Vec::with_capacity(total);
-    let mut scaled_variance: Vec<f64> = Vec::with_capacity(total);
-    let mut inverse_scale: Vec<f64> = Vec::with_capacity(total);
-    let mut inverse_scale_variance: Vec<f64> = Vec::with_capacity(total);
-    let mut flags_v: Vec<u64> = Vec::with_capacity(total);
-
-    let mut identifiers = BTreeMap::new();
-    let mut pos_in_dataset = vec![0usize; n_datasets];
-    for flat in 0..total {
-        let dataset_idx = layout.dataset_of[flat];
-        let obs = layout.obs(prepared, flat);
-        let dataset = &prepared.datasets[dataset_idx];
-        let prep_excluded =
-            obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
-        let isf = if prep_excluded {
-            obs.inverse_scale
-        } else {
-            kb_scale(obs.d, fitted[dataset_idx])
-        };
-        let f = scaled_flags(obs.flags, obs.suitable(), obs.outlier, isf);
-        id.push(dataset_idx as i32);
-        imageset_id.push(per_dataset_imageset[dataset_idx] as i32);
-        original_index.push(pos_in_dataset[dataset_idx] as u64);
-        pos_in_dataset[dataset_idx] += 1;
-        scaled_value.push(obs.intensity);
-        scaled_variance.push(adjusted[flat]);
-        inverse_scale.push(isf);
-        inverse_scale_variance.push(0.0);
-        flags_v.push(f);
-        let _ = identifiers
-            .entry(dataset_idx as u64)
-            .or_insert_with(|| dataset.identifier.clone());
+    if flat != layout.total {
+        return Err("prepared observations are not grouped by input pair".into());
     }
-
-    table.insert("flags", Column::SizeT(flags_v))?;
-    table.insert("id", Column::Int(id))?;
-    table.insert("imageset_id", Column::Int(imageset_id))?;
-    table.insert("original_index", Column::SizeT(original_index))?;
-    table.insert("inverse_scale_factor", Column::Double(inverse_scale))?;
-    table.insert(
-        "inverse_scale_factor_variance",
-        Column::Double(inverse_scale_variance),
-    )?;
-    table.insert("intensity.scale.value", Column::Double(scaled_value))?;
-    table.insert("intensity.scale.variance", Column::Double(scaled_variance))?;
-    table.identifiers = identifiers;
-
-    Ok(table)
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(layout.total)
 }
 
 /// The `quicken scale` command.
@@ -625,19 +515,9 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
             dx2rs::serialize::read(expt).map_err(|e| format!("{}: {e}", expt.display()))
         })
         .collect::<Result<_, _>>()?;
-    let refl_tables: Vec<ReflectionTable> = pairs
-        .iter()
-        .map(|(_, refl)| {
-            let mut tables = refl::read(refl).map_err(|e| format!("{}: {e}", refl.display()))?;
-            if tables.len() != 1 {
-                return Err(format!("{}: expected one reflection table", refl.display()));
-            }
-            Ok(tables.pop().unwrap())
-        })
-        .collect::<Result<_, _>>()?;
-
     tally.stage("load");
-    let mut prepared = quicken::scaling::prepare_pairs(&pairs)?;
+    let refls: Vec<PathBuf> = pairs.iter().map(|(_, refl)| refl.clone()).collect();
+    let mut prepared = quicken::scaling::prepare(&lists, &refls)?;
     let n_datasets = prepared.datasets.len();
     let total: usize = prepared.datasets.iter().map(|d| d.observations.len()).sum();
     info!(
@@ -707,15 +587,6 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         per_dataset_imageset.push(pair_iset_start[p] + iset);
     }
 
-    let out_table = build_refl(
-        &refl_tables,
-        &prepared,
-        &layout,
-        &per_dataset_imageset,
-        &fitted3,
-        af,
-        bf,
-    )?;
     let out_expt = build_expt(&lists, &prepared, &fitted3, af, bf)?;
 
     // Warning: rows re-excluded for scaling that were not already bad.
@@ -740,9 +611,16 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
 
     let out_refl_path = PathBuf::from(&params.output.reflections);
     let out_expt_path = PathBuf::from(&params.output.experiments);
-    let n_rows = out_table.nrows();
-    refl::write(&out_refl_path, &[out_table])
-        .map_err(|e| format!("{}: {e}", out_refl_path.display()))?;
+    let n_rows = write_refl(
+        &out_refl_path,
+        &refls,
+        &prepared,
+        &layout,
+        &per_dataset_imageset,
+        &fitted3,
+        (af, bf),
+    )
+    .map_err(|e| format!("{}: {e}", out_refl_path.display()))?;
     let file = std::fs::File::create(&out_expt_path)
         .map_err(|e| format!("{}: {e}", out_expt_path.display()))?;
     dx2rs::serialize::to_writer(&out_expt, file)

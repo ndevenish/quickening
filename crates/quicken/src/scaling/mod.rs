@@ -10,6 +10,7 @@ pub mod refinery;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use dx2rs::ExperimentList;
 use dx2rs::model::ExperimentKind;
 use quicken_reflection::{Column, ReflectionTable, flags};
 
@@ -112,23 +113,60 @@ pub struct Prepared {
     pub dropped: Vec<String>,
 }
 
-/// Read one pair at a time. Numeric reflection IDs are local to the pair.
+/// The reflection columns preparation reads; the rest are not decoded.
+pub const PREPARE_COLUMNS: &[&str] = &[
+    "id",
+    "flags",
+    "miller_index",
+    "intensity.sum.value",
+    "intensity.sum.variance",
+    "d",
+    "lp",
+    "qe",
+    "dqe",
+    "partiality",
+    "partiality.inv.variance",
+    "partial_id",
+    "intensity.prf.variance",
+    "intensity.scale.variance",
+    "inverse_scale_factor",
+];
+
+/// Read the experiment lists, then [`prepare`] the pairs.
 pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<Prepared, String> {
-    if pairs.is_empty() {
+    let lists = pairs
+        .iter()
+        .map(|(expt, _)| {
+            let expt = expt.as_ref();
+            dx2rs::serialize::read(expt).map_err(|e| format!("{}: {e}", expt.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let refls: Vec<&Path> = pairs.iter().map(|(_, refl)| refl.as_ref()).collect();
+    prepare(&lists, &refls)
+}
+
+/// Prepare the observations of paired experiment lists and reflection files,
+/// reading one reflection file at a time and only [`PREPARE_COLUMNS`]. Numeric
+/// reflection IDs are local to the pair.
+pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<Prepared, String> {
+    if lists.is_empty() {
         return Err("scaling requires at least one input pair".into());
     }
+    if lists.len() != refls.len() {
+        return Err("expected one reflection file per experiment list".into());
+    }
     let mut prepared = Prepared {
-        files: pairs.len(),
+        files: lists.len(),
         ..Default::default()
     };
     let mut seen = HashSet::new();
     let mut space_group = None;
     let mut warm_state = None;
-    for (pair, (expt, refl)) in pairs.iter().enumerate() {
-        let expt = expt.as_ref();
+    for (pair, (list, refl)) in lists.iter().zip(refls).enumerate() {
         let refl = refl.as_ref();
-        let list = dx2rs::serialize::read(expt).map_err(|e| e.to_string())?;
-        let mut tables = quicken_reflection::refl::read(refl).map_err(|e| e.to_string())?;
+        let mut tables =
+            quicken_reflection::refl::read_columns(refl, |name| PREPARE_COLUMNS.contains(&name))
+                .map_err(|e| e.to_string())?;
         if tables.len() != 1 {
             return Err(format!(
                 "{} must contain one reflection table",
@@ -154,8 +192,7 @@ pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<P
             .collect();
         if ids.len() != table.identifiers.len() || ids.len() != list.len() {
             return Err(format!(
-                "{} and {} have inconsistent identifier maps",
-                expt.display(),
+                "{} and its experiment list (pair {pair}) have inconsistent identifier maps",
                 refl.display()
             ));
         }
