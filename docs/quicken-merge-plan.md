@@ -28,8 +28,9 @@ quicken merge scaled.expt scaled.refl \
   so xia2 can call it per merge group. Both are front ends to one observation stream
   (Design), so other sources can be added without touching the merge.
 - **Size**: the normal case is 400k crystals or more, up to millions (~1,600 observations
-  per crystal on Helsinki, so 0.65 to several billion observations). Memory must not grow
-  with the observation count.
+  per crystal on Helsinki, so 0.65 to several billion observations). The merge itself
+  holds nothing per observation. The only per-observation memory is the optional 12 B
+  buffer for the R factors (Design), which can be turned off or bounded.
 - **Parameters**: `dials.merge`'s names. Settings that change the numbers: `d_min`,
   `d_max`, `best_unit_cell` (default: median cell), `partiality_threshold` (default 0.4;
   xia2 passes 0.25), `combine_partials` (xia2: False), `anomalous` (True),
@@ -83,7 +84,8 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
 - **Observation stream.** The merge core consumes batches of
   (crystal key, Miller index, intensity, σ) that have already passed the filter. Readers
   for scaled `.refl` pairs and for `group_*` tables are the first two sources. A source
-  must be re-readable only if the R factors are wanted (pass 2, below).
+  must be re-readable only if pass 2 has to re-read it (R factors wanted and the retained
+  buffer over its limit, below).
 - **ASU table.** The unique reflections within the d limits are enumerated up front (the
   complete set, which the completeness statistics need anyway), with d, centric flag,
   epsilon and bin per entry. Each observation maps to its ASU index and Friedel sign
@@ -99,6 +101,11 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
   from pass 1, for Rmerge, Rmeas and Rpim only. `merging.r_factors=False` (a quicken
   parameter; default True, as DIALS reports them) skips the pass and leaves those entries
   empty in the JSON and table 1. They say little at multiplicities in the thousands.
+  Pass 2 does not re-read the input: pass 1 keeps what it needs (table slot with the
+  Friedel sign, and intensity: 12 B per observation, ~8 GB at 400k crystals and ~40 GB at
+  2M) in memory, in input order per file, and pass 2 replays that in parallel. Machines
+  with 350 GB are in regular use, so this is the default. `merging.retain_limit` (bytes)
+  bounds it. Above the limit pass 2 re-reads the input, with identical results.
 - **Half split.** Decided per row while it is held: a fixed hash of the crystal
   identifier picks the half, so all of a crystal's observations go to the same half. Where
   the input carries no identifier (`group_*` tables), hash (file ordinal, row). One
@@ -121,14 +128,14 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
 
 | Packet | Deliverable | Completion check |
 |---|---|---|
-| **1. Capture DIALS baselines** | Extend `tools/parity/scale_pal.py` (or a sibling `merge_pal.py`) to run `dials.merge` with recorded parameters on each fixture's DIALS `run-1/scaled.{expt,refl}` and dump checkpoints: the filtered rows (keys), the merged normal and anomalous arrays with redundancies, every merging-statistics bin, the CC½ fit with its input values, and the French–Wilson outputs. Capture both entry points, the `dials.merge` command and xia2's in-process `merge_scaled_array_to_mtz_with_report_collection` on `group_*` tables. Re-run the statistics with ~50 reseeded half splits and record the spread of per-bin CC½, Rsplit and the suggested limit: these are the statistical tolerances. Record the cctbx version. Agree the wall-time and RSS budgets for 400k and 2M crystals (provisional: RSS under 8 GB at any size). | Run twice: everything except the R-free flags is identical. Fixtures: the five scaling fixtures (ccp, helsinki, the two error-fit fixtures, ccp-partials), plus one with a centric space group and one small enough (<200 unique reflections) to take the flat-prior French–Wilson fallback. |
+| **1. Capture DIALS baselines** | Extend `tools/parity/scale_pal.py` (or a sibling `merge_pal.py`) to run `dials.merge` with recorded parameters on each fixture's DIALS `run-1/scaled.{expt,refl}` and dump checkpoints: the filtered rows (keys), the merged normal and anomalous arrays with redundancies, every merging-statistics bin, the CC½ fit with its input values, and the French–Wilson outputs. Capture both entry points, the `dials.merge` command and xia2's in-process `merge_scaled_array_to_mtz_with_report_collection` on `group_*` tables. Re-run the statistics with ~50 reseeded half splits and record the spread of per-bin CC½, Rsplit and the suggested limit: these are the statistical tolerances. Record the cctbx version. Agree the wall-time and RSS budgets for 400k and 2M crystals (provisional: RSS under 8 GB at any size with `merging.r_factors=False`, plus 12 B per observation with them). | Run twice: everything except the R-free flags is identical. Fixtures: the five scaling fixtures (ccp, helsinki, the two error-fit fixtures, ccp-partials), plus one with a centric space group and one small enough (<200 unique reflections) to take the flat-prior French–Wilson fallback. |
 | **2. Input and merged intensities** | The observation stream and its two readers. `quicken merge` takes the median cell, recomputes d, applies `filter_reflection_table(intensity_choice=scale)` (scaled, not bad, not outliers, inverse scale > 0, partiality ≥ threshold, d limits), builds the ASU table and runs pass 1 in parallel over files: weighted mean, σ = (Σw)^-½, redundancy, normal and anomalous. | Row keys identical to packet 1's filtered rows. Merged arrays and redundancies within rtol 1e-12 on every fixture. Bit-identical output for `nproc` 1, 2 and 8. RSS does not change when a fixture's input is given ten times over. |
 | **3. MTZ writer** | A minimal MTZ writer (header records, column types, one crystal/dataset at the mean wavelength, symmetry operators, cell; missing values as MTZ NaN), in its own module with no merge logic. Independent of packet 2, so it can run alongside. | Round trip through gemmi and iotbx: header, cell, space group, column labels and types match DIALS' `merged.mtz`. Write DIALS' own columns back out and compare value by value. |
 | **4. Merging statistics** | iotbx `dataset_statistics` as `ExtendedDatasetStatistics` uses it: equal-volume binning (20 bins), complete set per bin (absences, ASU, centrics), every statistic in `merging_stats` and `merging_stats_anom`, with the optional pass 2 for the R factors (`merging.r_factors`), the hashed half split for CC½ and Rsplit, and the `additional_stats` set. IHALF1/2 and NHALF1/2 into the MTZ. | Split-independent statistics within rtol 1e-10, every bin and overall. With `merging.r_factors=False` the input is read once and every other value is unchanged bit for bit. CC½, Rsplit within packet 1's reseeded spread. IHALF/NHALF consistent with IMEAN/N. Document each definition (singletons in Rmerge, which σ, CC½ significance, the split) next to the code. |
 | **5. Resolution estimate** | `resolution_cc_half(limit=0.3)` (DIALS `util/resolution_analysis.py`) and the cut statistics at the suggested limit when it is > 0.005 Å inside the data, rebinned from the per-reflection sums. | Fed DIALS' per-bin CC½, the suggested d_min is within rtol 1e-8. End to end, within packet 1's spread. Cut statistics as in packet 4, and a fixture where the fit fails (DIALS logs and omits the column). |
 | **6. French–Wilson and DANO** | DIALS' `french_wilson` (`algorithms/merging/french_wilson.py`): binning, expected intensities, acentric and centric posterior moments, the < 200-reflection flat-prior fallback, and the anomalous path (F± → F by merging, DANO/SIGDANO). | F, SIGF, F±, SIGF±, DANO, SIGDANO within rtol 1e-10, the rejected-reflection count identical, on every fixture including the centric and fallback ones. |
 | **7. Reports and remaining columns** | `merged.json`, the table-1 text in DIALS' layout, R-free flags (seeded; `fraction`, `max_free`, `n_shells`, lattice symmetry, relative to the complete set), and a decision on Wilson B: port mmtbx `wilson_scaling` (n_residues 200) or report a documented, simpler estimate. | `compare_scale_merge.py` passes on DIALS-scaled input for every fixture, with only FreeR_flag, the split-dependent columns (and Wilson B, if not ported) informational. xia2's regular expressions find both limits in the log. The free fraction and shell distribution match DIALS' to statistical tolerance. |
-| **8. Full-size acceptance** | Merge the full Helsinki `scaled.refl` (DIALS' and quicken's) and the full CcP output, against both DIALS' standalone `dials.merge` and xia2's in-process merges. Then synthetic 400k- and 2M-crystal inputs: a fixture's crystals replicated with new identifiers and noise, generated as a stream or as files. Report wall time, peak RSS, stage times and scaling with `nproc`, with and without the R-factor pass. | Helsinki and CcP: the parity checks at full size. Synthetic: completes within packet 1's budgets, RSS flat between 400k and 2M, merged intensities consistent with the source fixture's. Recorded in the parity doc. |
+| **8. Full-size acceptance** | Merge the full Helsinki `scaled.refl` (DIALS' and quicken's) and the full CcP output, against both DIALS' standalone `dials.merge` and xia2's in-process merges. Then synthetic 400k- and 2M-crystal inputs: a fixture's crystals replicated with new identifiers and noise, generated as a stream or as files. Report wall time, peak RSS, stage times and scaling with `nproc`, with and without the R-factor pass. | Helsinki and CcP: the parity checks at full size. Synthetic: completes within packet 1's budgets, RSS flat between 400k and 2M without the R factors and 12 B per observation above that with them, the retained and re-read pass 2 bit-identical, merged intensities consistent with the source fixture's. Recorded in the parity doc. |
 
 Packets 2 and 3 can run in parallel. Packet 4 needs 2. Packets 5 and 6 need 4 (5 reuses
 its sums, 6 its binning). Packet 7 needs all of them.
@@ -136,10 +143,9 @@ its sums, 6 its binning). Packet 7 needs all of them.
 ## Risks
 
 - **Reading is the cost.** With the arithmetic reduced to sums, time is decompressing and
-  filtering the input: ~160 GB of `scaled.refl` at 400k crystals, read twice when the R factors
-  are on. Read only the merge columns, parallelise by file, and measure the second pass
-  in packet 8. If it dominates, spill the filtered observations (~20 B each) in pass 1
-  and replay that, or make `merging.r_factors=False` the default above some size.
+  filtering the input: ~160 GB of `scaled.refl` at 400k crystals. Read only the merge columns
+  and parallelise by file. The input is read once: pass 2 replays the retained buffer
+  unless that exceeds `merging.retain_limit`. Measure both paths in packet 8.
 - **iotbx definitions.** The statistics have many small conventions (bins at the edges,
   centric handling in CCano, which σ ⟨I/σ⟩ uses, which mean Rmerge uses). Port each from
   the source, not from descriptions, and pin each with a fixture value.
