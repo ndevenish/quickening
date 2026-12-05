@@ -734,6 +734,11 @@ pub struct FitOutcome {
     pub error: Option<String>,
     pub final_a: f64,
     pub final_b: f64,
+    /// Refinement cycles run (each an `a` then a `b` refinement; at most 50).
+    pub cycles: usize,
+    /// Whether the cycles converged in `a`; if not, `a` is reset to 1.0 and
+    /// only `b` is refined (DIALS' fallback).
+    pub converged: bool,
     pub n_filtered: Option<usize>,
     pub bin_boundaries: Vec<f64>,
     pub refl_per_bin: Vec<f64>,
@@ -754,6 +759,8 @@ fn fail_outcome(msg: &str, a: f64, b: f64) -> FitOutcome {
         error: Some(msg.to_string()),
         final_a: a,
         final_b: b.abs(),
+        cycles: 0,
+        converged: false,
         n_filtered: None,
         bin_boundaries: Vec::new(),
         refl_per_bin: Vec::new(),
@@ -796,7 +803,9 @@ pub fn fit_error_model(input: &InputData) -> FitOutcome {
     let mut converged = false;
     let mut failed_msg: Option<String> = None;
 
+    let mut cycles = 0;
     for _cycle in 0..50 {
+        cycles += 1;
         // A refine
         let a_new = match refine_a(&model.sortedy, &model.sortedx, model.a) {
             Ok(v) => v,
@@ -847,7 +856,8 @@ pub fn fit_error_model(input: &InputData) -> FitOutcome {
         return fail_outcome(&msg, model.a, model.b);
     }
 
-    if converged && avals.last().copied().unwrap_or(0.0) > 0.4 {
+    let converged = converged && avals.last().copied().unwrap_or(0.0) > 0.4;
+    if converged {
         // Extra a-refine, then update.
         match refine_a(&model.sortedy, &model.sortedx, model.a) {
             Ok(v) => {
@@ -882,6 +892,8 @@ pub fn fit_error_model(input: &InputData) -> FitOutcome {
         error: None,
         final_a: model.a,
         final_b: model.b.abs(),
+        cycles,
+        converged,
         n_filtered: Some(model.filtered.size()),
         bin_boundaries: model.binner.bin_boundaries.clone(),
         refl_per_bin: model

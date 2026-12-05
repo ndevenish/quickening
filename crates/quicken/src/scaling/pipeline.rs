@@ -350,13 +350,12 @@ impl Run<'_> {
         fitted: &[(f64, f64)],
         policy: WeightPolicy,
     ) -> Result<(), String> {
-        let flats: Vec<usize> = self
-            .layout
-            .suitable
-            .iter()
-            .copied()
-            .filter(|&f| self.layout.dataset_of[f] == dataset)
-            .collect();
+        // The suitable rows are in dataset order, so the dataset's are one range.
+        let suitable = &self.layout.suitable;
+        let dataset_of = &self.layout.dataset_of;
+        let lo = suitable.partition_point(|&f| dataset_of[f] < dataset);
+        let hi = lo + suitable[lo..].partition_point(|&f| dataset_of[f] == dataset);
+        let flats = suitable[lo..hi].to_vec();
         if flats.is_empty() {
             return Ok(());
         }
@@ -442,6 +441,17 @@ impl Run<'_> {
         let input = error_model_input(self.prepared, &self.layout, &self.groups, fitted, seed);
         let outcome = error_model::fit_error_model(&input);
         let result = (outcome.final_a, outcome.final_b);
+        tracing::info!(
+            "error model fit: {} cycles, {}: a = {}, b = {}",
+            outcome.cycles,
+            if outcome.converged {
+                "converged"
+            } else {
+                "not converged (a reset to 1.0)"
+            },
+            outcome.final_a,
+            outcome.final_b
+        );
         if outcome.status != "ok" {
             tracing::info!(
                 "error model fit failed ({}): keeping ({}, {})",

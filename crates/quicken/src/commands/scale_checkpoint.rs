@@ -11,7 +11,8 @@
 //! - `outlier-N.json`: the round scope (`joint`, or `dataset` with its
 //!   identifier), the weight policy and per row `pair`, `row`, `intensity`,
 //!   `g`, `weight` and the round's `outlier` mask, in input order.
-//! - `error-N.json`: the seed, status, message and fitted `(a, b)`.
+//! - `error-N.json`: the seed, status, message, fitted `(a, b)`, the cycle
+//!   count and whether `a` converged.
 //! - `checkpoints.json`: the file counts.
 
 use std::io::{BufWriter, Write};
@@ -115,6 +116,8 @@ pub fn write(dir: &Path, prepared: &Prepared, trace: &Trace) -> Result<(), Strin
                 "error": o.error,
                 "a": o.final_a,
                 "b": o.final_b,
+                "cycles": o.cycles,
+                "converged": o.converged,
             }),
         )?;
     }
