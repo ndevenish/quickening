@@ -25,8 +25,6 @@
 //! The caller writes the outputs from the returned fits, error model and the
 //! updated outlier masks on the prepared observations.
 
-use std::collections::{BTreeSet, HashMap};
-
 use super::{Observation, Prepared, SourceRow, error_model, groups, objective, outlier, refinery};
 
 /// The error-model settings quicken implements (the dials.ssx_scale defaults).
@@ -363,13 +361,17 @@ impl Run<'_> {
             return Ok(());
         }
         let asu: Vec<[i32; 3]> = flats.iter().map(|&f| self.groups.obs_asu[f]).collect();
-        let unique: BTreeSet<[i32; 3]> = asu.iter().copied().collect();
-        let scoped: HashMap<[i32; 3], u32> = unique
+        // The dataset's own groups, renumbered in ASU order.
+        let scoped = groups::compact(
+            self.groups
+                .dataset_sorted(dataset)
+                .iter()
+                .map(|&f| self.groups.obs_group[f as usize]),
+        );
+        let group_of = flats
             .iter()
-            .enumerate()
-            .map(|(i, a)| (*a, i as u32))
+            .map(|&f| scoped.binary_search(&self.groups.obs_group[f]).unwrap() as u32)
             .collect();
-        let group_of = asu.iter().map(|a| scoped[a]).collect();
         let d = &self.prepared.datasets[dataset];
         let (unit_cell, identifier) = (d.unit_cell, d.identifier.clone());
         let asu_entry = Self::asu_entry(&d.space_group_hall_symbol)?;
@@ -396,9 +398,9 @@ impl Run<'_> {
 
     /// One LBFGS pass from `initial` under the weight policy.
     fn fit(&mut self, initial: &[f64], policy: WeightPolicy) -> Result<Vec<(f64, f64)>, String> {
-        let mut obj = objective::KbObjective::build(
+        let mut obj = objective::KbObjective::from_groups(
             self.prepared,
-            self.settings.anomalous,
+            &self.groups,
             self.settings.ih_blocks,
         )?;
         match policy {
@@ -437,7 +439,7 @@ impl Run<'_> {
     /// DIALS' `perform_error_optimisation` builds it. On failure the seed is
     /// kept, as DIALS leaves the scaling model's error model unchanged.
     fn error_fit(&mut self, fitted: &[(f64, f64)], seed: (f64, f64)) -> Result<(f64, f64), String> {
-        let input = error_model_input(self.prepared, &self.layout, fitted, seed)?;
+        let input = error_model_input(self.prepared, &self.layout, &self.groups, fitted, seed);
         let outcome = error_model::fit_error_model(&input);
         let result = (outcome.final_a, outcome.final_b);
         if outcome.status != "ok" {
@@ -528,33 +530,34 @@ pub fn scale(
 }
 
 /// The error-model input: the population (suitable ∧ ¬outlier) with per-row
-/// `Ih` over the population. The groups are anomalous, as DIALS always
-/// builds the error-model Ih table with `anomalous=True`.
+/// `Ih` over the population. The groups are the anomalous ones, as DIALS
+/// always builds the error-model Ih table with `anomalous=True`.
 fn error_model_input(
     prepared: &Prepared,
     layout: &Layout,
+    groups: &groups::Groups,
     fitted: &[(f64, f64)],
     (initial_a, initial_b): (f64, f64),
-) -> Result<error_model::InputData, String> {
-    let em_groups = groups::build(prepared, true)?;
+) -> error_model::InputData {
+    let group_of = &groups.anomalous_group;
     let population: Vec<usize> = layout
         .suitable
         .iter()
         .copied()
         .filter(|&f| !layout.obs(prepared, f).outlier)
         .collect();
-    let mut sums = vec![(0.0f64, 0.0f64); em_groups.group_asu.len()];
+    let mut sums = vec![(0.0f64, 0.0f64); groups.anomalous_groups];
     for &flat in &population {
         let obs = layout.obs(prepared, flat);
         let g = kb_scale(obs.d, fitted[layout.dataset_of[flat]]);
         let w = WeightPolicy::InvVar.row_weight(obs.intensity, obs.variance);
-        let s = &mut sums[em_groups.obs_group[flat] as usize];
+        let s = &mut sums[group_of[flat] as usize];
         s.0 += g * obs.intensity * w;
         s.1 += g * g * w;
     }
     let n_groups = population
         .iter()
-        .map(|&f| em_groups.obs_group[f] as usize + 1)
+        .map(|&f| group_of[f] as usize + 1)
         .max()
         .unwrap_or(0);
     let n = population.len();
@@ -581,7 +584,7 @@ fn error_model_input(
     let partiality = input.partiality.as_mut().unwrap();
     for &flat in &population {
         let obs = layout.obs(prepared, flat);
-        let group = em_groups.obs_group[flat];
+        let group = group_of[flat];
         let (sum_gi, sum_gsq) = sums[group as usize];
         input.key_pair.push(obs.source.pair as i64);
         input.key_source.push(obs.source.row as i64);
@@ -594,7 +597,7 @@ fn error_model_input(
         input.ih.push(sum_gi / sum_gsq);
         partiality.push(obs.partiality);
     }
-    Ok(input)
+    input
 }
 
 #[cfg(test)]

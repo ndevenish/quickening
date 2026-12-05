@@ -20,14 +20,8 @@
 //! Parameter order is `[k₀, B₀, k₁, B₁, …]` in dataset order; `nproc` (8 in the
 //! parity fixtures) is the DIALS `scaling_options.nproc` block count.
 
-use std::collections::{BTreeSet, HashMap};
-
-use quicken_index::scale_asu;
-
+use super::groups::{self, Groups, NO_GROUP};
 use super::{Observation, Prepared, SourceRow};
-
-/// The sentinel boundary DIALS appends after the last block.
-const SENTINEL: [i32; 3] = [10000, 10000, 10000];
 
 /// The joint KB objective over the prepared observations.
 #[derive(Debug)]
@@ -75,82 +69,77 @@ pub struct KbObjective {
 }
 
 impl KbObjective {
-    /// Build the fit-table layout from the prepared observations.
+    /// Build the fit-table layout from the prepared observations, grouping
+    /// them first. See [`KbObjective::from_groups`].
+    pub fn build(prepared: &Prepared, anomalous: bool, nproc: usize) -> Result<Self, String> {
+        Self::from_groups(prepared, &groups::build(prepared, anomalous)?, nproc)
+    }
+
+    /// Build the fit-table layout from the prepared observations and their
+    /// groups (which fix the anomalous setting).
     ///
     /// The rows are the fit observations of every dataset (see
     /// [`Observation::fit`]) in the DIALS `IhTable` order: block-major, then
     /// dataset order, then stable ASU order within each dataset's block chunk.
-    pub fn build(prepared: &Prepared, anomalous: bool, nproc: usize) -> Result<Self, String> {
-        let asu = scale_asu::entry(&prepared.space_group_hall_symbol).ok_or_else(|| {
-            format!(
-                "no asymmetric unit for {}",
-                prepared.space_group_hall_symbol
-            )
-        })?;
+    /// The fit groups are the groups with a fit member, renumbered in ASU
+    /// order; the blocks split them into `min(nproc, n)` equal-count ranges.
+    pub fn from_groups(prepared: &Prepared, groups: &Groups, nproc: usize) -> Result<Self, String> {
         if nproc == 0 {
             return Err("objective requires at least one block".into());
         }
-        // Fit rows per dataset, with ASU indices, in observation order.
-        let mut per_dataset: Vec<Vec<(usize, [i32; 3])>> =
-            Vec::with_capacity(prepared.datasets.len());
-        let mut unique: BTreeSet<[i32; 3]> = BTreeSet::new();
+        let mut starts = Vec::with_capacity(prepared.datasets.len());
+        let mut start = 0usize;
         for dataset in &prepared.datasets {
-            let mut rows = Vec::new();
-            for (i, obs) in dataset.observations.iter().enumerate() {
-                if obs.fit() {
-                    let a = asu.map(obs.hkl, anomalous);
-                    rows.push((i, a));
-                    unique.insert(a);
-                }
-            }
-            per_dataset.push(rows);
+            starts.push(start);
+            start += dataset.observations.len();
         }
-        let n_unique = unique.len();
+        let observation =
+            |j: usize, flat: u32| &prepared.datasets[j].observations[flat as usize - starts[j]];
+        // Each dataset's fit rows in stable ASU order: the fit subset of its
+        // group-sorted suitable rows (fit rows are suitable).
+        let per_dataset: Vec<Vec<u32>> = (0..prepared.datasets.len())
+            .map(|j| {
+                groups
+                    .dataset_sorted(j)
+                    .iter()
+                    .copied()
+                    .filter(|&flat| observation(j, flat).fit())
+                    .collect()
+            })
+            .collect();
+        // The fit groups, renumbered in id (ASU) order.
+        let mut used = vec![false; groups.group_asu.len()];
+        for &flat in per_dataset.iter().flatten() {
+            used[groups.obs_group[flat as usize] as usize] = true;
+        }
+        let mut fit_group = vec![NO_GROUP; used.len()];
+        let mut group_asu = Vec::new();
+        for (g, _) in used.iter().enumerate().filter(|(_, u)| **u) {
+            fit_group[g] = group_asu.len() as u32;
+            group_asu.push(groups.group_asu[g]);
+        }
+        let n_unique = group_asu.len();
         if n_unique == 0 {
             return Err("objective has no fit rows".into());
         }
-        let group_asu: Vec<[i32; 3]> = unique.into_iter().collect();
-        let asu_to_group: HashMap<[i32; 3], u32> = group_asu
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (*a, i as u32))
-            .collect();
+        let fit_group_of = |flat: u32| fit_group[groups.obs_group[flat as usize] as usize];
         let n_blocks = nproc.min(n_unique);
         // DIALS: int(i * n_unique / n_blocks) for i in 0..n_blocks, plus the end.
+        // Block b holds the fit groups in bounds[b]..bounds[b + 1]; group ids
+        // are in ASU order, so comparing ids is DIALS' comparison of ASU
+        // indices against the boundary values (and n_unique its sentinel).
         let bounds: Vec<usize> = (0..=n_blocks)
             .map(|i| (i as u64 * n_unique as u64 / n_blocks as u64) as usize)
             .collect();
-        let boundary_values: Vec<[i32; 3]> = (1..n_blocks)
-            .map(|j| group_asu[bounds[j]])
-            .chain(std::iter::once(SENTINEL))
-            .collect();
-        // Stable ASU sort per dataset, then the DIALS boundary scan.
-        // `chunks[b][j]` is the fit-row positions of dataset `j` in block `b`.
-        let mut chunks: Vec<Vec<Vec<usize>>> =
-            vec![vec![Vec::new(); prepared.datasets.len()]; n_blocks];
+        // `chunks[b][j]` is dataset `j`'s rows (flat indices) in block `b`.
+        let mut chunks: Vec<Vec<&[u32]>> = vec![vec![&[][..]; prepared.datasets.len()]; n_blocks];
         for (j, rows) in per_dataset.iter().enumerate() {
-            let mut sorted: Vec<usize> = (0..rows.len()).collect();
-            sorted.sort_by_key(|&i| rows[i].1); // stable
-            let mut splits = vec![0usize];
-            let mut boundary_id = 0usize;
-            let mut boundary = boundary_values[0];
-            let mut prev: Option<[i32; 3]> = None;
-            for (i, (_, v)) in sorted.iter().map(|&i| (i, rows[i].1)).enumerate() {
-                if Some(v) != prev {
-                    while v >= boundary {
-                        splits.push(i);
-                        boundary_id += 1;
-                        boundary = boundary_values[boundary_id];
-                    }
-                    prev = Some(v);
-                }
-            }
-            while splits.len() < n_blocks + 1 {
-                splits.push(sorted.len());
-            }
+            let mut lo = 0;
             for (b, chunk) in chunks.iter_mut().enumerate() {
-                let (lo, hi) = (splits[b], splits[b + 1]);
-                chunk[j] = sorted[lo..hi].to_vec();
+                let end = bounds[b + 1] as u32;
+                let hi = lo + rows[lo..].partition_point(|&flat| fit_group_of(flat) < end);
+                chunk[j] = &rows[lo..hi];
+                lo = hi;
             }
         }
         // Assemble the rows block-major, then in dataset order.
@@ -164,11 +153,11 @@ impl KbObjective {
         let mut variance_rows = Vec::new();
         let mut nper = vec![0u32; n_unique];
         for blocks in &chunks {
-            for (j, dataset) in prepared.datasets.iter().enumerate() {
-                for &pos in &blocks[j] {
-                    let (obs_i, a) = per_dataset[j][pos];
-                    let obs: &Observation = &dataset.observations[obs_i];
-                    let c = asu_to_group[&a];
+            for (j, rows) in blocks.iter().enumerate() {
+                for &flat in rows.iter() {
+                    let obs: &Observation = observation(j, flat);
+                    let c = fit_group_of(flat);
+                    let a = group_asu[c as usize];
                     nper[c as usize] += 1;
                     // DIALS error model: (a²)·(variance + (b·I)²) with a = 1, b = 0.02.
                     let sigmaprimesq =

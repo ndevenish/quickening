@@ -68,13 +68,12 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
    output each read one `.refl` at a time and only the columns they use, and the output
    streams through `refl::TableWriter`. Peak RSS on the largest fixture fell from 381 to
    180 MB (parity doc, "Streaming I/O").
-6. **One grouping structure.** Grouping is built four times: `groups::build` once,
-   `KbObjective::build` from scratch each fit pass, a scoped map in
-   `pipeline::Run::dataset_round`, and `groups::build(anomalous=true)` in
-   `pipeline::error_model_input` each error pass. Packet 3's stable, mask-reusable structure is
-   barely used (and its `obs_fit` goes stale after rejection). Build the non-anomalous
-   and anomalous groupings once and derive the fit/outlier/error-model views as masks,
-   keeping the DIALS block row order where the objective needs it for parity.
+6. ~~**One grouping structure.**~~ Done: `groups::build` runs once and also holds the
+   anomalous ids and each dataset's rows presorted by group. The fit table, the
+   per-dataset and joint outlier rounds and the error-model input are subsets of it,
+   renumbered by `groups::compact`; nothing re-maps Miller indices or hashes ASU indices
+   after the first build. The stale `obs_fit` is gone. Outputs are bit-identical to before;
+   release wall time fell 18–20% (Helsinki error-fit 0.85 → 0.70 s).
 7. **Parallelism and `nproc`.** Everything is single-threaded. `scaling_options.nproc` only
    sets DIALS' block layout (which changes summation order and so the numbers), and the
    global `--nproc` is not passed to `scale`. Keep the block count as a parity knob with

@@ -1,12 +1,16 @@
 //! Symmetry groups for joint scaling (packet 3).
 //!
 //! Observations are grouped by their asymmetric-unit Miller index, matching
-//! DIALS' `IhTable`. The group id for a given ASU index is stable for a fixed
-//! set of suitable observations, so the mapping survives changes to the active
-//! (fit) set: the group structure is built once over the suitable observations,
-//! and the fit set is a mask within it.
-
-use std::collections::{BTreeSet, HashMap};
+//! DIALS' `IhTable`. The groups are built once, over the suitable
+//! observations, which never change after preparation. Every pass derives its
+//! view from them: the fit table ([`super::objective::KbObjective`]), the
+//! outlier rounds and the error-model input. Their member sets (fit rows, one
+//! dataset's rows, the non-outlier population) change between passes; the
+//! group ids don't.
+//!
+//! Group ids are in sorted ASU order, so any subset of the groups, renumbered
+//! in id order ([`compact`]), is in the sorted ASU order DIALS uses for that
+//! subset's own table.
 
 use quicken_index::scale_asu;
 
@@ -27,13 +31,23 @@ pub struct Groups {
     pub obs_asu: Vec<[i32; 3]>,
     /// Whether each observation (flat order) is suitable.
     pub obs_suitable: Vec<bool>,
-    /// Whether each observation (flat order) is fit.
-    pub obs_fit: Vec<bool>,
     /// CSR offsets: group `g`'s members are `group_members[start..end]` with
     /// `start = group_offsets[g]` and `end = group_offsets[g + 1]`.
     pub group_offsets: Vec<u32>,
     /// The flat observation indices of the global (suitable) members, grouped.
     pub group_members: Vec<u32>,
+    /// The anomalous group id of each observation, for the error model, which
+    /// DIALS always groups with `anomalous=True`. The same as `obs_group` when
+    /// the groups are anomalous.
+    pub anomalous_group: Vec<u32>,
+    /// The number of anomalous groups.
+    pub anomalous_groups: usize,
+    /// CSR over datasets: dataset `j`'s suitable observations are
+    /// `sorted_rows[sorted_offsets[j]..sorted_offsets[j + 1]]`, as flat
+    /// indices ordered by group id, then flat index (a stable ASU sort).
+    sorted_offsets: Vec<u32>,
+    sorted_rows: Vec<u32>,
+    /// Construction counts; `fit` and `fit_groups` are as of construction.
     pub counts: Counts,
 }
 
@@ -62,10 +76,48 @@ impl Groups {
         &self.group_members[self.group_offsets[g] as usize..self.group_offsets[g + 1] as usize]
     }
 
-    /// Whether group `g` has at least one fit member.
-    pub fn has_fit(&self, g: usize) -> bool {
-        self.members(g).iter().any(|&i| self.obs_fit[i as usize])
+    /// Dataset `j`'s suitable observations (flat indices) in stable group
+    /// order: by group id, ties in observation order.
+    pub fn dataset_sorted(&self, j: usize) -> &[u32] {
+        &self.sorted_rows[self.sorted_offsets[j] as usize..self.sorted_offsets[j + 1] as usize]
     }
+}
+
+/// Renumber a subset of groups from 0 in id (so sorted ASU) order. `sorted`
+/// holds group ids in ascending order, repeats allowed; returns the distinct
+/// ids, whose positions are the new ids (find one with `binary_search`).
+pub fn compact(sorted: impl IntoIterator<Item = u32>) -> Vec<u32> {
+    let mut ids: Vec<u32> = Vec::new();
+    for g in sorted {
+        debug_assert!(
+            ids.last().is_none_or(|&last| last <= g),
+            "ids must be sorted"
+        );
+        if ids.last() != Some(&g) {
+            ids.push(g);
+        }
+    }
+    ids
+}
+
+/// Group ids over the flats with `suitable` set, in sorted `key` order.
+/// Returns the group keys and each flat's id ([`NO_GROUP`] if not suitable),
+/// plus the suitable flats sorted by (key, flat).
+fn index(keys: &[[i32; 3]], suitable: &[bool]) -> (Vec<[i32; 3]>, Vec<u32>, Vec<u32>) {
+    let mut order: Vec<u32> = (0..keys.len() as u32)
+        .filter(|&i| suitable[i as usize])
+        .collect();
+    order.sort_by_key(|&i| (keys[i as usize], i));
+    let mut group_keys: Vec<[i32; 3]> = Vec::new();
+    let mut obs_group = vec![NO_GROUP; keys.len()];
+    for &i in &order {
+        let key = keys[i as usize];
+        if group_keys.last() != Some(&key) {
+            group_keys.push(key);
+        }
+        obs_group[i as usize] = (group_keys.len() - 1) as u32;
+    }
+    (group_keys, obs_group, order)
 }
 
 /// Build the symmetry groups for the prepared observations.
@@ -79,76 +131,80 @@ pub fn build(prepared: &Prepared, anomalous: bool) -> Result<Groups, String> {
     let total: usize = prepared.datasets.iter().map(|d| d.observations.len()).sum();
     let mut obs_asu = Vec::with_capacity(total);
     let mut obs_suitable = Vec::with_capacity(total);
-    let mut obs_fit = Vec::with_capacity(total);
-    for dataset in &prepared.datasets {
+    let mut obs_dataset = Vec::with_capacity(total);
+    let mut fit = Vec::with_capacity(total);
+    for (j, dataset) in prepared.datasets.iter().enumerate() {
         for obs in &dataset.observations {
             obs_asu.push(asu.map(obs.hkl, anomalous));
             obs_suitable.push(obs.suitable());
-            obs_fit.push(obs.fit());
+            obs_dataset.push(j as u32);
+            fit.push(obs.fit());
         }
     }
-    // Group ids: the sorted unique ASU indices of the suitable observations.
-    let mut unique = BTreeSet::new();
-    for (i, &suitable) in obs_suitable.iter().enumerate() {
-        if suitable {
-            unique.insert(obs_asu[i]);
-        }
+    let (group_asu, obs_group, order) = index(&obs_asu, &obs_suitable);
+    let (anomalous_group, anomalous_groups) = if anomalous {
+        (obs_group.clone(), group_asu.len())
+    } else {
+        let anomalous_asu: Vec<[i32; 3]> = prepared
+            .datasets
+            .iter()
+            .flat_map(|d| d.observations.iter().map(|o| asu.map(o.hkl, true)))
+            .collect();
+        let (keys, ids, _) = index(&anomalous_asu, &obs_suitable);
+        (ids, keys.len())
+    };
+    // Group CSR: `order` is sorted by (group, flat), so it is the member list.
+    let n_groups = group_asu.len();
+    let mut group_offsets = vec![0u32; n_groups + 1];
+    for &i in &order {
+        group_offsets[obs_group[i as usize] as usize + 1] += 1;
     }
-    let group_asu: Vec<[i32; 3]> = unique.into_iter().collect();
-    let asu_to_group: HashMap<[i32; 3], u32> = group_asu
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (*a, i as u32))
-        .collect();
-    let mut obs_group = vec![NO_GROUP; total];
-    let mut nper = vec![0u32; group_asu.len()];
-    for i in 0..total {
-        if obs_suitable[i] {
-            let g = asu_to_group[&obs_asu[i]];
-            obs_group[i] = g;
-            nper[g as usize] += 1;
-        }
+    for g in 0..n_groups {
+        group_offsets[g + 1] += group_offsets[g];
     }
-    let mut group_offsets = vec![0u32; group_asu.len() + 1];
-    for (i, &n) in nper.iter().enumerate() {
-        group_offsets[i + 1] = group_offsets[i] + n;
+    // Dataset CSR: bucket `order` by dataset, keeping its (group, flat) order.
+    let n_datasets = prepared.datasets.len();
+    let mut sorted_offsets = vec![0u32; n_datasets + 1];
+    for &i in &order {
+        sorted_offsets[obs_dataset[i as usize] as usize + 1] += 1;
     }
-    let suitable = group_offsets.last().copied().unwrap_or(0) as usize;
-    let mut group_members = vec![0u32; suitable];
-    let mut next = group_offsets[..group_asu.len()].to_vec();
-    for i in 0..total {
-        if obs_suitable[i] {
-            let g = obs_group[i] as usize;
-            group_members[next[g] as usize] = i as u32;
-            next[g] += 1;
-        }
+    for j in 0..n_datasets {
+        sorted_offsets[j + 1] += sorted_offsets[j];
     }
-    let fit = obs_fit.iter().filter(|&&f| f).count();
-    let mut fit_groups = 0;
-    for g in 0..group_asu.len() {
-        let s = group_offsets[g] as usize;
-        let e = group_offsets[g + 1] as usize;
-        if group_members[s..e].iter().any(|&i| obs_fit[i as usize]) {
-            fit_groups += 1;
-        }
+    let mut next = sorted_offsets[..n_datasets].to_vec();
+    let mut sorted_rows = vec![0u32; order.len()];
+    for &i in &order {
+        let j = obs_dataset[i as usize] as usize;
+        sorted_rows[next[j] as usize] = i;
+        next[j] += 1;
     }
+    let fit_groups = (0..n_groups)
+        .filter(|&g| {
+            order[group_offsets[g] as usize..group_offsets[g + 1] as usize]
+                .iter()
+                .any(|&i| fit[i as usize])
+        })
+        .count();
     Ok(Groups {
         counts: Counts {
             files: prepared.files,
-            crystals: prepared.datasets.len(),
+            crystals: n_datasets,
             observations: total,
-            suitable,
-            fit,
-            groups: group_asu.len(),
+            suitable: order.len(),
+            fit: fit.iter().filter(|&&f| f).count(),
+            groups: n_groups,
             fit_groups,
         },
         group_asu,
         obs_group,
         obs_asu,
         obs_suitable,
-        obs_fit,
         group_offsets,
-        group_members,
+        group_members: order,
+        anomalous_group,
+        anomalous_groups,
+        sorted_offsets,
+        sorted_rows,
     })
 }
 
@@ -226,7 +282,19 @@ mod tests {
         assert_ne!(g.obs_group[3], g.obs_group[0]);
         assert_eq!(g.obs_group[4], NO_GROUP);
         assert_eq!(g.members(g.obs_group[0] as usize).len(), 3);
-        assert!(!g.has_fit(g.obs_group[3] as usize));
+        // The error-model grouping splits the Friedel mate off.
+        assert_eq!(g.anomalous_groups, 3);
+        assert_eq!(g.anomalous_group[0], g.anomalous_group[1]);
+        assert_ne!(g.anomalous_group[0], g.anomalous_group[2]);
+        assert_eq!(g.anomalous_group[4], NO_GROUP);
+        // Sorted by group, ties in observation order; not-suitable rows left out.
+        let by_group: Vec<u32> = g
+            .dataset_sorted(0)
+            .iter()
+            .map(|&i| g.obs_group[i as usize])
+            .collect();
+        assert!(by_group.is_sorted());
+        assert_eq!(g.dataset_sorted(0).len(), 4);
     }
 
     #[test]
@@ -274,5 +342,11 @@ mod tests {
         assert_eq!(g0.counts.groups, g1.counts.groups);
         assert_eq!(g0.counts.fit, 3);
         assert_eq!(g1.counts.fit, 2);
+    }
+
+    #[test]
+    fn compact_renumbers_in_id_order() {
+        assert_eq!(compact([2, 2, 5, 7, 7, 7]), [2, 5, 7]);
+        assert!(compact([]).is_empty());
     }
 }

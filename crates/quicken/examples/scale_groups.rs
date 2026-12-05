@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     json!([0, obs.source.pair, obs.source.row, h, k, l])
                 )?;
             }
-            if g.obs_fit[flat] {
+            if obs.fit() {
                 writeln!(
                     out,
                     "{}",

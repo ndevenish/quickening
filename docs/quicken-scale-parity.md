@@ -170,13 +170,23 @@ grid, so the mapping is verified against DIALS on all 564 settings, not just
 the fixture space groups.
 
 `quicken::scaling::groups::build` groups the prepared observations by their ASU
-Miller index. The global table spans every suitable observation; the fit table
-spans the fit observations (`selected && !initial_outlier`). A group's id is its
-position in the sorted unique ASU index of the suitable set, so the
-observation-to-group mapping is stable when the active (fit) set changes: the
-group structure is built once over the suitable observations and the fit set is
-a mask within it. `Counts` reports the file, crystal, observation, suitable,
-fit, group, and fit-group numbers during construction.
+Miller index, once per run. The global table spans every suitable observation;
+the fit table spans the fit observations (`selected && !outlier`). A group's id
+is its position in the sorted unique ASU index of the suitable set, and the
+suitable set never changes, so the ids hold for the whole run. Each pass takes
+its rows as a subset and renumbers the groups it uses in id order
+(`groups::compact`), which is that subset's own sorted ASU order:
+
+- the fit table (`KbObjective::from_groups`), each fit pass, from each
+  dataset's suitable rows presorted by group (the stable ASU sort DIALS'
+  `IhTable` does), with the blocks split by group id;
+- the cold-start round of one dataset (`pipeline::Run::dataset_round`);
+- the joint outlier rounds, which use the global ids directly;
+- the error-model input, from the anomalous ids built alongside
+  (`anomalous_group`), as DIALS' error-model Ih table is always anomalous.
+
+`Counts` reports the file, crystal, observation, suitable, fit, group, and
+fit-group numbers at construction.
 
 Because the DIALS constructor runs a group-based outlier pass on cold inputs
 before the first fit, `groups-fit.npy` omits the rejected rows while Quickening
