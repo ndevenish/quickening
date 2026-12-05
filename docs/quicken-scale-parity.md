@@ -559,21 +559,50 @@ pipeline order, with the DIALS captures of the same full run:
   objective and parameters, and the final vector.
 - `run-1/`: the final error model and `scaled.refl`. Checks row keys and
   flags (exact), then `inverse_scale_factor` and
-  `intensity.scale.value/variance`.
+  `intensity.scale.value/variance`, then the column set (exact) and every
+  other column (rtol 1e-12; integer columns and NaN patterns exact).
 
 Fitted values use rtol 1e-5 / atol 1e-7. `tools/parity/verify_all.sh` runs
 this as its last step. The `capfits` captures came from a local DIALS build
 that reproduces every `run-1/scaled.refl` to ≤1e-13 relative.
 
-All four fixtures pass every check (2026-12-05). The worst relative
+All five fixtures pass every check (2026-12-05). The worst relative
 differences in the scaled outputs:
 
 | Fixture | Checks | `inverse_scale_factor` | `intensity.scale.variance` | Final (a, b) |
 | --- | ---: | ---: | ---: | ---: |
-| CcP | 382 | 2.4e-13 | exact | exact (fits failed: default model) |
-| Helsinki | 56 | 9.7e-16 | exact | exact (fits failed: default model) |
-| CcP error-fit | 1028 | 1.1e-12 | 1.0e-13 | 6.3e-14 |
-| Helsinki error-fit | 53 | 6.0e-14 | 3.5e-14 | 1.8e-14 |
+| CcP | 411 | 2.4e-13 | exact | exact (fits failed: default model) |
+| Helsinki | 85 | 9.7e-16 | exact | exact (fits failed: default model) |
+| CcP error-fit | 1057 | 1.1e-12 | 1.0e-13 | 6.3e-14 |
+| Helsinki error-fit | 82 | 6.0e-14 | 3.5e-14 | 1.8e-14 |
+| CcP partials | 415 | passes | passes | passes |
+
+### Combined partials
+
+The PAL stills have no `partial_id`, so DIALS' `sum_partial_reflections`
+never runs on them. `ccp-partials` is a synthetic fixture made from `ccp` by
+`tools/parity/make_partials_fixture.py`. It adds a unique `partial_id` and
+synthetic `intensity.prf.*` columns, then splits rows into 2 or 3 parts that
+share an id. The cases are: plain two- and three-part groups; parts not combined
+(variance −1, profile variance 0, partiality 0.995, or another experiment);
+parts or representatives below the 0.25 partiality cut; and profile
+intensities that are all zero. `verify_all.sh` runs its preparation, grouping,
+end-to-end and merge checks. Its DIALS references (`run-1`, `cap5a`,
+`capfits`, the merge) come from the local DIALS build.
+
+What DIALS writes, and quicken now matches:
+
+- Absorbed rows are deleted. The representative (the group's first row in
+  input order) carries the summed `intensity.sum.*` and `partiality`, and
+  `intensity.prf.*` weighted by (I/σ)². When the weights sum to zero, it gets
+  intensity 0 and the summed variance.
+- `original_index` is the row's position in its experiment's table *before*
+  combination: DIALS numbers the rows in `filter_bad_reflections` and keeps
+  the numbers after deleting absorbed rows. So `original_index` has gaps.
+- Every input column is kept (`clean_reflection_table` keeps the scaler's
+  initial keys), including `partial_id` and any column quicken doesn't read.
+  quicken only rewrites `flags`, `id`, `imageset_id`, `original_index` and the
+  scaled columns. A `shoebox` column is not copied.
 
 Two pipeline faults surfaced in this check. Neither shows up in the
 per-packet comparators, because those feed each packet DIALS' own inputs.
@@ -611,6 +640,7 @@ fixes. Every check marked "pass" is strict:
 | --- | --- | --- |
 | CcP | pass (all columns) | pass |
 | CcP error-fit | pass (all columns) | pass |
+| CcP partials | pass (all columns) | pass |
 | Helsinki | intensity columns pass; F/SIGF/DANO columns differ | completeness differs in 2 shells; the rest pass |
 | Helsinki error-fit | intensity columns pass; F/SIGF/DANO columns differ | completeness differs in 2 shells; the rest pass |
 

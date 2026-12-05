@@ -36,35 +36,17 @@ const SMALL_SCALE_CUTOFF: f64 = 0.001;
 /// The `cut_data.min_isigi` quicken implements (the dials.ssx_scale default).
 const DEFAULT_MIN_ISINGI: f64 = -5.0;
 
-/// Columns kept verbatim from the input reflection table. flags, id and
-/// imageset_id are rewritten (not kept); anything not in this list is
-/// dropped, matching `clean_reflection_table`'s deletion of everything not in
-/// `_initial_keys`.
-const KEEP_COLUMNS: &[&str] = &[
-    "background.mean",
-    "background.sum.value",
-    "background.sum.variance",
-    "bbox",
-    "d",
-    "entering",
-    "intensity.sum.value",
-    "intensity.sum.variance",
-    "lp",
-    "miller_index",
-    "panel",
-    "parity_pair",
-    "parity_source_row",
-    "partiality",
-    "partiality.inv.variance",
-    "qe",
-    "s1",
-    "s2",
-    "xyzcal.mm",
-    "xyzcal.px",
-    "xyzobs.mm.value",
-    "xyzobs.mm.variance",
-    "xyzobs.px.value",
-    "xyzobs.px.variance",
+/// Input columns the output rewrites. Every other input column is kept, as
+/// DIALS' `clean_reflection_table` keeps the scaler's `_initial_keys`.
+const REWRITTEN_COLUMNS: &[&str] = &[
+    "flags",
+    "id",
+    "imageset_id",
+    "original_index",
+    "inverse_scale_factor",
+    "inverse_scale_factor_variance",
+    "intensity.scale.value",
+    "intensity.scale.variance",
 ];
 
 /// The alternating-pairs loader: `(.expt, .refl)` pairs, two files each.
@@ -391,12 +373,136 @@ fn build_expt(
     Ok(out)
 }
 
-/// Write the scaled `.refl`: the input's [`KEEP_COLUMNS`] verbatim plus the
-/// rewritten `flags`, `id`, `imageset_id` and the output columns. Rows are in
-/// prepared order (dataset order, then input order), so each input pair's rows
-/// are contiguous: the pairs are re-read one at a time, decoding only the kept
-/// columns, and streamed to the file. `original_index` is the dense
-/// per-experiment 0-based position.
+/// Write each combined partial's summed values into its representative row of
+/// `part` (the output rows of `flats`, selected from the pair's `input`), as
+/// DIALS' `sum_partial_reflections` does: plain sums of `intensity.sum.*` and
+/// `partiality` (representative first), and `intensity.prf.*` weighted by
+/// (I/σ)², or a zero intensity and summed variance when the weights sum to 0.
+fn sum_partials(
+    part: &mut ReflectionTable,
+    input: &ReflectionTable,
+    prepared: &quicken::scaling::Prepared,
+    layout: &Layout,
+    flats: std::ops::Range<usize>,
+) -> Result<(), String> {
+    // (output row, [representative, absorbed...] input rows)
+    let combined: Vec<(usize, Vec<usize>)> = flats
+        .enumerate()
+        .filter_map(|(k, f)| {
+            let row = layout.obs(prepared, f).source.row;
+            let parts = prepared.datasets[layout.dataset_of[f]]
+                .combined_partials
+                .get(&row)?;
+            Some((
+                k,
+                std::iter::once(row).chain(parts.iter().copied()).collect(),
+            ))
+        })
+        .collect();
+    if combined.is_empty() {
+        return Ok(());
+    }
+    let column = |name: &str| match input.get(name) {
+        Some(Column::Double(v)) => Ok(Some(v.as_slice())),
+        Some(_) => Err(format!("{name}: expected a double column")),
+        None => Ok(None),
+    };
+    let mut patch = |name: &str, values: Vec<(usize, f64)>| -> Result<(), String> {
+        let Some(Column::Double(mut out)) = part.remove(name) else {
+            return Err(format!("{name}: expected a double column"));
+        };
+        for (k, v) in values {
+            out[k] = v;
+        }
+        part.insert(name, Column::Double(out))
+    };
+    for name in [
+        "intensity.sum.value",
+        "intensity.sum.variance",
+        "partiality",
+    ] {
+        let values = column(name)?.ok_or_else(|| format!("{name}: missing"))?;
+        let sums = combined
+            .iter()
+            .map(|(k, rows)| {
+                (
+                    *k,
+                    rows[1..]
+                        .iter()
+                        .fold(values[rows[0]], |a, &r| a + values[r]),
+                )
+            })
+            .collect();
+        patch(name, sums)?;
+    }
+    if let (Some(value), Some(variance)) = (
+        column("intensity.prf.value")?,
+        column("intensity.prf.variance")?,
+    ) {
+        let (mut values, mut variances) = (Vec::new(), Vec::new());
+        for (k, rows) in &combined {
+            let weight = |r: usize| value[r] * value[r] / variance[r];
+            let w = weight(rows[0]);
+            let (mut v, mut var, mut total) = (value[rows[0]] * w, variance[rows[0]] * w, w);
+            for &r in &rows[1..] {
+                let w = weight(r);
+                v += w * value[r];
+                var += w * variance[r];
+                total += w;
+            }
+            if total != 0.0 {
+                values.push((*k, v / total));
+                variances.push((*k, var / total));
+            } else {
+                let summed = rows[1..]
+                    .iter()
+                    .fold(variance[rows[0]], |a, &r| a + variance[r]);
+                values.push((*k, 0.0));
+                variances.push((*k, summed));
+            }
+        }
+        patch("intensity.prf.value", values)?;
+        patch("intensity.prf.variance", variances)?;
+    }
+    Ok(())
+}
+
+/// `(dataset, input row)` → `original_index`: the row's position among its
+/// experiment's input rows, absorbed partials included (DIALS numbers the
+/// rows before combining partials and keeps the numbers after), for the
+/// datasets of `flats`.
+fn experiment_row_ranks(
+    prepared: &quicken::scaling::Prepared,
+    layout: &Layout,
+    flats: std::ops::Range<usize>,
+) -> HashMap<(usize, usize), usize> {
+    let mut ranks = HashMap::new();
+    let mut previous = None;
+    for f in flats {
+        let d = layout.dataset_of[f];
+        if previous == Some(d) {
+            continue;
+        }
+        previous = Some(d);
+        let dataset = &prepared.datasets[d];
+        let mut rows: Vec<usize> = dataset.observations.iter().map(|o| o.source.row).collect();
+        rows.extend(dataset.combined_partials.values().flatten().copied());
+        rows.sort_unstable();
+        ranks.extend(rows.into_iter().enumerate().map(|(i, r)| ((d, r), i)));
+    }
+    ranks
+}
+
+/// Write the scaled `.refl`: every input column except [`REWRITTEN_COLUMNS`]
+/// verbatim, plus the rewritten ones. Rows are in prepared order (dataset
+/// order, then input order), so each input pair's rows are contiguous: the
+/// pairs are re-read one at a time and streamed to the file.
+///
+/// As DIALS' `sum_partial_reflections`, the representative row of a combined
+/// partial carries the summed `intensity.sum.*`, the total `partiality` and,
+/// when present, the profile-weighted `intensity.prf.*`; the absorbed rows are
+/// not written. `original_index` is the row's position among its experiment's
+/// input rows, absorbed rows included (DIALS sets it before combining).
 fn write_refl(
     path: &Path,
     refls: &[PathBuf],
@@ -425,8 +531,10 @@ fn write_refl(
             continue;
         }
         let flats = first..flat;
-        let mut tables = refl::read_columns(refl_path, |name| KEEP_COLUMNS.contains(&name))
-            .map_err(|e| format!("{}: {e}", refl_path.display()))?;
+        let mut tables = refl::read_columns(refl_path, |name| {
+            !REWRITTEN_COLUMNS.contains(&name) && name != "shoebox"
+        })
+        .map_err(|e| format!("{}: {e}", refl_path.display()))?;
         if tables.len() != 1 {
             return Err(format!(
                 "{}: expected one reflection table",
@@ -442,7 +550,9 @@ fn write_refl(
         for (name, column) in input.columns() {
             part.insert(name, column.select(&rows))?;
         }
+        sum_partials(&mut part, &input, prepared, layout, flats.clone())?;
         drop(input);
+        let experiment_rows = experiment_row_ranks(prepared, layout, flats.clone());
 
         let n = rows.len();
         let mut variances = Vec::with_capacity(n);
@@ -466,7 +576,7 @@ fn write_refl(
             intensities.push(obs.intensity);
             id.push(dataset as i32);
             imageset_id.push(per_dataset_imageset[dataset] as i32);
-            original_index.push(layout.pos_in_dataset[f] as u64);
+            original_index.push(experiment_rows[&(dataset, obs.source.row)] as u64);
             inverse_scale.push(isf);
             flags_v.push(scaled_flags(obs.flags, obs.suitable(), obs.outlier, isf));
         }

@@ -52,13 +52,13 @@ packet it must close before. Do them in this order; strike an item through when 
    the warm input `outlier_in_scaling` flags, which DIALS' `prepare_input` clears. With
    that fixed, every fixture agrees to ≤1.2e-12 end to end, so the 1e-5 fitted-value
    budget stands.
-4. **Combined partials end to end.** Rows absorbed into a combined partial are dropped
-   from the output `.refl`. Check what DIALS writes for them and add a fixture or
-   synthetic case that has multi-row `partial_id` groups; the PAL stills fixtures likely
-   never exercise this path.
+4. ~~**Combined partials end to end.**~~ Done: DIALS also drops the absorbed rows, but
+   writes the summed values on the representative, keeps every input column and keeps
+   the pre-combination `original_index`. quicken now does the same. The synthetic
+   `ccp-partials` fixture covers it in `verify_all.sh` (parity doc, "Combined partials").
 
 Packet 6 merge check: done 2026-12-05. `dials.merge` on quicken's outputs
-matches DIALS for all four fixtures, apart from Helsinki's French-Wilson columns
+matches DIALS for all fixtures, apart from Helsinki's French-Wilson columns
 and shell completeness, which come from crystal-vector ULPs (parity doc, packet 6).
 `verify_all.sh` runs it.
 

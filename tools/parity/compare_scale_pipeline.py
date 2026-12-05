@@ -14,7 +14,8 @@ and `run-1/` (the scaled outputs). Checks, in pipeline order:
   objective and parameters, then the final vector;
 - the final error model, and the scaled outputs: row keys and flags (exact),
   `inverse_scale_factor`, `intensity.scale.value` and
-  `intensity.scale.variance`.
+  `intensity.scale.variance`; then the column set (exact) and every other
+  column (rtol 1e-12; integers and NaN patterns exact).
 
 Fitted values use the parity budget for fitted predictions, rtol 1e-5 /
 atol 1e-7. Every check is reported with its worst discrepancy; the exit
@@ -32,6 +33,7 @@ from dxtbx import flumpy
 from dxtbx.serialize import load
 
 FIT_RTOL, FIT_ATOL = 1e-5, 1e-7
+FITTED_COLUMNS = ("inverse_scale_factor", "intensity.scale.value", "intensity.scale.variance")
 WEIGHT_RTOL = 1e-12
 
 
@@ -191,7 +193,7 @@ def compare_outputs(report, fixture, out):
     if not report.equal("row keys", qk[qo], rk[ro]):
         return
     report.equal("flags", flumpy.to_numpy(q["flags"])[qo], flumpy.to_numpy(ref["flags"])[ro])
-    for name in ("inverse_scale_factor", "intensity.scale.value", "intensity.scale.variance"):
+    for name in FITTED_COLUMNS:
         report.close(
             name,
             flumpy.to_numpy(q[name])[qo],
@@ -199,6 +201,38 @@ def compare_outputs(report, fixture, out):
             FIT_RTOL,
             FIT_ATOL,
         )
+    # Every other column: the same set, and the same values (rtol 1e-12; exact
+    # for integer columns and NaN patterns).
+    q_cols, ref_cols = set(q.keys()), set(ref.keys())
+    report.check(
+        "column set",
+        q_cols == ref_cols,
+        "" if q_cols == ref_cols else f"quicken only {sorted(q_cols - ref_cols)}, DIALS only {sorted(ref_cols - q_cols)}",
+    )
+    for name in sorted((q_cols & ref_cols) - set(FITTED_COLUMNS) - {"flags"}):
+        a, b = column_values(q[name])[qo], column_values(ref[name])[ro]
+        if a.dtype.kind in "iub" and b.dtype.kind in "iub":
+            report.equal(name, a, b)
+            continue
+        a, b = a.reshape(len(a), -1).astype(float), b.reshape(len(b), -1).astype(float)
+        nan_ok = np.array_equal(np.isnan(a), np.isnan(b))
+        finite = ~np.isnan(b)
+        err = np.abs(a[finite] - b[finite])
+        bad = err > 1e-12 * np.abs(b[finite])
+        report.check(
+            name,
+            nan_ok and not bad.any(),
+            f"{int(bad.sum())} beyond rtol 1e-12, max abs {err.max() if err.size else 0:.2e}"
+            + ("" if nan_ok else ", NaN pattern differs"),
+        )
+
+
+def column_values(column):
+    """A flex column as a numpy array (shoeboxes are not supported)."""
+    try:
+        return flumpy.to_numpy(column)
+    except ValueError:
+        return np.array(list(column))
 
 
 def main():

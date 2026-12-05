@@ -693,6 +693,7 @@ def capture5a(fixture, output):
     output.mkdir(parents=True, exist_ok=True)
     log.config(verbosity=0, logfile=str(output / "capture5a.log"))
     params = scale_phil.fetch(source=parse((fixture / "scale.phil").read_text())).extract()
+    params.output.html = str(output / "scale.html")
     try:
         experiments = ExperimentList()
         tables = []

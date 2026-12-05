@@ -16,6 +16,9 @@ root=$QUICKEN_PARITY_ROOT
 py=$DIALS_PYTHON
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 cases="ccp helsinki ccp-error-fit helsinki-error-fit"
+# Synthetic combined partials (make_partials_fixture.py from ccp): preparation,
+# grouping and end to end only.
+partials=ccp-partials
 feat="--features static-hdf5"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
@@ -43,13 +46,17 @@ for d in $cases; do
   echo "== $d: outlier"
   $py tools/parity/compare_scale_outlier.py "$f/cap5a" $ex/scale_outlier
 done
+f=$root/fixtures/$partials
+in=("$f"/input-{0.expt,0.refl,1.expt,1.refl})
+echo "== $partials: prepared"; $ex/scale_prepared "${in[@]}" | $py tools/parity/compare_scale_prepared.py "$f" "$f/run-1" -
+echo "== $partials: groups";   $ex/scale_groups "${in[@]}"   | $py tools/parity/compare_scale_groups.py "$f" "$f/run-1" -
 for c in cap5b-ccp cap5b-helsinki cap5b-ccp-error-fit-fixed2 cap5b-helsinki-error-fit-fixed2; do
   echo "== $c: error model"
   $py tools/parity/compare_scale_error_model.py "$root/captures/$c" $ex/scale_error
 done
 # End to end: the real command, every outlier round and refinement pass
 # against the DIALS cap5a/capfits captures, then the scaled outputs.
-for d in $cases; do
+for d in $cases $partials; do
   f=$root/fixtures/$d
   out=$tmp/scale-$d
   echo "== $d: quicken scale end to end"
