@@ -505,13 +505,11 @@ Each item: what it does, its size in DIALS, and an assessment.
    of the run (§7.1). The time goes to recomputing statistics through cctbx several
    times over, and to the report.
 
-   A port would work differently:
-   - Sort the observations once into ASU groups.
-   - Accumulate per-group sums, with the two half-datasets as extra sums.
-   - Derive every binned statistic from those sums in one pass, and parallelise over
-     bins.
-   - Treat the re-merge at the suggested limit as a selection on the merged groups,
-     not a second job.
+   A port would work differently: stream the observations into sums per unique
+   reflection, holding none of them, and derive every statistic (the cut at the
+   suggested limit included) from those sums. It chooses its own half split, so the
+   random-half CC½ agrees with DIALS statistically, not numerically. The design is in
+   the [merge plan](quicken-merge-plan.md#design).
 
 9. **cosym** (deferred) — `dials.cosym` per batch, `BatchCosym` across batches, and
    reindexing against a reference. It needs pairwise correlations between all crystals ×
