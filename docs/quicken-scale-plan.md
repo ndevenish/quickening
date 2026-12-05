@@ -104,6 +104,15 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
     Reduce it to the contract, commands and current results, move history to git, and list
     the scaling docs in `CLAUDE.md`.
 
+## After parity
+
+Once `quicken scale` matches DIALS on the full replays, departures from
+DIALS-exact behaviour become open: they are judged by results (merging statistics,
+speed, memory), not parity. The scitbx L-BFGS port (`crates/index/src/lbfgs.rs`) stays
+as the parity path. Candidates are a general optimiser crate (e.g. `argmin`) or a
+different refinement strategy, a linear-algebra crate (`faer`, `nalgebra`) for any
+full-matrix work, and parallel summation orders that drop DIALS' block layout.
+
 ## Assignments for smaller models
 
 Start each assignment with the files it can change, one input fixture, the expected result, and one command to verify it. Include the exact DIALS source functions or a recorded checkpoint for behavior the model must reproduce. If a required fixture or checkpoint is missing, resolve that first.
