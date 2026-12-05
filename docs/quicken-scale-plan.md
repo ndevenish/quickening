@@ -79,6 +79,10 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
    comes from the full replays. Before packet 7, only rename `scaling_options.nproc`'s role
    as the DIALS block count so it isn't mistaken for a thread count.
 
+Packet 7, Helsinki: done 2026-12-06. The full 72,856-crystal scale matches DIALS with no
+hard failure (25.7 min, 28.5 GiB, one core; DIALS 88.7 h). The merge comparison and the full
+CcP replay remain (parity doc, "Packet 7: full Helsinki (PAL)").
+
 **Cleanups (any time)**
 
 8. ~~**Shared L-BFGS behaviour change.**~~ Done. The review's premise was wrong:
