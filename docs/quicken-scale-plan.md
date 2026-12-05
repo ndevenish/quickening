@@ -74,11 +74,10 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
    renumbered by `groups::compact`; nothing re-maps Miller indices or hashes ASU indices
    after the first build. The stale `obs_fit` is gone. Outputs are bit-identical to before;
    release wall time fell 18–20% (Helsinki error-fit 0.85 → 0.70 s).
-7. **Parallelism and `nproc`.** Everything is single-threaded. `scaling_options.nproc` only
-   sets DIALS' block layout (which changes summation order and so the numbers), and the
-   global `--nproc` is not passed to `scale`. Keep the block count as a parity knob with
-   a clear name, wire `--nproc` to real worker threads (objective and outlier passes per
-   block), and keep results independent of the thread count.
+7. **Parallelism and `nproc`.** Deferred to "After parity" (decided 2026-12-05): most of
+   the gain needs summation orders DIALS doesn't use, and the profile that should guide it
+   comes from the full replays. Before packet 7, only rename `scaling_options.nproc`'s role
+   as the DIALS block count so it isn't mistaken for a thread count.
 
 **Cleanups (any time)**
 
@@ -111,6 +110,17 @@ speed, memory), not parity. The scitbx L-BFGS port (`crates/index/src/lbfgs.rs`)
 as the parity path. Candidates are a general optimiser crate (e.g. `argmin`) or a
 different refinement strategy, a linear-algebra crate (`faer`, `nalgebra`) for any
 full-matrix work, and parallel summation orders that drop DIALS' block layout.
+
+Parallelism (item 7) belongs here. Profile the full replays first. Results should
+still not depend on the thread count (fixed chunking, fixed reduction order), but they
+need not match DIALS. Parts that are already independent and so stay bit-identical:
+the per-dataset cold-start rounds, per-group outlier tests and Ih sums, and output
+writing per input pair. The parts that need freedom from DIALS:
+- the objective and gradient sums, beyond DIALS' 8 blocks;
+- an incremental fit table across passes instead of a rebuild;
+- a different optimiser (e.g. Gauss–Newton on the block-diagonal per-crystal
+  structure) with fewer, cheaper iterations;
+- fewer or fused outlier rounds.
 
 ## Assignments for smaller models
 
