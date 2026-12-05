@@ -87,12 +87,17 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
   must be re-readable only if pass 2 has to re-read it (R factors wanted and the retained
   buffer over its limit, below).
 - **ASU table.** Each observation maps to its ASU index and Friedel sign (`quicken-index`
-  space groups, the ASU map of `scaling::groups`) and to a slot in a table keyed by ASU
-  index. The table grows as indices are first seen: without `d_min`/`d_max` the data's
-  limits are known only after pass 1, so the complete set, d, centric flags, epsilon
-  and bins are built then. Slot numbers are internal, and every output is ordered by
-  index. `scaling::groups`' sorted observation index is not used: it is per-observation
-  and `u32`.
+  space groups, the ASU map of `scaling::groups`) and to a slot in a table of unique
+  reflections. The table is enumerated before pass 1, to a bound on the resolution:
+  `d_min` if given, otherwise the smallest d any experiment's geometry can record (the
+  detector corners with that experiment's beam, taken while the `.expt` is read for the
+  cells), less a small margin because d is recomputed from the median cell. Slot numbers
+  are then fixed and the same for every worker. An index outside the table (it should
+  not happen) goes to a small overflow map and is reported. The bound only sizes the
+  table. As in DIALS, the binning and the complete set use the d range of the
+  observations that pass the filter, known after pass 1, so d, centric flags and epsilon
+  are per slot up front and bins are assigned after. `scaling::groups`' sorted
+  observation index is not used: it is per-observation and `u32`.
 - **Pass 1** accumulates, per unique reflection and Friedel sign, and for each half:
   n, Σw, ΣwI, and a running unweighted mean and sum of squared deviations (Welford's
   update, with the pairwise rule to combine workers; a plain ΣI² cancels at
@@ -129,8 +134,8 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
   boundaries do not depend on `nproc`, so the result is identical for any thread count.
   This grouping of the sums differs from DIALS' by rounding, which the tolerances allow.
   Counters are `u64`.
-- **Per-crystal data.** Only the unit cells (for the median cell), space groups and
-  identifiers are read from each `.expt`, streaming, before pass 1 (the filter needs d
+- **Per-crystal data.** Only the unit cells (for the median cell), space groups,
+  identifiers and the geometry's resolution limit are read from each `.expt`, streaming, before pass 1 (the filter needs d
   from the median cell). Fail clearly if the space groups differ.
 
 ## Work packets
@@ -160,7 +165,8 @@ its sums, 6 its binning). Packet 7 needs all of them.
   it in packet 8. If it matters, skip the models while parsing or parallelise it.
 - **The combiner.** It is serial and handles every block's partials. Where a block has
   few repeats of each reflection it does nearly one add per observation. Measure it in
-  packet 8. If it limits scaling, give each worker a fixed range of slots instead.
+  packet 8. If it limits scaling, give each worker a fixed range of slots instead
+  (the slots are fixed before pass 1).
 - **iotbx definitions.** The statistics have many small conventions (bins at the edges,
   centric handling in CCano, which σ ⟨I/σ⟩ uses, which mean Rmerge uses). Port each from
   the source, not from descriptions, and pin each with a fixture value.
