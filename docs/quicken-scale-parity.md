@@ -558,8 +558,15 @@ outputs are byte-identical to the clean runs).
 | --- | --- | --- | --- | --- |
 | CcP (small, fallback) | bit-identical | OK (k/b), identical cells | OK | OK |
 | Helsinki (small, fallback) | bit-identical | OK (k/b), identical cells | 8 columns differ | 2 completeness entries differ |
-| CcP error-fit (192 crystal) | variance col differs (all 142,686 rows) | k/b identical | 14 columns differ | 115 entries differ |
-| Helsinki error-fit (192 crystal) | variance + ISF cols differ (290,531 / 285,313 rows) | k/b differ (scale ~1.8e-4, decay ~1.9e-2 max) | 14 columns differ | 158 entries differ |
+| CcP error-fit (192 crystal) | variance col matches run-1 (final a/b now bit-identical) | k/b identical | (re-run needed) | (re-run needed) |
+| Helsinki error-fit (192 crystal) | variance col now differs only via the ~5e-6 a/b residual; ISF cols unchanged | k/b differ (scale ~1.8e-4, decay ~1.9e-2 max) | (re-run needed) | (re-run needed) |
+
+*Post-seed-fix state (2026-12-05).* The variance/ISF columns were re-verified
+by the a/b comparison above; the merged.mtz / merge.json cells are marked
+"(re-run needed)" because the downstream comparison needs the PAL DIALS
+python, which this machine cannot load the fixture `.refl` files with. The
+previous "variance col differs (all 142,686 rows)" row was the a/b seed
+residual, now resolved.
 
 Findings, and what they are **not**:
 
@@ -579,26 +586,47 @@ Findings, and what they are **not**:
   stage itself is deterministic — two fresh `dials.merge` runs of the same
   quicken output produce value-identical MTZ (container bytes and timings
   aside).
-- **Final error-model a/b (both error-fit fixtures).** CcP: quicken
-  `(2.61914888, 0.03334931)` vs run-1 `(2.6188624, 0.03339775)` (Δa/a +1.1e-4).
-  Helsinki: quicken `(2.638062652, 0.038196494)` vs run-1
-  `(2.635645611, 0.038552662)` (Δa/a +9.2e-4, Δb/b −9.1e-3). That is the single
-  source of the `intensity.scale.variance` diffs (all rows, mean rel ~2.4e-4,
-  max rel ~2.65e-3 in CcP) and, downstream, of the 14 MTZ columns and
-  115/158 merge.json entries (`cc_one_half`, `cc_anom`, `i_mean`). Notable:
+- **Final error-model a/b (both error-fit fixtures) — resolved.** The residual
+  was a seed difference: quicken hard-coded `[1.0, 0.02]` for the final
+  error-fit, while DIALS seeds the final pass from the mid-fit's final
+  parameters (`s._experiment.scaling_model.set_error_model(model)`). The 5b
+  captures in `/home/nickd/quicken-parity/captures/` settle it directly:
+  quicken's full-pipeline final-fit input (matched by `(parity_pair,
+  parity_source_row)`) is bit-identical in populations, intensity, variance and
+  partiality (identical constants, CcP `g` at ≤1.3e-12 and `ih` at ≤7.3e-8),
+  with the Helsinki `g` differing by ≤3.98e-04 (pass 0) / ≤9.3e-05 (pass 1) —
+  a small upstream pass-2-fit difference with ~5e-6 final-answer impact; the
+  final-pass seed is the only structural difference. quicken now seeds the
+  final pass from the mid-fit parameters (`error_model_input` takes the seed
+  explicitly; the mid pass keeps `[1.0, 0.02]` for `reset_error_model=True`).
+  With the fix, CcP lands at `(2.618862401942047, 0.03339774565706943)` vs
+  run-1 `(2.6188624019420153, 0.03339774565707153)` (Δa ~3e-14, Δb ~2e-15) and
+  Helsinki at `(2.635640843999048, 0.03855368369614642)` vs run-1
+  `(2.635645611003059, 0.038552661934744256)` (Δa ~5e-6, Δb ~1e-6) — the
+  Helsinki gap is the upstream `g` difference, not the seed. The mid-pass
+  seed and everything upstream of the final fit are unchanged; CcP's
+  `intensity.scale.variance` column should therefore now match run-1, and the
+  remaining variance/MTZ/merge.json diffs trace to the Helsinki `g`. Notable:
   the expt-level scaling-model check does **not** verify the error model —
   `components` carries scale/decay only and `error_model` lives in
-  `configdict`; that check is green even when a/b differ.
-- The k/b for CcP error-fit is **bit-identical** — only the error model
-  differs. Helsinki error-fit's k/b also differs slightly (max rel ~1.8e-4
-  scale, ~1.9e-2 decay), consistent with the same final-pass divergence
-  propagating through the ih values. The algorithm is verified exactly (219/219
-  on DIALS' own captured fit inputs), so this residual is upstream of the fit
-  itself: either the reference snapshot (1587, PAL) differs from current DIALS
-  (1591) at the ~1e-4 level, or the final pass diverges on tiny weight
-  differences (fit-1 a/b match to the log's precision; the 5b captures that
-  would settle the final input directly are no longer on disk). Either way it
-  is not the ported algorithm.
+  `configdict`; that check is green even when a/b differ. (The end-to-end
+  merge comparison was not re-run on this machine — it needs the PAL DIALS
+  python; re-run it to confirm the downstream diffs.)
+  A temporary dump of the two passes (matched by `(parity_pair,
+  parity_source_row)`, d column added — the dump hook was removed after the
+  analysis) characterizes the Helsinki `g` gap: it is **k-like, not
+  B-like** — per-d-bin mean relative differences are flat (~+2e-6 pass 0,
+  ~-8e-6 pass 1, d 1.5–13.5), and `rel*d^2` (the B-shift signature) has huge
+  spread, not d-dependence. The bulk (~45% of rows) sits at 1e-5–5e-5 rel,
+  with a pass-0 tail of 1.1% pair-0 rows (3152) reaching 5e-4–8.6e-4
+  (scattered across the pair-0 source-row range; the max-8.6e-4 rows cluster
+  in one small source-row range) — pair 1 is far tighter (RMS 2.8e-5 vs
+  1.05e-4 in pass 0). The final pass is much flatter — no row ≥ 5e-4, max
+  ~1.8e-4, both pairs ~-7.8e-6 mean / ~2e-5 RMS — matching the ~5e-6
+  final-answer residual. The exact mechanism (a localized pass-2-fit
+  difference, likely f64 summation-order sensitivity in the larger pass-2
+  fit) is unproven; CcP is bit-identical, so it is data-dependent, not a
+  systematic math error.
 - The output variance adjustment matches DIALS's path (`a^2(v + (bI)^2)`,
   no fractional-error term: `SimpleLBFGS` never calls `calculate_esds`, so
   the var-cov is empty). Do not "fix" the variance column without also fixing

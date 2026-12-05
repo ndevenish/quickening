@@ -570,11 +570,18 @@ fn refine_pass(
 /// The groups are rebuilt with `anomalous=True`, as DIALS does in
 /// `perform_error_optimisation` (the error-model Ih table is always created
 /// with anomalous groupings, irrespective of the scaling anomalous flag).
+/// `initial_a`/`initial_b` are the seed for the fit: DIALS resets the error
+/// model to the default (a=1.0, b=0.02) for the mid pass (the fixture phil
+/// sets `reset_error_model=True`), then seeds the final pass from the
+/// mid-fit's final parameters — the model the outlier passes and the final
+/// error-fit carry.
 fn error_model_input(
     prepared: &quicken::scaling::Prepared,
     layout: &Layout,
     fitted: &[(f64, f64)],
     policy: WeightPolicy,
+    initial_a: f64,
+    initial_b: f64,
 ) -> Result<error_model::InputData, String> {
     let em_groups = groups::build(prepared, true)?;
     let mut population: Vec<usize> = Vec::new();
@@ -625,8 +632,8 @@ fn error_model_input(
         min_isigma: DEFAULT_MIN_ISIGMA,
         min_multiplicity: DEFAULT_MIN_MULTIPLICITY,
         min_ih: DEFAULT_MIN_IH,
-        initial_a: 1.0,
-        initial_b: 0.02,
+        initial_a,
+        initial_b,
         key_pair,
         key_source,
         group,
@@ -1142,7 +1149,9 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     tally.stage("outliers 2");
 
     // Error-model fit (first): reselect is a no-op — the mask is current.
-    let input1 = error_model_input(&prepared, &layout, &fitted2, WeightPolicy::InvVar)?;
+    // Seed: DIALS resets the error model to the default (reset_error_model),
+    // so the mid pass always starts from the fresh default [1.0, 0.02].
+    let input1 = error_model_input(&prepared, &layout, &fitted2, WeightPolicy::InvVar, 1.0, 0.02)?;
     let outcome1 = error_model::fit_error_model(&input1);
     if outcome1.status != "ok" {
         info!(
@@ -1183,8 +1192,11 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     apply_union(&mut prepared, &layout, &layout.suitable, &union3);
     tally.stage("outliers 3");
 
-    // Error-model fit (final).
-    let input2 = error_model_input(&prepared, &layout, &fitted3, WeightPolicy::InvVar)?;
+    // Error-model fit (final). Seed from the mid-fit's final parameters —
+    // the model stored in the scaling model and carried through pass 3 and
+    // the outlier rejection — exactly as DIALS' final error-fit inherits the
+    // mid-fit model (`s._experiment.scaling_model.set_error_model(model)`).
+    let input2 = error_model_input(&prepared, &layout, &fitted3, WeightPolicy::InvVar, a1, b1)?;
     let outcome2 = error_model::fit_error_model(&input2);
     if outcome2.status != "ok" {
         info!(
