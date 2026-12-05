@@ -33,6 +33,85 @@ Give each model one packet or one subdivision. Commit the code, tests, and verif
 | **7. Run full PAL acceptance tests** | Replay Helsinki and CcP. Report elapsed time, counts, and memory during loading, grouping, each fit and error-model pass, and output writing. Capture peak RSS across the whole process and keep the commands and logs. | Both full replays complete within the agreed worker budgets and merge with DIALS. Where a full DIALS baseline is unavailable, use the matched subsets for numerical parity and the full runs for completion and resource checks. |
 | **8. Add fixed-reference MTZ scaling** | Read target intensities from a reference MTZ and fit each crystal against its matched target observations. Reuse observation preparation, symmetry mapping, the KB model, and output writing. | Compare against DIALS using the same MTZ and input. Include missing target reflections and crystals with insufficient matches. Re-run the joint scaling fixtures. PDB-derived references are a later milestone. |
 
+## Review follow-ups (2026-12-05)
+
+A review of the branch after packet 5b found the following. Each item is assigned to the
+packet it must close before. Do them in this order; strike an item through when it lands.
+
+**Before packet 6 is closed**
+
+1. **Round-3 outlier weights after a failed error fit.** `commands/scale.rs`
+   (`round3_policy`) uses inverse-variance weights when the mid error-model fit fails.
+   DIALS `perform_error_optimisation` calls `global_Ih_table.update_weights(error_model)`
+   regardless of fit success, with the reset default model (a=1, b=0.02), so the weights
+   are `1/(var + (0.02·I)²)`. The CcP capture confirms it: `cap5a/outlier-pass-66-input.json`
+   matches the basic formula exactly, the earlier multi passes match `1/var`. Fix: always
+   `WeightPolicy::ErrorModel(a1, b1)`, and correct the code comment. The small fixtures
+   give identical outputs either way, so add a synthetic test that distinguishes them.
+2. **Test the chained pipeline.** Every comparator in `tools/parity/verify_all.sh` feeds a
+   packet DIALS-captured inputs; none runs `quicken scale` itself, so the glue (weight
+   policies, seeds, masks between stages) is unchecked. That is where the final-fit seed
+   bug and item 1 lived. Move the pipeline from `commands/scale.rs` into
+   `quicken::scaling` (a library function the command calls), and add an end-to-end
+   step to `verify_all.sh`: run `quicken scale` on each fixture and compare
+   `scaled.refl` against `run-1/scaled.refl`, keyed by `(parity_pair, parity_source_row)`,
+   on outlier/scaled flags (exact) and `inverse_scale_factor`,
+   `intensity.scale.value/variance` (budgets from the parity doc).
+3. **The Helsinki error-fit inverse-scale gap.** End to end, all outlier flags match but
+   `inverse_scale_factor` differs by up to 1.8e-4 relative, above the 1e-5 budget for
+   fitted predictions (CcP error-fit agrees to ~1e-12). The masks agree, so the gap is in
+   the fits, and only pass 1 has a refinery checkpoint (packet 4b). Capture DIALS refinery
+   journals for passes 2 and 3 and compare per step, as 4b does for pass 1. If the cause
+   is the `rmsd_tolerance=1e-4` stopping step shifting by one, the 1e-5 budget is
+   unattainable in general: set the fitted-value budget deliberately (for example,
+   compare against the step-to-step change at the stop) and record it in the parity doc.
+   Settle this budget before packet 7 rather than chasing more last-bit matches.
+4. **Combined partials end to end.** Rows absorbed into a combined partial are dropped
+   from the output `.refl`. Check what DIALS writes for them and add a fixture or
+   synthetic case that has multi-row `partial_id` groups; the PAL stills fixtures likely
+   never exercise this path.
+
+**Before packet 7 (full PAL replays)**
+
+5. **Streaming I/O and memory.** `run()` reads every `.expt`/`.refl` in full and holds all
+   tables for the whole run, and `prepare_pairs` then reads every pair again. Packet 2
+   intended one pair at a time. Full Helsinki is ~100M rows (about 1,500 per crystal), so
+   holding the input tables alone threatens the 64 GiB target. Read each pair once to
+   prepare; at output, re-read one pair at a time and gather typed columns directly
+   (drop the `Vec<Cell>` intermediate, which doubles a column transiently).
+6. **One grouping structure.** Grouping is built four times: `groups::build` once,
+   `KbObjective::build` from scratch each fit pass, a scoped map in
+   `dataset_outlier_pass`, and `groups::build(anomalous=true)` plus a `HashMap` of sums in
+   `error_model_input` each error pass. Packet 3's stable, mask-reusable structure is
+   barely used (and its `obs_fit` goes stale after rejection). Build the non-anomalous
+   and anomalous groupings once and derive the fit/outlier/error-model views as masks,
+   keeping the DIALS block row order where the objective needs it for parity.
+7. **Parallelism and `nproc`.** Everything is single-threaded. `scaling_options.nproc` only
+   sets DIALS' block layout (which changes summation order and so the numbers), and the
+   global `--nproc` is not passed to `scale`. Keep the block count as a parity knob with
+   a clear name, wire `--nproc` to real worker threads (objective and outlier passes per
+   block), and keep results independent of the thread count.
+
+**Cleanups (any time)**
+
+8. **Shared L-BFGS behaviour change.** `crates/index/src/lbfgs.rs` now treats "search
+   direction is not a descent direction" as a soft stop when the traditional test passes,
+   for every caller, including indexing's stills outlier fit, which previously got an
+   error. That is DIALS `SimpleLBFGS` behaviour: make it a `Settings` flag that only the
+   scaling refinery sets. Also, a zero initial gradient is reported as a line-search
+   failure; give it its own stop reason.
+9. **Parameters versus constants.** The pipeline reads `DEFAULT_*` constants rather than
+   `Params`; `validate()` keeps that safe, but read the validated values from `Params`
+   so the two can't drift.
+10. **Small fixes.** Rename `Observation::initial_outlier` (it holds the current outlier
+    mask). The "error model pass 2 failed … using fallback [1.0, 0.02]" message is wrong:
+    the final pass keeps the mid-fit seed. Drop one of the duplicate
+    `scale_asu_oracle.{npy,raw}` test files.
+11. **Docs.** `docs/quicken-scale-parity.md` has grown into a lab notebook with stale states
+    ("(re-run needed)", TEMP debug prints, `/tmp/cap5b-*` paths) and repeated facts.
+    Reduce it to the contract, commands and current results, move history to git, and list
+    the scaling docs in `CLAUDE.md`.
+
 ## Assignments for smaller models
 
 Start each assignment with the files it can change, one input fixture, the expected result, and one command to verify it. Include the exact DIALS source functions or a recorded checkpoint for behavior the model must reproduce. If a required fixture or checkpoint is missing, resolve that first.

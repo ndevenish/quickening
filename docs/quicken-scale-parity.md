@@ -623,10 +623,11 @@ Findings, and what they are **not**:
   in one small source-row range) — pair 1 is far tighter (RMS 2.8e-5 vs
   1.05e-4 in pass 0). The final pass is much flatter — no row ≥ 5e-4, max
   ~1.8e-4, both pairs ~-7.8e-6 mean / ~2e-5 RMS — matching the ~5e-6
-  final-answer residual. The exact mechanism (a localized pass-2-fit
-  difference, likely f64 summation-order sensitivity in the larger pass-2
-  fit) is unproven; CcP is bit-identical, so it is data-dependent, not a
-  systematic math error.
+  final-answer residual. The mechanism is unresolved: the end-to-end
+  `inverse_scale_factor` gap reaches 1.8e-4 relative with identical outlier
+  masks, beyond the 1e-5 budget and too large for summation order alone. Passes 2
+  and 3 have no refinery checkpoint; see review follow-up 3 in
+  `docs/quicken-scale-plan.md`.
 - The output variance adjustment matches DIALS's path (`a^2(v + (bI)^2)`,
   no fractional-error term: `SimpleLBFGS` never calls `calculate_esds`, so
   the var-cov is empty). Do not "fix" the variance column without also fixing
