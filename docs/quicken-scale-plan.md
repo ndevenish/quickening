@@ -57,6 +57,11 @@ packet it must close before. Do them in this order; strike an item through when 
    synthetic case that has multi-row `partial_id` groups; the PAL stills fixtures likely
    never exercise this path.
 
+Packet 6 merge check: done 2026-12-05. `dials.merge` on quicken's outputs
+matches DIALS for all four fixtures, apart from Helsinki's French-Wilson columns
+and shell completeness, which come from crystal-vector ULPs (parity doc, packet 6).
+`verify_all.sh` runs it.
+
 **Before packet 7 (full PAL replays)**
 
 5. ~~**Streaming I/O and memory.**~~ Done: each `.expt` is read once, preparation and

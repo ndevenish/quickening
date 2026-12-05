@@ -594,28 +594,54 @@ per-packet comparators, because those feed each packet DIALS' own inputs.
 
 ## Packet 6 verification (outputs and merge)
 
-Run `dials.merge` on the outputs with `combine_partials=False`,
-`partiality_threshold=0.25` and `r_free_flags.generate=False`, as in the
-replay commands above, then compare `merged.mtz` (gemmi, per column, by HKL)
-and `merge.json` (`merging_stats`, rtol 1e-6) with `run-1`. The
-`scaled.refl`/`scaled.expt` side is the end-to-end check above.
+`verify_all.sh` runs `dials.merge` on each fixture's quicken outputs with
+`combine_partials=False`, `partiality_threshold=0.25` and
+`r_free_flags.generate=False`, as in the replay commands above. Then
+`tools/parity/compare_scale_merge.py <run-1> <out>` compares the result with
+`run-1`. It matches `merged.mtz` columns by HKL (rtol/atol 1e-5, exact NaN
+pattern), and checks the cell and space group exactly. It compares
+`merge.json`'s `merging_stats` and `merging_stats_anom` per shell and overall
+(atol 1e-4). The `scaled.refl`/`scaled.expt` side is the end-to-end check
+above.
+
+Results on 2026-12-05, with the local DIALS build, after the end-to-end
+fixes. Every check marked "pass" is strict:
 
 | Fixture | merged.mtz | merge.json |
 | --- | --- | --- |
-| CcP | OK | OK |
-| Helsinki | 8 columns differ | 2 completeness entries differ |
-| CcP error-fit | not yet re-run since the fixes above | not yet re-run |
-| Helsinki error-fit | not yet re-run since the fixes above | not yet re-run |
+| CcP | pass (all columns) | pass |
+| CcP error-fit | pass (all columns) | pass |
+| Helsinki | intensity columns pass; F/SIGF/DANO columns differ | completeness differs in 2 shells; the rest pass |
+| Helsinki error-fit | intensity columns pass; F/SIGF/DANO columns differ | completeness differs in 2 shells; the rest pass |
 
-- **Crystal serialization (Helsinki MTZ and completeness diffs).** quicken
-  passes the input crystal real-space vectors through verbatim. DIALS
-  re-derives them in `Crystal.to_dict` (`A = sqr(get_A()).inverse()`), which
-  changes the last 1–2 ULPs, differently between DIALS versions. The NaN-column
-  diffs are about 25 rows of boundary flips downstream of that.
-  IMEAN/SIGIMEAN/N/N(+)/N(-)/F/I(+)/SIGI(+)/I(-)/SIGI(-) are bit-identical.
-  Keep the verbatim pass-through; the re-derivation cannot reproduce a fixed
-  DIALS snapshot and does not affect scaling. `dials.merge` itself is
-  deterministic.
+"Intensity columns" means IMEAN, SIGIMEAN, I(±), SIGI(±), N, N(±). The
+Helsinki differences come entirely from the crystal model in the `.expt`, not
+from scaling. quicken passes the input `real_space_a/b/c` through verbatim.
+DIALS re-derives them in `Crystal.to_dict` (`A = sqr(get_A()).inverse()`),
+which changes them by a few ULPs (≤2e-14 relative on Helsinki error-fit).
+`dials.merge` amplifies that: reflections at resolution-shell boundaries change
+shell, which shifts the French-Wilson F/SIGF/DANO (up to ~8% relative) and
+shell completeness (≤3e-3 percentage points). The evidence, on both Helsinki
+fixtures:
+
+- `dials.merge` of quicken's `scaled.refl` with DIALS' `scaled.expt` matches
+  the same-version DIALS merge of `run-1` in all 107 checks.
+- DIALS' own `scaled.refl` with only the crystal vectors swapped for quicken's
+  reproduces the full set of differences.
+- The same columns and shells differ between DIALS versions. The local build
+  merging `run-1`'s own outputs differs from `run-1`'s 3.dev.1587 merge in the
+  same way and by a similar amount (F up to 7.0e-2 relative on Helsinki
+  error-fit).
+
+`verify_all.sh` therefore passes
+`--informational F,SIGF,F(+),SIGF(+),F(-),SIGF(-),DANO,SIGDANO,completeness`.
+These items are still printed, but they do not fail the run. Reproducing
+DIALS' re-derivation in quicken's writer would only match one DIALS version's
+arithmetic, so the vectors stay verbatim. The CcP crystal vectors differ by
+ULPs as well (548 of 576 vectors, ≤1.2e-14 relative on CcP error-fit). No CcP
+reflection lands close enough to a shell boundary to flip, so the CcP merges
+match exactly.
+
 - The output variance adjustment is DIALS' `a²(v + (bI)²)` with no
   fractional-error term: `SimpleLBFGS` never calls `calculate_esds`, so the
   variance-covariance matrix is empty.

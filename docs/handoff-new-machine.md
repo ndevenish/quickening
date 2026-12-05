@@ -40,6 +40,9 @@ Expected: ends with `ALL COMPARATORS RAN`; every packet prints matches; error mo
 219/219 on both error-fit fixtures and 68/68 on both failing-fit fixtures; the end-to-end
 step prints `all N checks passed` for each fixture. That step needs each fixture's
 `capfits/` directory (added to the bundle 2026-12-05; bundles made earlier lack it).
+The merge step prints `all 107 checks passed` for each fixture, with 10 informational
+differences for the two Helsinki fixtures (crystal-vector ULPs, parity doc packet 6). It
+runs `dials.merge` from the `DIALS_PYTHON` directory and needs `gemmi` in that python.
 Unit tests: `pixi run test`.
 
 ## 5. What cannot move

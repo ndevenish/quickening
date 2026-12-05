@@ -2,7 +2,8 @@
 # Re-run every packet's DIALS parity comparison against a relocated data bundle.
 #
 #   QUICKEN_PARITY_ROOT  directory holding fixtures/ and captures/ (the bundle)
-#   DIALS_PYTHON         a python with dials, dxtbx, numpy (e.g. <dialsbin>/cctbx.python)
+#   DIALS_PYTHON         a python with dials, dxtbx, numpy, gemmi (e.g. <dialsbin>/cctbx.python);
+#                        dials.merge is taken from the same directory
 #   BUILD                command prefix for cargo (default: "pixi run")
 #
 # Needs only the bundle's own files: the comparators read input-N.{expt,refl},
@@ -56,5 +57,12 @@ for d in $cases; do
     output.experiments="$out/scaled.expt" output.reflections="$out/scaled.refl" \
     output.checkpoints="$out/checkpoints" > "$tmp/scale-$d.log" 2>&1
   $py tools/parity/compare_scale_pipeline.py "$f" "$out" | grep -v '^  ok '
+  echo "== $d: dials.merge of the quicken outputs"
+  (cd "$out" && "$(dirname "$py")/dials.merge" scaled.expt scaled.refl \
+    partiality_threshold=0.25 combine_partials=False r_free_flags.generate=False \
+    output.mtz=merged.mtz output.html=None output.json=merge.json > merge.log 2>&1)
+  $py tools/parity/compare_scale_merge.py "$f/run-1" "$out" \
+    --informational F,SIGF,F\(+\),SIGF\(+\),F\(-\),SIGF\(-\),DANO,SIGDANO,completeness |
+    grep -v '^  ok '
 done
 echo "ALL COMPARATORS RAN"
