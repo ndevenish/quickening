@@ -38,9 +38,40 @@ pub fn append(history: &mut Vec<String>, program: &str, version: &str) {
     history.push(entry(program, version));
 }
 
+/// A history entry for `program` at `version` (without the `v`) with comma-joined
+/// flags, e.g. `...|quicken.scale|v0.1.0|scaled`.
+///
+/// Flags are omitted (not left as an empty trailing `|`) when the list is empty.
+pub fn entry_with_flags(program: &str, version: &str, flags: &[&str]) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if flags.is_empty() {
+        format!("{}|{program}|v{version}", iso8601(now))
+    } else {
+        format!("{}|{program}|v{version}|{}", iso8601(now), flags.join(","))
+    }
+}
+
+/// Append an entry for `program` (e.g. `quicken.scale`) at `version` with flags.
+pub fn append_with_flags(history: &mut Vec<String>, program: &str, version: &str, flags: &[&str]) {
+    history.push(entry_with_flags(program, version, flags));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_with_flags_appends_comma_joined_flags() {
+        let line = entry_with_flags("quicken.scale", "0.1.0", &["scaled"]);
+        assert!(line.ends_with("|quicken.scale|v0.1.0|scaled"), "{line}");
+        let line = entry_with_flags("quicken.scale", "0.1.0", &[]);
+        assert!(line.ends_with("|quicken.scale|v0.1.0"), "{line}");
+        let line = entry_with_flags("quicken.scale", "0.1.0", &["a", "b"]);
+        assert!(line.ends_with("|quicken.scale|v0.1.0|a,b"), "{line}");
+    }
 
     #[test]
     fn dates() {

@@ -7,7 +7,9 @@
 
 use quicken_screen::ColType;
 
-use crate::commands::{beam_centre_file, bench_file, cells_file, find_spots, overlays_file};
+use crate::commands::{
+    beam_centre_file, bench_file, cells_file, find_spots, overlays_file, scale_timing,
+};
 
 /// The `$id` of a schema: where the `schemas/` files are published, then
 /// `quicken-<command>-<output>.v<version>.schema.json`, its file name there.
@@ -103,6 +105,11 @@ pub const SCHEMAS: &[OutputSchema] = &[
         command: "bench",
         output: "results",
         generate: || typed::<bench_file::Results>(bench_file::SCHEMA_ID),
+    },
+    OutputSchema {
+        command: "scale",
+        output: "timing",
+        generate: || typed::<scale_timing::Results>(scale_timing::SCHEMA_ID),
     },
 ];
 

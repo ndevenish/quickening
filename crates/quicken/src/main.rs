@@ -44,6 +44,9 @@ enum Command {
     /// with .json result files as input, compare them.
     #[command(name = "bench")]
     Bench(CommonArgs),
+    /// Scale the intensities of stills (as dials.ssx_scale).
+    #[command(name = "scale")]
+    Scale(CommonArgs),
 }
 
 /// Subcommand names for the resolver. A test checks this matches the clap definitions.
@@ -72,6 +75,10 @@ const COMMANDS: &[CommandName] = &[
         name: "bench",
         aliases: &[],
     },
+    CommandName {
+        name: "scale",
+        aliases: &["ssx_scale"],
+    },
 ];
 
 /// Program-level flags shared by every subcommand. Algorithm parameters are PHIL only.
@@ -94,8 +101,8 @@ struct CommonArgs {
     /// Print the effective parameters as PHIL and exit.
     #[arg(short = 'c', long)]
     show_config: bool,
-    /// Print the JSON Schema of a JSON output and exit: screen `cells`, `overlays`,
-    /// `table`; find_spots `hits`, `spots`; bench `results`.
+    /// Print the JSON Schema of a JSON output and exit: screen `beam_centre`, `cells`,
+    /// `overlays`, `table`; find_spots `hits`, `spots`; bench `results`; scale `timing`.
     #[arg(long, value_name = "OUTPUT")]
     show_schema: Option<String>,
     /// Expert level for parameter display.
@@ -118,7 +125,8 @@ impl Command {
             | Command::Screen(c)
             | Command::Index(c)
             | Command::Integrate(c)
-            | Command::Bench(c) => c,
+            | Command::Bench(c)
+            | Command::Scale(c) => c,
         }
     }
     fn master(&self) -> Option<params::Master> {
@@ -132,6 +140,7 @@ impl Command {
             "index" => Some(params::index::MASTER),
             "integrate" => Some(params::integrate::MASTER),
             "bench" => Some(params::bench::MASTER),
+            "scale" => Some(params::scale::MASTER),
             _ => None,
         }
     }
@@ -143,6 +152,7 @@ impl Command {
             Command::Index(_) => "index",
             Command::Integrate(_) => "integrate",
             Command::Bench(_) => "bench",
+            Command::Scale(_) => "scale",
         }
     }
 }
@@ -353,6 +363,9 @@ fn main() -> ExitCode {
         Command::Bench(_) => params::bench::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::bench::run(&p, &classified.inputs, common.nproc)),
+        Command::Scale(_) => params::scale::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::scale::run(&p, &classified.inputs)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -415,6 +428,7 @@ mod tests {
             ("dials.ssx_index", "index"),
             ("integrate", "integrate"),
             ("dials.ssx_integrate", "integrate"),
+            ("ssx_scale", "scale"),
         ] {
             assert_eq!(
                 cli::resolve_typo(input, COMMANDS),

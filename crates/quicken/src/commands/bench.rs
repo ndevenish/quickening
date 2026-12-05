@@ -20,9 +20,9 @@ use tracing::info;
 
 use super::CommandResult;
 use super::bench_file::{
-    Build, CpuPerFrame, Data, KernelCheck, Machine, PipelineRun, Results, SCHEMA_ID,
-    SCHEMA_VERSION, Timing,
+    CpuPerFrame, Data, KernelCheck, PipelineRun, Results, SCHEMA_ID, SCHEMA_VERSION, Timing,
 };
+use super::machine::{build, machine};
 use super::screen::{Job, PipelineStats, Progress, run_pipeline};
 use crate::params::bench::{self as bp, Params};
 
@@ -462,116 +462,6 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
         background: None,
         source: Box::new(source),
     })
-}
-
-// ---------------------------------------------------------------------------------------
-// Machine and build details
-
-fn cmd(c: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(c).args(args).output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn proc_field(file: &str, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(file).ok()?;
-    text.lines()
-        .find(|l| l.starts_with(key))
-        .and_then(|l| l.split_once(':'))
-        .map(|(_, v)| v.trim().to_string())
-}
-
-fn cpu_features() -> Vec<&'static str> {
-    let mut f = Vec::new();
-    #[cfg(target_arch = "x86_64")]
-    {
-        macro_rules! check {
-            ($($name:tt),*) => {$(
-                if std::arch::is_x86_feature_detected!($name) { f.push($name); }
-            )*};
-        }
-        check!(
-            "sse4.2",
-            "popcnt",
-            "avx",
-            "avx2",
-            "fma",
-            "bmi2",
-            "avx512f",
-            "avx512bw",
-            "avx512vl",
-            "avx512dq",
-            "avx512cd",
-            "avx512vbmi",
-            "avx512vbmi2",
-            "avx512vnni",
-            "avx512bitalg",
-            "avx512vpopcntdq"
-        );
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        macro_rules! check {
-            ($($name:tt),*) => {$(
-                if std::arch::is_aarch64_feature_detected!($name) { f.push($name); }
-            )*};
-        }
-        check!(
-            "neon", "asimd", "fp16", "dotprod", "i8mm", "bf16", "sve", "sve2", "lse", "crc"
-        );
-    }
-    f
-}
-
-fn machine() -> Machine {
-    let (cpu, memory, os_version) = if cfg!(target_os = "macos") {
-        (
-            cmd("sysctl", &["-n", "machdep.cpu.brand_string"]),
-            cmd("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.parse::<f64>().ok()),
-            cmd("sw_vers", &["-productVersion"]),
-        )
-    } else {
-        (
-            proc_field("/proc/cpuinfo", "model name"),
-            proc_field("/proc/meminfo", "MemTotal")
-                .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
-                .map(|kb| kb * 1024.0),
-            std::fs::read_to_string("/proc/sys/kernel/osrelease")
-                .ok()
-                .map(|s| s.trim().to_string()),
-        )
-    };
-    let physical = if cfg!(target_os = "macos") {
-        cmd("sysctl", &["-n", "hw.physicalcpu"])
-    } else {
-        proc_field("/proc/cpuinfo", "cpu cores")
-    };
-    Machine {
-        hostname: cmd("hostname", &["-s"]).or_else(|| cmd("hostname", &[])),
-        cpu,
-        arch: std::env::consts::ARCH.into(),
-        features: cpu_features().into_iter().map(String::from).collect(),
-        logical_cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        physical_cores: physical.and_then(|s| s.parse::<u64>().ok()),
-        memory_gb: memory.map(|b| b / 1e9),
-        os: std::env::consts::OS.into(),
-        os_version,
-    }
-}
-
-fn build() -> Build {
-    let (a, b, c) = quicken_h5io::hdf5::library_version();
-    Build {
-        version: crate::VERSION.into(),
-        git: env!("QUICKEN_GIT").into(),
-        rustc: env!("QUICKEN_RUSTC").into(),
-        target: env!("QUICKEN_TARGET").into(),
-        profile: env!("QUICKEN_PROFILE").into(),
-        debug_assertions: cfg!(debug_assertions),
-        hdf5: format!("{a}.{b}.{c}"),
-    }
 }
 
 // ---------------------------------------------------------------------------------------

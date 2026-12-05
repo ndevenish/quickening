@@ -507,37 +507,66 @@ pub fn norm_dev_outliers(
 mod tests {
     use super::*;
 
-    #[test]
-    fn e2_unit_cell_averaging_chain_is_bit_exact() {
-        // Golden values from cctbx (P212121 and P31), verified bit-exactly by
-        // tools/parity/e2spec/verify_e2_unit_cell.py.
+    /// The chain's golden values, verified bit-exactly against compiled
+    /// cctbx-base 2026.10 by `tools/parity/e2spec/verify_e2_unit_cell.py`
+    /// (the reference machine is x86_64).
+    fn golden_averaging_chain() -> Vec<([f64; 6], [f64; 6])> {
         let p = quicken_index::scale_asu::entry("P 2ac 2ab").unwrap();
         let r = averaged_cell([31.7, 42.3, 55.9, 91.2, 88.7, 94.1], p.smx()).unwrap();
-        assert_eq!(
-            r,
-            [
-                0.000995133795738837,
-                0.0005588808968920634,
-                0.0003200194571829967,
-                -1.199277095164207e-19,
-                -9.075030612781028e-20,
-                -6.800909466315807e-20
-            ]
-        );
+        let p31 = quicken_index::scale_asu::entry("P 31").unwrap();
+        let r31 = averaged_cell([45.0, 45.0, 15.2, 90.0, 90.0, 120.0], p31.smx()).unwrap();
+        vec![
+            (
+                r,
+                [
+                    0.000995133795738837,
+                    0.0005588808968920634,
+                    0.0003200194571829967,
+                    -1.199277095164207e-19,
+                    -9.075030612781028e-20,
+                    -6.800909466315807e-20,
+                ],
+            ),
+            (
+                r31,
+                [
+                    0.0006584362139917698,
+                    0.0006584362139917698,
+                    0.0043282548476454305,
+                    0.0003292181069958851,
+                    -2.7147662125167855e-19,
+                    -2.7147662125167855e-19,
+                ],
+            ),
+        ]
+    }
 
-        let p = quicken_index::scale_asu::entry("P 31").unwrap();
-        let r = averaged_cell([45.0, 45.0, 15.2, 90.0, 90.0, 120.0], p.smx()).unwrap();
-        assert_eq!(
-            r,
-            [
-                0.0006584362139917698,
-                0.0006584362139917698,
-                0.0043282548476454305,
-                0.0003292181069958851,
-                -2.7147662125167855e-19,
-                -2.7147662125167855e-19
-            ]
-        );
+    /// The chain is bit-exact against cctbx on the reference machine; elsewhere
+    /// the same arithmetic through different libm/FMA codegen differs by a ULP
+    /// in the near-zero components. Exact on x86_64 (where the goldens were
+    /// verified), a few-ULP tolerance elsewhere — never a silent pass: the
+    /// tolerance is relative to the largest component, so a real regression
+    /// still fails.
+    #[test]
+    fn e2_unit_cell_averaging_chain_is_bit_exact() {
+        for (got, want) in golden_averaging_chain() {
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(got, want);
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let scale = got
+                    .iter()
+                    .chain(want.iter())
+                    .fold(0.0_f64, |m, v| m.max(v.abs()));
+                let tol = 64.0 * f64::EPSILON * scale;
+                for (g, w) in got.iter().zip(want.iter()) {
+                    assert!(
+                        (g - w).abs() <= tol,
+                        "averaging chain off by more than 64 ULPs of the largest component: got {got:?} want {want:?} tol {tol:e}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,231 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-scale-timing.v1.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The `$id` of this file's JSON Schema.",
+      "const": "https://github.com/ndevenish/quickening/schemas/quicken-scale-timing.v1.schema.json"
+    },
+    "schema": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "description": "The layout version, bumped on an incompatible change.",
+      "const": 1
+    },
+    "timestamp": {
+      "type": "string",
+      "description": "UTC, ISO 8601."
+    },
+    "command": {
+      "type": "string",
+      "description": "`quicken` (the DIALS side is written by the reference harness)."
+    },
+    "source": {
+      "type": "string",
+      "description": "A description of the input (the pairs' paths)."
+    },
+    "machine": {
+      "$ref": "#/$defs/Machine"
+    },
+    "build": {
+      "$ref": "#/$defs/Build"
+    },
+    "simd": {
+      "type": "string",
+      "description": "The SIMD level used."
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    },
+    "wall_seconds": {
+      "type": "number",
+      "format": "double",
+      "description": "Total wall time from command start to the end of the output write."
+    },
+    "peak_rss_mb": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double",
+      "description": "Peak RSS of the run (Linux only; null elsewhere)."
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Stage"
+      },
+      "description": "Per-stage wall times, in run order. Each stage's time is the elapsed time\nsince the previous boundary."
+    }
+  },
+  "required": [
+    "$schema",
+    "schema",
+    "timestamp",
+    "command",
+    "source",
+    "machine",
+    "build",
+    "simd",
+    "data",
+    "wall_seconds",
+    "peak_rss_mb",
+    "stages"
+  ],
+  "title": "quicken scale timing",
+  "description": "One `quicken scale` run: the machine, build and data, then the wall time and\npeak RSS, then the per-stage breakdown.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Machine": {
+      "type": "object",
+      "properties": {
+        "hostname": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cpu": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CPU model."
+        },
+        "arch": {
+          "type": "string"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "SIMD features detected at run time."
+        },
+        "logical_cores": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "physical_cores": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "memory_gb": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "os": {
+          "type": "string"
+        },
+        "os_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "hostname",
+        "cpu",
+        "arch",
+        "features",
+        "logical_cores",
+        "physical_cores",
+        "memory_gb",
+        "os",
+        "os_version"
+      ],
+      "description": "Null where it could not be found."
+    },
+    "Build": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "quicken's version."
+        },
+        "git": {
+          "type": "string",
+          "description": "The git commit."
+        },
+        "rustc": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string",
+          "description": "The target triple."
+        },
+        "profile": {
+          "type": "string"
+        },
+        "debug_assertions": {
+          "type": "boolean"
+        },
+        "hdf5": {
+          "type": "string",
+          "description": "The HDF5 library version."
+        }
+      },
+      "required": [
+        "version",
+        "git",
+        "rustc",
+        "target",
+        "profile",
+        "debug_assertions",
+        "hdf5"
+      ]
+    },
+    "Data": {
+      "type": "object",
+      "properties": {
+        "n_input_pairs": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "n_datasets": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "n_observations": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "n_input_pairs",
+        "n_datasets",
+        "n_observations"
+      ]
+    },
+    "Stage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "name",
+        "seconds"
+      ]
+    }
+  }
+}

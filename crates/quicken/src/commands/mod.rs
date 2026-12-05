@@ -10,7 +10,10 @@ pub mod find_spots;
 pub mod import;
 pub mod index;
 pub mod integrate;
+pub mod machine;
 pub mod overlays_file;
+pub mod scale;
+pub mod scale_timing;
 pub mod screen;
 pub mod suggest;
 

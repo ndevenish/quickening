@@ -4,6 +4,8 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::machine::{Build, Machine};
+
 pub const SCHEMA_ID: &str = crate::schemas::schema_id!("bench", "results", "1");
 
 /// `schema`: bump on an incompatible change (and the schema file's name).
@@ -40,37 +42,6 @@ pub struct Results {
     /// The `screen` pipeline at each thread count (`pipeline=True`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<Vec<PipelineRun>>,
-}
-
-/// Null where it could not be found.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Machine {
-    pub hostname: Option<String>,
-    /// CPU model.
-    pub cpu: Option<String>,
-    pub arch: String,
-    /// SIMD features detected at run time.
-    pub features: Vec<String>,
-    pub logical_cores: usize,
-    pub physical_cores: Option<u64>,
-    pub memory_gb: Option<f64>,
-    pub os: String,
-    pub os_version: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Build {
-    /// quicken's version.
-    pub version: String,
-    /// The git commit.
-    pub git: String,
-    pub rustc: String,
-    /// The target triple.
-    pub target: String,
-    pub profile: String,
-    pub debug_assertions: bool,
-    /// The HDF5 library version.
-    pub hdf5: String,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

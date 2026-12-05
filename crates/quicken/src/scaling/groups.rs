@@ -174,6 +174,7 @@ mod tests {
             variance: 1.0,
             d: 1.0,
             inverse_scale: 1.0,
+            partiality: 1.0,
             initial_outlier,
             selected,
         }

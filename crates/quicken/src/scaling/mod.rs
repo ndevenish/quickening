@@ -29,6 +29,9 @@ pub struct Observation {
     pub variance: f64,
     pub d: f64,
     pub inverse_scale: f64,
+    /// The (summed, if combined) partiality of the row, as used by the error-model
+    /// "stills" filter — the representative row's partiality.
+    pub partiality: f64,
     pub initial_outlier: bool,
     /// Intensity-range selection before the outlier mask.
     pub selected: bool,
@@ -313,6 +316,9 @@ impl<'a> Input<'a> {
             let mut partiality = value(self.partiality, row, 1.0);
             let mut raw = self.intensity[row];
             let mut raw_var = self.variance[row];
+            // Raw warm-start outlier flag (pre-stripping): DIALS uses it for the
+            // initial outliers of a scaled model.
+            let raw_outlier = self.flags[row] & flags::OUTLIER_IN_SCALING != 0;
             let mut row_flags =
                 self.flags[row] & !(EXCLUDED | flags::OUTLIER_IN_SCALING | flags::SCALED);
             if partiality < 0.25 {
@@ -347,6 +353,7 @@ impl<'a> Input<'a> {
             } else {
                 1.0
             };
+            let observed_partiality = partiality;
             let intensity = raw * prescale * inv_partiality;
             let mut variance = if self.partiality.is_some() {
                 raw_var * (prescale * inv_partiality).powi(2)
@@ -372,9 +379,8 @@ impl<'a> Input<'a> {
                 } else {
                     value(self.inverse_scale, row, 1.0)
                 },
-                initial_outlier: suitable
-                    && dataset.warm
-                    && row_flags & flags::OUTLIER_IN_SCALING != 0,
+                partiality: observed_partiality,
+                initial_outlier: suitable && dataset.warm && raw_outlier,
                 selected: suitable && partiality > 0.25 && intensity / variance.sqrt() > 2.0,
             });
         }
@@ -444,7 +450,8 @@ mod tests {
         assert_eq!(rows[0].intensity, 120.0 * (1.0 / 0.7));
         assert_eq!(rows[0].variance, 8.0 * (4.0_f64 / 0.7).powi(2));
         assert_eq!(rows[0].inverse_scale, 1.0);
-        assert!(rows[0].fit());
+        assert!(rows[0].initial_outlier);
+        assert!(!rows[0].fit());
         assert!(rows[1].suitable() && !rows[1].fit());
         assert!(rows[2..].iter().all(|o| !o.suitable() && !o.fit()));
     }

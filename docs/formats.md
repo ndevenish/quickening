@@ -342,6 +342,7 @@ read:
 | `screen` | `table` | `output.table` as `.json` | `quicken-screen-table.v1.schema.json` |
 | `find_spots` | `hits`, `spots` | `output.hits`, `output.spots` as `.json` ([spotfinding §2](spotfinding.md#2-hit-finding-outputs)) | `quicken-find_spots-{hits,spots}.v1.schema.json` |
 | `bench` | `results` | the results file ([validation §4](validation.md#4-benchmarks)) | `quicken-bench-results.v1.schema.json` |
+| `scale` | `timing` | `output.timing`, the timing report of `quicken scale` ([scale parity §Timing and memory](quicken-scale-parity.md#timing-and-memory)) | `quicken-scale-timing.v1.schema.json` |
 
 - **`$id`** is `https://github.com/ndevenish/quickening/schemas/<file name>`. The file
   name carries the version (`.v1.`), bumped on an incompatible change; adding a field is

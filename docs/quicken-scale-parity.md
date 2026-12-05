@@ -379,6 +379,16 @@ and marks a row an outlier when `|·| > zmax`. The six unit tests cover the
 CSR member order, even/odd medians, per-group strict clamping, the lone-member
 case, and an obvious deviant.
 
+The cold-start pass applies per cold dataset (`cold_start_mode=dataset`, the
+default): one pass per cold dataset over that dataset's own suitable rows, with
+that dataset's own unit cell and ASU entry — DIALS' `SingleScaler` semantics. An
+E² failure for a dataset keeps that dataset's norm-dev mask rather than
+aborting the run (mirroring `determine_Esq_outlier_index_arrays`). The
+alternative, `cold_start_mode=joint`, runs one pass over all suitable rows
+(quicken's previous behaviour, all-cold input only); it exists as the A/B
+vehicle for the two cold-start modes (issue #2). Warm datasets keep their
+input outlier flags either way.
+
 The weight is the raw Ih-table weight at each pass: the cold-start single pass
 applies the basic error model first (`w = 1/(var + (0.02·I)²)`); the joint
 multi passes before the error-model fit use `w = 1/var`. The capture
@@ -531,6 +541,69 @@ rows (2/46,912 CcP, 6/94,860 Helsinki, 3/142,686 CcP error-fit,
 suitable∩outliers after the adjustment; masks are compared exactly in
 packet 5a).
 
+## Packet 6 verification (outputs and merge)
+
+The end-to-end path: `quicken scale` → `dials.merge` on the outputs (with
+`combine_partials=False`, `partiality_threshold=0.25`,
+`r_free_flags.generate=False`) → compare `scaled.refl` (sorted by
+`(parity_pair, parity_source_row)`, NaN-aware), `scaled.expt` (identifier sets,
+`components` scale/decay, unit cells, space groups), `merged.mtz` (gemmi,
+per-column abs/NaN diffs, HKL order) and `merge.json` (`merging_stats` per
+entry, rtol=1e-6). The packaged fixture runs used the current clean build; the
+two Helsinki error-fit output directories carrying `TEMP` debug prints were
+re-run and reproduce identically (the prints themselves are harmless — the
+outputs are byte-identical to the clean runs).
+
+| Fixture | scaled.refl | scaled.expt | merged.mtz | merge.json |
+| --- | --- | --- | --- | --- |
+| CcP (small, fallback) | bit-identical | OK (k/b), identical cells | OK | OK |
+| Helsinki (small, fallback) | bit-identical | OK (k/b), identical cells | 8 columns differ | 2 completeness entries differ |
+| CcP error-fit (192 crystal) | variance col differs (all 142,686 rows) | k/b identical | 14 columns differ | 115 entries differ |
+| Helsinki error-fit (192 crystal) | variance + ISF cols differ (290,531 / 285,313 rows) | k/b differ (scale ~1.8e-4, decay ~1.9e-2 max) | 14 columns differ | 158 entries differ |
+
+Findings, and what they are **not**:
+
+- **CcP passes completely** (ALL CHECKS PASSED). Helsinki (fallback) passes
+  scaled columns bit-identically and differs only downstream (see below).
+- **Crystal serialization (Helsinki, merged.mtz + 2 `completeness` entries).**
+  Quicken passes the input crystal real-space vectors through verbatim; DIALS
+  re-derives them in `Crystal.to_dict` (`A = sqr(get_A()).inverse()`). Even a
+  current-DIALS re-derivation of the same input vector does not reproduce
+  run-1's last bits (`103.28622202157055` input → `103.28622202157057` in run-1
+  (3.dev.1587) → `103.28622202157054` on the fresh 3.dev.1591 path; 1-2 ULPs).
+  The 9-12 NaN-column diffs are 25-ish rows' worth of boundary flips downstream
+  of that noise; IMEAN/SIGIMEAN/N/N(+)/N(-)/F/I(+)/SIGI(+)/I(-)/SIGI(-) are
+  bit-identical. **Replicating the re-derivation in the Rust writer is not
+  worth it**: it cannot reproduce run-1 (a 1587 snapshot), it does not affect
+  scaling, and the diffs are intrinsic. Keep verbatim pass-through. The merge
+  stage itself is deterministic — two fresh `dials.merge` runs of the same
+  quicken output produce value-identical MTZ (container bytes and timings
+  aside).
+- **Final error-model a/b (both error-fit fixtures).** CcP: quicken
+  `(2.61914888, 0.03334931)` vs run-1 `(2.6188624, 0.03339775)` (Δa/a +1.1e-4).
+  Helsinki: quicken `(2.638062652, 0.038196494)` vs run-1
+  `(2.635645611, 0.038552662)` (Δa/a +9.2e-4, Δb/b −9.1e-3). That is the single
+  source of the `intensity.scale.variance` diffs (all rows, mean rel ~2.4e-4,
+  max rel ~2.65e-3 in CcP) and, downstream, of the 14 MTZ columns and
+  115/158 merge.json entries (`cc_one_half`, `cc_anom`, `i_mean`). Notable:
+  the expt-level scaling-model check does **not** verify the error model —
+  `components` carries scale/decay only and `error_model` lives in
+  `configdict`; that check is green even when a/b differ.
+- The k/b for CcP error-fit is **bit-identical** — only the error model
+  differs. Helsinki error-fit's k/b also differs slightly (max rel ~1.8e-4
+  scale, ~1.9e-2 decay), consistent with the same final-pass divergence
+  propagating through the ih values. The algorithm is verified exactly (219/219
+  on DIALS' own captured fit inputs), so this residual is upstream of the fit
+  itself: either the reference snapshot (1587, PAL) differs from current DIALS
+  (1591) at the ~1e-4 level, or the final pass diverges on tiny weight
+  differences (fit-1 a/b match to the log's precision; the 5b captures that
+  would settle the final input directly are no longer on disk). Either way it
+  is not the ported algorithm.
+- The output variance adjustment matches DIALS's path (`a^2(v + (bI)^2)`,
+  no fractional-error term: `SimpleLBFGS` never calls `calculate_esds`, so
+  the var-cov is empty). Do not "fix" the variance column without also fixing
+  the a/b.
+
 ## Remaining work
 
 The norm-dev, E² (emax) rejections and the error model above are complete
@@ -641,6 +714,16 @@ go through the same libm, so on a given machine `f64::cos`/`f64::sin` are
 bit-identical to cctbx. Aim for the full chain above; if a shortcut is taken,
 record any threshold-adjacent rows.
 
+**Platform note (1 ULP).** The chain is bit-exact **on the machine the goldens
+were verified on** (x86_64, compiled cctbx-base 2026.10) — `f64::cos`/`sin`/
+`atan` and FMA codegen differ across machines, so elsewhere the same chain
+differs by ~1 ULP in the near-zero reciprocal-metric components (the
+decision-relevant components are bit-identical). The Rust
+`e2_unit_cell_averaging_chain_is_bit_exact` test therefore asserts `==` on
+x86_64 and a tolerance of 64 ULPs of the largest component elsewhere (never a
+silent pass — a real regression still fails). The outlier masks themselves are
+compared as sets (packet 5a), which is insensitive to this.
+
 **Verification (vs compiled cctbx-base 2026.10):** the Python reference
 reimplementations live in `tools/parity/e2spec/` (one script per stage; each
 exits non-zero on any mismatch or if nothing was verified; run them with the
@@ -686,7 +769,63 @@ fit → expand/reject → reselect → fit → expand/reject → error-fit/resel
 fit → expand/reject → final error fit → output. Compare the fitted a/b, the
 adjusted variances/weights, and the final scaled intensities against the
 baseline. Verified — see the Packet 5b verification section above. The
-final scaled intensities themselves remain outstanding — they are
-produced by the output steps the joint pass sequence ends in, and are
-part of the final packet (6, outputs and merge, in the Acceptance table
-above; see PLAN.md M14).
+final scaled intensities themselves are verified end-to-end by the Packet 6
+verification above (usable, not bit-exact — see the variance/ISF rows there
+and the crystal-serialization note for the Helsinki merged-table diffs; the
+scaling itself is bit-exact where the error model does not bite).
+
+## Timing and memory
+
+`quicken scale` writes an optional JSON timing report — `output.timing=<file>`
+(empty = no report). The report (schema
+`quicken-scale-timing.v1.schema.json`) carries the machine and build details,
+SIMD level, input counts, total wall time, peak RSS and a per-stage breakdown
+(load → prepare → cold-start → pass 1 → outliers 1 → pass 2 → outliers 2 →
+error-fit 1 → pass 3 → outliers 3 → error-fit 2 → output-build →
+write-outputs). Peak RSS is Linux-only (`/proc/self/status` VmHWM); null
+elsewhere. See `crates/quicken/src/commands/scale_timing.rs`.
+
+To compare a run against the DIALS reference, run quicken with `output.timing=`
+set and feed both the quicken reports and the bundle's run-1 artifacts to the
+side-by-side comparison:
+
+```bash
+quicken scale <fixture>/scale.phil <inputs...> output.timing=timing.json
+python3 tools/parity/compare_scale_timing.py <fixtures-dir> <timing-dir>
+```
+
+`compare_scale_timing.py` reads each quicken `timing.json` alongside the
+fixture's `run-1.time` (`/usr/bin/time -v` output: wall, max RSS, user/sys)
+and `run-1/scale.log` ("Total time taken" and the per-refinement times) and
+prints a table. Honest caveats, carried in its output:
+
+- DIALS wall wraps the `scale_pal.py run` harness (interpreter startup plus
+  checkpoint dumping), so the like-for-like comparison for quicken wall is
+  DIALS' **internal** "Total time taken" (the refinement times are a subset of
+  it, not additive).
+- DIALS ran on a PAL 20-CPU worker (see the top of this document); quicken
+  ran on this machine. Speeds are indicative across machines, not a controlled
+  measurement.
+
+### Measured on this machine (2026-12-05)
+
+quicken vs DIALS on the four fixtures, same inputs, same subsets. quicken:
+aarch64 (ARM arch 8 part 0xd4f), 72 logical cores, neon (no AVX-512),
+rustc 1.100.1, dev profile (`target/debug`, optimized dependencies), HDF5 2.2.0
+static. DIALS: PAL 20-CPU worker, DIALS 3.dev.1587, Python 3.14.10.
+
+| Fixture | quicken wall | DIALS wall (harness) | DIALS internal total | quicken RSS | DIALS max RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CcP (64 crystals, 46 912 obs) | 2.39 s | 19.23 s | 5.51 s | 72 MB | 387 MB |
+| Helsinki (64 crystals, 94 860 obs) | 4.18 s | 21.55 s | 6.82 s | 144 MB | 506 MB |
+| CcP error-fit (192 crystals, 142 686 obs) | 7.32 s | 32.89 s | 15.09 s | 207 MB | 594 MB |
+| Helsinki error-fit (192 crystals, 290 531 obs) | 12.48 s | 38.73 s | 17.07 s | 423 MB | 955 MB |
+
+On the internal total, quicken is **~0.4–0.7× DIALS** (fastest on the small
+CcP subset, slowest on the larger Helsinki error-fit); against the raw wall it
+is ~0.1–0.3×. quicken's peak RSS is ~0.2–0.5× DIALS'. The split (from the
+`timing.json` reports) shows the hot stages by share of stage time:
+output-build (~18–23 %), write-outputs (~15–16 %), prepare (~12–16 %), and
+error-fits (~8–9 % each) dominate; the three pass-1/2/3 and outlier rejects
+are each a few percent. Error-fit and pass costs scale roughly linearly with
+observations (CcP→Helsinki ≈ 2×, Helsinki→error-fit cases ≈ 2–3×).

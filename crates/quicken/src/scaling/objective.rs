@@ -44,6 +44,8 @@ pub struct KbObjective {
     pub asu: Vec<[i32; 3]>,
     /// The corrected intensity of each fit row.
     pub intensity: Vec<f64>,
+    /// The corrected variance of each fit row.
+    pub variance: Vec<f64>,
     /// The weight `1/(variance + (0.02·I)²)` of each fit row.
     pub weight: Vec<f64>,
     /// The model scale `g` of each row, set by [`KbObjective::evaluate`].
@@ -159,6 +161,7 @@ impl KbObjective {
         let mut d2 = Vec::new();
         let mut dataset_of = Vec::new();
         let mut group_of = Vec::new();
+        let mut variance_rows = Vec::new();
         let mut nper = vec![0u32; n_unique];
         for blocks in &chunks {
             for (j, dataset) in prepared.datasets.iter().enumerate() {
@@ -173,6 +176,7 @@ impl KbObjective {
                     source.push(obs.source);
                     asu_rows.push(a);
                     intensity.push(obs.intensity);
+                    variance_rows.push(obs.variance);
                     weight.push(1.0 / sigmaprimesq);
                     d2.push(obs.d * obs.d);
                     dataset_of.push(j as u32);
@@ -198,6 +202,7 @@ impl KbObjective {
             source,
             asu: asu_rows,
             intensity,
+            variance: variance_rows,
             weight,
             g: vec![0.0; n_rows],
             ih: vec![0.0; n_rows],
@@ -217,6 +222,19 @@ impl KbObjective {
     /// The fit rows of group `c`, in ascending row order.
     pub fn group_members(&self, c: usize) -> &[u32] {
         &self.group_rows[self.group_offsets[c] as usize..self.group_offsets[c + 1] as usize]
+    }
+
+    /// Set the error model (`a`, `b`) and recompute every weight as
+    /// `1 / (a²·(variance + (b·I)²))`. Called after an error-model pass with
+    /// the fitted parameters (and before the first pass with the initial
+    /// `[1.0, 0.02]`).
+    pub fn set_error_model(&mut self, a: f64, b: f64) {
+        let a_sq = a * a;
+        for r in 0..self.n_rows {
+            let i = self.intensity[r];
+            let sigmaprimesq = a_sq * (self.variance[r] + (b * i) * (b * i));
+            self.weight[r] = 1.0 / sigmaprimesq;
+        }
     }
 
     /// Evaluate the objective and its analytic gradient at the parameter
@@ -329,6 +347,7 @@ mod tests {
             variance,
             d,
             inverse_scale: 1.0,
+            partiality: 1.0,
             initial_outlier: false,
             selected: true,
         }
