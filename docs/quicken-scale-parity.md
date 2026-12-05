@@ -689,6 +689,42 @@ match exactly.
   error model lives in `configuration_parameters`, which the end-to-end check
   compares.
 
+## Packet 7: full Helsinki (PAL)
+
+Run on 2026-12-06 at `43aed0f` (release, static HDF5 2.2.0, AVX2, PAL UI node
+`pal-ui-el7`). The full report, every command and the outputs are in
+`scratch/nickd/quicken-scale-packet7-helsinki/` (`REPORT.md`).
+
+- **Job.** `Helsinki-ff06e06e` (the table at the top) was evicted 4.5 h into its final
+  scale and has no scaled output. The completed job is **`Helsinki-fbb0cc06`**: the same
+  xia2 command on re-integrated runs 776–787, with 72,856 crystals and DIALS
+  3.dev.1587-g9d87d99. Inputs are its 72 `reindex/processed_{0..71}` pairs in numeric order.
+- **Settings.** The final scale's PHIL diff matches quicken's defaults. There is no
+  resolution cut and nproc=8. No command-line parameter is needed.
+- **Result.** `compare_scale_full.py` finds no hard failure. The identifier set (72,856)
+  and the row keys (118,840,990) match exactly, and flags match on every row
+  (outlier_in_scaling 270,642, excluded_for_scaling 2,214,527, scaled 116,355,822). The
+  fitted values have none beyond budget. Medians: relative `inverse_scale_factor` 1.6e-10,
+  maximum 1.5e-6 (k = 0.004; absolute |Δk| ≤ ~1e-8). Error-model a/b differ by 6.5e-11 and
+  1.0e-10. `intensity.scale.variance` differs by a uniform 1.2–1.3e-10, and
+  `intensity.scale.value` is identical.
+- **Time and memory.** quicken took **25 min 44 s wall and 28.5 GiB peak RSS** on one
+  core: ~251 B per observation, against ~520 B/obs on the two-pair fixtures. The
+  provisional ≤45 min / 64 GiB target is met. DIALS' step 5 took **5,322.7 min** on a
+  20-CPU worker, with the job's sampled RSS reaching ~209 GB. Its internal `run()` was
+  183,915 s, of which the three refinement passes took 6,503 s (3.5%).
+  quicken stages: prepare 77 s, grouping ("cold-start" label) 242 s, passes 152/154/170 s,
+  outlier rounds 45–48 s, error fits 129/87 s, writing outputs 380 s.
+- **Where DIALS spends it.** Profiles on 1, 2 and 4 pairs show that Ih-table construction
+  dominates: `Ih_table.__init__` concatenates each dataset's rows onto the growing pandas
+  block, which is superlinear in the number of crystals. It is 78% of DIALS' time at 4
+  pairs. LBFGS, outlier rejection and per-crystal setup grow linearly.
+- **Output size.** quicken's `scaled.refl` is 29.3 GB against DIALS' 24.2 GB, with the same
+  columns. quicken chunks vector columns `(n, 3)` and DIALS `(n, 1)`, and the interleaved
+  components compress worse.
+- **Merge.** Pending. Standalone `dials.merge` on either output was still loading after
+  50 min (xia2's in-process merges took 42 and 26 min). Results will go in the report.
+
 ## Remaining work
 
 The norm-dev, E² (emax) rejections and the error model above are complete
@@ -938,5 +974,5 @@ Across the fixtures the marginal cost falls from about 1,340 to about 520 bytes
 per observation. These fixtures have two pairs, so one pair is half the data
 and per-pair buffers are still a large share of that figure. With the 72
 Helsinki or 305 CcP pairs, the per-pair share becomes small. Measure the real
-figure in packet 7.
+figure in packet 7 (done: see "Packet 7: full Helsinki (PAL)").
 
