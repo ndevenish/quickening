@@ -80,6 +80,7 @@ pub fn refine(
         StopReason::MaxIterations => "lbfgs minimizer stop: max_iterations".into(),
         StopReason::MaxCalls => "lbfgs minimizer stop: max_calls".into(),
         StopReason::LineSearch(m) => m.clone(),
+        StopReason::ZeroGradient => "lbfgs minimizer stop: zero gradient".into(),
     };
     let iterations = journal.len();
     Ok(Refinement {

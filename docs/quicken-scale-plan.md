@@ -83,12 +83,16 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
 
 **Cleanups (any time)**
 
-8. **Shared L-BFGS behaviour change.** `crates/index/src/lbfgs.rs` now treats "search
-   direction is not a descent direction" as a soft stop when the traditional test passes,
-   for every caller, including indexing's stills outlier fit, which previously got an
-   error. That is DIALS `SimpleLBFGS` behaviour: make it a `Settings` flag that only the
-   scaling refinery sets. Also, a zero initial gradient is reported as a line-search
-   failure; give it its own stop reason.
+8. ~~**Shared L-BFGS behaviour change.**~~ Done. The review's premise was wrong:
+   "not a descent direction" with a passing traditional test (eps 1e-5) is a soft stop
+   in scitbx's default `exception_handling_parameters.filter`, so for every
+   `scitbx.lbfgs.run` caller, indexing's stills outlier fit included. The original port
+   missed it; the scaling change fixed it for all callers, so it stays unconditional.
+   Two real differences from scitbx are fixed. A zero starting gradient now runs the
+   callback and the convergence tests (`StopReason::ZeroGradient` only if none stops it),
+   not a line-search error. The filter's traditional test now uses the last evaluated
+   gradient, which after a step at the lower bound is a trial point's. Both are pinned
+   by `lbfgs` unit tests.
 9. **Parameters versus constants.** The pipeline reads `DEFAULT_*` constants rather than
    `Params`; `validate()` keeps that safe, but read the validated values from `Params`
    so the two can't drift.
