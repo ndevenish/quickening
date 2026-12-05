@@ -108,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for dataset in &mut prepared.datasets {
             for obs in &mut dataset.observations {
                 if drop.contains(&(obs.source.pair, obs.source.row)) {
-                    obs.initial_outlier = true;
+                    obs.outlier = true;
                 }
             }
         }

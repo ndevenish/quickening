@@ -348,7 +348,7 @@ mod tests {
             d,
             inverse_scale: 1.0,
             partiality: 1.0,
-            initial_outlier: false,
+            outlier: false,
             selected: true,
         }
     }

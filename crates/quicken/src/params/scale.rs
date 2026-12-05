@@ -39,6 +39,8 @@ pub struct Output {
     pub additional_stats: bool,
     /// Optional timing report; empty = no timing report.
     pub timing: String,
+    /// Optional per-pass checkpoint directory; empty = none.
+    pub checkpoints: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -121,6 +123,7 @@ mod tests {
         assert_eq!(p.output.reflections, "scaled.refl");
         assert!(p.output.additional_stats);
         assert_eq!(p.output.timing, "");
+        assert_eq!(p.output.checkpoints, "");
         assert!(!p.anomalous);
         assert!(!p.overwrite_existing_models);
         assert_eq!(p.cold_start_mode, "dataset");

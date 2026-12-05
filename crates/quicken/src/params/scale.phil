@@ -39,6 +39,12 @@ output {
     .help = "Optional JSON file with per-stage wall time, peak RSS and machine/build"
             " details for the run; empty = no timing report. The DIALS side of a"
             " comparison is captured by the reference harness (see the parity docs)."
+  checkpoints = ""
+    .type = str
+    .help = "Optional directory for per-pass JSON checkpoints (each fit, outlier"
+            " round and error-model fit), compared against DIALS captures by"
+            " tools/parity/compare_scale_pipeline.py; empty = none."
+    .expert_level = 3
 }
 
 anomalous = False
@@ -56,8 +62,8 @@ cold_start_mode = *dataset joint
           " scaled) datasets. 'dataset' runs one pass per cold dataset over"
           " that dataset's suitable rows with that dataset's own unit cell"
           " (DIALS parity). 'joint' runs one pass over all suitable rows"
-          " (quicken's previous behaviour). Warm datasets keep their input"
-          " outlier flags either way."
+          " (quicken's previous behaviour). Warm datasets get no cold-start"
+          " pass either way."
 
 reflection_selection {
   method = quasi_random *intensity_ranges use_all random auto

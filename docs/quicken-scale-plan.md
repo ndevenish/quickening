@@ -40,32 +40,18 @@ packet it must close before. Do them in this order; strike an item through when 
 
 **Before packet 6 is closed**
 
-1. **Round-3 outlier weights after a failed error fit.** `commands/scale.rs`
-   (`round3_policy`) uses inverse-variance weights when the mid error-model fit fails.
-   DIALS `perform_error_optimisation` calls `global_Ih_table.update_weights(error_model)`
-   regardless of fit success, with the reset default model (a=1, b=0.02), so the weights
-   are `1/(var + (0.02·I)²)`. The CcP capture confirms it: `cap5a/outlier-pass-66-input.json`
-   matches the basic formula exactly, the earlier multi passes match `1/var`. Fix: always
-   `WeightPolicy::ErrorModel(a1, b1)`, and correct the code comment. The small fixtures
-   give identical outputs either way, so add a synthetic test that distinguishes them.
-2. **Test the chained pipeline.** Every comparator in `tools/parity/verify_all.sh` feeds a
-   packet DIALS-captured inputs; none runs `quicken scale` itself, so the glue (weight
-   policies, seeds, masks between stages) is unchecked. That is where the final-fit seed
-   bug and item 1 lived. Move the pipeline from `commands/scale.rs` into
-   `quicken::scaling` (a library function the command calls), and add an end-to-end
-   step to `verify_all.sh`: run `quicken scale` on each fixture and compare
-   `scaled.refl` against `run-1/scaled.refl`, keyed by `(parity_pair, parity_source_row)`,
-   on outlier/scaled flags (exact) and `inverse_scale_factor`,
-   `intensity.scale.value/variance` (budgets from the parity doc).
-3. **The Helsinki error-fit inverse-scale gap.** End to end, all outlier flags match but
-   `inverse_scale_factor` differs by up to 1.8e-4 relative, above the 1e-5 budget for
-   fitted predictions (CcP error-fit agrees to ~1e-12). The masks agree, so the gap is in
-   the fits, and only pass 1 has a refinery checkpoint (packet 4b). Capture DIALS refinery
-   journals for passes 2 and 3 and compare per step, as 4b does for pass 1. If the cause
-   is the `rmsd_tolerance=1e-4` stopping step shifting by one, the 1e-5 budget is
-   unattainable in general: set the fitted-value budget deliberately (for example,
-   compare against the step-to-step change at the stop) and record it in the parity doc.
-   Settle this budget before packet 7 rather than chasing more last-bit matches.
+1. ~~**Round-3 outlier weights after a failed error fit.**~~ Done: the third joint round
+   uses the current error model, the reset default after a failed fit. Pinned by the
+   `pipeline` unit test `third_round_uses_default_error_model_after_a_failed_fit`.
+2. ~~**Test the chained pipeline.**~~ Done: the pass sequence is
+   `quicken::scaling::pipeline`, and `verify_all.sh` ends with `quicken scale` on each
+   fixture compared pass by pass against the DIALS captures
+   (`compare_scale_pipeline.py`; see the parity doc's end-to-end section).
+3. ~~**The Helsinki error-fit inverse-scale gap.**~~ Done: `scale_pal.py capturefits`
+   records every DIALS refinement pass. The cause was not the stopping rule: quicken kept
+   the warm input `outlier_in_scaling` flags, which DIALS' `prepare_input` clears. With
+   that fixed, every fixture agrees to ≤1.2e-12 end to end, so the 1e-5 fitted-value
+   budget stands.
 4. **Combined partials end to end.** Rows absorbed into a combined partial are dropped
    from the output `.refl`. Check what DIALS writes for them and add a fixture or
    synthetic case that has multi-row `partial_id` groups; the PAL stills fixtures likely
@@ -103,10 +89,9 @@ packet it must close before. Do them in this order; strike an item through when 
 9. **Parameters versus constants.** The pipeline reads `DEFAULT_*` constants rather than
    `Params`; `validate()` keeps that safe, but read the validated values from `Params`
    so the two can't drift.
-10. **Small fixes.** Rename `Observation::initial_outlier` (it holds the current outlier
-    mask). The "error model pass 2 failed … using fallback [1.0, 0.02]" message is wrong:
-    the final pass keeps the mid-fit seed. Drop one of the duplicate
-    `scale_asu_oracle.{npy,raw}` test files.
+10. **Small fixes.** ~~Rename `Observation::initial_outlier`~~ (now `outlier`) and
+    ~~the misleading "using fallback [1.0, 0.02]" message~~ (done with the pipeline move).
+    Remaining: drop one of the duplicate `scale_asu_oracle.{npy,raw}` test files.
 11. **Docs.** `docs/quicken-scale-parity.md` has grown into a lab notebook with stale states
     ("(re-run needed)", TEMP debug prints, `/tmp/cap5b-*` paths) and repeated facts.
     Reduce it to the contract, commands and current results, move history to git, and list

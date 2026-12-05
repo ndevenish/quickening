@@ -1,40 +1,28 @@
 //! `quicken scale`: joint KB scaling of stills, as `dials.ssx_scale`.
 //!
-//! Pipeline (matching DIALS' `ssx_scale`; warm input uses the same passes,
-//! with the warm-start outlier flags standing):
-//!
-//! 1. Cold-start outlier pass (cold datasets only, basic-formula weights).
-//!    `cold_start_mode=dataset` (default) runs one pass per cold dataset
-//!    over that dataset's own suitable rows, unit cell and ASU entry (DIALS
-//!    parity); `joint` runs one pass over all suitable rows (quicken's previous
-//!    behaviour, all-cold input only). Warm datasets keep their input
-//!    outlier flags either way.
-//! 2. Pass 1: fit (inverse-variance weights).
-//! 3. Expand & reject (inverse-variance weights), reselect.
-//! 4. Pass 2: fit (inverse-variance weights).
-//! 5. Expand & reject (inverse-variance weights).
-//! 6. Error-model fit → `set_error_model`; reselect (no-op).
-//! 7. Pass 3: fit (error-model weights). `clear_Ih_table()` is implicit — the
-//!    objective is built from scratch on every pass.
-//! 8. Expand & reject (error-model weights).
-//! 9. Error-model fit (final).
-//! 10. Output: adjusted variances, `_set_outliers`, `clean_reflection_table`
-//!     (SCALED flags), `remove_bad_data` (inverse scale < 0.001 →
-//!     EXCLUDED_FOR_SCALING), `update_imageset_ids`, write outputs.
+//! The pass sequence is [`quicken::scaling::pipeline`]; this command reads the
+//! inputs, validates the settings, and writes the outputs: adjusted variances,
+//! `_set_outliers`, `clean_reflection_table` (SCALED flags), `remove_bad_data`
+//! (inverse scale < 0.001 → EXCLUDED_FOR_SCALING), `update_imageset_ids`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use dx2rs::ExperimentList;
 use dx2rs::serialize::history::append_with_flags;
 use phil_rs::Auto;
-use quicken::scaling::{error_model, groups, objective, outlier, refinery};
+use quicken::scaling::error_model;
+use quicken::scaling::pipeline::{
+    self, ERROR_MODEL_MIN_IH, ERROR_MODEL_MIN_ISIGMA, ERROR_MODEL_MIN_MULTIPLICITY,
+    ERROR_MODEL_N_BINS, Layout, MIN_PARTIALITY, kb_scale,
+};
 use quicken_reflection::refl;
 use quicken_reflection::table::{Column, ReflectionTable, flags};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use super::CommandResult;
 use super::machine;
+use super::scale_checkpoint as checkpoint;
 use super::scale_timing::{self, Results as TimingResults, Tally};
 use crate::params::scale::Params;
 
@@ -45,14 +33,8 @@ const BAD_FOR_SCALING: u64 =
 /// Rows with an inverse scale below this are excluded for scaling.
 const SMALL_SCALE_CUTOFF: f64 = 0.001;
 
-/// The fixed error-model parameters quicken always uses (the dials.ssx_scale
-/// defaults).
-const DEFAULT_MIN_PARTIALITY: f64 = 0.25;
+/// The `cut_data.min_isigi` quicken implements (the dials.ssx_scale default).
 const DEFAULT_MIN_ISINGI: f64 = -5.0;
-const DEFAULT_MIN_ISIGMA: f64 = 2.0;
-const DEFAULT_MIN_MULTIPLICITY: usize = 4;
-const DEFAULT_MIN_IH: f64 = 25.0;
-const DEFAULT_N_BINS: usize = 10;
 
 /// Columns kept verbatim from the input reflection table. flags, id and
 /// imageset_id are rewritten (not kept); anything not in this list is
@@ -87,29 +69,6 @@ const KEEP_COLUMNS: &[&str] = &[
 
 /// Columns whose input values are replaced by the output's rewritten values.
 const REWRITTEN_COLUMNS: &[&str] = &["flags", "id", "imageset_id"];
-
-/// Weight policy for a fit pass or an outlier pass.
-#[derive(Clone, Copy, Debug)]
-enum WeightPolicy {
-    /// The objective's default: `1 / (variance + (0.02·I)²)` — the basic error model.
-    Basic,
-    /// Inverse-variance weights: `1 / variance`.
-    InvVar,
-    /// The fitted error model: `1 / (a²·(variance + (b·I)²))`.
-    ErrorModel(f64, f64),
-}
-
-impl WeightPolicy {
-    fn row_weight(self, intensity: f64, variance: f64) -> f64 {
-        match self {
-            WeightPolicy::Basic => 1.0 / (variance + (0.02 * intensity) * (0.02 * intensity)),
-            WeightPolicy::InvVar => 1.0 / variance,
-            WeightPolicy::ErrorModel(a, b) => {
-                1.0 / (a * a * (variance + (b * intensity) * (b * intensity)))
-            }
-        }
-    }
-}
 
 /// The alternating-pairs loader: `(.expt, .refl)` pairs, two files each.
 fn load_pairs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
@@ -178,9 +137,9 @@ fn validate(params: &Params) -> Result<(), String> {
             rs.isigma_range
         ));
     }
-    if rs.min_partiality != DEFAULT_MIN_PARTIALITY {
+    if rs.min_partiality != MIN_PARTIALITY {
         return Err(format!(
-            "reflection_selection.min_partiality={}: quicken implements the default {DEFAULT_MIN_PARTIALITY} only",
+            "reflection_selection.min_partiality={}: quicken implements the default {MIN_PARTIALITY} only",
             rs.min_partiality
         ));
     }
@@ -225,27 +184,27 @@ fn validate(params: &Params) -> Result<(), String> {
                 .into(),
         );
     }
-    if em.basic.stills.min_isigma != DEFAULT_MIN_ISIGMA {
+    if em.basic.stills.min_isigma != ERROR_MODEL_MIN_ISIGMA {
         return Err(format!(
-            "weighting.error_model.basic.stills.min_Isigma={}: quicken implements the default {DEFAULT_MIN_ISIGMA} only",
+            "weighting.error_model.basic.stills.min_Isigma={}: quicken implements the default {ERROR_MODEL_MIN_ISIGMA} only",
             em.basic.stills.min_isigma
         ));
     }
-    if em.basic.stills.min_multiplicity != DEFAULT_MIN_MULTIPLICITY {
+    if em.basic.stills.min_multiplicity != ERROR_MODEL_MIN_MULTIPLICITY {
         return Err(format!(
-            "weighting.error_model.basic.stills.min_multiplicity={}: quicken implements the default {DEFAULT_MIN_MULTIPLICITY} only",
+            "weighting.error_model.basic.stills.min_multiplicity={}: quicken implements the default {ERROR_MODEL_MIN_MULTIPLICITY} only",
             em.basic.stills.min_multiplicity
         ));
     }
-    if em.basic.min_ih != DEFAULT_MIN_IH {
+    if em.basic.min_ih != ERROR_MODEL_MIN_IH {
         return Err(format!(
-            "weighting.error_model.basic.min_Ih={}: quicken implements the default {DEFAULT_MIN_IH} only",
+            "weighting.error_model.basic.min_Ih={}: quicken implements the default {ERROR_MODEL_MIN_IH} only",
             em.basic.min_ih
         ));
     }
-    if em.basic.n_bins != DEFAULT_N_BINS {
+    if em.basic.n_bins != ERROR_MODEL_N_BINS {
         return Err(format!(
-            "weighting.error_model.basic.n_bins={}: quicken implements the default {DEFAULT_N_BINS} only",
+            "weighting.error_model.basic.n_bins={}: quicken implements the default {ERROR_MODEL_N_BINS} only",
             em.basic.n_bins
         ));
     }
@@ -256,9 +215,9 @@ fn validate(params: &Params) -> Result<(), String> {
         );
     }
     let cut = &params.cut_data;
-    if cut.partiality_cutoff != DEFAULT_MIN_PARTIALITY {
+    if cut.partiality_cutoff != MIN_PARTIALITY {
         return Err(format!(
-            "cut_data.partiality_cutoff={}: quicken implements the default {DEFAULT_MIN_PARTIALITY} only",
+            "cut_data.partiality_cutoff={}: quicken implements the default {MIN_PARTIALITY} only",
             cut.partiality_cutoff
         ));
     }
@@ -295,377 +254,13 @@ fn validate(params: &Params) -> Result<(), String> {
     Ok(())
 }
 
-/// A flat index over all prepared observations: dataset position plus position
-/// within the dataset, plus the suitable rows in input order.
-struct Layout {
-    dataset_of: Vec<usize>,
-    pos_in_dataset: Vec<usize>,
-    /// Flat indices of the suitable rows, in input order.
-    suitable: Vec<usize>,
-    total: usize,
-}
-
-impl Layout {
-    fn new(prepared: &quicken::scaling::Prepared) -> Self {
-        let mut dataset_of = Vec::new();
-        let mut pos_in_dataset = Vec::new();
-        let mut suitable = Vec::new();
-        for (d, dataset) in prepared.datasets.iter().enumerate() {
-            for (pos, obs) in dataset.observations.iter().enumerate() {
-                let flat = dataset_of.len();
-                dataset_of.push(d);
-                pos_in_dataset.push(pos);
-                if obs.suitable() {
-                    suitable.push(flat);
-                }
-            }
-        }
-        let total = dataset_of.len();
-        Self {
-            dataset_of,
-            pos_in_dataset,
-            suitable,
-            total,
-        }
-    }
-
-    fn obs<'a>(
-        &self,
-        prepared: &'a quicken::scaling::Prepared,
-        flat: usize,
-    ) -> &'a quicken::scaling::Observation {
-        &prepared.datasets[self.dataset_of[flat]].observations[self.pos_in_dataset[flat]]
-    }
-
-    fn obs_mut<'a>(
-        &self,
-        prepared: &'a mut quicken::scaling::Prepared,
-        flat: usize,
-    ) -> &'a mut quicken::scaling::Observation {
-        let d = self.dataset_of[flat];
-        let pos = self.pos_in_dataset[flat];
-        &mut prepared.datasets[d].observations[pos]
-    }
-}
-
-/// The observation's model prediction `g = k·exp(B/(2d²))`.
-fn row_g(obs_d: f64, fitted: (f64, f64)) -> f64 {
-    let (k, b) = fitted;
-    k * (b / (2.0 * obs_d * obs_d)).exp()
-}
-
-/// Flat `[k, B, k, B, ...]` vector from per-dataset fits.
-fn flat_params(fitted: &[(f64, f64)]) -> Vec<f64> {
-    fitted.iter().flat_map(|&(k, b)| [k, b]).collect()
-}
-
-/// The shared arguments of one outlier pass: the scope (prepared/layout/
-/// groups), the model and the weights and thresholds.
-struct PassPlan<'a> {
-    prepared: &'a quicken::scaling::Prepared,
-    layout: &'a Layout,
-    groups: &'a groups::Groups,
-    fitted: &'a [(f64, f64)],
-    policy: WeightPolicy,
-    zmax: f64,
-    emax: f64,
-}
-
-/// The per-row data for one outlier pass: the rows and their scoped group/ASU
-/// assignment, with intensities, weights and model scales.
-struct PassData {
-    intensities: Vec<f64>,
-    weights: Vec<f64>,
-    g: Vec<f64>,
-    group_of: Vec<u32>,
-    asu: Vec<[i32; 3]>,
-}
-
-/// Build the pass data for the given suitable flats (in input order).
-/// `group_of[i]` is the scoped group id of the `i`-th flat (contiguous from
-/// 0, as `build_row_csr` requires) and `asu[i]` its ASU Miller index.
-fn build_pass_data(
-    prepared: &quicken::scaling::Prepared,
-    layout: &Layout,
-    flats: &[usize],
-    group_of: &[u32],
-    asu: &[[i32; 3]],
-    fitted: &[(f64, f64)],
-    policy: WeightPolicy,
-) -> PassData {
-    let n = flats.len();
-    let mut intensities = Vec::with_capacity(n);
-    let mut weights = Vec::with_capacity(n);
-    let mut g = Vec::with_capacity(n);
-    for &flat in flats {
-        let obs = layout.obs(prepared, flat);
-        let gj = row_g(obs.d, fitted[layout.dataset_of[flat]]);
-        intensities.push(obs.intensity);
-        weights.push(policy.row_weight(obs.intensity, obs.variance));
-        g.push(gj);
-    }
-    PassData {
-        intensities,
-        weights,
-        g,
-        group_of: group_of.to_vec(),
-        asu: asu.to_vec(),
-    }
-}
-
-/// The norm-dev mask for the pass (out-of-group weights clamped).
-fn norm_dev_mask(data: &PassData, zmax: f64) -> Vec<bool> {
-    let (offsets, members) = outlier::build_row_csr(&data.group_of);
-    outlier::norm_dev_outliers(
-        &data.intensities,
-        &data.g,
-        &data.weights,
-        &offsets,
-        &members,
-        zmax,
-    )
-}
-
-/// The E² mask for the pass against the given unit cell and ASU entry.
-fn e2_mask(
-    data: &PassData,
-    emax: f64,
-    unit_cell: [f64; 6],
-    asu_hall: &quicken_index::scale_asu::Asu,
-) -> Result<Vec<bool>, String> {
-    let unscaled: Vec<f64> = data
-        .intensities
-        .iter()
-        .zip(&data.g)
-        .map(|(i, gg)| i / gg)
-        .collect();
-    outlier::e2_outliers(&data.asu, &unscaled, unit_cell, asu_hall, emax)
-}
-
-/// One (joint) outlier pass over the suitable rows: normalised deviations plus
-/// the E² rejection, with out-of-group weights clamped.
-fn outlier_pass(plan: &PassPlan) -> Result<Vec<bool>, String> {
-    let asu_hall = quicken_index::scale_asu::entry(&plan.prepared.space_group_hall_symbol)
-        .ok_or_else(|| {
-            format!(
-                "no asymmetric unit for {}",
-                plan.prepared.space_group_hall_symbol
-            )
-        })?;
-    let unit_cell = plan
-        .prepared
-        .datasets
-        .first()
-        .map(|d| d.unit_cell)
-        .unwrap_or([0.0; 6]);
-    let flats = &plan.layout.suitable;
-    let group_of: Vec<u32> = flats.iter().map(|&f| plan.groups.obs_group[f]).collect();
-    let asu: Vec<[i32; 3]> = flats.iter().map(|&f| plan.groups.obs_asu[f]).collect();
-    let data = build_pass_data(
-        plan.prepared,
-        plan.layout,
-        flats,
-        &group_of,
-        &asu,
-        plan.fitted,
-        plan.policy,
-    );
-    if data.intensities.is_empty() {
-        return Ok(Vec::new());
-    }
-    let nd = norm_dev_mask(&data, plan.zmax);
-    let e2 = e2_mask(&data, plan.emax, unit_cell, asu_hall)?;
-    Ok(nd.iter().zip(e2.iter()).map(|(a, b)| *a || *b).collect())
-}
-
-/// One per-dataset outlier pass over the dataset's own suitable rows — the
-/// DIALS cold-start `SingleScaler` pass. Groups are scoped to the dataset
-/// (sorted unique ASU of its suitable rows) and the E² path uses that
-/// dataset's own unit cell and ASU entry. Like DIALS'
-/// `determine_Esq_outlier_index_arrays`, an E² failure for the dataset keeps
-/// the norm-dev mask (no E² outliers) rather than aborting the run.
-/// Returns the dataset's suitable flats and the mask.
-fn dataset_outlier_pass(
-    plan: &PassPlan,
-    dataset_idx: usize,
-) -> Result<(Vec<usize>, Vec<bool>), String> {
-    let mut flats = Vec::new();
-    let mut asu = Vec::new();
-    for &flat in &plan.layout.suitable {
-        if plan.layout.dataset_of[flat] == dataset_idx {
-            flats.push(flat);
-            asu.push(plan.groups.obs_asu[flat]);
-        }
-    }
-    if flats.is_empty() {
-        return Ok((flats, Vec::new()));
-    }
-    let unique: BTreeSet<[i32; 3]> = asu.iter().copied().collect();
-    let mut scoped: HashMap<[i32; 3], u32> = HashMap::new();
-    for (i, a) in unique.iter().enumerate() {
-        scoped.insert(*a, i as u32);
-    }
-    let group_of: Vec<u32> = asu.iter().map(|a| scoped[a]).collect();
-    let d = &plan.prepared.datasets[dataset_idx];
-    let asu_hall = quicken_index::scale_asu::entry(&d.space_group_hall_symbol)
-        .ok_or_else(|| format!("no asymmetric unit for {}", d.space_group_hall_symbol))?;
-    let data = build_pass_data(
-        plan.prepared,
-        plan.layout,
-        &flats,
-        &group_of,
-        &asu,
-        plan.fitted,
-        plan.policy,
-    );
-    let nd = norm_dev_mask(&data, plan.zmax);
-    let e2 = match e2_mask(&data, plan.emax, d.unit_cell, asu_hall) {
-        Ok(v) => v,
-        Err(e) => {
-            debug!(
-                "cold-start pass for dataset {}: E² failed ({}); keeping norm-dev only",
-                d.identifier, e
-            );
-            vec![false; data.intensities.len()]
-        }
-    };
-    debug_assert_eq!(nd.len(), e2.len());
-    Ok((
-        flats,
-        nd.iter().zip(e2.iter()).map(|(a, b)| *a || *b).collect(),
-    ))
-}
-
-/// One LBFGS pass: build the objective (default weights), apply the weight
-/// policy, refine from `initial`, return the per-dataset `(k, B)` fits.
-fn refine_pass(
-    prepared: &quicken::scaling::Prepared,
-    params: &Params,
-    initial: &[f64],
-    policy: WeightPolicy,
-) -> Result<Vec<(f64, f64)>, String> {
-    let mut obj =
-        objective::KbObjective::build(prepared, params.anomalous, params.scaling_options.nproc)?;
-    match policy {
-        WeightPolicy::Basic => {}
-        WeightPolicy::InvVar => {
-            for r in 0..obj.n_rows {
-                obj.weight[r] = 1.0 / obj.variance[r];
-            }
-        }
-        WeightPolicy::ErrorModel(a, b) => obj.set_error_model(a, b),
-    }
-    let refined = refinery::refine(&mut obj, initial, refinery::RMSD_TOLERANCE)
-        .map_err(|e| format!("scaling refinement failed: {e}"))?;
-    let mut fitted = Vec::with_capacity(prepared.datasets.len());
-    for j in 0..prepared.datasets.len() {
-        fitted.push((refined.x[2 * j], refined.x[2 * j + 1]));
-    }
-    Ok(fitted)
-}
-
-/// The error-model input: the population (suitable ∧ ¬outliers) with fresh
-/// per-row `Ih` computed over the population, and the final model prediction.
-///
-/// The groups are rebuilt with `anomalous=True`, as DIALS does in
-/// `perform_error_optimisation` (the error-model Ih table is always created
-/// with anomalous groupings, irrespective of the scaling anomalous flag).
-/// `initial_a`/`initial_b` are the seed for the fit: DIALS resets the error
-/// model to the default (a=1.0, b=0.02) for the mid pass (the fixture phil
-/// sets `reset_error_model=True`), then seeds the final pass from the
-/// mid-fit's final parameters — the model the outlier passes and the final
-/// error-fit carry.
-fn error_model_input(
-    prepared: &quicken::scaling::Prepared,
-    layout: &Layout,
-    fitted: &[(f64, f64)],
-    policy: WeightPolicy,
-    initial_a: f64,
-    initial_b: f64,
-) -> Result<error_model::InputData, String> {
-    let em_groups = groups::build(prepared, true)?;
-    let mut population: Vec<usize> = Vec::new();
-    for &flat in &layout.suitable {
-        if !layout.obs(prepared, flat).initial_outlier {
-            population.push(flat);
-        }
-    }
-    let mut group_sums: HashMap<u32, (f64, f64)> = HashMap::new();
-    let mut n_groups = 0usize;
-    for &flat in &population {
-        let obs = layout.obs(prepared, flat);
-        let gj = row_g(obs.d, fitted[layout.dataset_of[flat]]);
-        let w = policy.row_weight(obs.intensity, obs.variance);
-        let g = em_groups.obs_group[flat];
-        let entry = group_sums.entry(g).or_default();
-        entry.0 += gj * obs.intensity * w;
-        entry.1 += gj * gj * w;
-        n_groups = n_groups.max(g as usize + 1);
-    }
-    let mut key_pair = Vec::with_capacity(population.len());
-    let mut key_source = Vec::with_capacity(population.len());
-    let mut group = Vec::with_capacity(population.len());
-    let mut intensity = Vec::with_capacity(population.len());
-    let mut variance = Vec::with_capacity(population.len());
-    let mut g = Vec::with_capacity(population.len());
-    let mut ih = Vec::with_capacity(population.len());
-    let mut partiality = Vec::with_capacity(population.len());
-    for &flat in &population {
-        let obs = layout.obs(prepared, flat);
-        let gj = row_g(obs.d, fitted[layout.dataset_of[flat]]);
-        let (sum_gi, sum_gsq) = group_sums[&em_groups.obs_group[flat]];
-        key_pair.push(obs.source.pair as i64);
-        key_source.push(obs.source.row as i64);
-        group.push(em_groups.obs_group[flat] as i64);
-        intensity.push(obs.intensity);
-        variance.push(obs.variance);
-        g.push(gj);
-        ih.push(sum_gi / sum_gsq);
-        partiality.push(obs.partiality);
-    }
-    Ok(error_model::InputData {
-        n_rows: population.len(),
-        n_groups,
-        min_partiality: DEFAULT_MIN_PARTIALITY,
-        use_stills_filtering: true,
-        n_bins: DEFAULT_N_BINS,
-        min_isigma: DEFAULT_MIN_ISIGMA,
-        min_multiplicity: DEFAULT_MIN_MULTIPLICITY,
-        min_ih: DEFAULT_MIN_IH,
-        initial_a,
-        initial_b,
-        key_pair,
-        key_source,
-        group,
-        intensity,
-        variance,
-        g,
-        ih,
-        partiality: Some(partiality),
-    })
-}
-
-/// Apply a union mask: `initial_outlier` = value for each suitable row in
-/// `flats` (the caller's scope — every suitable row for the joint passes, or
-/// one cold dataset's suitable rows for the per-dataset cold-start pass).
-fn apply_union(
-    prepared: &mut quicken::scaling::Prepared,
-    layout: &Layout,
-    flats: &[usize],
-    union: &[bool],
-) {
-    for (i, &flat) in flats.iter().enumerate() {
-        layout.obs_mut(prepared, flat).initial_outlier = union[i];
-    }
-}
-
 /// The scaled flags for one row: the prep flags (SCALED/OUTLIER stripped)
 /// with the OUTLIER bit re-set from the current mask, the EXCLUDED_FOR_SCALING
 /// bit set when the inverse scale is below the cutoff (and the SCALED bit
 /// unset for any bad row).
-fn scaled_flags(obs_flags: u64, suitable: bool, initial_outlier: bool, isf: f64) -> u64 {
+fn scaled_flags(obs_flags: u64, suitable: bool, outlier: bool, isf: f64) -> u64 {
     let mut f = obs_flags & !flags::OUTLIER_IN_SCALING;
-    if suitable && initial_outlier {
+    if suitable && outlier {
         f |= flags::OUTLIER_IN_SCALING;
     }
     if isf < SMALL_SCALE_CUTOFF {
@@ -983,9 +578,9 @@ fn build_refl(
         let isf = if prep_excluded {
             obs.inverse_scale
         } else {
-            row_g(obs.d, fitted[dataset_idx])
+            kb_scale(obs.d, fitted[dataset_idx])
         };
-        let f = scaled_flags(obs.flags, obs.suitable(), obs.initial_outlier, isf);
+        let f = scaled_flags(obs.flags, obs.suitable(), obs.outlier, isf);
         id.push(dataset_idx as i32);
         imageset_id.push(per_dataset_imageset[dataset_idx] as i32);
         original_index.push(pos_in_dataset[dataset_idx] as u64);
@@ -1059,153 +654,30 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     }
 
     let layout = Layout::new(&prepared);
-    let grp = groups::build(&prepared, params.anomalous)?;
     tally.stage("prepare");
 
-    // Cold-start pass (cold datasets only), basic-formula weights. Warm
-    // datasets keep their input outlier flags either way.
-    let initial_model = vec![(1.0, 0.0); n_datasets];
-    match params.cold_start_mode.as_str() {
-        // DIALS parity: one pass per cold dataset, over that dataset's own
-        // suitable rows and unit cell.
-        "dataset" => {
-            for j in 0..prepared.datasets.len() {
-                if prepared.datasets[j].warm {
-                    continue;
-                }
-                let plan = PassPlan {
-                    prepared: &prepared,
-                    layout: &layout,
-                    groups: &grp,
-                    fitted: &initial_model,
-                    policy: WeightPolicy::Basic,
-                    zmax: params.scaling_options.outlier_zmax,
-                    emax: params.scaling_options.emax,
-                };
-                let (flats, union) = dataset_outlier_pass(&plan, j)?;
-                apply_union(&mut prepared, &layout, &flats, &union);
-            }
-        }
-        // Quicken's previous behaviour: one joint pass over all suitable
-        // rows, all-cold input only.
-        "joint" => {
-            if prepared.datasets.iter().all(|d| !d.warm) {
-                let plan = PassPlan {
-                    prepared: &prepared,
-                    layout: &layout,
-                    groups: &grp,
-                    fitted: &initial_model,
-                    policy: WeightPolicy::Basic,
-                    zmax: params.scaling_options.outlier_zmax,
-                    emax: params.scaling_options.emax,
-                };
-                let union = outlier_pass(&plan)?;
-                apply_union(&mut prepared, &layout, &layout.suitable, &union);
-            }
-        }
-        _ => unreachable!("validate() rejects unknown cold_start_mode values"),
-    }
-    tally.stage("cold-start");
-
-    // Pass 1: fit with the current (default) error-model weights.
-    let initial: Vec<f64> = prepared.datasets.iter().flat_map(|d| [d.k, d.b]).collect();
-    let fitted1 = refine_pass(&prepared, params, &initial, WeightPolicy::Basic)?;
-    tally.stage("pass 1");
-
-    // Expand + reject, reselect. The global Ih table starts with default
-    // inverse-variance weights (no error model has been fitted yet).
-    let union1 = outlier_pass(&PassPlan {
-        prepared: &prepared,
-        layout: &layout,
-        groups: &grp,
-        fitted: &fitted1,
-        policy: WeightPolicy::InvVar,
+    let settings = pipeline::Settings {
+        anomalous: params.anomalous,
+        ih_blocks: params.scaling_options.nproc,
         zmax: params.scaling_options.outlier_zmax,
         emax: params.scaling_options.emax,
-    })?;
-    apply_union(&mut prepared, &layout, &layout.suitable, &union1);
-    tally.stage("outliers 1");
-
-    // Pass 2.
-    let fitted2 = refine_pass(
-        &prepared,
-        params,
-        &flat_params(&fitted1),
-        WeightPolicy::Basic,
-    )?;
-    tally.stage("pass 2");
-
-    // Expand + reject (still pre-fit: global Ih table default weights).
-    let union2 = outlier_pass(&PassPlan {
-        prepared: &prepared,
-        layout: &layout,
-        groups: &grp,
-        fitted: &fitted2,
-        policy: WeightPolicy::InvVar,
-        zmax: params.scaling_options.outlier_zmax,
-        emax: params.scaling_options.emax,
-    })?;
-    apply_union(&mut prepared, &layout, &layout.suitable, &union2);
-    tally.stage("outliers 2");
-
-    // Error-model fit (first): reselect is a no-op — the mask is current.
-    // Seed: DIALS resets the error model to the default (reset_error_model),
-    // so the mid pass always starts from the fresh default [1.0, 0.02].
-    let input1 = error_model_input(&prepared, &layout, &fitted2, WeightPolicy::InvVar, 1.0, 0.02)?;
-    let outcome1 = error_model::fit_error_model(&input1);
-    if outcome1.status != "ok" {
-        info!(
-            "error model pass 1 failed ({}): using fallback [1.0, 0.02]",
-            outcome1.error.as_deref().unwrap_or("unknown")
-        );
-    }
-    let (a1, b1) = (outcome1.final_a, outcome1.final_b);
-    tally.stage("error-fit 1");
-
-    // Pass 3 (error-model weights). clear_Ih_table() is implicit — the
-    // objective is built from scratch on every pass.
-    let fitted3 = refine_pass(
-        &prepared,
-        params,
-        &flat_params(&fitted2),
-        WeightPolicy::ErrorModel(a1, b1),
-    )?;
-    tally.stage("pass 3");
-
-    // Expand + reject. The global Ih table keeps its default inverse-variance
-    // weights if the error-model fit failed (the global table is only updated
-    // on success); otherwise it carries the fitted error model.
-    let round3_policy = if outcome1.status == "ok" {
-        WeightPolicy::ErrorModel(a1, b1)
-    } else {
-        WeightPolicy::InvVar
+        cold_start: match params.cold_start_mode.as_str() {
+            "dataset" => pipeline::ColdStart::Dataset,
+            "joint" => pipeline::ColdStart::Joint,
+            _ => unreachable!("validate() rejects unknown cold_start_mode values"),
+        },
     };
-    let union3 = outlier_pass(&PassPlan {
-        prepared: &prepared,
-        layout: &layout,
-        groups: &grp,
-        fitted: &fitted3,
-        policy: round3_policy,
-        zmax: params.scaling_options.outlier_zmax,
-        emax: params.scaling_options.emax,
+    let checkpoints = &params.output.checkpoints;
+    let mut trace = (!checkpoints.is_empty()).then(pipeline::Trace::default);
+    let scaled = pipeline::scale(&mut prepared, &settings, trace.as_mut(), &mut |name| {
+        tally.stage(name)
     })?;
-    apply_union(&mut prepared, &layout, &layout.suitable, &union3);
-    tally.stage("outliers 3");
-
-    // Error-model fit (final). Seed from the mid-fit's final parameters —
-    // the model stored in the scaling model and carried through pass 3 and
-    // the outlier rejection — exactly as DIALS' final error-fit inherits the
-    // mid-fit model (`s._experiment.scaling_model.set_error_model(model)`).
-    let input2 = error_model_input(&prepared, &layout, &fitted3, WeightPolicy::InvVar, a1, b1)?;
-    let outcome2 = error_model::fit_error_model(&input2);
-    if outcome2.status != "ok" {
-        info!(
-            "error model pass 2 failed ({}): using fallback [1.0, 0.02]",
-            outcome2.error.as_deref().unwrap_or("unknown")
-        );
+    if let Some(trace) = &trace {
+        checkpoint::write(Path::new(checkpoints), &prepared, trace)?;
+        info!("Scale: wrote checkpoints to {checkpoints}");
     }
-    let (af, bf) = (outcome2.final_a, outcome2.final_b);
-    tally.stage("error-fit 2");
+    let fitted3 = scaled.fitted;
+    let (af, bf) = scaled.error_model;
 
     // The output .refl.
     let mut pair_iset_start = vec![0usize; lists.len()];
@@ -1252,8 +724,8 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         let obs = layout.obs(&prepared, flat);
         let prep_excluded =
             obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
-        if !prep_excluded && !(obs.suitable() && obs.initial_outlier) {
-            let isf = row_g(obs.d, fitted3[layout.dataset_of[flat]]);
+        if !prep_excluded && !(obs.suitable() && obs.outlier) {
+            let isf = kb_scale(obs.d, fitted3[layout.dataset_of[flat]]);
             if isf < SMALL_SCALE_CUTOFF {
                 newly_excluded += 1;
             }
@@ -1379,94 +851,6 @@ mod tests {
     fn loader_rejects_empty_inputs() {
         let e = load_pairs(&[]).unwrap_err();
         assert!(e.contains("at least one"), "{e}");
-    }
-
-    fn synth_obs(pair: usize, row: usize, hkl: [i32; 3]) -> quicken::scaling::Observation {
-        quicken::scaling::Observation {
-            source: quicken::scaling::SourceRow { pair, row },
-            hkl,
-            flags: 0,
-            intensity: 10.0,
-            variance: 1.0,
-            d: 2.0,
-            inverse_scale: 1.0,
-            partiality: 1.0,
-            initial_outlier: false,
-            selected: true,
-        }
-    }
-
-    fn synth_prepared(datasets: Vec<(bool, Vec<[i32; 3]>)>) -> quicken::scaling::Prepared {
-        let obs_datasets = datasets
-            .iter()
-            .enumerate()
-            .map(|(i, (warm, hkls))| quicken::scaling::Dataset {
-                identifier: format!("crystal-{i}"),
-                k: 1.0,
-                b: 0.0,
-                warm: *warm,
-                space_group_hall_symbol: "P 2ac 2ab".into(),
-                unit_cell: [40.0, 50.0, 60.0, 90.0, 90.0, 90.0],
-                observations: hkls
-                    .iter()
-                    .enumerate()
-                    .map(|(row, &hkl)| synth_obs(i, row, hkl))
-                    .collect(),
-                combined_partials: Default::default(),
-            })
-            .collect();
-        quicken::scaling::Prepared {
-            space_group_hall_symbol: "P 2ac 2ab".into(),
-            files: datasets.len(),
-            datasets: obs_datasets,
-            dropped: vec![],
-        }
-    }
-
-    #[test]
-    fn dataset_outlier_pass_scopes_to_one_dataset() {
-        let prepared = synth_prepared(vec![
-            (false, vec![[1, 1, 1], [2, 2, 2], [3, 3, 3]]),
-            (false, vec![[1, 1, 1], [2, 2, 2]]),
-        ]);
-        let layout = Layout::new(&prepared);
-        let grp = groups::build(&prepared, false).unwrap();
-        let fitted = [(1.0, 0.0), (1.0, 0.0)];
-        let plan = PassPlan {
-            prepared: &prepared,
-            layout: &layout,
-            groups: &grp,
-            fitted: &fitted,
-            policy: WeightPolicy::Basic,
-            zmax: 4.0,
-            emax: 10.0,
-        };
-        let (flats0, mask0) = dataset_outlier_pass(&plan, 0).unwrap();
-        let (flats1, mask1) = dataset_outlier_pass(&plan, 1).unwrap();
-        assert_eq!(flats0, vec![0, 1, 2]);
-        assert_eq!(flats1, vec![3, 4]);
-        assert_eq!(mask0.len(), flats0.len());
-        assert_eq!(mask1.len(), flats1.len());
-    }
-
-    #[test]
-    fn dataset_outlier_pass_empty_dataset_returns_empty() {
-        let prepared = synth_prepared(vec![(false, vec![]), (false, vec![[1, 1, 1]])]);
-        let layout = Layout::new(&prepared);
-        let grp = groups::build(&prepared, false).unwrap();
-        let fitted = [(1.0, 0.0), (1.0, 0.0)];
-        let plan = PassPlan {
-            prepared: &prepared,
-            layout: &layout,
-            groups: &grp,
-            fitted: &fitted,
-            policy: WeightPolicy::Basic,
-            zmax: 4.0,
-            emax: 10.0,
-        };
-        let (flats, mask) = dataset_outlier_pass(&plan, 0).unwrap();
-        assert!(flats.is_empty());
-        assert!(mask.is_empty());
     }
 
     #[test]

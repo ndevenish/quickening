@@ -164,7 +164,7 @@ mod tests {
         hkl: [i32; 3],
         flags: u64,
         selected: bool,
-        initial_outlier: bool,
+        outlier: bool,
     ) -> Observation {
         Observation {
             source: SourceRow { pair, row },
@@ -175,7 +175,7 @@ mod tests {
             d: 1.0,
             inverse_scale: 1.0,
             partiality: 1.0,
-            initial_outlier,
+            outlier,
             selected,
         }
     }
@@ -263,7 +263,7 @@ mod tests {
             .map(|(i, o)| {
                 let mut o = o.clone();
                 if i == 1 {
-                    o.initial_outlier = true; // drop the (2,2,2) observation from fit
+                    o.outlier = true; // drop the (2,2,2) observation from fit
                 }
                 o
             })

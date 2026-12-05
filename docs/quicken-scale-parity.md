@@ -386,8 +386,9 @@ E² failure for a dataset keeps that dataset's norm-dev mask rather than
 aborting the run (mirroring `determine_Esq_outlier_index_arrays`). The
 alternative, `cold_start_mode=joint`, runs one pass over all suitable rows
 (quicken's previous behaviour, all-cold input only); it exists as the A/B
-vehicle for the two cold-start modes (issue #2). Warm datasets keep their
-input outlier flags either way.
+vehicle for the two cold-start modes (issue #2). Warm datasets get no
+cold-start pass either way (and start with no outliers; see the end-to-end
+section).
 
 The weight is the raw Ih-table weight at each pass: the cold-start single pass
 applies the basic error model first (`w = 1/(var + (0.02·I)²)`); the joint
@@ -541,97 +542,86 @@ rows (2/46,912 CcP, 6/94,860 Helsinki, 3/142,686 CcP error-fit,
 suitable∩outliers after the adjustment; masks are compared exactly in
 packet 5a).
 
+## End-to-end pipeline verification
+
+`quicken::scaling::pipeline::scale` runs the pass sequence; `quicken scale`
+wraps it with input and output. `output.checkpoints=<dir>` writes every
+refinement pass, outlier round and error-model fit as JSON
+(`crates/quicken/src/commands/scale_checkpoint.rs`).
+`tools/parity/compare_scale_pipeline.py <fixture> <out>` compares them, in
+pipeline order, with the DIALS captures of the same full run:
+
+- `cap5a/` (`scale_pal.py capture5a`): every outlier round. Checks the scope,
+  row keys (exact), weights (rtol 1e-12), g, and the outlier mask (exact).
+- `capfits/` (`scale_pal.py capturefits`): every joint refinement pass. Checks
+  the fit rows in Ih-table order (exact) and their weights (rtol 1e-12), the
+  starting vector, the step count and stop reason (exact), each step's
+  objective and parameters, and the final vector.
+- `run-1/`: the final error model and `scaled.refl`. Checks row keys and
+  flags (exact), then `inverse_scale_factor` and
+  `intensity.scale.value/variance`.
+
+Fitted values use rtol 1e-5 / atol 1e-7. `tools/parity/verify_all.sh` runs
+this as its last step. The `capfits` captures came from a local DIALS build
+that reproduces every `run-1/scaled.refl` to ≤1e-13 relative.
+
+All four fixtures pass every check (2026-12-05). The worst relative
+differences in the scaled outputs:
+
+| Fixture | Checks | `inverse_scale_factor` | `intensity.scale.variance` | Final (a, b) |
+| --- | ---: | ---: | ---: | ---: |
+| CcP | 382 | 2.4e-13 | exact | exact (fits failed: default model) |
+| Helsinki | 56 | 9.7e-16 | exact | exact (fits failed: default model) |
+| CcP error-fit | 1028 | 1.1e-12 | 1.0e-13 | 6.3e-14 |
+| Helsinki error-fit | 53 | 6.0e-14 | 3.5e-14 | 1.8e-14 |
+
+Two pipeline faults surfaced in this check. Neither shows up in the
+per-packet comparators, because those feed each packet DIALS' own inputs.
+
+- **Warm input outlier flags.** DIALS' `prepare_input` (algorithm.py:148)
+  unsets `bad_for_scaling`, including `outlier_in_scaling`, on every input row,
+  so a scaled (warm) model starts with no outliers. Commit `ed08561` had made
+  quicken keep the input flags. That dropped 6 Helsinki rows (14 in the
+  error-fit fixture) from the first fit, broke the packet 2 and 4b Helsinki
+  checks, and caused the error-fit inverse-scale gap of up to 1.8e-4 that was
+  earlier put down to summation order.
+- **Third-round weights after a failed error fit.** DIALS reweights the global
+  Ih table with the scaling model's error model even when the fit fails
+  (then it is the reset default, a=1, b=0.02). quicken used inverse-variance
+  weights. CcP and Helsinki fail the fit and have the same masks either way.
+  The `pipeline` unit test
+  `third_round_uses_default_error_model_after_a_failed_fit` pins it.
+
 ## Packet 6 verification (outputs and merge)
 
-The end-to-end path: `quicken scale` → `dials.merge` on the outputs (with
-`combine_partials=False`, `partiality_threshold=0.25`,
-`r_free_flags.generate=False`) → compare `scaled.refl` (sorted by
-`(parity_pair, parity_source_row)`, NaN-aware), `scaled.expt` (identifier sets,
-`components` scale/decay, unit cells, space groups), `merged.mtz` (gemmi,
-per-column abs/NaN diffs, HKL order) and `merge.json` (`merging_stats` per
-entry, rtol=1e-6). The packaged fixture runs used the current clean build; the
-two Helsinki error-fit output directories carrying `TEMP` debug prints were
-re-run and reproduce identically (the prints themselves are harmless — the
-outputs are byte-identical to the clean runs).
+Run `dials.merge` on the outputs with `combine_partials=False`,
+`partiality_threshold=0.25` and `r_free_flags.generate=False`, as in the
+replay commands above, then compare `merged.mtz` (gemmi, per column, by HKL)
+and `merge.json` (`merging_stats`, rtol 1e-6) with `run-1`. The
+`scaled.refl`/`scaled.expt` side is the end-to-end check above.
 
-| Fixture | scaled.refl | scaled.expt | merged.mtz | merge.json |
-| --- | --- | --- | --- | --- |
-| CcP (small, fallback) | bit-identical | OK (k/b), identical cells | OK | OK |
-| Helsinki (small, fallback) | bit-identical | OK (k/b), identical cells | 8 columns differ | 2 completeness entries differ |
-| CcP error-fit (192 crystal) | variance col matches run-1 (final a/b now bit-identical) | k/b identical | (re-run needed) | (re-run needed) |
-| Helsinki error-fit (192 crystal) | variance col now differs only via the ~5e-6 a/b residual; ISF cols unchanged | k/b differ (scale ~1.8e-4, decay ~1.9e-2 max) | (re-run needed) | (re-run needed) |
+| Fixture | merged.mtz | merge.json |
+| --- | --- | --- |
+| CcP | OK | OK |
+| Helsinki | 8 columns differ | 2 completeness entries differ |
+| CcP error-fit | not yet re-run since the fixes above | not yet re-run |
+| Helsinki error-fit | not yet re-run since the fixes above | not yet re-run |
 
-*Post-seed-fix state (2026-12-05).* The variance/ISF columns were re-verified
-by the a/b comparison above; the merged.mtz / merge.json cells are marked
-"(re-run needed)" because the downstream comparison needs the PAL DIALS
-python, which this machine cannot load the fixture `.refl` files with. The
-previous "variance col differs (all 142,686 rows)" row was the a/b seed
-residual, now resolved.
-
-Findings, and what they are **not**:
-
-- **CcP passes completely** (ALL CHECKS PASSED). Helsinki (fallback) passes
-  scaled columns bit-identically and differs only downstream (see below).
-- **Crystal serialization (Helsinki, merged.mtz + 2 `completeness` entries).**
-  Quicken passes the input crystal real-space vectors through verbatim; DIALS
-  re-derives them in `Crystal.to_dict` (`A = sqr(get_A()).inverse()`). Even a
-  current-DIALS re-derivation of the same input vector does not reproduce
-  run-1's last bits (`103.28622202157055` input → `103.28622202157057` in run-1
-  (3.dev.1587) → `103.28622202157054` on the fresh 3.dev.1591 path; 1-2 ULPs).
-  The 9-12 NaN-column diffs are 25-ish rows' worth of boundary flips downstream
-  of that noise; IMEAN/SIGIMEAN/N/N(+)/N(-)/F/I(+)/SIGI(+)/I(-)/SIGI(-) are
-  bit-identical. **Replicating the re-derivation in the Rust writer is not
-  worth it**: it cannot reproduce run-1 (a 1587 snapshot), it does not affect
-  scaling, and the diffs are intrinsic. Keep verbatim pass-through. The merge
-  stage itself is deterministic — two fresh `dials.merge` runs of the same
-  quicken output produce value-identical MTZ (container bytes and timings
-  aside).
-- **Final error-model a/b (both error-fit fixtures) — resolved.** The residual
-  was a seed difference: quicken hard-coded `[1.0, 0.02]` for the final
-  error-fit, while DIALS seeds the final pass from the mid-fit's final
-  parameters (`s._experiment.scaling_model.set_error_model(model)`). The 5b
-  captures in `/home/nickd/quicken-parity/captures/` settle it directly:
-  quicken's full-pipeline final-fit input (matched by `(parity_pair,
-  parity_source_row)`) is bit-identical in populations, intensity, variance and
-  partiality (identical constants, CcP `g` at ≤1.3e-12 and `ih` at ≤7.3e-8),
-  with the Helsinki `g` differing by ≤3.98e-04 (pass 0) / ≤9.3e-05 (pass 1) —
-  a small upstream pass-2-fit difference with ~5e-6 final-answer impact; the
-  final-pass seed is the only structural difference. quicken now seeds the
-  final pass from the mid-fit parameters (`error_model_input` takes the seed
-  explicitly; the mid pass keeps `[1.0, 0.02]` for `reset_error_model=True`).
-  With the fix, CcP lands at `(2.618862401942047, 0.03339774565706943)` vs
-  run-1 `(2.6188624019420153, 0.03339774565707153)` (Δa ~3e-14, Δb ~2e-15) and
-  Helsinki at `(2.635640843999048, 0.03855368369614642)` vs run-1
-  `(2.635645611003059, 0.038552661934744256)` (Δa ~5e-6, Δb ~1e-6) — the
-  Helsinki gap is the upstream `g` difference, not the seed. The mid-pass
-  seed and everything upstream of the final fit are unchanged; CcP's
-  `intensity.scale.variance` column should therefore now match run-1, and the
-  remaining variance/MTZ/merge.json diffs trace to the Helsinki `g`. Notable:
-  the expt-level scaling-model check does **not** verify the error model —
-  `components` carries scale/decay only and `error_model` lives in
-  `configdict`; that check is green even when a/b differ. (The end-to-end
-  merge comparison was not re-run on this machine — it needs the PAL DIALS
-  python; re-run it to confirm the downstream diffs.)
-  A temporary dump of the two passes (matched by `(parity_pair,
-  parity_source_row)`, d column added — the dump hook was removed after the
-  analysis) characterizes the Helsinki `g` gap: it is **k-like, not
-  B-like** — per-d-bin mean relative differences are flat (~+2e-6 pass 0,
-  ~-8e-6 pass 1, d 1.5–13.5), and `rel*d^2` (the B-shift signature) has huge
-  spread, not d-dependence. The bulk (~45% of rows) sits at 1e-5–5e-5 rel,
-  with a pass-0 tail of 1.1% pair-0 rows (3152) reaching 5e-4–8.6e-4
-  (scattered across the pair-0 source-row range; the max-8.6e-4 rows cluster
-  in one small source-row range) — pair 1 is far tighter (RMS 2.8e-5 vs
-  1.05e-4 in pass 0). The final pass is much flatter — no row ≥ 5e-4, max
-  ~1.8e-4, both pairs ~-7.8e-6 mean / ~2e-5 RMS — matching the ~5e-6
-  final-answer residual. The mechanism is unresolved: the end-to-end
-  `inverse_scale_factor` gap reaches 1.8e-4 relative with identical outlier
-  masks, beyond the 1e-5 budget and too large for summation order alone. Passes 2
-  and 3 have no refinery checkpoint; see review follow-up 3 in
-  `docs/quicken-scale-plan.md`.
-- The output variance adjustment matches DIALS's path (`a^2(v + (bI)^2)`,
-  no fractional-error term: `SimpleLBFGS` never calls `calculate_esds`, so
-  the var-cov is empty). Do not "fix" the variance column without also fixing
-  the a/b.
+- **Crystal serialization (Helsinki MTZ and completeness diffs).** quicken
+  passes the input crystal real-space vectors through verbatim. DIALS
+  re-derives them in `Crystal.to_dict` (`A = sqr(get_A()).inverse()`), which
+  changes the last 1–2 ULPs, differently between DIALS versions. The NaN-column
+  diffs are about 25 rows of boundary flips downstream of that.
+  IMEAN/SIGIMEAN/N/N(+)/N(-)/F/I(+)/SIGI(+)/I(-)/SIGI(-) are bit-identical.
+  Keep the verbatim pass-through; the re-derivation cannot reproduce a fixed
+  DIALS snapshot and does not affect scaling. `dials.merge` itself is
+  deterministic.
+- The output variance adjustment is DIALS' `a²(v + (bI)²)` with no
+  fractional-error term: `SimpleLBFGS` never calls `calculate_esds`, so the
+  variance-covariance matrix is empty.
+- The expt-level scaling-model comparison covers only `scale`/`decay`; the
+  error model lives in `configuration_parameters`, which the end-to-end check
+  compares.
 
 ## Remaining work
 

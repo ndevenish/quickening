@@ -4,6 +4,7 @@ pub mod error_model;
 pub mod groups;
 pub mod objective;
 pub mod outlier;
+pub mod pipeline;
 pub mod refinery;
 
 use std::collections::{HashMap, HashSet};
@@ -32,7 +33,9 @@ pub struct Observation {
     /// The (summed, if combined) partiality of the row, as used by the error-model
     /// "stills" filter — the representative row's partiality.
     pub partiality: f64,
-    pub initial_outlier: bool,
+    /// The current outlier mask: false at preparation (DIALS clears the
+    /// input flags), then each rejection round's result.
+    pub outlier: bool,
     /// Intensity-range selection before the outlier mask.
     pub selected: bool,
 }
@@ -43,7 +46,7 @@ impl Observation {
     }
 
     pub fn fit(&self) -> bool {
-        self.selected && !self.initial_outlier
+        self.selected && !self.outlier
     }
 }
 
@@ -316,9 +319,9 @@ impl<'a> Input<'a> {
             let mut partiality = value(self.partiality, row, 1.0);
             let mut raw = self.intensity[row];
             let mut raw_var = self.variance[row];
-            // Raw warm-start outlier flag (pre-stripping): DIALS uses it for the
-            // initial outliers of a scaled model.
-            let raw_outlier = self.flags[row] & flags::OUTLIER_IN_SCALING != 0;
+            // DIALS' `prepare_input` unsets `bad_for_scaling` (which includes
+            // `outlier_in_scaling`) on every input row, so a scaled (warm)
+            // model starts with no outliers either: the input flag is dropped.
             let mut row_flags =
                 self.flags[row] & !(EXCLUDED | flags::OUTLIER_IN_SCALING | flags::SCALED);
             if partiality < 0.25 {
@@ -380,7 +383,7 @@ impl<'a> Input<'a> {
                     value(self.inverse_scale, row, 1.0)
                 },
                 partiality: observed_partiality,
-                initial_outlier: suitable && dataset.warm && raw_outlier,
+                outlier: false,
                 selected: suitable && partiality > 0.25 && intensity / variance.sqrt() > 2.0,
             });
         }
@@ -450,8 +453,9 @@ mod tests {
         assert_eq!(rows[0].intensity, 120.0 * (1.0 / 0.7));
         assert_eq!(rows[0].variance, 8.0 * (4.0_f64 / 0.7).powi(2));
         assert_eq!(rows[0].inverse_scale, 1.0);
-        assert!(rows[0].initial_outlier);
-        assert!(!rows[0].fit());
+        // The input OUTLIER_IN_SCALING flag is dropped, as DIALS' prepare_input does.
+        assert!(!rows[0].outlier);
+        assert!(rows[0].fit());
         assert!(rows[1].suitable() && !rows[1].fit());
         assert!(rows[2..].iter().all(|o| !o.suitable() && !o.fit()));
     }

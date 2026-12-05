@@ -6,7 +6,7 @@
 #   BUILD                command prefix for cargo (default: "pixi run")
 #
 # Needs only the bundle's own files: the comparators read input-N.{expt,refl},
-# subset.json and the capture dirs, never the absolute /pal paths embedded in the
+# subset.json and the capture dirs (cap5a, capfits, captures/cap5b-*), never the absolute /pal paths embedded in the
 # provenance files (those matter only for re-capture with scale_pal.py).
 set -euo pipefail
 : "${QUICKEN_PARITY_ROOT:?set QUICKEN_PARITY_ROOT}" "${DIALS_PYTHON:?set DIALS_PYTHON}"
@@ -18,7 +18,7 @@ cases="ccp helsinki ccp-error-fit helsinki-error-fit"
 feat="--features static-hdf5"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
-$BUILD cargo build -p quicken $feat \
+$BUILD cargo build -p quicken $feat --bin quicken \
   --example scale_prepared --example scale_groups --example scale_objective \
   --example scale_refine --example scale_outlier --example scale_error
 ex=target/debug/examples
@@ -45,5 +45,16 @@ done
 for c in cap5b-ccp cap5b-helsinki cap5b-ccp-error-fit-fixed2 cap5b-helsinki-error-fit-fixed2; do
   echo "== $c: error model"
   $py tools/parity/compare_scale_error_model.py "$root/captures/$c" $ex/scale_error
+done
+# End to end: the real command, every outlier round and refinement pass
+# against the DIALS cap5a/capfits captures, then the scaled outputs.
+for d in $cases; do
+  f=$root/fixtures/$d
+  out=$tmp/scale-$d
+  echo "== $d: quicken scale end to end"
+  target/debug/quicken scale "$f"/input-{0.expt,0.refl,1.expt,1.refl} \
+    output.experiments="$out/scaled.expt" output.reflections="$out/scaled.refl" \
+    output.checkpoints="$out/checkpoints" > "$tmp/scale-$d.log" 2>&1
+  $py tools/parity/compare_scale_pipeline.py "$f" "$out" | grep -v '^  ok '
 done
 echo "ALL COMPARATORS RAN"

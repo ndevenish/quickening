@@ -1097,6 +1097,116 @@ def capture5b(fixture, output):
     )
 
 
+def capture_fits(fixture, output):
+    """Capture every joint refinement pass of a full DIALS run.
+
+    For each `scaling_refinery` the run creates (pass 1, 2 and 3 of the joint
+    sequence), record at creation the starting parameter vector and the fit
+    Ih-table rows (key, ASU index, intensity, variance, weight) in block
+    order, then per accepted step the journal row and a snapshot of the
+    parameter vector (see `run_first_round` for why the snapshot is needed),
+    and finally the stop reason and the final vector.
+    Writes `fit-N.json` (journal) and `fit-N.npz` (rows) per pass and
+    `fits.json` (the pass count).
+    """
+    import dials.algorithms.scaling.scaler as scaler_mod
+
+    original = scaler_mod.scaling_refinery
+    fits = []
+
+    def capturing(engine, scaler, target, prediction_parameterisation, max_iterations):
+        refinery = original(
+            engine=engine,
+            scaler=scaler,
+            target=target,
+            prediction_parameterisation=prediction_parameterisation,
+            max_iterations=max_iterations,
+        )
+        valid_keys = suitable_keys(scaler)
+        keys, asu, intensity, variance, weight = [], [], [], [], []
+        for block in scaler.get_blocks_for_minimisation():
+            frame = block.Ih_table
+            keys.append(block_row_keys(block, valid_keys))
+            asu.append(np.array(block.asu_miller_index, dtype=np.int64).reshape(-1, 3))
+            intensity.append(frame["intensity"].to_numpy().copy())
+            variance.append(frame["variance"].to_numpy().copy())
+            weight.append(frame["weights"].to_numpy().copy())
+        record = {
+            "refinery": refinery,
+            "initial_param": [float(v) for v in prediction_parameterisation.get_param_vals()],
+            "snapshots": [],
+            "rows": {
+                "key": np.concatenate(keys),
+                "asu": np.concatenate(asu),
+                "intensity": np.concatenate(intensity),
+                "variance": np.concatenate(variance),
+                "weight": np.concatenate(weight),
+            },
+        }
+        original_cb = refinery.callback_after_step
+
+        def callback(minimizer):
+            record["snapshots"].append([float(v) for v in refinery.x])
+            return original_cb(minimizer)
+
+        refinery.callback_after_step = callback
+        fits.append(record)
+        return refinery
+
+    output.mkdir(parents=True, exist_ok=True)
+    log.config(verbosity=0, logfile=str(output / "capturefits.log"))
+    params = scale_phil.fetch(source=parse((fixture / "scale.phil").read_text())).extract()
+    params.output.html = str(output / "scale.html")
+    scaler_mod.scaling_refinery = capturing
+    try:
+        experiments = ExperimentList()
+        tables = []
+        for i in range(2):
+            experiments.extend(
+                load.experiment_list(fixture / f"input-{i}.expt", check_format=False)
+            )
+            tables.append(flex.reflection_table.from_file(fixture / f"input-{i}.refl"))
+        algorithm = ScalingAlgorithm(params, experiments, tables)
+        algorithm.run()
+    finally:
+        scaler_mod.scaling_refinery = original
+    for n, record in enumerate(fits):
+        refinery = record["refinery"]
+        history = refinery.history
+        assert len(record["snapshots"]) == history.get_nrows(), n
+        steps = [
+            {
+                "step": i,
+                "num_reflections": int(history["num_reflections"][i]),
+                "objective": float(history["objective"][i]),
+                "rmsd": float(list(history["rmsd"][i])[0]),
+                "parameter_vector": record["snapshots"][i],
+            }
+            for i in range(history.get_nrows())
+        ]
+        save_json(
+            output / f"fit-{n}.json",
+            {
+                "initial_param": record["initial_param"],
+                "final_param": [float(v) for v in refinery.x],
+                "steps": steps,
+                "n_steps": len(steps),
+                "reason": history.reason_for_termination,
+            },
+        )
+        rows = record["rows"]
+        np.savez_compressed(
+            output / f"fit-{n}.npz",
+            key_pair=rows["key"][:, 0].astype(np.uint64),
+            key_source=rows["key"][:, 1].astype(np.uint64),
+            asu=rows["asu"],
+            intensity=rows["intensity"],
+            variance=rows["variance"],
+            weight=rows["weight"],
+        )
+    save_json(output / "fits.json", {"n_fits": len(fits)})
+
+
 def compare(first, second):
     """Check repeatability of the captured DIALS data, keyed by source row."""
     import gemmi
@@ -1167,6 +1277,9 @@ def main():
     cap5b = commands.add_parser("capture5b")
     cap5b.add_argument("fixture", type=Path)
     cap5b.add_argument("output", type=Path)
+    capfits = commands.add_parser("capturefits")
+    capfits.add_argument("fixture", type=Path)
+    capfits.add_argument("output", type=Path)
     check = commands.add_parser("compare")
     check.add_argument("first", type=Path)
     check.add_argument("second", type=Path)
@@ -1185,6 +1298,8 @@ def main():
         capture5a(args.fixture.resolve(), args.output.resolve())
     elif args.command == "capture5b":
         capture5b(args.fixture.resolve(), args.output.resolve())
+    elif args.command == "capturefits":
+        capture_fits(args.fixture.resolve(), args.output.resolve())
     else:
         compare(args.first, args.second)
 

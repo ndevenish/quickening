@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     row.d,
                     row.inverse_scale,
                     row.suitable(),
-                    row.initial_outlier,
+                    row.outlier,
                     row.fit(),
                     dataset.combined_partials.get(&row.source.row),
                 ])

@@ -37,7 +37,9 @@ and `/tmp/cap5b-…` is `$QUICKEN_PARITY_ROOT/captures/cap5b-…`.
     tools/parity/verify_all.sh          # BUILD="cargo" if not using pixi
 
 Expected: ends with `ALL COMPARATORS RAN`; every packet prints matches; error model
-219/219 on both error-fit fixtures and 68/68 on both failing-fit fixtures.
+219/219 on both error-fit fixtures and 68/68 on both failing-fit fixtures; the end-to-end
+step prints `all N checks passed` for each fixture. That step needs each fixture's
+`capfits/` directory (added to the bundle 2026-12-05; bundles made earlier lack it).
 Unit tests: `pixi run test`.
 
 ## 5. What cannot move
