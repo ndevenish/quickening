@@ -32,26 +32,58 @@ pub struct Sums {
     pub sum_w: f64,
     /// ΣwI.
     pub sum_wi: f64,
-    /// The unweighted mean of I.
-    pub mean: f64,
-    /// Σ(I − mean)², unweighted.
+    /// Σw², for the weighted variance (gsl's `wvariance`).
+    pub sum_w2: f64,
+    /// Σw(I − ⟨I⟩)², about the weighted mean ⟨I⟩ = ΣwI / Σw.
+    pub wm2: f64,
+    /// ΣI.
+    pub sum_i: f64,
+    /// Σ(I − Ī)², about the unweighted mean Ī = ΣI / n.
     pub m2: f64,
+    /// ΣI/σ.
+    pub sum_i_over_sigma: f64,
 }
 
 impl Sums {
-    /// Add one observation (Welford's update for the unweighted moments).
+    /// Add one observation. The spreads about the means are updated as
+    /// Welford's (unweighted) and West's (weighted) algorithms do: a plain
+    /// ΣI² would cancel at multiplicities in the thousands.
     #[inline]
-    pub fn add(&mut self, intensity: f64, weight: f64) {
+    pub fn add(&mut self, intensity: f64, sigma: f64) {
+        // cctbx weights by 1/σ².
+        let weight = 1.0 / (sigma * sigma);
+        let (mean, wmean) = (self.mean(), self.weighted_mean());
         self.n += 1;
+        self.sum_i += intensity;
+        self.m2 += (intensity - mean) * (intensity - self.mean());
         self.sum_w += weight;
         self.sum_wi += weight * intensity;
-        let delta = intensity - self.mean;
-        self.mean += delta / self.n as f64;
-        self.m2 += delta * (intensity - self.mean);
+        self.sum_w2 += weight * weight;
+        self.wm2 += weight * (intensity - wmean) * (intensity - self.weighted_mean());
+        self.sum_i_over_sigma += intensity / sigma;
     }
 
-    /// Add another set's sums (the pairwise rule for the moments: a plain
-    /// ΣI² would cancel at multiplicities in the thousands).
+    /// The unweighted mean ΣI / n (0 for no observations).
+    #[inline]
+    pub fn mean(&self) -> f64 {
+        if self.n == 0 {
+            0.0
+        } else {
+            self.sum_i / self.n as f64
+        }
+    }
+
+    /// The weighted mean ΣwI / Σw (0 for no observations).
+    #[inline]
+    pub fn weighted_mean(&self) -> f64 {
+        if self.n == 0 {
+            0.0
+        } else {
+            self.sum_wi / self.sum_w
+        }
+    }
+
+    /// Add another set's sums (the pairwise rule for the spreads).
     #[inline]
     pub fn absorb(&mut self, other: &Sums) {
         if other.n == 0 {
@@ -62,13 +94,17 @@ impl Sums {
             return;
         }
         let (n1, n2) = (self.n as f64, other.n as f64);
-        let n = n1 + n2;
-        let delta = other.mean - self.mean;
-        self.mean += delta * (n2 / n);
-        self.m2 += other.m2 + delta * delta * (n1 * n2 / n);
+        let delta = other.mean() - self.mean();
+        self.m2 += other.m2 + delta * delta * (n1 * n2 / (n1 + n2));
+        let (w1, w2) = (self.sum_w, other.sum_w);
+        let wdelta = other.weighted_mean() - self.weighted_mean();
+        self.wm2 += other.wm2 + wdelta * wdelta * (w1 * w2 / (w1 + w2));
         self.n += other.n;
+        self.sum_i += other.sum_i;
         self.sum_w += other.sum_w;
         self.sum_wi += other.sum_wi;
+        self.sum_w2 += other.sum_w2;
+        self.sum_i_over_sigma += other.sum_i_over_sigma;
     }
 
     /// The sums of both sets.
@@ -103,8 +139,9 @@ impl Reflection {
 
     /// Add one observation to the sums of its Friedel sign and half.
     #[inline]
-    pub fn add(&mut self, minus: bool, half: u8, intensity: f64, weight: f64) {
-        self.sums[2 * usize::from(minus) + usize::from(half & 1)].add(intensity, weight);
+    pub fn add(&mut self, minus: bool, half: u8, intensity: f64, sigma: f64) {
+        self.sums[2 * usize::from(minus) + usize::from(half & 1)].add(intensity, sigma);
+        let weight = 1.0 / (sigma * sigma);
         self.w_min = self.w_min.min(weight);
         self.w_max = self.w_max.max(weight);
     }
@@ -191,6 +228,13 @@ impl Table {
     /// The reflection with ASU index `asu`, added if new.
     #[inline]
     pub fn entry(&mut self, asu: [i32; 3]) -> Result<&mut Reflection, String> {
+        let slot = self.slot(asu)?;
+        Ok(&mut self.reflections[slot])
+    }
+
+    /// The slot of the reflection with ASU index `asu`, added if new.
+    #[inline]
+    pub fn slot(&mut self, asu: [i32; 3]) -> Result<usize, String> {
         let key =
             pack(asu).ok_or_else(|| format!("Miller index {asu:?} is beyond ±{MAX_INDEX}"))?;
         let next = self.reflections.len();
@@ -201,21 +245,37 @@ impl Table {
             }
             self.reflections.push(Reflection::new(asu));
         }
-        Ok(&mut self.reflections[slot])
+        Ok(slot)
+    }
+
+    /// The reflection in `slot`.
+    #[inline]
+    pub fn at_mut(&mut self, slot: usize) -> &mut Reflection {
+        &mut self.reflections[slot]
     }
 
     /// The reflection with ASU index `asu`, if present.
     pub fn get(&self, asu: [i32; 3]) -> Option<&Reflection> {
-        let slot = *self.slots.get(&pack(asu)?)?;
-        Some(&self.reflections[slot as usize])
+        Some(&self.reflections[self.find(asu)?])
+    }
+
+    /// The slot of the reflection with ASU index `asu`, if present.
+    pub fn find(&self, asu: [i32; 3]) -> Option<usize> {
+        Some(*self.slots.get(&pack(asu)?)? as usize)
     }
 
     /// Add another table's sums, its new reflections in its slot order.
-    pub fn absorb(&mut self, other: &Table) -> Result<(), String> {
-        for reflection in &other.reflections {
-            self.entry(reflection.asu)?.absorb(reflection);
-        }
-        Ok(())
+    /// Returns the slot each of `other`'s reflections has here.
+    pub fn absorb(&mut self, other: &Table) -> Result<Vec<u32>, String> {
+        other
+            .reflections
+            .iter()
+            .map(|reflection| {
+                let slot = self.slot(reflection.asu)?;
+                self.reflections[slot].absorb(reflection);
+                Ok(slot as u32)
+            })
+            .collect()
     }
 
     /// Empty the table, keeping its allocations.
@@ -270,6 +330,8 @@ pub struct Selection {
     pub partiality_threshold: f64,
     /// Whether partials with the same `partial_id` are combined first.
     pub combine_partials: bool,
+    /// Which fixed half-dataset split (`merging.split_seed`; 0 by default).
+    pub split_seed: u64,
 }
 
 /// The merge state after pass 1.
@@ -278,7 +340,8 @@ pub struct State {
     /// [`STATE_VERSION`].
     pub version: u32,
     /// The cell d is computed from: `best_unit_cell`, or the median cell of
-    /// the first input.
+    /// the input, made compatible with the space group as cctbx does
+    /// ([`Cell::symmetrized`]).
     pub unit_cell: [f64; 6],
     /// The space group's Hall symbol.
     pub space_group_hall: String,
@@ -292,6 +355,12 @@ pub struct State {
     /// `wavelength_tolerance` of it.
     pub wavelength: f64,
     pub counts: Counts,
+    /// The smallest and largest d*² of the observations' own (unmapped)
+    /// indices, `None` before the first. cctbx bins the merging statistics
+    /// over this range of the unmerged array; where the cell's symmetry is
+    /// broken in the last bit (a median cell), it differs from the range of
+    /// the ASU indices by an ulp, and so do the shell limits.
+    pub observed_d_star_sq: Option<[f64; 2]>,
     pub table: Table,
 }
 
@@ -383,23 +452,36 @@ mod tests {
 
     fn sums(values: &[(f64, f64)]) -> Sums {
         let mut s = Sums::default();
-        for &(i, w) in values {
-            s.add(i, w);
+        for &(i, sigma) in values {
+            s.add(i, sigma);
         }
         s
     }
 
     #[test]
     fn sums_are_the_moments() {
-        let obs = [(10.0, 0.5), (14.0, 0.25), (-2.0, 1.0), (7.5, 2.0)];
+        // (I, σ): weights 0.25, 4, 1 and 16.
+        let obs = [(10.0, 2.0), (14.0, 0.5), (-2.0, 1.0), (7.5, 0.25)];
         let s = sums(&obs);
         assert_eq!(s.n, 4);
-        assert_eq!(s.sum_w, 3.75);
-        assert_eq!(s.sum_wi, 5.0 + 3.5 - 2.0 + 15.0);
-        let mean = (10.0 + 14.0 - 2.0 + 7.5) / 4.0;
-        assert!((s.mean - mean).abs() < 1e-14);
+        assert_eq!(s.sum_w, 21.25);
+        assert_eq!(s.sum_wi, 2.5 + 56.0 - 2.0 + 120.0);
+        assert_eq!(s.sum_w2, 0.0625 + 16.0 + 1.0 + 256.0);
+        assert_eq!(s.sum_i, 29.5);
+        assert_eq!(s.sum_i_over_sigma, 5.0 + 28.0 - 2.0 + 30.0);
+        let mean = 29.5 / 4.0;
+        assert_eq!(s.mean(), mean);
         let m2: f64 = obs.iter().map(|(i, _)| (i - mean) * (i - mean)).sum();
         assert!((s.m2 - m2).abs() < 1e-12);
+        let wmean = 176.5 / 21.25;
+        assert_eq!(s.weighted_mean(), wmean);
+        let wm2: f64 = obs
+            .iter()
+            .map(|(i, sigma)| (i - wmean) * (i - wmean) / (sigma * sigma))
+            .sum();
+        assert!((s.wm2 - wm2).abs() < 1e-12 * wm2, "{} {wm2}", s.wm2);
+        assert_eq!(Sums::default().mean(), 0.0);
+        assert_eq!(Sums::default().weighted_mean(), 0.0);
     }
 
     #[test]
@@ -407,19 +489,23 @@ mod tests {
         let obs: Vec<(f64, f64)> = (0..2000)
             .map(|k| {
                 let x = f64::from(k);
-                (1e6 + (x * 0.37).sin() * 50.0, 1.0 / (1.0 + x % 7.0))
+                (1e6 + (x * 0.37).sin() * 50.0, 1.0 + x % 7.0)
             })
             .collect();
         let whole = sums(&obs);
+        let close = |a: f64, b: f64, rtol: f64| (a - b).abs() <= rtol * b.abs();
         for split in [0, 1, 700, 1999, 2000] {
             let mut a = sums(&obs[..split]);
             a.absorb(&sums(&obs[split..]));
             assert_eq!(a.n, whole.n);
-            assert!((a.sum_w - whole.sum_w).abs() <= 1e-12 * whole.sum_w);
-            assert!((a.sum_wi - whole.sum_wi).abs() <= 1e-12 * whole.sum_wi);
-            assert!((a.mean - whole.mean).abs() <= 1e-12 * whole.mean);
+            assert!(close(a.sum_w, whole.sum_w, 1e-12));
+            assert!(close(a.sum_wi, whole.sum_wi, 1e-12));
+            assert!(close(a.sum_w2, whole.sum_w2, 1e-12));
+            assert!(close(a.sum_i, whole.sum_i, 1e-12));
+            assert!(close(a.sum_i_over_sigma, whole.sum_i_over_sigma, 1e-12));
             // The spread is 1e-5 of the mean: a plain ΣI² would lose it.
-            assert!((a.m2 - whole.m2).abs() <= 1e-9 * whole.m2, "{split}");
+            assert!(close(a.m2, whole.m2, 1e-9), "{split}");
+            assert!(close(a.wm2, whole.wm2, 1e-9), "{split}");
         }
         // Absorbing into or from nothing is exact.
         let mut empty = Sums::default();
@@ -441,13 +527,14 @@ mod tests {
         assert_eq!(t.reflections()[0].all().n, 2);
         assert_eq!(t.get([0, 0, 4]).unwrap().friedel(true).n, 1);
         assert!(t.get([9, 9, 9]).is_none());
+        assert_eq!(t.find([0, 0, 4]), Some(1));
         assert!(t.entry([1 << 20, 0, 0]).is_err());
         assert!(t.entry([-MAX_INDEX, MAX_INDEX, 0]).is_ok());
 
         let mut other = Table::default();
         other.entry([5, 5, 5]).unwrap().add(false, 0, 1.0, 1.0);
-        other.entry([1, 2, 3]).unwrap().add(true, 0, 50.0, 4.0);
-        t.absorb(&other).unwrap();
+        other.entry([1, 2, 3]).unwrap().add(true, 0, 50.0, 0.5);
+        assert_eq!(t.absorb(&other).unwrap(), [3, 0]);
         let order: Vec<_> = t.reflections().iter().map(|r| r.asu).collect();
         assert_eq!(
             order,
@@ -467,10 +554,12 @@ mod tests {
             selection: Selection {
                 partiality_threshold: 0.4,
                 combine_partials: true,
+                split_seed: 0,
             },
             identifiers: vec![],
             wavelength: 1.0,
             counts: Counts::default(),
+            observed_d_star_sq: None,
             table,
         }
     }
@@ -478,23 +567,23 @@ mod tests {
     #[test]
     fn merged_views() {
         let mut t = Table::default();
-        // d = 10/√14 ≈ 2.67 Å: both Friedel signs.
+        // d = 10/√14 ≈ 2.67 Å: both Friedel signs. (I, σ): weights 1, 4, 4.
         let r = t.entry([1, 2, 3]).unwrap();
         r.add(false, 0, 10.0, 1.0);
-        r.add(false, 1, 20.0, 3.0);
-        r.add(true, 0, 40.0, 4.0);
+        r.add(false, 1, 20.0, 0.5);
+        r.add(true, 0, 40.0, 0.5);
         // d = 2.5 Å: plus only.
-        t.entry([0, 0, 4]).unwrap().add(false, 0, 7.0, 0.25);
+        t.entry([0, 0, 4]).unwrap().add(false, 0, 7.0, 2.0);
         let s = state(t);
         let all = Resolution::default();
         let normal = s.merged(false, all).unwrap();
         assert_eq!(normal.hkl, [[1, 2, 3], [0, 0, 4]]);
-        assert_eq!(normal.intensity, [(10.0 + 60.0 + 160.0) / 8.0, 7.0]);
-        assert_eq!(normal.sigma, [(1.0f64 / 8.0).sqrt(), 2.0]);
+        assert_eq!(normal.intensity, [(10.0 + 80.0 + 160.0) / 9.0, 7.0]);
+        assert_eq!(normal.sigma, [(1.0f64 / 9.0).sqrt(), 2.0]);
         assert_eq!(normal.n, [3, 1]);
         let anomalous = s.merged(true, all).unwrap();
         assert_eq!(anomalous.hkl, [[1, 2, 3], [-1, -2, -3], [0, 0, 4]]);
-        assert_eq!(anomalous.intensity, [70.0 / 4.0, 40.0, 7.0]);
+        assert_eq!(anomalous.intensity, [90.0 / 5.0, 40.0, 7.0]);
         assert_eq!(anomalous.n, [2, 1, 1]);
         // The limits are exclusive, as DIALS' filter.
         let cut = |d_min, d_max| s.merged(false, Resolution { d_min, d_max }).unwrap().hkl;
@@ -508,11 +597,12 @@ mod tests {
     fn dynamic_range_is_flagged() {
         let mut t = Table::default();
         let r = t.entry([1, 0, 0]).unwrap();
+        // σ ratios 1e-5 (kept by cctbx) and 5e-7 (left out).
         r.add(false, 0, 1.0, 1.0);
-        r.add(false, 0, 1.0, 1e11);
+        r.add(false, 0, 1.0, 1e-5);
         let r = t.entry([2, 0, 0]).unwrap();
         r.add(false, 0, 1.0, 1.0);
-        r.add(true, 1, 1.0, 1e12);
+        r.add(true, 1, 1.0, 5e-7);
         assert_eq!(state(t).dynamic_range_reflections(), 1);
     }
 }

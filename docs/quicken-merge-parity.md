@@ -354,3 +354,102 @@ unit tests pin the records of a small file, the 80-byte head and the data layout
   bytes. The merge has the full cell.
 - **The history line carries the program and date**, so a quicken MTZ will differ from
   DIALS' there (packet 7 writes its own line); the round trip passes DIALS' line through.
+- **The MTZ cell must be the array's cell.** DIALS builds its merge arrays through
+  `crystal.symmetry`, which replaces the cell by `average_unit_cell` (packet 4), so
+  packet 7 writes `Cell::symmetrized`, not the median cell as given.
+
+## Packet 4: merging statistics (2026-12-06)
+
+`quicken::merging::statistics` computes iotbx's `dataset_statistics` as DIALS'
+`ExtendedDatasetStatistics` uses it, normal and anomalous: 20 equal-volume shells, the
+complete set per shell, every `merging_stats` value, the R factors from pass 2, the half
+split's CC½, CCano, Rsplit and weighted statistics, and the half datasets for
+IHALF/NHALF. Each definition is documented in the module (`statistics.rs`, with
+`statistics/binning.rs` and `statistics/special.rs` for the shells, the complete set
+and the t and normal quantiles). `quicken merge` logs the table and writes
+`statistics.json` and `half_*.npy` with `output.checkpoints`.
+
+New parameters: `merging.n_bins` (20), `merging.r_factors` (True), `merging.retain_limit`
+(pass 2's memory bound, unset), `merging.split_seed` (0; another fixed split, for the
+spread below) and `output.additional_stats` (False, as DIALS).
+
+### Check
+
+`tools/parity/merge_parity.sh` (also a step of `verify_all.sh`) runs, per capture,
+`tools/parity/compare_merge_stats.py`, with `output.additional_stats=True` as the
+captures used:
+
+- **Split-independent values**, every shell and overall, normal and anomalous: counts,
+  d range, completeness, multiplicity, ⟨I⟩, ⟨I/σ⟩, Rmerge/Rmeas/Rpim, Ranom, σ-τ CC½ and
+  its critical value, the anomalous completeness, signal, ⟨|ΔI|⟩/⟨σ(ΔI)⟩ and the
+  probability plots: rtol 1e-10; counts and histograms identical.
+- **Formulas**: the overall CC½, Rsplit, weighted Rsplit, weighted CC½ and its neff,
+  recomputed from quicken's own half datasets by DIALS' and iotbx's definitions:
+  rtol 1e-10. With these pinned, a gap between quicken and DIALS is the split.
+- **Split-dependent values** against DIALS' 50 reseeded splits (packet 1's rule), the
+  window's sd combining DIALS' spread with quicken's own over `merging.split_seed`
+  1 to 50 (below).
+- **Half datasets**: one row per reflection with N ≥ 2, the same reflections as
+  DIALS', NHALF1 + NHALF2 = N, Σ NHALF equal to DIALS', and the halves combining to
+  IMEAN and SIGIMEAN within 1e-12.
+- `merging.r_factors=False`: every other value of `statistics.json` unchanged (the R
+  factors null), and `merging.retain_limit=0` (pass 2 re-reads the input):
+  `statistics.json` byte-identical to the retained run.
+
+### Results
+
+**All 18 captures pass**: 1,239 to 1,424 checks each, with the largest
+split-independent difference 2.6e-11 relative (a σ-τ CC½). Two kinds of value are
+reported rather than failed, and listed by the comparator:
+
+- **Crystal-split offsets** (4 of the 18 captures, overall Rsplit, weighted Rsplit and
+  weighted CC values only). quicken's split by crystal and DIALS' split by observation
+  are different estimators. Both are reseeded 50 times, and the means differ by a few
+  per cent: quicken's Rsplit is lower on the error-fit fixtures (0.987 ± 0.005 against
+  1.025 ± 0.003 on ccp-error-fit-xia2) and higher on ccp-replicated-xia2 (1.81 ± 0.01
+  against 1.74 ± 0.01). The cause: quicken's CC½ pairs are the reflections with both
+  halves non-empty (a reflection seen only by crystals of one half drops out), and on
+  ccp-replicated each crystal's copies share a half, where DIALS' split puts identical
+  copies on opposite sides. The quicken value is then inside 4 sd of its own reseeded
+  mean, and the formula checks pass, so the offset is the split. The overall CC½ is
+  within the window everywhere (for example ccp: DIALS 0.276 ± 0.011, quicken
+  0.274 ± 0.033).
+- **One complete-set tie** (helsinki-error-fit-xia2, shell 19): 13,032 expected
+  reflections against DIALS' 13,031 (26,064 against 26,062 anomalous). Below.
+
+A split by crystal is noisier than one by observation on these small fixtures (at most
+192 crystals): quicken's spread over seeds is 2 to 10 times DIALS'. Without it in the
+window, quicken's fixed split fails on most fixtures. It shrinks with the crystal count.
+
+### Findings
+
+- **cctbx's d*² rounds differently by platform.** `unit_cell::d_star_sq` is a plain sum
+  of six products, and GCC contracts it into fused multiply-adds on linux-aarch64
+  (verified on 200,000 indices), not on x86-64's baseline ISA. Reflections of one
+  d-spacing then differ in the last bit, and that decides whether `complete_set()`
+  keeps them at its limit (1 reflection in helsinki-error-fit's shell 19).
+  `Cell::d_star_sq` follows the platform.
+- **The shells span the unmerged indices' d*², not the ASU indices'.** cctbx sets up
+  the binner on the unmerged array. With a cell whose symmetry is broken in the last
+  bit, the two ranges differ by an ulp, and so do the limits. Pass 1 now keeps the
+  observed range (`State::observed_d_star_sq`). Where resolution limits drop
+  reflections, the ASU range of the rest stands in (not exact; no fixture shows it).
+- **DIALS merges in a symmetrized cell.** `crystal.symmetry` defaults to
+  `force_compatible_unit_cell=True` and replaces the cell by
+  `space_group.average_unit_cell` (ΣRᵀGR/n over the tidied group's rotations). xia2's
+  median cell has a and b an ulp apart in P 3₁; after averaging they are equal and γ is
+  119.99999999999999. `Cell::symmetrized` ports it bit for bit, including the
+  rotation order the sum is taken in: cctbx's `expand_smx` closure, then `make_tidy`'s
+  sort (`SpaceGroup::cctbx_smx_rotations`, checked against cctbx for all 564 settings;
+  the order changes the result in about 20% of cases). `quicken merge` applies it to
+  `best_unit_cell` and to the median cell. Packet 2's checks still pass.
+- **cctbx re-averages the cell on every `customized_copy`**, and the averaging is not
+  idempotent in the last bit (a = …844 → …844 → …842 over three passes). Inside
+  `dataset_statistics` the per-shell arrays are two copies on, so iotbx's complete sets
+  use a cell a few ulps from the merged array's. That is the helsinki-error-fit-xia2
+  tie. Following it would mean counting cctbx's copies, so the comparator reports a
+  completeness off by exactly one expected reflection (two in the anomalous statistics)
+  and fails anything more.
+- **DIALS keeps the half-dataset means in single precision** (`split_unmerged` returns
+  `float` arrays); quicken keeps them in f64. The CC½ values are unaffected within the
+  window.

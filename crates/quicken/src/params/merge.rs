@@ -27,11 +27,16 @@ pub struct Params {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Merging {
+    pub n_bins: usize,
+    pub r_factors: bool,
+    pub retain_limit: Option<usize>,
+    pub split_seed: u64,
     pub block_rows: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Output {
+    pub additional_stats: bool,
     /// Optional checkpoint directory; empty = none.
     pub checkpoints: String,
 }
@@ -58,6 +63,11 @@ mod tests {
         assert_eq!(p.partiality_threshold, 0.4);
         assert_eq!(p.best_unit_cell, None);
         assert_eq!(p.merging.block_rows, 1 << 17);
+        assert_eq!(p.merging.n_bins, 20);
+        assert!(p.merging.r_factors);
+        assert_eq!(p.merging.retain_limit, None);
+        assert_eq!(p.merging.split_seed, 0);
+        assert!(!p.output.additional_stats);
         assert_eq!(p.output.checkpoints, "");
     }
 
@@ -74,6 +84,10 @@ mod tests {
                     "d_min=1.8".into(),
                     "best_unit_cell=51.5,76.8,107.6,90,90,90".into(),
                     "merging.block_rows=4096".into(),
+                    "merging.n_bins=10".into(),
+                    "merging.r_factors=False".into(),
+                    "merging.retain_limit=1000000".into(),
+                    "output.additional_stats=True".into(),
                     "output.checkpoints=cp".into(),
                 ],
             )
@@ -84,6 +98,10 @@ mod tests {
         assert_eq!(p.d_min, Some(1.8));
         assert!(p.best_unit_cell.as_deref().unwrap().starts_with("51.5"));
         assert_eq!(p.merging.block_rows, 4096);
+        assert_eq!(p.merging.n_bins, 10);
+        assert!(!p.merging.r_factors);
+        assert_eq!(p.merging.retain_limit, Some(1_000_000));
+        assert!(p.output.additional_stats);
         assert_eq!(p.output.checkpoints, "cp");
     }
 
@@ -105,5 +123,6 @@ mod tests {
                 .resolve(&[], &["merging.block_rows=0".into()])
                 .is_err()
         );
+        assert!(MASTER.resolve(&[], &["merging.n_bins=4".into()]).is_err());
     }
 }

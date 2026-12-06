@@ -226,6 +226,62 @@ impl SpaceGroup {
         })
     }
 
+    /// The rotation parts of cctbx's representative operations (`smx()`) of
+    /// the tidied group, in cctbx's order. That is the group `crystal.symmetry`
+    /// works with (`space_group_info` tidies it), and the order matters to
+    /// floating-point sums over the group, such as `average_unit_cell`.
+    ///
+    /// As cctbx: its Hall parser hands each matrix symbol to
+    /// `space_group::expand_smx`, which closes the group by the products
+    /// `smx[j] · smx[i]` in a fixed (i, j) sweep, keeping one of each ±R
+    /// (centring and inversion are held apart). `make_tidy` then makes every
+    /// rotation of a centric group proper and sorts all but the identity by
+    /// `rot_mx_info`: |type| and type descending, then the axis by
+    /// `cmp_i_vec`, then the sense descending. Checked against cctbx 2026.11
+    /// for every setting in the table.
+    pub fn cctbx_smx_rotations(&self) -> Result<Vec<[[i32; 3]; 3]>, String> {
+        let gens = parse_hall(&self.hall)?;
+        let negate = |r: [[i32; 3]; 3]| r.map(|row| row.map(|v| -v));
+        let mut smx = vec![IDENTITY];
+        let add = |smx: &mut Vec<[[i32; 3]; 3]>, r: [[i32; 3]; 3]| {
+            if !smx.iter().any(|s| *s == r || *s == negate(r)) {
+                smx.push(r);
+            }
+        };
+        for g in &gens {
+            // As expand_smx(new_smx).
+            let mut trial = g.r;
+            let mut i = smx.len();
+            let mut j = 1;
+            loop {
+                add(&mut smx, trial);
+                if smx.len() > 48 {
+                    return Err(format!("Hall symbol '{}': too many rotations", self.hall));
+                }
+                if j > i {
+                    i += 1;
+                    j = 1;
+                }
+                if i == smx.len() {
+                    break;
+                }
+                trial = mat_mul(&smx[j], &smx[i]);
+                j += 1;
+            }
+        }
+        // make_tidy.
+        let centric = self.ops.iter().any(|op| op.r == negate(IDENTITY));
+        if centric {
+            for r in &mut smx {
+                if det(r) < 0 {
+                    *r = negate(*r);
+                }
+            }
+        }
+        smx[1..].sort_by_key(tidy_key);
+        Ok(smx)
+    }
+
     /// Whether reflection `h` is systematically absent: some operation fixes it
     /// (`h·R = h`) with a phase shift (`h·t` not an integer).
     pub fn is_absent(&self, h: [i32; 3]) -> bool {
@@ -479,6 +535,94 @@ fn parse_hall(hall: &str) -> Result<Vec<Op>, String> {
             .collect();
     }
     Ok(gens)
+}
+
+fn det(r: &[[i32; 3]; 3]) -> i32 {
+    r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
+}
+
+/// cctbx's `cmp_smx` order of a rotation (`rot_mx_info`), as a sort key: its
+/// type (`rot_mx::type`), the axis of its proper part (the primitive integer
+/// solution of `(R − I) x = 0`, last nonzero component positive, compared by
+/// `cmp_i_vec`), and the sense of rotation (Boisen & Gibbs).
+#[allow(clippy::type_complexity)]
+fn tidy_key(r: &[[i32; 3]; 3]) -> (i32, i32, (i32, [u8; 3], [i32; 3], [i32; 3]), i32) {
+    let d = det(r);
+    let trace = r[0][0] + r[1][1] + r[2][2];
+    let kind: i32 = match (trace, d) {
+        (-3, _) => -1,
+        (-2, _) => -6,
+        (-1, -1) => -4,
+        (-1, _) => 2,
+        (0, -1) => -3,
+        (0, _) => 3,
+        (1, -1) => -2,
+        (1, _) => 4,
+        (2, _) => 6,
+        _ => 1,
+    };
+    let (axis, sense) = if kind.abs() <= 1 {
+        ([0; 3], 0)
+    } else {
+        let f = kind.signum();
+        let m: [[i32; 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| f * r[i][j] - i32::from(i == j)));
+        let mut e = [0_i32; 3];
+        'rows: for a in 0..3 {
+            for b in a + 1..3 {
+                let (x, y) = (m[a], m[b]);
+                let c = [
+                    x[1] * y[2] - x[2] * y[1],
+                    x[2] * y[0] - x[0] * y[2],
+                    x[0] * y[1] - x[1] * y[0],
+                ];
+                if c != [0; 3] {
+                    e = c;
+                    break 'rows;
+                }
+            }
+        }
+        let g = gcd(gcd(e[0].abs(), e[1].abs()), e[2].abs());
+        let last = *e.iter().rev().find(|&&v| v != 0).expect("an axis");
+        let e = e.map(|v| v / g * last.signum());
+        let flat: [i32; 9] = std::array::from_fn(|k| r[k / 3][k % 3]);
+        let t = f * trace;
+        let sense = if t == 3 || t == -1 {
+            0
+        } else if e[1] == 0 && e[2] == 0 {
+            if e[0] * f * flat[7] > 0 { 1 } else { -1 }
+        } else if f * (flat[3] * e[2] - flat[6] * e[1]) > 0 {
+            1
+        } else {
+            -1
+        };
+        (e, sense)
+    };
+    // cmp_i_vec: more zeros first, then nonzero components earlier, then the
+    // smaller magnitudes, then the larger values.
+    let zeros = axis.iter().filter(|&&v| v == 0).count() as i32;
+    (
+        -kind.abs(),
+        -kind,
+        (
+            -zeros,
+            axis.map(|v| u8::from(v == 0)),
+            axis.map(i32::abs),
+            axis.map(|v| -v),
+        ),
+        -sense,
+    )
+}
+
+fn gcd(a: i32, b: i32) -> i32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// `a · b`.
+fn mat_mul(a: &[[i32; 3]; 3], b: &[[i32; 3]; 3]) -> [[i32; 3]; 3] {
+    std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
 }
 
 #[cfg(test)]

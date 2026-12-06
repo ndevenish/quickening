@@ -113,19 +113,29 @@ impl Table {
 
 /// The half dataset of a crystal: a fixed hash of its identifier, so every
 /// observation of a crystal is in the same half, whatever the input order.
-pub fn half_of_identifier(identifier: &str) -> u8 {
+/// `seed` (`merging.split_seed`, 0 by default) picks another fixed split.
+pub fn half_of_identifier(identifier: &str, seed: u64) -> u8 {
     // FNV-1a, then a finaliser: FNV's low bit alone is the parity of the bytes.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in identifier.as_bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
     }
-    (mix(h) & 1) as u8
+    (mix(h ^ salt(seed)) & 1) as u8
 }
 
 /// The half dataset of row `row` of input `file`, for tables without crystal
 /// identifiers.
-pub fn half_of_row(file: usize, row: u64) -> u8 {
-    (mix(mix(file as u64 ^ 0x9E37_79B9_7F4A_7C15).wrapping_add(row)) & 1) as u8
+pub fn half_of_row(file: usize, row: u64, seed: u64) -> u8 {
+    (mix(mix(file as u64 ^ 0x9E37_79B9_7F4A_7C15 ^ salt(seed)).wrapping_add(row)) & 1) as u8
+}
+
+/// What a split seed adds to the hash: nothing for seed 0.
+fn salt(seed: u64) -> u64 {
+    if seed == 0 {
+        0
+    } else {
+        mix(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93))
+    }
 }
 
 /// The splitmix64 finaliser.
@@ -278,7 +288,7 @@ impl ScaledSource {
             }
             let id = i32::try_from(id)
                 .map_err(|_| format!("{name}: experiment id {id} is out of range"))?;
-            halves.insert(id, half_of_identifier(identifier));
+            halves.insert(id, half_of_identifier(identifier, selection.split_seed));
         }
         let has_partiality = reader.has("partiality");
         let combine = selection.combine_partials && has_partiality && reader.has("partial_id");
@@ -550,6 +560,7 @@ pub struct GroupSource {
     /// The input's ordinal among the merge's inputs.
     file: usize,
     block_rows: usize,
+    split_seed: u64,
 }
 
 impl GroupSource {
@@ -563,7 +574,12 @@ impl GroupSource {
         Ok(reader.has("intensity") && reader.has("sigma") && !reader.has("intensity.scale.value"))
     }
 
-    pub fn open(path: &Path, file: usize, block_rows: usize) -> Result<Self, String> {
+    pub fn open(
+        path: &Path,
+        file: usize,
+        block_rows: usize,
+        split_seed: u64,
+    ) -> Result<Self, String> {
         let name = path.display().to_string();
         let table = Table::new(path, GROUP_COLUMNS);
         let reader = table.reader()?;
@@ -581,6 +597,7 @@ impl GroupSource {
             nrows,
             file,
             block_rows: block_rows.max(1),
+            split_seed,
         })
     }
 }
@@ -618,7 +635,7 @@ impl Source for GroupSource {
                 hkl: hkl[i],
                 intensity: intensity[i],
                 sigma: sigma[i],
-                half: half_of_row(self.file, row),
+                half: half_of_row(self.file, row, self.split_seed),
             });
             if origins {
                 out.origins.push(Origin {
@@ -860,6 +877,7 @@ mod tests {
         let selection = |combine_partials| Selection {
             partiality_threshold: 0.4,
             combine_partials,
+            split_seed: 0,
         };
         let combining = ScaledSource::open(&path, &identifiers, selection(true), 4).unwrap();
         assert_eq!(combining.bounds, [0, 7, 8, 20, 20, 20, 32, 32, 32]);
@@ -875,7 +893,7 @@ mod tests {
         assert_eq!(read_all(&whole), (observations.clone(), rows, counts));
         // The half follows the crystal.
         for (o, id) in observations.iter().zip([0, 0, 0, 0, 0, 0, 1]) {
-            assert_eq!(o.half, half_of_identifier(&identifiers[id]));
+            assert_eq!(o.half, half_of_identifier(&identifiers[id], 0));
         }
         // Without combining the blocks are plain row ranges, and both parts
         // fall below the threshold.
@@ -913,7 +931,7 @@ mod tests {
         let path = tmp("group_0_0.refl");
         quicken_reflection::refl::write(&path, &[t]).unwrap();
         assert!(GroupSource::matches(&path).unwrap());
-        let source = GroupSource::open(&path, 2, 4).unwrap();
+        let source = GroupSource::open(&path, 2, 4, 0).unwrap();
         assert_eq!(source.blocks(), 3);
         let (observations, rows, counts) = read_all(&source);
         assert_eq!(rows, [0, 1, 2, 4, 5, 6, 7, 8, 9]);
@@ -923,7 +941,7 @@ mod tests {
             (observations[3].intensity, observations[3].sigma),
             (4.0, 2.0)
         );
-        assert_eq!(observations[3].half, half_of_row(2, 4));
+        assert_eq!(observations[3].half, half_of_row(2, 4, 0));
         // A scaled table is not a group table, and a group table is not scaled.
         let e = ScaledSource::open(
             &path,
@@ -931,6 +949,7 @@ mod tests {
             Selection {
                 partiality_threshold: 0.4,
                 combine_partials: true,
+                split_seed: 0,
             },
             4,
         )
@@ -949,15 +968,30 @@ mod tests {
     #[test]
     fn halves_are_fixed_and_balanced() {
         assert_eq!(
-            half_of_identifier("7980ac92-b6fc-e8a2-5ab2-0e55f4e80361"),
-            half_of_identifier("7980ac92-b6fc-e8a2-5ab2-0e55f4e80361")
+            half_of_identifier("7980ac92-b6fc-e8a2-5ab2-0e55f4e80361", 0),
+            half_of_identifier("7980ac92-b6fc-e8a2-5ab2-0e55f4e80361", 0)
         );
         let ones: u32 = (0..10_000)
-            .map(|i| u32::from(half_of_identifier(&format!("crystal-{i}"))))
+            .map(|i| u32::from(half_of_identifier(&format!("crystal-{i}"), 0)))
             .sum();
         assert!((4800..5200).contains(&ones), "{ones}");
-        let ones: u32 = (0..10_000).map(|row| u32::from(half_of_row(3, row))).sum();
+        let ones: u32 = (0..10_000)
+            .map(|row| u32::from(half_of_row(3, row, 0)))
+            .sum();
         assert!((4800..5200).contains(&ones), "{ones}");
-        assert!((0..64).any(|row| half_of_row(0, row) != half_of_row(1, row)));
+        assert!((0..64).any(|row| half_of_row(0, row, 0) != half_of_row(1, row, 0)));
+        // Another seed, another fixed split; seed 0 is the default split.
+        let split = |seed| -> Vec<u8> {
+            (0..64)
+                .map(|i| half_of_identifier(&format!("crystal-{i}"), seed))
+                .collect()
+        };
+        assert_eq!(split(7), split(7));
+        assert_ne!(split(7), split(0));
+        assert_ne!(split(7), split(8));
+        assert_ne!(
+            (0..64).map(|r| half_of_row(0, r, 3)).collect::<Vec<_>>(),
+            (0..64).map(|r| half_of_row(0, r, 0)).collect::<Vec<_>>()
+        );
     }
 }

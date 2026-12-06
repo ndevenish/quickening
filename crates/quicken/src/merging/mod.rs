@@ -4,20 +4,25 @@
 //! The input is a stream of filtered observations ([`source`]); the merge
 //! keeps sums per unique reflection ([`state`]) and nothing per observation.
 //! [`accumulate`] is pass 1: it reads every block of every source once, in
-//! parallel, and returns the table of sums.
+//! parallel, and returns the table of sums. [`deviations`] is the optional
+//! pass 2 for the R factors: Σ|I − ⟨I⟩| per reflection, from the 12 bytes
+//! per observation pass 1 retained, or by reading the input again. The
+//! [`statistics`] are computed from the sums.
 //!
 //! The result does not depend on the thread count. Each block is reduced on
 //! its own, in row order, to a small table; one combiner adds the blocks'
 //! tables to the result in input order. The block boundaries are fixed by the
 //! sources, so every sum is grouped the same way on every run. A different
 //! block length groups the sums differently and changes the result by
-//! rounding.
+//! rounding. Pass 2 is grouped the same way, so its retained and re-read
+//! forms give identical results.
 
 pub mod cell;
 pub mod crystals;
 pub mod mtz;
 pub mod source;
 pub mod state;
+pub mod statistics;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,8 +30,10 @@ use std::sync::{Condvar, Mutex, mpsc};
 
 use quicken_index::scale_asu::Asu;
 
+use cell::Cell;
 use source::{Block, Observation, Origin, Source};
 use state::{Counts, Table};
+use statistics::Deviations;
 
 /// An observation kept for the checkpoints: where it came from and what was
 /// merged.
@@ -38,33 +45,61 @@ pub struct Kept {
     pub observation: Observation,
 }
 
+/// What pass 2 needs of one block's observations, so that it need not read
+/// the input again: 12 bytes per observation.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Retained {
+    /// The table slot of each of the block's own reflections.
+    map: Vec<u32>,
+    /// Per observation, the block's reflection number and the Friedel sign:
+    /// `local << 1 | minus`.
+    slots: Vec<u32>,
+    intensities: Vec<f64>,
+}
+
+impl Retained {
+    /// The memory the block's entry takes.
+    pub fn bytes(&self) -> usize {
+        4 * self.map.len() + 4 * self.slots.len() + 8 * self.intensities.len()
+    }
+}
+
 /// Pass 1's result.
 #[derive(Debug, Default)]
 pub struct Accumulated {
     pub table: Table,
     pub counts: Counts,
+    /// [`State::observed_d_star_sq`](state::State::observed_d_star_sq).
+    pub observed_d_star_sq: Option<[f64; 2]>,
     /// Every merged observation in input order, if asked for.
     pub kept: Vec<Kept>,
+    /// Pass 2's input, one entry per block, if asked for and within the
+    /// limit; otherwise pass 2 reads the input again.
+    pub retained: Option<Vec<Retained>>,
 }
 
 /// One block reduced to its sums.
 struct Reduced {
     table: Table,
     block: Block,
+    /// Per observation, `local slot << 1 | minus`.
+    slots: Vec<u32>,
+    /// The d*² range of the observations' own indices.
+    range: Option<[f64; 2]>,
 }
 
 /// The gate that stops workers running far ahead of the combiner: a worker
-/// may start block `i` once fewer than `window` blocks separate it from the
-/// last block combined. It bounds the reduced blocks waiting in memory.
+/// may start item `i` once fewer than `window` items separate it from the
+/// last item combined. It bounds the results waiting in memory.
 struct Gate {
-    /// (blocks combined, stopped).
+    /// (items combined, stopped).
     state: Mutex<(usize, bool)>,
     changed: Condvar,
     window: usize,
 }
 
 impl Gate {
-    /// Wait until block `i` may start. False if the run has stopped.
+    /// Wait until item `i` may start. False if the run has stopped.
     fn enter(&self, i: usize) -> bool {
         let mut state = self.state.lock().expect("gate lock");
         while !state.1 && i >= state.0 + self.window {
@@ -84,118 +119,288 @@ impl Gate {
     }
 }
 
-/// Reduce one block to sums per ASU index, in row order.
-fn reduce(source: &dyn Source, block: usize, asu: &Asu, origins: bool) -> Result<Reduced, String> {
-    let block = source.read(block, origins)?;
-    let mut table = Table::default();
-    for o in &block.observations {
-        let (index, minus) = asu.map_friedel(o.hkl);
-        // cctbx weights by 1/σ².
-        table
-            .entry(index)
-            .map_err(|e| format!("{}: {e}", source.name()))?
-            .add(minus, o.half, o.intensity, 1.0 / (o.sigma * o.sigma));
-    }
-    Ok(Reduced { table, block })
-}
-
-/// Pass 1: read every block of `sources` once, on `threads` threads, and sum
-/// the observations per unique reflection of `asu`. With `keep`, also return
-/// every merged observation (for checkpoints: memory per observation).
-pub fn accumulate(
-    sources: &[Box<dyn Source>],
-    asu: &Asu,
+/// Run `produce` on items 0..`n` on `threads` threads and hand each result to
+/// `consume` on this thread, in item order, whatever order they finish in.
+/// The first error stops the run.
+fn in_order<T: Send>(
+    n: usize,
     threads: usize,
-    keep: bool,
-) -> Result<Accumulated, String> {
-    let work: Vec<(usize, usize)> = sources
-        .iter()
-        .enumerate()
-        .flat_map(|(s, source)| (0..source.blocks()).map(move |b| (s, b)))
-        .collect();
-    let threads = threads.clamp(1, work.len().max(1));
+    produce: impl Fn(usize) -> Result<T, String> + Sync,
+    mut consume: impl FnMut(usize, T) -> Result<(), String>,
+) -> Result<(), String> {
+    let threads = threads.clamp(1, n.max(1));
     let gate = Gate {
         state: Mutex::new((0, false)),
         changed: Condvar::new(),
         window: 2 * threads + 2,
     };
     let next = AtomicUsize::new(0);
-    let mut out = Accumulated::default();
     let mut failure = None;
     std::thread::scope(|scope| {
         let (tx, rx) = mpsc::channel();
         for _ in 0..threads {
             let tx = tx.clone();
-            let (work, gate, next) = (&work, &gate, &next);
+            let (gate, next, produce) = (&gate, &next, &produce);
             scope.spawn(move || {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= work.len() || !gate.enter(i) {
+                    if i >= n || !gate.enter(i) {
                         break;
                     }
-                    let (s, b) = work[i];
-                    let reduced = reduce(sources[s].as_ref(), b, asu, keep);
-                    if tx.send((i, reduced)).is_err() {
+                    if tx.send((i, produce(i))).is_err() {
                         break;
                     }
                 }
             });
         }
         drop(tx);
-        // The combiner: blocks in input order, whatever order they finish in.
         let mut waiting = BTreeMap::new();
         let mut done = 0;
-        // The last crystal of the previous block of the same source.
-        let mut last_crystal: Option<(usize, i32)> = None;
-        'combine: for (i, reduced) in rx {
-            waiting.insert(i, reduced);
-            while let Some(reduced) = waiting.remove(&done) {
-                let (s, _) = work[done];
-                let step = reduced.and_then(|r| {
-                    if let Some((first, last)) = r.block.crystals {
-                        if last_crystal.is_some_and(|(ps, pl)| ps == s && first <= pl) {
-                            return Err(format!(
-                                "{}: the rows of a crystal are not together (id {first} \
-                                 again after {}); combine_partials needs them contiguous \
-                                 and in id order",
-                                sources[s].name(),
-                                last_crystal.map_or(0, |(_, l)| l)
-                            ));
-                        }
-                        last_crystal = Some((s, last));
-                    }
-                    out.table.absorb(&r.table)?;
-                    out.counts.add(&r.block.counts);
-                    if keep {
-                        out.kept
-                            .extend(r.block.observations.iter().zip(&r.block.origins).map(
-                                |(&observation, &origin)| Kept {
-                                    source: s as u32,
-                                    origin,
-                                    observation,
-                                },
-                            ));
-                    }
-                    Ok(())
-                });
-                if let Err(e) = step {
+        'combine: for (i, result) in rx {
+            waiting.insert(i, result);
+            while let Some(result) = waiting.remove(&done) {
+                if let Err(e) = result.and_then(|r| consume(done, r)) {
                     failure = Some(e);
                     gate.stop();
                     break 'combine;
                 }
                 done += 1;
-                if work.get(done).is_none_or(|&(next, _)| next != s) {
-                    // Every block of the source is in: it can let go of its file.
-                    sources[s].close();
-                }
                 gate.combined(done);
             }
         }
     });
     match failure {
         Some(e) => Err(e),
-        None => Ok(out),
+        None => Ok(()),
     }
+}
+
+/// Reduce one block to sums per ASU index, in row order; with `cell`, also
+/// the d*² range of the observations' own indices.
+fn reduce(
+    source: &dyn Source,
+    block: usize,
+    asu: &Asu,
+    cell: Option<&Cell>,
+    origins: bool,
+) -> Result<Reduced, String> {
+    let block = source.read(block, origins)?;
+    let mut table = Table::default();
+    let mut slots = Vec::with_capacity(block.observations.len());
+    let mut range: Option<[f64; 2]> = None;
+    for o in &block.observations {
+        if let Some(cell) = cell {
+            range = widen(range, cell.d_star_sq(o.hkl));
+        }
+        let (index, minus) = asu.map_friedel(o.hkl);
+        let slot = table
+            .slot(index)
+            .map_err(|e| format!("{}: {e}", source.name()))?;
+        table.at_mut(slot).add(minus, o.half, o.intensity, o.sigma);
+        let local = u32::try_from(slot)
+            .ok()
+            .filter(|&s| s < 1 << 31)
+            .ok_or_else(|| format!("{}: more than 2³¹ reflections in one block", source.name()))?;
+        slots.push(local << 1 | u32::from(minus));
+    }
+    Ok(Reduced {
+        table,
+        block,
+        slots,
+        range,
+    })
+}
+
+/// `range` extended to hold `d_star_sq`.
+fn widen(range: Option<[f64; 2]>, d_star_sq: f64) -> Option<[f64; 2]> {
+    Some(range.map_or([d_star_sq; 2], |[lo, hi]| {
+        [lo.min(d_star_sq), hi.max(d_star_sq)]
+    }))
+}
+
+/// The blocks of `sources` in input order: (source, block).
+fn work(sources: &[Box<dyn Source>]) -> Vec<(usize, usize)> {
+    sources
+        .iter()
+        .enumerate()
+        .flat_map(|(s, source)| (0..source.blocks()).map(move |b| (s, b)))
+        .collect()
+}
+
+/// Pass 1: read every block of `sources` once, on `threads` threads, and sum
+/// the observations per unique reflection of `asu`. With `keep`, also return
+/// every merged observation (for checkpoints: memory per observation). With
+/// `retain`, keep what pass 2 needs while it takes at most that many bytes.
+pub fn accumulate(
+    sources: &[Box<dyn Source>],
+    asu: &Asu,
+    cell: &Cell,
+    threads: usize,
+    keep: bool,
+    retain: Option<usize>,
+) -> Result<Accumulated, String> {
+    let work = work(sources);
+    let mut out = Accumulated {
+        retained: retain.map(|_| Vec::with_capacity(work.len())),
+        ..Default::default()
+    };
+    let mut retained_bytes = 0usize;
+    // The last crystal of the previous block of the same source.
+    let mut last_crystal: Option<(usize, i32)> = None;
+    in_order(
+        work.len(),
+        threads,
+        |i| {
+            let (s, b) = work[i];
+            reduce(sources[s].as_ref(), b, asu, Some(cell), keep)
+        },
+        |i, r| {
+            let (s, _) = work[i];
+            if let Some((first, last)) = r.block.crystals {
+                if last_crystal.is_some_and(|(ps, pl)| ps == s && first <= pl) {
+                    return Err(format!(
+                        "{}: the rows of a crystal are not together (id {first} again after \
+                         {}); combine_partials needs them contiguous and in id order",
+                        sources[s].name(),
+                        last_crystal.map_or(0, |(_, l)| l)
+                    ));
+                }
+                last_crystal = Some((s, last));
+            }
+            let map = out.table.absorb(&r.table)?;
+            out.counts.add(&r.block.counts);
+            if let Some([lo, hi]) = r.range {
+                out.observed_d_star_sq = widen(widen(out.observed_d_star_sq, lo), hi);
+            }
+            if let Some(retained) = &mut out.retained {
+                let block = Retained {
+                    map,
+                    slots: r.slots,
+                    intensities: r.block.observations.iter().map(|o| o.intensity).collect(),
+                };
+                retained_bytes += block.bytes();
+                if retained_bytes > retain.unwrap_or(usize::MAX) {
+                    // Over the limit: pass 2 reads the input again.
+                    out.retained = None;
+                } else {
+                    retained.push(block);
+                }
+            }
+            if keep {
+                out.kept
+                    .extend(r.block.observations.iter().zip(&r.block.origins).map(
+                        |(&observation, &origin)| Kept {
+                            source: s as u32,
+                            origin,
+                            observation,
+                        },
+                    ));
+            }
+            if work.get(i + 1).is_none_or(|&(next, _)| next != s) {
+                // Every block of the source is in: it can let go of its file.
+                sources[s].close();
+            }
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// Pass 2: per reflection slot of `table`, Σ|I − ⟨I⟩| about the weighted
+/// mean of all its observations, of its Friedel-plus and of its Friedel-minus
+/// ones (cctbx's Rmerge numerators, normal and anomalous). From `retained`
+/// where pass 1 kept it, otherwise by reading `sources` again; the two give
+/// identical results, as does any thread count.
+pub fn deviations(
+    sources: &[Box<dyn Source>],
+    asu: &Asu,
+    table: &Table,
+    retained: Option<&[Retained]>,
+    threads: usize,
+) -> Result<Vec<Deviations>, String> {
+    let means: Vec<[f64; 3]> = table
+        .reflections()
+        .iter()
+        .map(|r| {
+            [
+                r.all().weighted_mean(),
+                r.friedel(false).weighted_mean(),
+                r.friedel(true).weighted_mean(),
+            ]
+        })
+        .collect();
+    let work = work(sources);
+    if let Some(retained) = retained
+        && retained.len() != work.len()
+    {
+        return Err(format!(
+            "pass 2: {} retained blocks for {} blocks",
+            retained.len(),
+            work.len()
+        ));
+    }
+    let mut out = vec![[0.0; 3]; table.len()];
+    // One block's deviations per block reflection.
+    let block = |map: &[u32], slots: &[u32], intensities: &[f64]| {
+        let mut local = vec![[0.0; 3]; map.len()];
+        for (&packed, &intensity) in slots.iter().zip(intensities) {
+            let l = (packed >> 1) as usize;
+            let minus = (packed & 1) as usize;
+            let m = &means[map[l] as usize];
+            local[l][0] += (intensity - m[0]).abs();
+            local[l][1 + minus] += (intensity - m[1 + minus]).abs();
+        }
+        local
+    };
+    in_order(
+        work.len(),
+        threads,
+        |i| match retained {
+            Some(retained) => {
+                let r = &retained[i];
+                Ok((block(&r.map, &r.slots, &r.intensities), None))
+            }
+            None => {
+                let (s, b) = work[i];
+                let r = reduce(sources[s].as_ref(), b, asu, None, false)?;
+                let map = r
+                    .table
+                    .reflections()
+                    .iter()
+                    .map(|x| {
+                        table.find(x.asu).map(|slot| slot as u32).ok_or_else(|| {
+                            format!(
+                                "{}: reflection {:?} was not in the first pass",
+                                sources[s].name(),
+                                x.asu
+                            )
+                        })
+                    })
+                    .collect::<Result<Vec<u32>, String>>()?;
+                let intensities: Vec<f64> =
+                    r.block.observations.iter().map(|o| o.intensity).collect();
+                let local = block(&map, &r.slots, &intensities);
+                Ok((local, Some(map)))
+            }
+        },
+        |i, (local, map)| {
+            let map = map
+                .as_deref()
+                .unwrap_or_else(|| &retained.expect("retained when no map was made")[i].map);
+            for (l, d) in local.iter().enumerate() {
+                let g = &mut out[map[l] as usize];
+                for k in 0..3 {
+                    g[k] += d[k];
+                }
+            }
+            let (s, _) = work[i];
+            if retained.is_none() && work.get(i + 1).is_none_or(|&(next, _)| next != s) {
+                sources[s].close();
+            }
+            Ok(())
+        },
+    )?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -292,10 +497,14 @@ mod tests {
         quicken_index::scale_asu::entry("P 2ac 2ab").unwrap()
     }
 
+    fn cell() -> Cell {
+        Cell::new([51.0, 77.0, 108.0, 90.0, 90.0, 90.0]).unwrap()
+    }
+
     #[test]
     fn identical_for_any_thread_count() {
         let sources = sources(&[(20_000, 1, 257), (1, 2, 257), (0, 3, 257), (5_000, 4, 100)]);
-        let one = accumulate(&sources, asu(), 1, true).unwrap();
+        let one = accumulate(&sources, asu(), &cell(), 1, true, None).unwrap();
         assert_eq!(one.counts.observations, 25_001);
         assert_eq!(one.kept.len(), 25_001);
         // Kept rows are in input order.
@@ -303,7 +512,7 @@ mod tests {
         assert_eq!(one.kept[20_001].source, 3);
         assert_eq!(one.kept[20_002].origin.row, 1);
         for threads in [2, 3, 8, 64] {
-            let many = accumulate(&sources, asu(), threads, true).unwrap();
+            let many = accumulate(&sources, asu(), &cell(), threads, true, None).unwrap();
             // Bit for bit: the same reflections in the same slots.
             assert_eq!(
                 many.table.reflections(),
@@ -314,7 +523,7 @@ mod tests {
             assert_eq!(many.kept, one.kept);
         }
         assert!(
-            accumulate(&sources, asu(), 4, false)
+            accumulate(&sources, asu(), &cell(), 4, false, None)
                 .unwrap()
                 .kept
                 .is_empty()
@@ -322,9 +531,73 @@ mod tests {
     }
 
     #[test]
+    fn pass_two_retained_and_reread_agree() {
+        let sources = sources(&[(20_000, 11, 300), (3_000, 12, 1000)]);
+        let one = accumulate(&sources, asu(), &cell(), 1, false, Some(usize::MAX)).unwrap();
+        let retained = one.retained.as_deref().unwrap();
+        assert_eq!(retained.len(), 67 + 3);
+        let bytes: usize = retained.iter().map(Retained::bytes).sum();
+        assert!(bytes >= 12 * 23_000, "{bytes}");
+        let want = deviations(&sources, asu(), &one.table, Some(retained), 1).unwrap();
+        for threads in [1, 3, 8] {
+            let many =
+                accumulate(&sources, asu(), &cell(), threads, false, Some(usize::MAX)).unwrap();
+            assert_eq!(many.retained.as_deref(), Some(retained));
+            let got = deviations(
+                &sources,
+                asu(),
+                &many.table,
+                many.retained.as_deref(),
+                threads,
+            );
+            assert_eq!(got.unwrap(), want, "retained, {threads} threads");
+            let reread = deviations(&sources, asu(), &one.table, None, threads).unwrap();
+            assert_eq!(reread, want, "re-read, {threads} threads");
+        }
+        // Over the limit, nothing is retained.
+        let limited = accumulate(&sources, asu(), &cell(), 4, false, Some(bytes / 2)).unwrap();
+        assert!(limited.retained.is_none());
+        assert!(
+            accumulate(&sources, asu(), &cell(), 4, false, None)
+                .unwrap()
+                .retained
+                .is_none()
+        );
+        // Against a direct sum about the final weighted means.
+        let mut direct: std::collections::HashMap<[i32; 3], Vec<(bool, f64)>> = Default::default();
+        for o in observations(20_000, 11)
+            .into_iter()
+            .chain(observations(3_000, 12))
+        {
+            let (index, minus) = asu().map_friedel(o.hkl);
+            direct.entry(index).or_default().push((minus, o.intensity));
+        }
+        for (r, got) in one.table.reflections().iter().zip(&want) {
+            let obs = &direct[&r.asu];
+            let mean = [
+                r.all().weighted_mean(),
+                r.friedel(false).weighted_mean(),
+                r.friedel(true).weighted_mean(),
+            ];
+            let mut d = [0.0; 3];
+            for &(minus, i) in obs {
+                d[0] += (i - mean[0]).abs();
+                d[1 + usize::from(minus)] += (i - mean[1 + usize::from(minus)]).abs();
+            }
+            for k in 0..3 {
+                assert!(
+                    (got[k] - d[k]).abs() <= 1e-9 * d[k].max(1.0),
+                    "{:?} {k}",
+                    r.asu
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sums_match_a_direct_merge() {
         let sources = sources(&[(30_000, 7, 1000)]);
-        let got = accumulate(&sources, asu(), 4, false).unwrap();
+        let got = accumulate(&sources, asu(), &cell(), 4, false, None).unwrap();
         // P 21 21 21: |h|, |k|, |l| is the ASU index; minus where the index
         // maps there by an odd number of sign changes.
         let mut want: std::collections::HashMap<[i32; 3], [Sums; 4]> = Default::default();
@@ -332,7 +605,7 @@ mod tests {
             let (index, minus) = asu().map_friedel(o.hkl);
             assert_eq!(index, o.hkl.map(i32::abs));
             want.entry(index).or_default()[2 * usize::from(minus) + usize::from(o.half)]
-                .add(o.intensity, 1.0 / (o.sigma * o.sigma));
+                .add(o.intensity, o.sigma);
         }
         assert_eq!(got.table.len(), want.len());
         for r in got.table.reflections() {
@@ -341,7 +614,7 @@ mod tests {
                 let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-300);
                 assert!(close(mine.sum_w, theirs.sum_w));
                 assert!(close(mine.sum_wi, theirs.sum_wi), "{mine:?} {theirs:?}");
-                assert!((mine.mean - theirs.mean).abs() <= 1e-9);
+                assert!((mine.mean() - theirs.mean()).abs() <= 1e-9);
                 assert!(close(mine.m2, theirs.m2) || theirs.n < 2);
             }
         }
@@ -356,7 +629,7 @@ mod tests {
             crystals: Vec::new(),
         })];
         for threads in [1, 8] {
-            let e = accumulate(&failing, asu(), threads, false).unwrap_err();
+            let e = accumulate(&failing, asu(), &cell(), threads, false, None).unwrap_err();
             assert_eq!(e, "block 123 failed");
         }
     }
@@ -372,9 +645,9 @@ mod tests {
             })]
         };
         let ok = source(vec![Some((0, 3)), None, Some((4, 4))]);
-        assert!(accumulate(&ok, asu(), 2, false).is_ok());
+        assert!(accumulate(&ok, asu(), &cell(), 2, false, None).is_ok());
         let split = source(vec![Some((0, 3)), Some((3, 5)), None]);
-        let e = accumulate(&split, asu(), 2, false).unwrap_err();
+        let e = accumulate(&split, asu(), &cell(), 2, false, None).unwrap_err();
         assert!(e.contains("not together"), "{e}");
     }
 }

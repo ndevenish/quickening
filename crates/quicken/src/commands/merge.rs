@@ -1,11 +1,12 @@
 //! `quicken merge`: merge scaled intensities, as `dials.merge`
 //! (docs/quicken-merge-plan.md).
 //!
-//! So far (packet 2): the inputs, the filter and pass 1. The command reads
-//! the crystals' cells, streams the reflections once and reports the merged
-//! intensities' counts; `output.checkpoints` writes the arrays. The
-//! statistics, French–Wilson amplitudes, MTZ and reports follow in later
-//! packets.
+//! So far (packets 2 and 4): the inputs, the filter, pass 1, the optional
+//! pass 2 for the R factors and the merging statistics. The command reads
+//! the crystals' cells, streams the reflections once and logs the merged
+//! intensities' counts and the statistics; `output.checkpoints` writes the
+//! arrays and the statistics. The resolution estimate, French–Wilson
+//! amplitudes, MTZ and reports follow in later packets.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -13,8 +14,10 @@ use std::time::Instant;
 use quicken::merging::cell::{Cell, median_cell};
 use quicken::merging::source::{GroupSource, ScaledSource, Source};
 use quicken::merging::state::{Resolution, STATE_VERSION, Selection, State};
-use quicken::merging::{accumulate, crystals};
+use quicken::merging::statistics::{self, Settings, Statistics};
+use quicken::merging::{Accumulated, Retained, accumulate, crystals, deviations};
 use quicken_index::scale_asu;
+use quicken_index::symmetry::SpaceGroup;
 use tracing::{info, warn};
 
 use super::CommandResult;
@@ -163,6 +166,10 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             cell
         }
     };
+    // As crystal.symmetry(..., force_compatible_unit_cell=True), which builds
+    // DIALS' merge arrays: a median cell is compatible only to rounding.
+    let group = SpaceGroup::from_name(&format!("hall:{hall}"))?;
+    let cell = cell.symmetrized(&group)?;
     let crystals_s = start.elapsed().as_secs_f64();
     info!(
         "{} crystals in {} input pair(s), space group {hall}, wavelength {:.5} Å",
@@ -175,13 +182,19 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let selection = Selection {
         partiality_threshold: params.partiality_threshold,
         combine_partials: params.combine_partials,
+        split_seed: params.merging.split_seed,
     };
     let block_rows = params.merging.block_rows;
     let mut sources: Vec<Box<dyn Source>> = Vec::with_capacity(pairs.len());
     for (ordinal, ((_, refl), pair_identifiers)) in pairs.iter().zip(&per_pair).enumerate() {
         sources.push(if GroupSource::matches(refl)? {
             info!("{}: a merge group table (already filtered)", refl.display());
-            Box::new(GroupSource::open(refl, ordinal, block_rows)?)
+            Box::new(GroupSource::open(
+                refl,
+                ordinal,
+                block_rows,
+                params.merging.split_seed,
+            )?)
         } else {
             Box::new(ScaledSource::open(
                 refl,
@@ -193,9 +206,18 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     }
     let keep = !params.output.checkpoints.is_empty();
     let pass = Instant::now();
-    let accumulated = accumulate(&sources, asu, threads, keep)?;
+    let retain = params
+        .merging
+        .r_factors
+        .then(|| params.merging.retain_limit.unwrap_or(usize::MAX));
+    let Accumulated {
+        table,
+        counts,
+        observed_d_star_sq,
+        kept,
+        retained,
+    } = accumulate(&sources, asu, &cell, threads, keep, retain)?;
     let pass_s = pass.elapsed().as_secs_f64();
-    drop(sources);
 
     let state = State {
         version: STATE_VERSION,
@@ -205,8 +227,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         selection,
         identifiers,
         wavelength: groups[0],
-        counts: accumulated.counts,
-        table: accumulated.table,
+        counts,
+        observed_d_star_sq,
+        table,
     };
     let c = &state.counts;
     info!("Read {} reflections", c.rows);
@@ -260,6 +283,52 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
              quicken includes them"
         );
     }
+
+    // Pass 2, for the R factors.
+    let pass2 = Instant::now();
+    let pass2_how = match &retained {
+        Some(r) => format!(
+            "from {:.1} MB kept by the first",
+            r.iter().map(Retained::bytes).sum::<usize>() as f64 / 1e6
+        ),
+        None => "reading the input again".into(),
+    };
+    let devs = if params.merging.r_factors {
+        let d = deviations(&sources, asu, &state.table, retained.as_deref(), threads)?;
+        info!(
+            "R factors: second pass {pass2_how}, {:.2} s",
+            pass2.elapsed().as_secs_f64()
+        );
+        Some(d)
+    } else {
+        None
+    };
+    drop(retained);
+    drop(sources);
+
+    let stats_start = Instant::now();
+    let stats = match statistics::statistics(
+        &state,
+        asu,
+        resolution,
+        devs.as_deref(),
+        Settings {
+            n_bins: params.merging.n_bins,
+            anomalous: state.anomalous,
+            additional_stats: params.output.additional_stats,
+        },
+    ) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            warn!("Merging statistics: {e}");
+            None
+        }
+    };
+    let stats_s = stats_start.elapsed().as_secs_f64();
+    if let Some(s) = &stats {
+        log_statistics(s);
+    }
+
     if keep {
         let names: Vec<String> = pairs
             .iter()
@@ -270,19 +339,67 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             dir,
             &names,
             &state,
-            &accumulated.kept,
+            &kept,
             resolution,
             block_rows,
+            stats.as_ref(),
         )?;
         info!("Checkpoints written to {}", dir.display());
     }
     info!(
         "Time: crystals {crystals_s:.2} s, reflections {pass_s:.2} s on {threads} thread(s), \
-         total {:.2} s{}",
+         statistics {stats_s:.2} s, total {:.2} s{}",
         start.elapsed().as_secs_f64(),
         machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
     );
     Ok(())
+}
+
+/// The statistics table, one line per shell and the overall values, in
+/// iotbx's `merging_stats.format()` columns (table 1 itself is packet 7's).
+fn log_statistics(s: &Statistics) {
+    let sets =
+        std::iter::once((&s.normal, "")).chain(s.anomalous.as_ref().map(|a| (a, " (anomalous)")));
+    for (d, what) in sets {
+        info!("Merging statistics{what}:");
+        info!(
+            "  d_max  d_min   #obs  #uniq   mult.  %comp       <I>  <I/sI>    r_mrg   r_meas    r_pim   r_anom  cc1/2   cc_ano"
+        );
+        let r = |x: Option<f64>| x.map_or("      - ".into(), |v| format!("{v:8.3}"));
+        let line = |b: &statistics::MergingStats| {
+            format!(
+                "{:7.2} {:6.2} {:6} {:6}   {:5.2} {:6.2}  {:8.1}  {:6.1} {} {} {} {}  {:6.3}{} {:6.3}{}",
+                b.d_max,
+                b.d_min,
+                b.n_obs,
+                b.n_uniq,
+                b.mean_redundancy,
+                b.completeness * 100.0,
+                b.i_mean,
+                b.i_over_sigma_mean,
+                r(b.r_merge),
+                r(b.r_meas),
+                r(b.r_pim),
+                r(b.r_anom),
+                b.cc_one_half,
+                if b.cc_one_half_significance == Some(true) {
+                    "*"
+                } else {
+                    " "
+                },
+                b.cc_anom,
+                if b.cc_anom_significance == Some(true) {
+                    "*"
+                } else {
+                    " "
+                },
+            )
+        };
+        for b in &d.bins {
+            info!("{}", line(b));
+        }
+        info!("{}", line(&d.overall));
+    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,11 @@
 //! - `merged_*` and, with `anomalous`, `merged_anom_*`: `hkl`, `intensity`,
 //!   `sigma`, `n`, in slot order.
 //! - `checkpoints.json`: the cell, space group, settings and counts.
+//! - `statistics.json`: the merging statistics, normal (`stats`) and
+//!   anomalous (`anom_stats`), in the layout of `merge_pal.py`'s captures.
+//! - `half_*`, with `output.additional_stats`: the half datasets (`hkl`,
+//!   `intensity1/2` and `sigma1/2`, NaN for a half with no observation,
+//!   `n1/2`), in slot order.
 //!
 //! Nothing here depends on the thread count, so two runs' directories can be
 //! compared byte for byte.
@@ -18,6 +23,7 @@ use std::path::Path;
 
 use quicken::merging::Kept;
 use quicken::merging::state::{Merged, Resolution, State};
+use quicken::merging::statistics::Statistics;
 use serde_json::json;
 
 /// A little-endian element type NumPy can read.
@@ -95,6 +101,7 @@ pub fn write(
     kept: &[Kept],
     resolution: Resolution,
     block_rows: usize,
+    statistics: Option<&Statistics>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cell = state.cell()?;
@@ -145,6 +152,8 @@ pub fn write(
         "anomalous": state.anomalous,
         "partiality_threshold": state.selection.partiality_threshold,
         "combine_partials": state.selection.combine_partials,
+        "split_seed": state.selection.split_seed,
+        "observed_d_star_sq": state.observed_d_star_sq,
         "d_min": resolution.d_min,
         "d_max": resolution.d_max,
         "block_rows": block_rows,
@@ -167,10 +176,35 @@ pub fn write(
         "merged_anomalous": anomalous,
         "dynamic_range_reflections": state.dynamic_range_reflections(),
     });
-    let path = dir.join("checkpoints.json");
-    let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_json(&dir.join("checkpoints.json"), &summary)?;
+    if let Some(s) = statistics {
+        write_json(&dir.join("statistics.json"), &s.to_json())?;
+        if let Some(h) = &s.half_datasets {
+            npy(dir, "half_hkl", h.hkl.iter().copied())?;
+            for k in 0..2 {
+                let n = k + 1;
+                let missing = |x: &Option<f64>| [x.unwrap_or(f64::NAN)];
+                npy(
+                    dir,
+                    &format!("half_intensity{n}"),
+                    h.intensity[k].iter().map(missing),
+                )?;
+                npy(
+                    dir,
+                    &format!("half_sigma{n}"),
+                    h.sigma[k].iter().map(missing),
+                )?;
+                npy(dir, &format!("half_n{n}"), h.n[k].iter().map(|&x| [x]))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut out, &summary)
+    serde_json::to_writer_pretty(&mut out, value)
         .map_err(|e| e.to_string())
         .and_then(|()| {
             writeln!(out)

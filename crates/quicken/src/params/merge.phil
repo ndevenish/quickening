@@ -47,6 +47,32 @@ best_unit_cell = None
           " median cell will be used."
 
 merging {
+  n_bins = 20
+    .type = int(value_min=5)
+    .help = "The number of resolution shells of the merging statistics"
+            " (equal volumes of reciprocal space)."
+  r_factors = True
+    .type = bool
+    .help = "Compute Rmerge, Rmeas and Rpim. They need a second pass over"
+            " the observations: from 12 bytes per observation kept in memory"
+            " by the first (see retain_limit), or by reading the input again."
+            " With False the input is read once and the R factors are not"
+            " reported; every other value is the same. quicken only."
+  retain_limit = None
+    .type = int(value_min=0)
+    .help = "The most memory (bytes) the first pass keeps for the R factors'"
+            " second pass (12 bytes per observation). Beyond it the second"
+            " pass reads the input again, with identical results. None: no"
+            " limit. quicken only."
+    .expert_level = 2
+  split_seed = 0
+    .type = int(value_min=0)
+    .help = "Which split into half datasets (CC½, CCano, Rsplit and the"
+            " half-dataset columns): each crystal goes to the half a fixed hash"
+            " of its identifier and this seed picks. Another seed gives another"
+            " split, to measure the statistics' spread over splits. quicken"
+            " only."
+    .expert_level = 3
   block_rows = 131072
     .type = int(value_min=1)
     .help = "The number of input rows read and reduced as one unit of"
@@ -56,11 +82,16 @@ merging {
 }
 
 output {
+  additional_stats = False
+    .type = bool
+    .help = "Calculate and report the R-split statistic. Also saves the"
+            " half-dataset merged arrays to the MTZ output file."
   checkpoints = ""
     .type = str
     .help = "Optional directory for the merge's intermediate arrays (the"
             " observations that passed the filter and the merged intensities),"
-            " compared against DIALS captures by tools/parity/compare_merge.py;"
-            " empty = none. Holds every observation in memory."
+            " compared against DIALS captures by tools/parity/compare_merge.py,"
+            " and the merging statistics, by compare_merge_stats.py; empty ="
+            " none. Holds every observation in memory."
     .expert_level = 3
 }

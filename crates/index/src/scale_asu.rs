@@ -72,6 +72,12 @@ impl Asu {
         (hkl, false)
     }
 
+    /// Whether `hkl` is its own non-anomalous representative: inside the
+    /// reciprocal-space ASU.
+    pub fn is_inside(&self, hkl: [i32; 3]) -> bool {
+        self.inside(hkl)
+    }
+
     fn inside(&self, x: [i32; 3]) -> bool {
         self.pred_inside(apply(x, &self.cb))
     }
