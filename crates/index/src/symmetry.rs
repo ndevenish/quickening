@@ -2,8 +2,8 @@
 //! systematic absences.
 //!
 //! The settings table (`data/spacegroups.txt`) is generated from gemmi by
-//! `tools/gen_spacegroups.py`; the tests compare every setting's operations and
-//! absences with gemmi's.
+//! `tools/gen_spacegroups.py`; the tests compare every setting's operations, absences
+//! and CCP4 description ([`SpaceGroup::ccp4_symmetry`]) with gemmi's.
 
 /// Translations are in units of 1/[`DEN`].
 pub const DEN: i32 = 24;
@@ -43,6 +43,97 @@ impl Op {
         }
         Op::new(r, t)
     }
+
+    /// The operation as a coordinate triplet in gemmi's format (`-x+1/2,-y,z+1/2`):
+    /// `Op::triplet()` with its default (lower-case `xyz`) style.
+    pub fn triplet(&self) -> String {
+        (0..3)
+            .map(|i| triplet_part(self.r[i].map(|v| v * DEN), self.t[i]))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+/// `w`/[`DEN`] in lowest terms, as gemmi's `get_op_fraction`.
+fn op_fraction(mut w: i32) -> (i32, i32) {
+    let mut denom = 1;
+    for _ in 0..3 {
+        if w % 2 == 0 {
+            w /= 2;
+        } else {
+            denom *= 2;
+        }
+    }
+    if w % 3 == 0 {
+        w /= 3;
+    } else {
+        denom *= 3;
+    }
+    (w, denom)
+}
+
+/// One row of an operation in gemmi's `make_triplet_part` format: `xyz` and `w` in
+/// 1/[`DEN`].
+fn triplet_part(xyz: [i32; 3], w: i32) -> String {
+    let mut s = String::new();
+    let sign = |s: &mut String, v: i32| {
+        if v < 0 {
+            s.push('-');
+        } else if !s.is_empty() {
+            s.push('+');
+        }
+    };
+    let fraction = |s: &mut String, (n, d): (i32, i32)| {
+        s.push_str(&n.to_string());
+        if d != 1 {
+            s.push_str(&format!("/{d}"));
+        }
+    };
+    for (i, letter) in ['x', 'y', 'z'].into_iter().enumerate() {
+        if xyz[i] == 0 {
+            continue;
+        }
+        sign(&mut s, xyz[i]);
+        let a = xyz[i].abs();
+        if a == DEN {
+            s.push(letter);
+        } else {
+            let (n, d) = op_fraction(a);
+            if n == 1 {
+                s.push_str(&format!("{letter}/{d}"));
+            } else {
+                fraction(&mut s, (n, d));
+                s.push('*');
+                s.push(letter);
+            }
+        }
+    }
+    if w != 0 {
+        sign(&mut s, w);
+        fraction(&mut s, op_fraction(w.abs()));
+    }
+    s
+}
+
+/// A setting as CCP4 programs describe it, and as gemmi writes it to an MTZ file
+/// (`SYMINF` and `SYMM` records). From gemmi's settings table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ccp4Symmetry {
+    /// gemmi's CCP4 number: the space-group number for the standard setting, 1000+ or
+    /// 3000+ for some others, 0 for settings CCP4 does not number.
+    pub number: u32,
+    /// Hermann–Mauguin symbol without the extension (`P 21 21 21`, `R 3`).
+    pub hm: String,
+    /// CCP4's lattice type: `H` for the hexagonal setting of an R group, else the
+    /// first letter of [`Ccp4Symmetry::hm`].
+    pub lattice_type: char,
+    /// Point group (`222`, `4/mmm`).
+    pub point_group: String,
+    /// The number of primitive operations (operations per centring vector).
+    pub n_primitive: usize,
+    /// Every operation in gemmi's order: each centring vector (outer, zero first), and
+    /// for each the primitive operations in the order gemmi generates them.
+    pub ops: Vec<Op>,
 }
 
 /// A space group in one setting.
@@ -63,6 +154,10 @@ struct Setting {
     xhm: &'static str,
     short: &'static str,
     hall: &'static str,
+    ccp4: u32,
+    point_group: &'static str,
+    /// gemmi's primitive operations, as indices into the setting's sorted operations.
+    symop_order: &'static str,
 }
 
 fn settings() -> impl Iterator<Item = Setting> {
@@ -71,12 +166,15 @@ fn settings() -> impl Iterator<Item = Setting> {
         .filter(|l| !l.starts_with('#') && !l.is_empty())
         .map(|l| {
             let mut f = l.split('|');
-            let mut next = || f.next().expect("4 fields");
+            let mut next = || f.next().expect("7 fields");
             Setting {
                 number: next().parse().expect("number"),
                 xhm: next(),
                 short: next(),
                 hall: next(),
+                ccp4: next().parse().expect("ccp4 number"),
+                point_group: next(),
+                symop_order: next(),
             }
         })
 }
@@ -134,6 +232,43 @@ impl SpaceGroup {
         self.ops.iter().any(|op| {
             (0..3).all(|j| (0..3).map(|i| h[i] * op.r[i][j]).sum::<i32>() == h[j])
                 && (0..3).map(|i| h[i] * op.t[i]).sum::<i32>().rem_euclid(DEN) != 0
+        })
+    }
+
+    /// The setting's CCP4 description, from the first entry of gemmi's settings table
+    /// with the same operations (gemmi's `find_spacegroup_by_ops`, which DIALS uses
+    /// for the MTZ). `None` for a group the table does not hold.
+    pub fn ccp4_symmetry(&self) -> Option<Ccp4Symmetry> {
+        // Close only the settings with the same number of operations.
+        let s = settings().find(|s| {
+            s.symop_order.split(',').count() * (centring_of(s.hall).len() + 1) == self.ops.len()
+                && SpaceGroup::from_hall(s.number, s.xhm, s.hall).is_ok_and(|g| g.ops == self.ops)
+        })?;
+        let primitive: Vec<Op> = s
+            .symop_order
+            .split(',')
+            .map(|i| self.ops[i.parse::<usize>().expect("symop index")])
+            .collect();
+        let ops = std::iter::once([0; 3])
+            .chain(centring_of(s.hall))
+            .flat_map(|c| {
+                primitive
+                    .iter()
+                    .map(move |p| Op::new(p.r, [p.t[0] + c[0], p.t[1] + c[1], p.t[2] + c[2]]))
+            })
+            .collect();
+        let (hm, ext) = s.xhm.split_once(':').unwrap_or((s.xhm, ""));
+        Some(Ccp4Symmetry {
+            number: s.ccp4,
+            hm: hm.to_string(),
+            lattice_type: if ext == "H" {
+                'H'
+            } else {
+                hm.chars().next().unwrap_or('P')
+            },
+            point_group: s.point_group.to_string(),
+            n_primitive: primitive.len(),
+            ops,
         })
     }
 
@@ -218,6 +353,17 @@ fn centring(l: char) -> Option<Vec<[i32; 3]>> {
         'F' => vec![[0, h, h], [h, 0, h], [h, h, 0]],
         _ => return None,
     })
+}
+
+/// The centring vectors (after the zero vector) of a table Hall symbol's lattice.
+fn centring_of(hall: &str) -> Vec<[i32; 3]> {
+    let l = hall
+        .trim()
+        .trim_start_matches('-')
+        .chars()
+        .next()
+        .unwrap_or('P');
+    centring(l.to_ascii_uppercase()).unwrap_or_default()
 }
 
 /// The generators of a Hall symbol (Hall 1981; as in sgtbx and gemmi).
@@ -379,9 +525,80 @@ mod tests {
                 "absences of {}",
                 f[0]
             );
+            // The CCP4 description, from the setting's own Hall symbol.
+            let c = g.ccp4_symmetry().unwrap();
+            assert_eq!(c.number.to_string(), f[5], "ccp4 number of {}", f[0]);
+            assert_eq!(c.point_group, f[6], "point group of {}", f[0]);
+            assert_eq!(c.n_primitive.to_string(), f[7], "primitive ops of {}", f[0]);
+            let triplets: Vec<String> = c.ops.iter().map(Op::triplet).collect();
+            let bytes = triplets.join("\n").into_bytes();
+            assert_eq!(
+                format!("{:016x}", fnv(bytes.iter().map(|&b| i32::from(b)))),
+                f[8],
+                "gemmi's operation order of {}",
+                f[0]
+            );
             n += 1;
         }
         assert_eq!(n, 564);
+    }
+
+    #[test]
+    fn ccp4_symmetry() {
+        let c = SpaceGroup::from_name("hall: P 2ac 2ab")
+            .unwrap()
+            .ccp4_symmetry()
+            .unwrap();
+        assert_eq!(
+            (c.number, c.hm.as_str(), c.lattice_type),
+            (19, "P 21 21 21", 'P')
+        );
+        assert_eq!(c.point_group, "222");
+        let t: Vec<String> = c.ops.iter().map(Op::triplet).collect();
+        assert_eq!(
+            t,
+            [
+                "x,y,z",
+                "-x+1/2,-y,z+1/2",
+                "x+1/2,-y+1/2,-z",
+                "-x,y+1/2,-z+1/2"
+            ]
+        );
+        let r = SpaceGroup::from_name("R3")
+            .unwrap()
+            .ccp4_symmetry()
+            .unwrap();
+        assert_eq!((r.number, r.hm.as_str(), r.lattice_type), (146, "R 3", 'H'));
+        assert_eq!((r.n_primitive, r.ops.len()), (3, 9));
+        assert_eq!(r.ops[3].triplet(), "x+2/3,y+1/3,z+1/3");
+        assert_eq!(
+            SpaceGroup::from_name("R 3:R")
+                .unwrap()
+                .ccp4_symmetry()
+                .unwrap()
+                .lattice_type,
+            'R'
+        );
+        assert!(
+            SpaceGroup::from_name("hall:P 2 2 (1 2 3)")
+                .unwrap()
+                .ccp4_symmetry()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn triplets() {
+        let op = |r, t| Op::new(r, t);
+        assert_eq!(op(IDENTITY, [0; 3]).triplet(), "x,y,z");
+        assert_eq!(
+            op([[0, -1, 0], [1, -1, 0], [0, 0, 1]], [0, 0, 8]).triplet(),
+            "-y,x-y,z+1/3"
+        );
+        assert_eq!(
+            op([[2, 0, 0], [0, 0, 0], [0, 0, 1]], [3, 0, 18]).triplet(),
+            "2*x+1/8,,z+3/4"
+        );
     }
 
     #[test]

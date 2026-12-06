@@ -15,6 +15,7 @@
 
 pub mod cell;
 pub mod crystals;
+pub mod mtz;
 pub mod source;
 pub mod state;
 

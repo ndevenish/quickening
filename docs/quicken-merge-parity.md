@@ -290,3 +290,67 @@ Pass 1 ran at about 5 M observations per second per core here (ccp-replicated 10
   the first DIALS filter that drops it (unassigned, bad for scaling, scale ≤ 0,
   variance ≤ 0, partiality not > 0, then partials combined, then below the threshold).
   The resolution limits are not part of the read filter (merge plan, Design).
+
+## Packet 3: MTZ writer (2026-12-06)
+
+`quicken_reflection::mtz` writes a merged MTZ from values it is given: the title,
+history, cell, an `MtzSymmetry`, the datasets, the Miller indices and the columns. It
+holds no merge logic; packet 7 fills it. DIALS writes its MTZ with gemmi, so the writer
+follows gemmi 0.7.5's `Mtz::write_to_stream` record by record (formats §7).
+
+Code: `crates/reflection/src/mtz.rs` (the writer), `mtz/stb.rs` (gemmi's number
+formatting), `SpaceGroup::ccp4_symmetry` and `Op::triplet` in
+`crates/index/src/symmetry.rs`, `crates/quicken/src/merging/mtz.rs` (Hall symbol to
+`MtzSymmetry`), and the `mtz_rewrite` example.
+
+### Check
+
+```bash
+pixi run build --example mtz_rewrite
+$DIALS_PYTHON tools/parity/mtz_roundtrip.py $QUICKEN_PARITY_ROOT target/debug/examples/mtz_rewrite
+```
+
+(also a step of `verify_all.sh`). For each of the 18 DIALS `merged.mtz` files under
+`fixtures/*/merge-1` (8 fixtures; the command, `combine-partials`, xia2's merge and its
+cut merge), gemmi dumps the header values and the columns. `mtz_rewrite` writes them
+back with the cell in full precision (the capture's `best_unit_cell`, else
+`determine_best_unit_cell` on `run-1/scaled.expt`, as `dials.merge`) and the space group
+as cctbx's Hall symbol. The script then checks:
+
+- the bytes against DIALS' file;
+- gemmi on the output: title, history, cell, space group, CCP4 number, number of
+  operators, datasets (names, wavelength, cell), column labels, types, dataset ids and
+  ranges, resolution range, every value (NaN-aware);
+- iotbx on both files: crystals, datasets, wavelength, cell, space group, column labels
+  and types, and every miller array's indices, data and σ.
+
+### Results
+
+**All 18 files are byte-identical to DIALS'** (104 to 143,552 reflections, 27 columns;
+P 2₁2₁2₁, P m m m and P 3₁), and gemmi and iotbx read back the same everything. The
+unit tests pin the records of a small file, the 80-byte head and the data layout.
+
+### Findings
+
+- **gemmi does not format numbers with the C library.** It uses its bundled
+  `stb_sprintf`, which rounds an exact tie up (`SIGIHALF1`'s maximum 11509.8251953125
+  is written `11509.825195313`; glibc writes `…312`) and prints `NaN`, not `nan`, for
+  an all-missing column (ccp-centric's `I(-)`, `DANO` and others). Two of the 18 files
+  have a tie and one an all-NaN column. `mtz/stb.rs` ports stb's `%f` exactly: its
+  double-double scaling to an 18- or 19-digit integer, round half up, no rounding past
+  24 digits. Checked against the C (gemmi 0.7.5's copy) on 3,000,000 random values
+  (any double, any float, dyadic ties, cell-like values; precisions 0 to 12): all
+  identical. The C built with fused multiply-adds gives the same on those values.
+- **`SYMM` order is gemmi's generation order.** gemmi writes the operations of the
+  first table setting with the group's operations, each primitive operation (in the
+  order its Dimino closure produces them) for each centring vector. `quicken-index`
+  sorts its operations, so `tools/gen_spacegroups.py` now records gemmi's order, CCP4
+  number and point group per setting, and the index tests check all 564 settings
+  against gemmi's `find_spacegroup_by_ops` result (several settings share operations:
+  `C 2 2 -1ac` is written as `C m c e`'s first setting with CCP4 number 68, not 0).
+- **`RESO` needs the full cell.** It is 1/d² of the extreme reflections from the
+  double-precision cell (gemmi's reciprocal-cell formulas, ported), printed to 12
+  decimals, so a cell read back from the `CELL` record (4 decimals) gives different
+  bytes. The merge has the full cell.
+- **The history line carries the program and date**, so a quicken MTZ will differ from
+  DIALS' there (packet 7 writes its own line); the round trip passes DIALS' line through.

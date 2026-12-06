@@ -24,7 +24,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 $BUILD cargo build -p quicken $feat --bin quicken \
   --example scale_prepared --example scale_groups --example scale_objective \
-  --example scale_refine --example scale_outlier --example scale_error
+  --example scale_refine --example scale_outlier --example scale_error --example mtz_rewrite
 ex=target/debug/examples
 
 for d in $cases; do
@@ -72,6 +72,9 @@ for d in $cases $partials; do
     --informational F,SIGF,F\(+\),SIGF\(+\),F\(-\),SIGF\(-\),DANO,SIGDANO,completeness |
     grep -v '^  ok '
 done
+# The MTZ writer: every DIALS merged.mtz of the merge captures, rewritten byte for byte.
+echo "== MTZ writer against DIALS' merged.mtz files"
+$py tools/parity/mtz_roundtrip.py "$root" $ex/mtz_rewrite | grep -v '^  ok '
 # quicken merge: the filtered rows and merged intensities against the DIALS merge
 # captures (fixtures/*/merge-1), for both entry points and any thread count.
 echo "== quicken merge against the DIALS merge captures"

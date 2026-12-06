@@ -47,7 +47,9 @@ runs `dials.merge` from the `DIALS_PYTHON` directory and needs `gemmi` in that p
 The last step (`tools/parity/merge_parity.sh`, `quicken merge` against the DIALS merge
 captures) prints `all N checks passed` twice per capture and ends with `MERGE PARITY: all
 captures match`. It needs the bundle's `fixtures/*/merge-1` (added 2026-12-06) and `h5py`
-with `hdf5plugin` in that python.
+with `hdf5plugin` in that python. Before it, `tools/parity/mtz_roundtrip.py` rewrites every
+DIALS `merged.mtz` there with quicken's MTZ writer and ends with `MTZ ROUND TRIP: all files
+match` (needs `gemmi` and `iotbx`).
 Unit tests: `pixi run test`.
 
 ## 5. What cannot move
