@@ -32,6 +32,7 @@ pub struct Merging {
     pub retain_limit: Option<usize>,
     pub split: SplitMethod,
     pub split_seed: u64,
+    pub cut_d_min: Option<f64>,
     pub block_rows: usize,
 }
 
@@ -77,6 +78,7 @@ mod tests {
         assert_eq!(p.merging.retain_limit, None);
         assert_eq!(p.merging.split, SplitMethod::Balanced);
         assert_eq!(p.merging.split_seed, 0);
+        assert_eq!(p.merging.cut_d_min, None);
         assert!(!p.output.additional_stats);
         assert_eq!(p.output.checkpoints, "");
     }
@@ -98,6 +100,7 @@ mod tests {
                     "merging.r_factors=False".into(),
                     "merging.retain_limit=1000000".into(),
                     "merging.split=crystal".into(),
+                    "merging.cut_d_min=2.4".into(),
                     "output.additional_stats=True".into(),
                     "output.checkpoints=cp".into(),
                 ],
@@ -110,6 +113,7 @@ mod tests {
         assert!(p.best_unit_cell.as_deref().unwrap().starts_with("51.5"));
         assert_eq!(p.merging.block_rows, 4096);
         assert_eq!(p.merging.split, SplitMethod::Crystal);
+        assert_eq!(p.merging.cut_d_min, Some(2.4));
         assert_eq!(p.merging.n_bins, 10);
         assert!(!p.merging.r_factors);
         assert_eq!(p.merging.retain_limit, Some(1_000_000));

@@ -19,7 +19,10 @@
 
 pub mod cell;
 pub mod crystals;
+pub mod minpack;
 pub mod mtz;
+pub mod numpy_tanh;
+pub mod resolution;
 pub mod source;
 pub mod state;
 pub mod statistics;

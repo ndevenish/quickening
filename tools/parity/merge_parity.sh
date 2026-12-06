@@ -6,6 +6,8 @@
 #   QUICKEN_PARITY_ROOT  the parity bundle (fixtures/<case>/merge-1 from merge_pal.py)
 #   DIALS_PYTHON         a python with numpy, h5py and hdf5plugin (any DIALS python)
 #   QUICKEN              the quicken binary (default: target/debug/quicken)
+#   QUICKEN_FIT          the merge_resolution example (default:
+#                        target/debug/examples/merge_resolution)
 #   VERBOSE=1            print every check, not only failures and the summaries
 #   ONLY                 the fixtures to run (default: all)
 #
@@ -16,12 +18,15 @@
 #
 # The statistics (compare_merge_stats.py, default block length): split-independent
 # values against DIALS', split-dependent ones against DIALS' reseeded splits, the half
-# datasets, and two more runs:
-# merging.r_factors=False (every other value unchanged) and merging.retain_limit=0 (the
-# R factors' second pass re-reads the input: statistics byte-identical).
+# datasets, the resolution limit against DIALS' reseeded limits, and more runs:
+# merging.r_factors=False (every other value unchanged), merging.retain_limit=0 (the
+# R factors' second pass re-reads the input: statistics byte-identical) and, where
+# DIALS suggested a limit, merging.cut_d_min at it (the cut statistics against DIALS').
+# Last, the CC½ fit itself on DIALS' per-shell CC½ (compare_merge_resolution.py).
 set -euo pipefail
 : "${QUICKEN_PARITY_ROOT:?set QUICKEN_PARITY_ROOT}" "${DIALS_PYTHON:?set DIALS_PYTHON}"
 quicken=${QUICKEN:-target/debug/quicken}
+fit=${QUICKEN_FIT:-target/debug/examples/merge_resolution}
 root=$QUICKEN_PARITY_ROOT/fixtures
 py=$DIALS_PYTHON
 here=$(dirname "$0")
@@ -62,8 +67,17 @@ check() {
   else
     echo "  FAIL  R factors' second pass: re-read differs from retained"; status=1
   fi
+  # DIALS' suggested limit, if any: the cut statistics at it.
+  local limit cut=()
+  limit=$("$py" -c 'import json,sys; f=json.load(open(sys.argv[1]))["resolution_fits"]
+print(repr(f[0]["d_min"]) if f and f[0]["d_min"] is not None else "")' "$capture/checkpoints.json")
+  if [ -n "$limit" ]; then
+    "$quicken" merge "$@" merging.cut_d_min="$limit" output.checkpoints="$tmp/$name-cut" \
+      > "$tmp/$name-cut.log" 2>&1 || { echo "  FAIL  quicken merge (cut_d_min)"; status=1; return; }
+    cut=(--cut "$tmp/$name-cut")
+  fi
   "$py" "$here/compare_merge_stats.py" "$capture" "$base" --r-factors-off "$tmp/$name-norf" \
-    ${copies:+--copies} ${VERBOSE:+-v} > "$tmp/$name-stats.cmp" 2>&1 || status=1
+    ${cut[@]+"${cut[@]}"} ${copies:+--copies} ${VERBOSE:+-v} > "$tmp/$name-stats.cmp" 2>&1 || status=1
   sed "s/^all /  statistics: all /" "$tmp/$name-stats.cmp"
   rm -rf "$tmp/$name"-*
 }
@@ -72,11 +86,13 @@ cell() {  # the capture's best unit cell, as a PHIL value
   "$py" -c 'import json,sys; print(",".join(repr(x) for x in json.load(open(sys.argv[1]))["best_unit_cell"]))' "$1/checkpoints.json"
 }
 
+fits=()  # the captures whose CC½ fit is checked
 xia2_settings=(partiality_threshold=0.25 combine_partials=False assess_space_group=False
   output.additional_stats=True)
 for f in ${ONLY:-ccp helsinki ccp-error-fit helsinki-error-fit ccp-partials ccp-centric ccp-small ccp-replicated}; do
   m=$root/$f/merge-1
   run=$root/$f/run-1
+  fits+=("$m/command"); [ ! -d "$m/xia2" ] || fits+=("$m/xia2")
   # ccp-replicated repeats every measurement (compare_merge_stats.py --copies).
   copies=; [ "$f" != ccp-replicated ] || copies=1
   # The dials.merge command.
@@ -96,4 +112,8 @@ for f in ${ONLY:-ccp helsinki ccp-error-fit helsinki-error-fit ccp-partials ccp-
     fi
   fi
 done
+# The CC½ fit on DIALS' own per-shell CC½, every capture that fitted.
+echo "== CC½ resolution fit"
+"$py" "$here/compare_merge_resolution.py" "$fit" "${fits[@]}" \
+  ${VERBOSE:+-v} | sed "s/^all /  all /" || status=1
 [ $status = 0 ] && echo "MERGE PARITY: all captures match" || { echo "MERGE PARITY: FAILURES"; exit 1; }

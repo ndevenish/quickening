@@ -270,8 +270,7 @@ impl SpaceGroup {
             }
         }
         // make_tidy.
-        let centric = self.ops.iter().any(|op| op.r == negate(IDENTITY));
-        if centric {
+        if self.is_centric() {
             for r in &mut smx {
                 if det(r) < 0 {
                     *r = negate(*r);
@@ -280,6 +279,12 @@ impl SpaceGroup {
         }
         smx[1..].sort_by_key(tidy_key);
         Ok(smx)
+    }
+
+    /// Whether the group contains the inversion (cctbx's `is_centric`).
+    pub fn is_centric(&self) -> bool {
+        let inversion = IDENTITY.map(|row| row.map(|v| -v));
+        self.ops.iter().any(|op| op.r == inversion)
     }
 
     /// Whether reflection `h` is systematically absent: some operation fixes it
@@ -762,6 +767,17 @@ mod tests {
         assert_eq!(sg("I23").number, 197);
         assert_eq!(sg("hall:-P 2ac 2n").ops.len(), 8);
         assert!(SpaceGroup::from_name("Q 2").is_err());
+    }
+
+    #[test]
+    fn centric_groups() {
+        let sg = |s: &str| SpaceGroup::from_name(s).unwrap();
+        assert!(sg("Pmmm").is_centric());
+        assert!(sg("Fm-3m").is_centric());
+        assert!(sg("hall:-P 2ac 2n").is_centric());
+        assert!(!sg("P212121").is_centric());
+        assert!(!sg("P3121").is_centric());
+        assert!(!sg("P-4").is_centric());
     }
 
     #[test]

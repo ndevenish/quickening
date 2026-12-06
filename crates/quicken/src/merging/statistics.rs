@@ -412,7 +412,7 @@ fn merging_stats(
     d_range: Option<(f64, f64)>,
     complete: &CompleteSet,
     probability_plot: bool,
-) -> MergingStats {
+) -> Result<MergingStats, String> {
     let mut rows = Vec::with_capacity(refls.len() * (1 + usize::from(anomalous)));
     for r in refls {
         r.rows(anomalous, &mut rows);
@@ -450,11 +450,14 @@ fn merging_stats(
         }))
     }
     .expected(anomalous);
-    let completeness = if expected == 0 {
-        0.0
-    } else {
-        (n_uniq as f64 / expected as f64).min(1.0)
-    };
+    if expected == 0 {
+        // iotbx's StatisticsError, which fails the whole statistics call
+        // (DIALS then has none, or no cut statistics).
+        return Err(format!(
+            "No reflections within specified resolution range ({d_max:.6} - {d_min:.6})"
+        ));
+    }
+    let completeness = (n_uniq as f64 / expected as f64).min(1.0);
 
     let mut stats = MergingStats {
         anomalous,
@@ -558,7 +561,7 @@ fn merging_stats(
         *stats.redundancies.entry(r.all.n).or_default() += 1;
     }
     if n_uniq == 0 {
-        return stats;
+        return Ok(stats);
     }
     stats.mean_redundancy = mean(rows.iter().map(|r| r.all.n as f64)).expect("rows");
     stats.i_mean = mean(rows.iter().map(Row::intensity)).expect("rows");
@@ -636,7 +639,7 @@ fn merging_stats(
     } else {
         cc.signum() * (2.0 * cc.abs() / (1.0 + cc)).sqrt()
     };
-    stats
+    Ok(stats)
 }
 
 impl MergingStats {
@@ -916,13 +919,13 @@ fn dataset_statistics(
     anomalous: bool,
     additional: bool,
     complete: &CompleteSet,
-) -> DatasetStatistics {
+) -> Result<DatasetStatistics, String> {
     let n_bins = binning.n_bins();
     let mut by_bin: Vec<Vec<Refl>> = vec![Vec::new(); n_bins + 2];
     for r in refls {
         by_bin[r.bin].push(*r);
     }
-    let overall = merging_stats(refls, anomalous, None, complete, true);
+    let overall = merging_stats(refls, anomalous, None, complete, true)?;
     let bins: Vec<MergingStats> = (1..=n_bins)
         .map(|i| {
             merging_stats(
@@ -933,7 +936,7 @@ fn dataset_statistics(
                 false,
             )
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let cc_one_half_overall =
         mean_weighted(bins.iter().map(|b| (b.cc_one_half, b.cc_one_half_n_refl)));
     let cc_one_half_sigma_tau_overall = mean_weighted(
@@ -951,7 +954,7 @@ fn dataset_statistics(
         weighted_cc_anom_data: None,
     };
     if !additional {
-        return stats;
+        return Ok(stats);
     }
     // The half datasets of the reflections (or Friedel sides) with an
     // observation in each half.
@@ -1005,7 +1008,7 @@ fn dataset_statistics(
             })
             .collect(),
     ));
-    stats
+    Ok(stats)
 }
 
 /// The merging statistics of `state` inside `resolution`, with the R factors
@@ -1092,12 +1095,22 @@ pub fn statistics(
         false,
         settings.additional_stats,
         &complete,
-    );
-    let anomalous = (settings.anomalous
+    )?;
+    let anomalous = if settings.anomalous
         && refls
             .iter()
-            .any(|r| r.r.friedel(false).n > 1 || r.r.friedel(true).n > 1))
-    .then(|| dataset_statistics(&refls, &binning, true, settings.additional_stats, &complete));
+            .any(|r| r.r.friedel(false).n > 1 || r.r.friedel(true).n > 1)
+    {
+        Some(dataset_statistics(
+            &refls,
+            &binning,
+            true,
+            settings.additional_stats,
+            &complete,
+        )?)
+    } else {
+        None
+    };
     let half_datasets = settings.additional_stats.then(|| {
         let mut h = HalfDatasets::default();
         for r in refls.iter().filter(|r| r.r.all().n > 1) {

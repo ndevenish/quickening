@@ -60,8 +60,18 @@ impl Binning {
         }
         let mut d_star_sq_max = 1.0 / (d_min * d_min);
         let span = d_star_sq_max - d_star_sq_min;
-        d_star_sq_max += span * relative_tolerance;
-        d_star_sq_min -= span * relative_tolerance;
+        // GCC contracts cctbx's sums of products into fused multiply-adds
+        // where the target has them, as in `Cell::d_star_sq`: on
+        // linux-aarch64 three of helsinki-error-fit's 21 limits differ in the
+        // last bit without, and the CC½ fit's d*² with them.
+        let fused = cfg!(target_arch = "aarch64");
+        if fused {
+            d_star_sq_max = span.mul_add(relative_tolerance, d_star_sq_max);
+            d_star_sq_min = (-span).mul_add(relative_tolerance, d_star_sq_min);
+        } else {
+            d_star_sq_max += span * relative_tolerance;
+            d_star_sq_min -= span * relative_tolerance;
+        }
         if d_star_sq_min < 0.0 {
             d_star_sq_min = 0.0;
         }
@@ -70,9 +80,12 @@ impl Binning {
         let mut limits = Vec::with_capacity(n_bins + 1);
         limits.push(d_star_sq_min);
         for i in 1..n_bins {
-            let r_sq = ((volume_low + i as f64 * volume_per_bin) * 3.0
-                / (4.0 * std::f64::consts::PI))
-                .powf(2.0 / 3.0);
+            let volume = if fused {
+                (i as f64).mul_add(volume_per_bin, volume_low)
+            } else {
+                volume_low + i as f64 * volume_per_bin
+            };
+            let r_sq = (volume * 3.0 / (4.0 * std::f64::consts::PI)).powf(2.0 / 3.0);
             limits.push(r_sq);
         }
         limits.push(d_star_sq_max);

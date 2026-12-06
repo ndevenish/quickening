@@ -10,7 +10,10 @@
 //!   `sigma`, `n`, in slot order.
 //! - `checkpoints.json`: the cell, space group, settings and counts.
 //! - `statistics.json`: the merging statistics, normal (`stats`) and
-//!   anomalous (`anom_stats`), in the layout of `merge_pal.py`'s captures.
+//!   anomalous (`anom_stats`), in the layout of `merge_pal.py`'s captures,
+//!   and `resolution`: how the limit was chosen (`source`), the CC½ `fit`
+//!   (or its `error`), the limit `d_min`, and the statistics `cut` at it (or
+//!   `cut_error`, why they failed).
 //! - `half_*`, with `output.additional_stats`: the half datasets (`hkl`,
 //!   `intensity1/2` and `sigma1/2`, NaN for a half with no observation,
 //!   `n1/2`), in slot order.
@@ -24,7 +27,7 @@ use std::path::Path;
 use quicken::merging::Kept;
 use quicken::merging::state::{Merged, Resolution, State};
 use quicken::merging::statistics::Statistics;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A little-endian element type NumPy can read.
 trait Element: Copy {
@@ -94,6 +97,8 @@ fn merged(dir: &Path, prefix: &str, m: &Merged) -> Result<(), String> {
 
 /// Write the checkpoints to `dir` (created if missing). `kept` is every
 /// merged observation; the rows written are those inside `resolution`.
+/// `statistics`: the merging statistics, with the resolution estimate's JSON
+/// for `statistics.json`'s `resolution`.
 pub fn write(
     dir: &Path,
     inputs: &[String],
@@ -101,7 +106,7 @@ pub fn write(
     kept: &[Kept],
     resolution: Resolution,
     block_rows: usize,
-    statistics: Option<&Statistics>,
+    statistics: Option<(&Statistics, Value)>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cell = state.cell()?;
@@ -178,8 +183,10 @@ pub fn write(
         "dynamic_range_reflections": state.dynamic_range_reflections(),
     });
     write_json(&dir.join("checkpoints.json"), &summary)?;
-    if let Some(s) = statistics {
-        write_json(&dir.join("statistics.json"), &s.to_json())?;
+    if let Some((s, resolution_estimate)) = statistics {
+        let mut json = s.to_json();
+        json["resolution"] = resolution_estimate;
+        write_json(&dir.join("statistics.json"), &json)?;
         if let Some(h) = &s.half_datasets {
             npy(dir, "half_hkl", h.hkl.iter().copied())?;
             for k in 0..2 {

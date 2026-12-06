@@ -1,7 +1,8 @@
 """Compare `quicken merge`'s merging statistics with a DIALS merge capture
 (merge plan, packet 4).
 
-  compare_merge_stats.py <capture> <quicken-checkpoints> [--r-factors-off <dir>] [-v]
+  compare_merge_stats.py <capture> <quicken-checkpoints> [--r-factors-off <dir>] [--cut <dir>]
+                         [--copies] [-v]
 
 `<capture>` is one entry point of a `merge_pal.py capture` (`checkpoints.json`,
 `checkpoints.npz`, and `seeds.npz` for the command and xia2 entry points);
@@ -47,6 +48,19 @@ statistics, every bin and overall:
 
 With `--r-factors-off <dir>`: a second quicken run with `merging.r_factors=False` must
 have the same `statistics.json` except the R factors, which are null.
+
+The resolution limit (packet 5; `statistics.json`'s `resolution`): where DIALS fitted
+CC½, quicken fitted on shells of the same d*² (rtol 1e-10), and its limit follows packet 1's rule
+against DIALS' reseeded limits (none if every reseed gave none; one within the mean
+± 4 sd if every reseed gave one; otherwise either, a limit within the window). Where
+DIALS was given d_min (xia2's second merge), quicken took it and fitted nothing. Cut
+statistics are made exactly where quicken's limit lies > 0.005 Å inside the data (or
+fail there as iotbx's would, for a shell with no reflection expected). The fit
+itself, fed DIALS' CC½, is compare_merge_resolution.py's.
+
+With `--cut <dir>`: a run with `merging.cut_d_min` at DIALS' limit; its cut statistics
+against DIALS' second statistics call, by the rules above (no seeds there, so the
+split-dependent values are reported only).
 
 Runs under the DIALS python (numpy). Exits non-zero on any failure.
 """
@@ -396,11 +410,118 @@ def compare_r_factors_off(report, on, off):
         "merging.r_factors=False: every other value identical")
 
 
+def compare_statistics(report, prefix, call, mine, trials, r_factors):
+    """One statistics call: normal and anomalous, every shell and overall."""
+    for label, key, anom in (("normal", "stats", False), ("anomalous", "anom_stats", True)):
+        label = prefix + label
+        theirs, ours = call[key], mine[key]
+        if theirs is None or ours is None:
+            (report.ok if theirs is None and ours is None else report.fail)(
+                f"{label} statistics present on both sides or neither")
+            continue
+        n_bins = len(theirs["bins"])
+        if len(ours["bins"]) != n_bins:
+            report.fail(f"{label}: {len(ours['bins'])} bins vs {n_bins}")
+            continue
+        for i in range(n_bins):
+            compare_bin(report, f"{label} bin {i + 1}", ours["bins"][i], theirs["bins"][i], r_factors)
+        compare_bin(report, f"{label} overall", ours["overall"], theirs["overall"], r_factors)
+        close(report, f"{label} cc_one_half_sigma_tau_overall", "cc_one_half_sigma_tau_overall",
+              ours["cc_one_half_sigma_tau_overall"], theirs["cc_one_half_sigma_tau_overall"], FLOOR)
+        compare_split(report, label, ours, theirs, trials, anom, n_bins)
+
+
+def compare_resolution(report, capture, mine, trials):
+    """The resolution limit: how it was chosen, the fit's inputs, the limit
+    against DIALS' reseeded limits (packet 1's rule) and whether the cut
+    statistics follow it."""
+    res = mine.get("resolution")
+    if res is None:
+        return report.fail("resolution: missing from statistics.json")
+    fits = capture["resolution_fits"]
+    if not fits:
+        # A d_min was given (xia2's second merge): DIALS fits nothing.
+        (report.ok if res["source"] == "d_min" else report.fail)(
+            "resolution: d_min given, no fit", res["source"])
+    else:
+        (report.ok if res["source"] == "cc_half_fit" else report.fail)(
+            "resolution: from the CC½ fit", res["source"])
+        theirs = fits[0]
+        fit = res["fit"] or {}
+        if "error" in fit:
+            report.note("resolution fit", f"failed: {fit['error']}")
+        else:
+            # The fit's inputs: the shells' d*², as the shell limits (packet 4,
+            # rtol 1e-10; in practice a few ulps, from cctbx's cell copies).
+            for i, (q, d) in enumerate(zip(fit["d_star_sq"], theirs["d_star_sq"])):
+                close(report, f"resolution fit shell {i + 1} d*²", "fit d*²", q, d, FLOOR)
+        check_limit(report, res["d_min"], theirs["d_min"], trials)
+    last = mine["stats"]["bins"][-1]["d_min"]
+    inside = res["d_min"] is not None and res["d_min"] - last > 0.005
+    tried = res["cut"] is not None or res.get("cut_error") is not None
+    (report.ok if inside == tried else report.fail)(
+        "cut statistics exactly where the limit is > 0.005 Å inside the data",
+        f"limit {res['d_min']}, last shell {last}, cut {res['cut'] is not None}")
+    if res.get("cut_error"):
+        report.note("cut statistics", f"failed, as DIALS' would: {res['cut_error']}")
+    report.note("cut statistics",
+                f"quicken {'yes' if res['cut'] is not None else 'no'}, "
+                f"DIALS {'yes' if dials_cut(capture) is not None else 'no'}")
+
+
+def dials_cut(capture):
+    """DIALS' cut statistics call, or None: none made, or it raised (iotbx's
+    StatisticsError, for a shell with no reflection expected; DIALS goes on
+    without cut statistics)."""
+    calls = capture["stats_calls"]
+    return calls[1] if len(calls) > 1 and "error" not in calls[1] else None
+
+
+def check_limit(report, value, dials, trials):
+    """Packet 1's rule for the suggested limit: if every reseed gave none, none;
+    if none failed, one within the reseeded mean ± 4 sd; if some failed, either,
+    and a limit given within the mean ± 4 sd."""
+    what = "suggested d_min"
+    if trials is None:
+        return report.note(what, f"{value!r} (DIALS {dials!r}; no reseeded trials)")
+    limits = [t["suggested_d_min"] for t in trials]
+    given = [d for d in limits if d is not None]
+    detail = f"{value!r}; DIALS {dials!r}, {len(given)} of {len(limits)} reseeds give one"
+    if not given:
+        return (report.ok if value is None else report.fail)(what + ": none, as every reseed", detail)
+    mean, sd = float(np.mean(given)), float(np.std(given, ddof=1)) if len(given) > 1 else 0.0
+    detail += f", reseeded {mean:.4f} ± {sd:.4f}"
+    if value is None:
+        if len(given) == len(limits):
+            return report.fail(what + ": every reseed gives one", detail)
+        return report.ok(what + ": none, as some reseeds", detail)
+    z = (value - mean) / sd if sd > 0 else 0.0
+    (report.ok if abs(z) <= WINDOW_SD else report.fail)(what + f": z {z:+.2f}", detail)
+    print(f"  suggested d_min: {detail}, quicken z {z:+.2f}")
+
+
+def compare_cut(report, capture, run, r_factors):
+    """A run with merging.cut_d_min at DIALS' limit: its cut statistics against
+    DIALS' second statistics call (split-dependent values reported: no seeds)."""
+    res = json.loads((run / "statistics.json").read_text()).get("resolution") or {}
+    dials = capture["resolution_fits"][0]["d_min"]
+    (report.ok if res.get("source") == "cut_d_min" and res.get("d_min") == dials else report.fail)(
+        "cut run: at DIALS' limit", f"{res.get('source')} {res.get('d_min')!r} vs {dials!r}")
+    theirs = dials_cut(capture)
+    if theirs is None or res.get("cut") is None:
+        return (report.ok if theirs is None and res.get("cut") is None else report.fail)(
+            "cut statistics on both sides or neither",
+            f"DIALS {theirs is not None}, quicken {res.get('cut') is not None}")
+    compare_statistics(report, "cut ", theirs, res["cut"], None, r_factors)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("capture", type=Path)
     ap.add_argument("quicken", type=Path)
     ap.add_argument("--r-factors-off", type=Path)
+    ap.add_argument("--cut", type=Path,
+                    help="a run with merging.cut_d_min at DIALS' limit, for the cut statistics")
     ap.add_argument("--copies", action="store_true",
                     help="the input repeats each measurement in a fixed period (ccp-replicated)")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -418,22 +539,10 @@ def main():
         seed0, trials = trials[0], trials[1:]
     else:
         seed0 = None
-    for label, key, anom in (("normal", "stats", False), ("anomalous", "anom_stats", True)):
-        theirs, ours = call[key], mine[key]
-        if theirs is None or ours is None:
-            (report.ok if theirs is None and ours is None else report.fail)(
-                f"{label} statistics present on both sides or neither")
-            continue
-        n_bins = len(theirs["bins"])
-        if len(ours["bins"]) != n_bins:
-            report.fail(f"{label}: {len(ours['bins'])} bins vs {n_bins}")
-            continue
-        for i in range(n_bins):
-            compare_bin(report, f"{label} bin {i + 1}", ours["bins"][i], theirs["bins"][i], r_factors)
-        compare_bin(report, f"{label} overall", ours["overall"], theirs["overall"], r_factors)
-        close(report, f"{label} cc_one_half_sigma_tau_overall", "cc_one_half_sigma_tau_overall",
-              ours["cc_one_half_sigma_tau_overall"], theirs["cc_one_half_sigma_tau_overall"], FLOOR)
-        compare_split(report, label, ours, theirs, trials, anom, n_bins)
+    compare_statistics(report, "", call, mine, trials, r_factors)
+    compare_resolution(report, capture, mine, trials)
+    if args.cut:
+        compare_cut(report, capture, args.cut, r_factors)
     if (args.quicken / "half_hkl.npy").exists():
         with np.load(args.capture / "checkpoints.npz") as z:
             compare_halves(report, args.quicken, z, seed0)

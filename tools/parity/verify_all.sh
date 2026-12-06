@@ -24,7 +24,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 $BUILD cargo build -p quicken $feat --bin quicken \
   --example scale_prepared --example scale_groups --example scale_objective \
-  --example scale_refine --example scale_outlier --example scale_error --example mtz_rewrite
+  --example scale_refine --example scale_outlier --example scale_error --example mtz_rewrite \
+  --example merge_resolution
 ex=target/debug/examples
 
 for d in $cases; do
@@ -78,5 +79,5 @@ $py tools/parity/mtz_roundtrip.py "$root" $ex/mtz_rewrite | grep -v '^  ok '
 # quicken merge: the filtered rows and merged intensities against the DIALS merge
 # captures (fixtures/*/merge-1), for both entry points and any thread count.
 echo "== quicken merge against the DIALS merge captures"
-QUICKEN=target/debug/quicken tools/parity/merge_parity.sh
+QUICKEN=target/debug/quicken QUICKEN_FIT=$ex/merge_resolution tools/parity/merge_parity.sh
 echo "ALL COMPARATORS RAN"

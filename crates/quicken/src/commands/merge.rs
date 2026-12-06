@@ -1,23 +1,26 @@
 //! `quicken merge`: merge scaled intensities, as `dials.merge`
 //! (docs/quicken-merge-plan.md).
 //!
-//! So far (packets 2 and 4): the inputs, the filter, pass 1, the optional
-//! pass 2 for the R factors and the merging statistics. The command reads
-//! the crystals' cells, streams the reflections once and logs the merged
-//! intensities' counts and the statistics; `output.checkpoints` writes the
-//! arrays and the statistics. The resolution estimate, French–Wilson
-//! amplitudes, MTZ and reports follow in later packets.
+//! So far (packets 2, 4 and 5): the inputs, the filter, pass 1, the optional
+//! pass 2 for the R factors, the merging statistics, the CC½ resolution
+//! estimate and the statistics cut at it. The command reads the crystals'
+//! cells, streams the reflections once and logs the merged intensities'
+//! counts and the statistics; `output.checkpoints` writes the arrays and the
+//! statistics. French–Wilson amplitudes, the MTZ and the reports follow in
+//! later packets.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use quicken::merging::cell::{Cell, median_cell};
+use quicken::merging::resolution::{self, CC_HALF_LIMIT, Fit, Shell};
 use quicken::merging::source::{GroupSource, ScaledSource, Source};
 use quicken::merging::state::{Resolution, STATE_VERSION, Selection, Split, State};
 use quicken::merging::statistics::{self, Settings, Statistics};
 use quicken::merging::{Accumulated, Retained, accumulate, crystals, deviations};
 use quicken_index::scale_asu;
 use quicken_index::symmetry::SpaceGroup;
+use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use super::CommandResult;
@@ -319,27 +322,44 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     drop(sources);
 
     let stats_start = Instant::now();
-    let stats = match statistics::statistics(
-        &state,
-        asu,
-        resolution,
-        devs.as_deref(),
-        Settings {
-            n_bins: params.merging.n_bins,
-            anomalous: state.anomalous,
-            additional_stats: params.output.additional_stats,
-        },
-    ) {
+    let settings = Settings {
+        n_bins: params.merging.n_bins,
+        anomalous: state.anomalous,
+        additional_stats: params.output.additional_stats,
+    };
+    let stats = match statistics::statistics(&state, asu, resolution, devs.as_deref(), settings) {
         Ok(s) => Some(s),
         Err(e) => {
             warn!("Merging statistics: {e}");
             None
         }
     };
-    let stats_s = stats_start.elapsed().as_secs_f64();
     if let Some(s) = &stats {
         log_statistics(s);
     }
+    // The resolution estimate and the statistics cut at it.
+    let estimate = stats.as_ref().map(|s| {
+        let estimate = CutEstimate::new(s, resolution.d_min, params.merging.cut_d_min);
+        estimate.log();
+        estimate.cut(s, |d_min| {
+            let cut = Resolution {
+                d_min: Some(d_min),
+                d_max: resolution.d_max,
+            };
+            let mut c = statistics::statistics(&state, asu, cut, devs.as_deref(), settings)
+                .inspect_err(|e| warn!("Merging statistics at {d_min:.2} Å: {e}"))?;
+            // As DIALS: no anomalous cut statistics in a centric group.
+            if group.is_centric() {
+                c.anomalous = None;
+            }
+            Ok(c)
+        })
+    });
+    if let Some(cut) = estimate.as_ref().and_then(|e| e.cut.as_ref()) {
+        info!("Merging statistics at the resolution limit:");
+        log_statistics(cut);
+    }
+    let stats_s = stats_start.elapsed().as_secs_f64();
 
     if keep {
         let names: Vec<String> = pairs
@@ -354,7 +374,10 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             &kept,
             resolution,
             block_rows,
-            stats.as_ref(),
+            stats.as_ref().map(|s| {
+                let resolution = estimate.as_ref().map_or(Value::Null, CutEstimate::to_json);
+                (s, resolution)
+            }),
         )?;
         info!("Checkpoints written to {}", dir.display());
     }
@@ -365,6 +388,124 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
     );
     Ok(())
+}
+
+/// How the resolution limit was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LimitSource {
+    /// The CC½ fit (DIALS' `resolution_cc_half(limit=0.3)`).
+    Fit,
+    /// `d_min` given: DIALS uses it as the limit and fits nothing.
+    DMin,
+    /// `merging.cut_d_min`.
+    CutDMin,
+}
+
+/// The resolution limit after the merging statistics, and the statistics
+/// cut at it (merge plan, packet 5; [`resolution`]).
+struct CutEstimate {
+    source: LimitSource,
+    /// The fit, or why it failed (DIALS logs and goes on); `None` unless
+    /// `source` is the fit.
+    fit: Option<Result<Fit, String>>,
+    d_min: Option<f64>,
+    /// The statistics at `d_min`, where it lies more than 0.005 Å inside
+    /// the data.
+    cut: Option<Statistics>,
+    /// Why there are none although it does (DIALS goes on without them).
+    cut_error: Option<String>,
+}
+
+impl CutEstimate {
+    fn new(stats: &Statistics, d_min: Option<f64>, cut_d_min: Option<f64>) -> Self {
+        let (source, given) = match (d_min, cut_d_min) {
+            (Some(d), _) => (LimitSource::DMin, Some(d)),
+            (None, Some(d)) => (LimitSource::CutDMin, Some(d)),
+            (None, None) => (LimitSource::Fit, None),
+        };
+        let fit = (source == LimitSource::Fit).then(|| {
+            let shells: Vec<Shell> = stats
+                .normal
+                .bins
+                .iter()
+                .map(|b| Shell {
+                    d_min: b.d_min,
+                    cc_one_half: b.cc_one_half,
+                    n_refl: b.cc_one_half_n_refl as u64,
+                })
+                .collect();
+            resolution::resolution_cc_half(&shells, CC_HALF_LIMIT)
+        });
+        let d_min = given.or_else(|| fit.as_ref().and_then(|f| f.as_ref().ok()?.d_min));
+        CutEstimate {
+            source,
+            fit,
+            d_min,
+            cut: None,
+            cut_error: None,
+        }
+    }
+
+    fn log(&self) {
+        match (&self.fit, self.d_min) {
+            (Some(Err(e)), _) => info!("CC½ resolution fit failed: {e}"),
+            (Some(Ok(_)), None) => {
+                info!("CC½ resolution fit: CC½ does not fall to {CC_HALF_LIMIT} inside the data")
+            }
+            (Some(Ok(_)), Some(d)) => {
+                info!(
+                    "CC½ resolution fit: suggested resolution limit {d:.2} Å (CC½ = {CC_HALF_LIMIT})"
+                )
+            }
+            (None, _) => {}
+        }
+    }
+
+    /// Add the cut statistics, from `cut_at(d_min)`, where the limit lies
+    /// inside the data.
+    fn cut(
+        mut self,
+        stats: &Statistics,
+        cut_at: impl FnOnce(f64) -> Result<Statistics, String>,
+    ) -> Self {
+        let last = stats.normal.bins.last().map(|b| b.d_min);
+        if let (Some(d), Some(last)) = (self.d_min, last)
+            && resolution::cut_applies(d, last)
+        {
+            match cut_at(d) {
+                Ok(c) => self.cut = Some(c),
+                Err(e) => self.cut_error = Some(e),
+            }
+        }
+        self
+    }
+
+    fn to_json(&self) -> Value {
+        let fit = match &self.fit {
+            None => Value::Null,
+            Some(Err(e)) => json!({"error": e}),
+            Some(Ok(f)) => json!({
+                "d_star_sq": f.d_star_sq,
+                "y_obs": f.y_obs,
+                "y_fit": f.y_fit,
+                "params": f.params,
+                "info": f.info,
+                "nfev": f.nfev,
+                "d_min": f.d_min,
+            }),
+        };
+        json!({
+            "source": match self.source {
+                LimitSource::Fit => "cc_half_fit",
+                LimitSource::DMin => "d_min",
+                LimitSource::CutDMin => "cut_d_min",
+            },
+            "fit": fit,
+            "d_min": self.d_min,
+            "cut": self.cut.as_ref().map_or(Value::Null, Statistics::to_json),
+            "cut_error": self.cut_error,
+        })
+    }
 }
 
 /// The statistics table, one line per shell and the overall values, in

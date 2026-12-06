@@ -473,3 +473,99 @@ pairs equal to DIALS'. Reported rather than failed, and listed by the comparator
   0.494 ± 0.002). It is the input's structure, not the code: real data repeats no
   measurement, and every other fixture is inside DIALS' window. The comparator takes
   `--copies` for this fixture and reports such values.
+
+## Packet 5: resolution estimate (2026-12-06)
+
+`quicken merge` fits CC½ after the merging statistics, as `dials.merge` does
+(`resolution_cc_half(limit=0.3)`), and computes the statistics again at the limit when
+it lies more than 0.005 Å inside the data (the cut statistics, from the same
+per-reflection sums). The definitions are in `merging/resolution.rs`; the fit runs
+MINPACK's `lmdif` (`merging/minpack.rs`, a line-for-line port of scipy 1.18's C) on
+numpy's `tanh` (`merging/numpy_tanh.rs`). With `d_min` given, that is the limit and
+nothing is fitted, as in DIALS (so no cut follows: the data end at it). In a centric
+group there are no anomalous cut statistics. `statistics.json` gains `resolution`: how
+the limit was chosen, the fit (or its error), the limit, and the cut statistics (or
+`cut_error`).
+
+New parameter: `merging.cut_d_min` (unset; expert): the limit for the cut statistics
+instead of the fit, so they can be compared with DIALS' at DIALS' own limit.
+
+### Check
+
+- **The fit** (`tools/parity/compare_merge_resolution.py`, through the
+  `merge_resolution` example): quicken's fit fed DIALS' per-shell CC½ and pairs. The
+  cases are each capture's own fit, its 50 reseeded trials (the trial's CC½ on the same
+  shells, against the trial's limit or fit error), and fits DIALS' `resolution_fit`
+  makes on the spot: the anomalous and cut statistics' shells, and DIALS' shells with all
+  but two shells' pairs set to 3, where the fit must fail. Same outcome (a limit, none,
+  or a failed fit), the limit within rtol 1e-8 (the plan's bar).
+- **End to end** (`compare_merge_stats.py`): the fit's shells' d*² within rtol 1e-10;
+  the limit by packet 1's rule against DIALS' reseeded limits; with `d_min` given
+  (xia2's second merge), no fit; cut statistics made exactly where quicken's limit lies
+  more than 0.005 Å inside the data.
+- **Cut statistics** (`--cut`): where DIALS suggested a limit, a run with
+  `merging.cut_d_min` at it, its cut statistics against DIALS' second statistics call by
+  packet 4's rules (split-dependent values reported: DIALS' seeds do not cover the cut).
+
+### Results
+
+**All 18 captures pass**, and **the fit agrees exactly**: 818 cases (330 limits, 473
+fits that do not reach 0.3, 15 failed fits), every limit bit-identical to DIALS'.
+
+End to end (the command entry point; xia2's gives the same verdicts):
+
+| Fixture | quicken | DIALS | Reseeded: limits given, mean ± sd | z |
+|---|---|---|---|---:|
+| ccp, helsinki, ccp-partials, ccp-centric | none | none | 0 of 50 | – |
+| ccp-error-fit | 3.886 Å | none | 41 of 50, 3.670 ± 0.157 | +1.38 |
+| helsinki-error-fit | 3.563 Å | 3.558 Å | 50 of 50, 3.580 ± 0.073 | −0.22 |
+| ccp-small | 25.63 Å | 33.21 Å | 39 of 50, 27.42 ± 2.81 | −0.63 |
+| ccp-replicated | 2.393 Å | 2.402 Å | 47 of 50, 2.366 ± 0.028 | +0.94 |
+
+The cut statistics at DIALS' limit pass packet 4's split-independent checks on
+helsinki-error-fit and ccp-replicated (rtol 1e-10, about 1,270 checks each). On
+ccp-small both programs fail them alike (Findings).
+
+### Findings
+
+- **DIALS' limit is not the optimum's.** `curve_fit` stops at scipy's default
+  tolerances (`ftol = xtol = 1.49012e-8`), and on the fixtures DIALS' limit is 1e-7 to
+  1.4e-5 relative from the converged fit's. Meeting rtol 1e-8 needs MINPACK's own
+  iterates, so quicken ports `lmdif` (with `fdjac2`, `qrfac`, `lmpar`, `qrsolv`,
+  `enorm`) as scipy 1.18 runs it: `mode = 1`, `factor = 100`, `epsfcn` = machine
+  epsilon, `maxfev = 600`, residuals `(1/σ)·(f − y)`, and a failed fit for MINPACK codes
+  other than 1 to 4 (`curve_fit`'s `RuntimeError`, which DIALS logs and goes on).
+- **numpy's `tanh` is not glibc's.** numpy 2.x evaluates float64 `tanh` with its own
+  kernel (Intel SVML's, through Highway: 16 intervals, a degree-16 polynomial by fused
+  multiply-adds), for arrays and scalars alike. It differs from glibc's `tanh` by up
+  to 2 ulp in 27% of arguments, and the forward-difference Jacobian divides by a step
+  of √ε·|p|, so a last-bit difference in a residual becomes a 1e-8 relative difference
+  in the step: with glibc's `tanh`, 103 of 408 cases missed rtol 1e-8 (one by 9e-5, one
+  with a limit where DIALS had none). The port matches numpy 2.4.6 bit for bit on
+  450,000 arguments. On a target without FMA numpy falls back to libm's `tanh`, so
+  DIALS' own limit depends on the platform at this level.
+- **The same sensitivity end to end.** The command and xia2 entry points give
+  helsinki-error-fit the same CC½ in every shell but shell limits a few ulps apart
+  (the median cell and `best_unit_cell` differ in the last bit), and limits 1.4e-7
+  apart (3.5631479 and 3.5631474 Å). The plan's rtol 1e-8 therefore holds for the fit
+  given DIALS' inputs, not for end-to-end runs, which packet 1's rule covers.
+- **cctbx's shell limits use fused multiply-adds** on linux-aarch64, as its d*²
+  (packet 4): `binning::init_limits` sums `volume_low + i·volume_per_bin`, which GCC
+  contracts. Rebuilt from the same d range, cctbx's 21 limits match the fused
+  arithmetic exactly and the plain one in 18. `Binning::new` follows the platform.
+  The remaining ulps between quicken's shells and DIALS' come from cctbx re-averaging
+  the cell on each copy (packet 4), which differs between the normal and anomalous
+  arrays; the end-to-end check allows rtol 1e-10 there.
+- **iotbx fails a statistics call with an empty shell.** `merging_stats` raises
+  `StatisticsError` when a shell's complete set is empty ("No reflections within
+  specified resolution range"), and DIALS goes on without those statistics. ccp-small's
+  cut statistics hit it at both limits (28 observations at 33.2 Å). quicken's
+  statistics now fail the same way (before, the shell's completeness was 0), and the
+  cut's error is recorded as `cut_error`.
+- **The cut's limit test.** cctbx keeps `√d*² ≤ 1/d_min` (inclusive, on d*); quicken's
+  resolution limits keep `d > d_min`. They differ only for a reflection within rounding
+  of a fitted limit; none of the fixtures has one.
+- **`interpolate_value` can return `None`** when no pair of shells strictly straddles
+  the limit although it lies within the fitted values' range (a fitted value exactly at
+  0.3), and DIALS then fails on `1 / sqrt(None)`. quicken gives no limit. No fixture
+  reaches it.
