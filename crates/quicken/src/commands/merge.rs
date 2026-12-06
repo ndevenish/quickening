@@ -14,19 +14,23 @@ use std::time::Instant;
 
 use quicken::merging::cell::{Cell, median_cell};
 use quicken::merging::french_wilson::{self, Method, Truncated};
+use quicken::merging::report;
 use quicken::merging::resolution::{self, CC_HALF_LIMIT, Fit, Shell};
+use quicken::merging::rfree;
 use quicken::merging::source::{GroupSource, ScaledSource, Source};
-use quicken::merging::state::{Resolution, STATE_VERSION, Selection, Split, State};
-use quicken::merging::statistics::{self, Settings, Statistics};
-use quicken::merging::{Accumulated, Retained, accumulate, crystals, deviations};
+use quicken::merging::state::{Merged, Resolution, STATE_VERSION, Selection, Split, State};
+use quicken::merging::statistics::{self, CompleteSet, Query, Settings, Statistics};
+use quicken::merging::{Accumulated, Retained, accumulate, crystals, deviations, wilson};
 use quicken_index::scale_asu;
 use quicken_index::symmetry::SpaceGroup;
+use quicken_reflection::mtz::MtzDataset;
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use super::CommandResult;
 use super::machine;
 use super::merge_checkpoint as checkpoint;
+use super::merge_output;
 use crate::params::merge::{FrenchWilsonImplementation, Params, SplitMethod};
 
 fn has_extension(path: &Path, extension: &str) -> bool {
@@ -66,6 +70,13 @@ fn validate(params: &Params) -> Result<Resolution, String> {
     if params.assess_space_group {
         return Err(
             "assess_space_group=True: quicken does not implement the space group assessment".into(),
+        );
+    }
+    if params.r_free_flags.generate && params.r_free_flags.use_dataman_shells {
+        return Err(
+            "r_free_flags.use_dataman_shells=True: CCP4 convention not available when \
+                    generating R-free flags in resolution shells (as dials.merge)"
+                .into(),
         );
     }
     if params.truncate && params.french_wilson.implementation == FrenchWilsonImplementation::Cctbx {
@@ -342,9 +353,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             None
         }
     };
-    if let Some(s) = &stats {
-        log_statistics(s);
-    }
     // The resolution estimate and the statistics cut at it.
     let estimate = stats.as_ref().map(|s| {
         let estimate = CutEstimate::new(s, resolution.d_min, params.merging.cut_d_min);
@@ -363,10 +371,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             Ok(c)
         })
     });
-    if let Some(cut) = estimate.as_ref().and_then(|e| e.cut.as_ref()) {
-        info!("Merging statistics at the resolution limit:");
-        log_statistics(cut);
-    }
     let stats_s = stats_start.elapsed().as_secs_f64();
 
     // Amplitudes (DIALS' truncate).
@@ -377,6 +381,128 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         None
     };
     let fw_s = fw_start.elapsed().as_secs_f64();
+
+    // The Wilson B, of the intensities French–Wilson took.
+    let cell = state.cell()?;
+    let merged_normal = state.merged(false, resolution)?;
+    let merged_anom = if state.anomalous {
+        Some(state.merged(true, resolution)?)
+    } else {
+        None
+    };
+    let wilson_b = wilson::wilson_b(
+        merged_anom.as_ref().unwrap_or(&merged_normal),
+        &cell,
+        &group,
+        params.n_residues,
+    );
+    match &wilson_b {
+        Ok(b) => info!("Wilson B (maximum likelihood, isotropic): {b:.2} Å²"),
+        Err(e) => info!("No Wilson B: {e}"),
+    }
+
+    // The merging statistics and table 1, as DIALS logs them.
+    let cut = estimate.as_ref().and_then(|e| e.cut.as_ref());
+    let table_1 = stats.as_ref().map(|s| {
+        let t = report::table_1_stats(
+            &s.normal,
+            s.anomalous.as_ref(),
+            cut.map(|c| &c.normal),
+            cut.and_then(|c| c.anomalous.as_ref()),
+            wilson_b.as_ref().ok().copied(),
+        );
+        let mut text = report::merging_statistics_summary(&s.normal);
+        if let Some(c) = cut {
+            text.push_str(&report::suggested_limit_line(&c.normal));
+        }
+        text.push_str(&report::table_1_summary(&t));
+        for line in text.lines() {
+            info!("{line}");
+        }
+        report::format_statistics(&t)
+    });
+
+    // R-free flags, on the merged reflections.
+    let free = if params.r_free_flags.generate {
+        Some(free_flags(&merged_normal, &cell, &group, asu, params)?)
+    } else {
+        None
+    };
+
+    let wavelength = dataset_wavelength(&wavelengths);
+    if let Some(path) = &params.output.mtz {
+        let date = dx2rs::serialize::history::iso8601(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64),
+        );
+        let (day, time) = date
+            .trim_end_matches('Z')
+            .split_once('T')
+            .unwrap_or((&date, ""));
+        let name = |names: &[String], default: &str| {
+            names.first().cloned().unwrap_or_else(|| default.into())
+        };
+        let mtz = merge_output::build_mtz(&merge_output::MtzContents {
+            title: "From quicken merge".into(),
+            history: vec![format!(
+                "From quicken {}, run on {day} at {time} GMT",
+                crate::VERSION
+            )],
+            cell: cell.params,
+            hall: &state.space_group_hall,
+            dataset: MtzDataset {
+                project: params
+                    .output
+                    .project_name
+                    .clone()
+                    .unwrap_or_else(|| "AUTOMATIC".into()),
+                crystal: name(&params.output.crystal_names, "XTAL"),
+                dataset: name(&params.output.dataset_names, "NATIVE"),
+                wavelength,
+            },
+            normal: &merged_normal,
+            anomalous: merged_anom.as_ref(),
+            truncated: truncated.as_ref(),
+            half_datasets: stats.as_ref().and_then(|s| s.half_datasets.as_ref()),
+            free: free.as_ref().map(|f| f.flags.as_slice()),
+        })?;
+        mtz.write_to_file(path)
+            .map_err(|e| format!("{path}: {e}"))?;
+        info!(
+            "Wrote {} reflections, {} columns, to {path}",
+            mtz.hkl.len(),
+            mtz.columns.len() + 3
+        );
+    }
+    if let Some(path) = &params.output.json {
+        let extra = json!({
+            "resolution": estimate.as_ref().map_or(Value::Null, CutEstimate::to_json),
+            "cut_merging_stats": cut.map_or(Value::Null, |c| report::as_dict(&c.normal)),
+            "cut_merging_stats_anom": cut
+                .and_then(|c| c.anomalous.as_ref())
+                .map_or(Value::Null, report::as_dict),
+            "wilson_b": wilson_b.as_ref().ok(),
+            "wilson_b_error": wilson_b.as_ref().err(),
+            "r_free_flags": free.as_ref().map(|f| json!({
+                "flag_max": f.flag_max,
+                "n_set": f.n_set,
+                "n_free": f.flags.iter().filter(|&&x| x == 0).count(),
+                "lattice_symmetry_order": f.lattice_order,
+                "seed": params.r_free_flags.seed,
+            })),
+            "version": crate::VERSION,
+        });
+        let json = merge_output::merged_json(
+            wavelength,
+            stats.as_ref(),
+            table_1.as_deref(),
+            group.is_centric(),
+            extra,
+        );
+        checkpoint::write_json(Path::new(path), &json)?;
+        info!("Wrote the merging statistics to {path}");
+    }
 
     if keep {
         let names: Vec<String> = pairs
@@ -396,6 +522,17 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 (s, resolution)
             }),
             truncated.as_ref(),
+            &checkpoint::Extra {
+                wilson_b: wilson_b.as_ref().ok().copied(),
+                free: free.as_ref().map(|f| checkpoint::Free {
+                    hkl: &merged_normal.hkl,
+                    flags: &f.flags,
+                    classes: &f.classes,
+                    flag_max: f.flag_max,
+                    n_set: f.n_set,
+                    lattice_order: f.lattice_order,
+                }),
+            },
         )?;
         info!("Checkpoints written to {}", dir.display());
     }
@@ -452,6 +589,96 @@ fn truncate(
         }
     );
     Ok(t)
+}
+
+/// The R-free flags of the merged reflections, and how they were made.
+struct Free {
+    /// One per merged reflection.
+    flags: Vec<i32>,
+    /// Each reflection's class (`rfree::Classes::class`).
+    classes: Vec<[i32; 3]>,
+    flag_max: i64,
+    /// The size of the set the fraction applies to.
+    n_set: usize,
+    lattice_order: usize,
+}
+
+/// DIALS' `generate_r_free_flags` on the merged reflections (`rfree`), with
+/// `relative_to_complete_set` counting the complete set in their d range.
+fn free_flags(
+    merged: &Merged,
+    cell: &Cell,
+    group: &SpaceGroup,
+    asu: &scale_asu::Asu,
+    params: &Params,
+) -> Result<Free, String> {
+    let f = &params.r_free_flags;
+    let n_set = if f.relative_to_complete_set {
+        let (mut d_max, mut d_min) = merged
+            .hkl
+            .iter()
+            .map(|&h| cell.d(h))
+            .fold((0.0f64, f64::INFINITY), |(hi, lo), d| {
+                (hi.max(d), lo.min(d))
+            });
+        // As DIALS: `if params.r_free_flags.d_max:` (so 0 is no limit).
+        if let Some(x) = f.d_max.filter(|x| *x != 0.0) {
+            d_max = d_max.max(x);
+        }
+        if let Some(x) = f.d_min.filter(|x| *x != 0.0) {
+            d_min = d_min.min(x);
+        }
+        let generator_d_min = d_min - f.d_eps;
+        CompleteSet::new(cell, group, asu, generator_d_min)?
+            .count(&Query {
+                d_min: generator_d_min,
+                exact_d_min: false,
+                filter_d_max: Some(d_max + f.d_eps),
+                filter_d_min: None,
+            })
+            .all
+    } else {
+        merged.hkl.len()
+    };
+    let (flag_max, fraction) = rfree::flag_max(n_set, f.fraction, f.max_free)?;
+    let classes = rfree::Classes::new(
+        cell,
+        group,
+        f.use_lattice_symmetry,
+        f.lattice_symmetry_max_delta,
+    )?;
+    let class: Vec<[i32; 3]> = merged.hkl.iter().map(|&h| classes.class(h)).collect();
+    let flags: Vec<i32> = class
+        .iter()
+        .map(|&c| rfree::flag(c, f.seed, flag_max))
+        .collect();
+    info!(
+        "R-free flags: {} of {} reflections in the test set (flags 0 to {flag_max}, fraction \
+         {fraction:.4} of {n_set}), lattice symmetry of order {}",
+        flags.iter().filter(|&&x| x == 0).count(),
+        flags.len(),
+        classes.lattice_order
+    );
+    Ok(Free {
+        flags,
+        classes: class,
+        flag_max,
+        n_set,
+        lattice_order: classes.lattice_order,
+    })
+}
+
+/// The MTZ dataset's wavelength: the crystals' common wavelength, or their
+/// mean. (`dials.merge` weights each crystal by its integrated reflections,
+/// xia2's merge does not; the two differ only where the wavelengths do, by
+/// at most `wavelength_tolerance`.)
+fn dataset_wavelength(wavelengths: &[f64]) -> f64 {
+    let first = wavelengths[0];
+    if wavelengths.iter().all(|&w| w == first) {
+        first
+    } else {
+        wavelengths.iter().sum::<f64>() / wavelengths.len() as f64
+    }
 }
 
 /// How the resolution limit was chosen.
@@ -569,53 +796,6 @@ impl CutEstimate {
             "cut": self.cut.as_ref().map_or(Value::Null, Statistics::to_json),
             "cut_error": self.cut_error,
         })
-    }
-}
-
-/// The statistics table, one line per shell and the overall values, in
-/// iotbx's `merging_stats.format()` columns (table 1 itself is packet 7's).
-fn log_statistics(s: &Statistics) {
-    let sets =
-        std::iter::once((&s.normal, "")).chain(s.anomalous.as_ref().map(|a| (a, " (anomalous)")));
-    for (d, what) in sets {
-        info!("Merging statistics{what}:");
-        info!(
-            "  d_max  d_min   #obs  #uniq   mult.  %comp       <I>  <I/sI>    r_mrg   r_meas    r_pim   r_anom  cc1/2   cc_ano"
-        );
-        let r = |x: Option<f64>| x.map_or("      - ".into(), |v| format!("{v:8.3}"));
-        let line = |b: &statistics::MergingStats| {
-            format!(
-                "{:7.2} {:6.2} {:6} {:6}   {:5.2} {:6.2}  {:8.1}  {:6.1} {} {} {} {}  {:6.3}{} {:6.3}{}",
-                b.d_max,
-                b.d_min,
-                b.n_obs,
-                b.n_uniq,
-                b.mean_redundancy,
-                b.completeness * 100.0,
-                b.i_mean,
-                b.i_over_sigma_mean,
-                r(b.r_merge),
-                r(b.r_meas),
-                r(b.r_pim),
-                r(b.r_anom),
-                b.cc_one_half,
-                if b.cc_one_half_significance == Some(true) {
-                    "*"
-                } else {
-                    " "
-                },
-                b.cc_anom,
-                if b.cc_anom_significance == Some(true) {
-                    "*"
-                } else {
-                    " "
-                },
-            )
-        };
-        for b in &d.bins {
-            info!("{}", line(b));
-        }
-        info!("{}", line(&d.overall));
     }
 }
 

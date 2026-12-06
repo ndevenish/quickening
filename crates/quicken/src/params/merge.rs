@@ -23,7 +23,9 @@ pub struct Params {
     pub partiality_threshold: f64,
     /// `a b c α β γ`.
     pub best_unit_cell: Option<String>,
+    pub n_residues: i64,
     pub merging: Merging,
+    pub r_free_flags: RFreeFlags,
     pub output: Output,
 }
 
@@ -61,8 +63,31 @@ pub enum SplitMethod {
     Crystal,
 }
 
+/// `r_free_flags` (dials.merge's, with `fraction` 0.05, and quicken's `seed`).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct RFreeFlags {
+    pub generate: bool,
+    pub fraction: f64,
+    pub max_free: Option<i64>,
+    pub lattice_symmetry_max_delta: f64,
+    pub use_lattice_symmetry: bool,
+    pub use_dataman_shells: bool,
+    pub n_shells: i64,
+    pub d_eps: f64,
+    pub d_max: Option<f64>,
+    pub d_min: Option<f64>,
+    pub relative_to_complete_set: bool,
+    pub seed: u64,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Output {
+    /// `None`: no MTZ.
+    pub mtz: Option<String>,
+    pub json: Option<String>,
+    pub crystal_names: Vec<String>,
+    pub project_name: Option<String>,
+    pub dataset_names: Vec<String>,
     pub additional_stats: bool,
     /// Optional checkpoint directory; empty = none.
     pub checkpoints: String,
@@ -105,6 +130,19 @@ mod tests {
         assert_eq!(p.merging.cut_d_min, None);
         assert!(!p.output.additional_stats);
         assert_eq!(p.output.checkpoints, "");
+        assert_eq!(p.output.mtz.as_deref(), Some("merged.mtz"));
+        assert_eq!(p.output.json, None);
+        assert_eq!(p.output.crystal_names, ["XTAL"]);
+        assert_eq!(p.output.project_name.as_deref(), Some("AUTOMATIC"));
+        assert_eq!(p.output.dataset_names, ["NATIVE"]);
+        assert_eq!(p.n_residues, 200);
+        let f = &p.r_free_flags;
+        assert!(f.generate && f.use_lattice_symmetry && !f.use_dataman_shells);
+        assert_eq!((f.fraction, f.max_free), (0.05, Some(2000)));
+        assert_eq!((f.lattice_symmetry_max_delta, f.n_shells), (5.0, 20));
+        assert_eq!((f.d_eps, f.d_min, f.d_max), (1e-4, None, None));
+        assert!(!f.relative_to_complete_set);
+        assert_eq!(f.seed, 0);
     }
 
     #[test]
@@ -130,6 +168,11 @@ mod tests {
                     "truncate=False".into(),
                     "french_wilson.min_reflections=10".into(),
                     "french_wilson.fallback_to_flat_prior=False".into(),
+                    "output.mtz=None".into(),
+                    "output.json=merged.json".into(),
+                    "output.dataset_names=A".into(),
+                    "r_free_flags.fraction=0.1".into(),
+                    "r_free_flags.max_free=None".into(),
                 ],
             )
             .unwrap();
@@ -149,6 +192,11 @@ mod tests {
         assert!(!p.truncate);
         assert_eq!(p.french_wilson.min_reflections, 10);
         assert!(!p.french_wilson.fallback_to_flat_prior);
+        assert_eq!(p.output.mtz, None);
+        assert_eq!(p.output.json.as_deref(), Some("merged.json"));
+        assert_eq!(p.output.dataset_names, ["A"]);
+        assert_eq!(p.r_free_flags.fraction, 0.1);
+        assert_eq!(p.r_free_flags.max_free, None);
     }
 
     #[test]
@@ -159,6 +207,9 @@ mod tests {
             "exclude_images=0:1:2",
             "r_free_flags.reference=free.mtz",
             "merging.use_internal_variance=True",
+            "r_free_flags.extend=True",
+            "output.html=report.html",
+            "output.log=merge.log",
         ] {
             let e = MASTER.resolve(&[], &[known.into()]).unwrap_err();
             assert!(e.0.contains("not supported by quicken"), "{e}");

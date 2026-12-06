@@ -1,9 +1,9 @@
 # quicken merge master parameters (copied from dials.merge where they exist
 # there, with one quicken override: assess_space_group = False).
 #
-# quicken merge is being built packet by packet (docs/quicken-merge-plan.md).
-# The parameters here are the ones implemented so far; the other dials.merge
-# parameters are rejected as not supported.
+# The other dials.merge parameters (exclude_images, the R-free reference,
+# output.html, output.log, merging.use_internal_variance, merging.anomalous) are
+# rejected as not supported (docs/quicken-merge-plan.md).
 assess_space_group = False
   .type = bool
   .help = "Option to assess space group by testing presence of axial"
@@ -68,6 +68,10 @@ best_unit_cell = None
           " and as the overall unit cell in the merged mtz. If undefined, the"
           " median cell will be used."
 
+n_residues = 200
+  .type = int
+  .help = "Number of residues to use in Wilson scaling"
+
 merging {
   n_bins = 20
     .type = int(value_min=5)
@@ -123,7 +127,78 @@ merging {
     .expert_level = 2
 }
 
+r_free_flags {
+  generate = True
+    .type = bool
+    .help = "Generate R-free flags for the MTZ (FreeR_flag, CCP4 convention:"
+            " 0 is the test set)."
+  fraction = 0.05
+    .type = float
+    .help = "Fraction of reflections in test set"
+  max_free = 2000
+    .type = int
+    .help = "Maximum number of reflections in test set"
+    .expert_level = 2
+  lattice_symmetry_max_delta = 5
+    .type = float
+    .help = "The Le Page tolerance (degrees) of the lattice symmetry the flags"
+            " are generated in."
+    .expert_level = 2
+  use_lattice_symmetry = True
+    .type = bool
+    .help = "Give reflections related by the lattice symmetry (and Friedel"
+            " mates) the same flag, as cctbx: a safeguard against twinning."
+  use_dataman_shells = False
+    .type = bool
+    .help = "Assign the test set in thin resolution shells. Not available"
+            " with CCP4 flags, which dials.merge writes: True fails, as there."
+  n_shells = 20
+    .type = int
+    .help = "Number of resolution shells if use_dataman_shells=True (unused"
+            " otherwise, as in dials.merge)."
+  d_eps = 0.0001
+    .type = float
+    .help = "Resolution buffer of the complete set (relative_to_complete_set)."
+    .expert_level = 2
+  d_max = None
+    .type = float
+    .help = "The maximum resolution to which to generate R-free flags"
+            " (relative_to_complete_set)."
+    .expert_level = 2
+  d_min = None
+    .type = float
+    .help = "The minimum resolution to which to generate R-free flags"
+            " (relative_to_complete_set)."
+    .expert_level = 2
+  relative_to_complete_set = False
+    .type = bool
+    .help = "Generate R-free flags relative to complete set"
+  seed = 0
+    .type = int(value_min=0)
+    .help = "Which fixed set of flags: a reflection's flag is a hash of its"
+            " lattice-symmetry class and this seed, so it does not depend on"
+            " the other reflections or the input order (dials.merge draws"
+            " unseeded random flags). quicken only."
+    .expert_level = 2
+}
+
 output {
+  mtz = merged.mtz
+    .type = str
+    .help = "Filename to use for mtz output. None: no MTZ."
+  json = None
+    .type = str
+    .help = "Filename for the merging statistics in dials.merge's JSON layout"
+            " (no plots)."
+  crystal_names = XTAL
+    .type = strings
+    .help = "Crystal name to be used in MTZ file output"
+  project_name = AUTOMATIC
+    .type = str
+    .help = "Project name to be used in MTZ file output"
+  dataset_names = NATIVE
+    .type = strings
+    .help = "Dataset name to be used in MTZ file output"
   additional_stats = False
     .type = bool
     .help = "Calculate and report the R-split statistic. Also saves the"

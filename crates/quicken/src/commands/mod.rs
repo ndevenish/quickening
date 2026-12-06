@@ -13,6 +13,7 @@ pub mod integrate;
 pub mod machine;
 pub mod merge;
 pub mod merge_checkpoint;
+pub mod merge_output;
 pub mod overlays_file;
 pub mod scale;
 pub mod scale_checkpoint;

@@ -2,10 +2,14 @@
 
     compare_scale_merge.py <reference-dir> <candidate-dir>
 
-Each directory holds `merged.mtz` and `merge.json` from `dials.merge` run as in
+Each directory holds `merged.mtz` and the statistics JSON (`merge.json`, or
+`merged.json` or `dials.merge.json`, the first found; a reference without one is
+compared on the MTZ alone) from `dials.merge` run as in
 the parity doc's replay commands (`combine_partials=False`,
 `partiality_threshold=0.25`, `r_free_flags.generate=False`). The reference is
-normally the fixture's `run-1/`.
+normally the fixture's `run-1/`. `quicken merge`'s own outputs (`merged.mtz`,
+`merged.json`) compare the same way against a DIALS merge capture (merge plan,
+packet 7; `merge_parity.sh`).
 
 - MTZ: column labels, space group and cell exact; rows matched by HKL (exact
   set); per column, the NaN pattern exact and values at rtol 1e-5 / atol 1e-5.
@@ -101,6 +105,13 @@ def compare_mtz(report, ref_dir, cand_dir):
         )
 
 
+def stats_file(directory):
+    for name in ("merge.json", "merged.json", "dials.merge.json"):
+        if (directory / name).exists():
+            return directory / name
+    return None
+
+
 def stats_block(path, key):
     data = json.loads(path.read_text())
     (wavelength,) = data.keys()
@@ -133,9 +144,17 @@ def compare_value(a, b):
 
 def compare_stats(report, ref_dir, cand_dir):
     print("merge.json")
+    ref_file, cand_file = stats_file(ref_dir), stats_file(cand_dir)
+    if ref_file is None:
+        # dials.merge fails after the MTZ where xtriage does (ccp-small).
+        print("  (the reference has no statistics JSON: MTZ only)")
+        return
+    report.check("statistics JSON present", cand_file is not None)
+    if cand_file is None:
+        return
     for key in ("merging_stats", "merging_stats_anom"):
-        ref = stats_block(ref_dir / "merge.json", key)
-        cand = stats_block(cand_dir / "merge.json", key)
+        ref = stats_block(ref_file, key)
+        cand = stats_block(cand_file, key)
         if ref is None or cand is None:
             report.check(f"{key} present", ref is None and cand is None)
             continue

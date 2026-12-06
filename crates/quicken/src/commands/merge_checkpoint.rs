@@ -20,6 +20,11 @@
 //! - `fw_F_*`, and with `anomalous` `fw_Fanom_*` and `fw_dano_*`, with
 //!   `truncate`: the amplitudes, F± and DANO (`hkl`, `f`, `sigma`), and
 //!   `checkpoints.json`'s `truncate`: the method and counts.
+//! - `rfree_*`, with `r_free_flags.generate`: each merged reflection's `hkl`
+//!   (slot order), `flag` and `class` (the lattice-symmetry class the flag is
+//!   drawn for), and `checkpoints.json`'s `r_free_flags` (`flag_max`, `n_set`,
+//!   `lattice_symmetry_order`).
+//!   `checkpoints.json`'s `wilson_b`: the Wilson B, or null.
 //!
 //! Nothing here depends on the thread count, so two runs' directories can be
 //! compared byte for byte.
@@ -109,6 +114,22 @@ fn amplitudes(dir: &Path, prefix: &str, a: &Amplitudes) -> Result<(), String> {
     )
 }
 
+/// The R-free flags of the merged reflections.
+pub struct Free<'a> {
+    pub hkl: &'a [[i32; 3]],
+    pub flags: &'a [i32],
+    pub classes: &'a [[i32; 3]],
+    pub flag_max: i64,
+    pub n_set: usize,
+    pub lattice_order: usize,
+}
+
+/// Packet 7's outputs.
+pub struct Extra<'a> {
+    pub wilson_b: Option<f64>,
+    pub free: Option<Free<'a>>,
+}
+
 /// Write the checkpoints to `dir` (created if missing). `kept` is every
 /// merged observation; the rows written are those inside `resolution`.
 /// `statistics`: the merging statistics, with the resolution estimate's JSON
@@ -123,6 +144,7 @@ pub fn write(
     block_rows: usize,
     statistics: Option<(&Statistics, Value)>,
     truncated: Option<&Truncated>,
+    extra: &Extra,
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cell = state.cell()?;
@@ -173,6 +195,11 @@ pub fn write(
             amplitudes(dir, "fw_dano", d)?;
         }
     }
+    if let Some(f) = &extra.free {
+        npy(dir, "rfree_hkl", f.hkl.iter().copied())?;
+        npy(dir, "rfree_flag", f.flags.iter().map(|&x| [x]))?;
+        npy(dir, "rfree_class", f.classes.iter().copied())?;
+    }
     let c = &state.counts;
     let summary = json!({
         "inputs": inputs,
@@ -217,6 +244,12 @@ pub fn write(
             "n_anom_amplitudes": t.anomalous.as_ref().map(|a| a.hkl.len()),
             "n_dano": t.dano.as_ref().map(|d| d.hkl.len()),
         })),
+        "wilson_b": extra.wilson_b,
+        "r_free_flags": extra.free.as_ref().map(|f| json!({
+            "flag_max": f.flag_max,
+            "n_set": f.n_set,
+            "lattice_symmetry_order": f.lattice_order,
+        })),
     });
     write_json(&dir.join("checkpoints.json"), &summary)?;
     if let Some((s, resolution_estimate)) = statistics {
@@ -245,7 +278,7 @@ pub fn write(
     Ok(())
 }
 
-fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+pub fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = BufWriter::new(file);
     serde_json::to_writer_pretty(&mut out, value)

@@ -108,7 +108,7 @@ Notes for later packets:
   `make_merging_stats_plots`, raises `AttributeError: 'ml_iso_absolute_scaling' object
   has no attribute 'scat_info'` with this few reflections. The xia2 path always builds
   the report, so it fails too. The capture is the command with `output.json=None`.
-  quicken must not fail here: packet 7 decides what `merged.json` holds for it.
+  quicken must not fail here; it writes `merged.json` in full (packet 7).
 - **ccp-small** also suggests 33.2 Å, inside its 46.5–14 Å range, so it has cut
   statistics: a fit on a handful of reflections per bin.
 - **ccp-centric** drops Wilson B (`show_wilson_scaling_analysis` skips centric groups)
@@ -645,3 +645,111 @@ French–Wilson takes 0.6 s on helsinki-error-fit's 193,933 reflections (debug b
 - **cctbx's σ dynamic range applies to F⁺/F⁻** as to the intensities (a side whose σ
   is at most 1e-6 of the other's is left out). quicken follows it here: with two
   observations it costs nothing. No fixture reaches it.
+
+## Packet 7: reports, Wilson B and R-free flags (2026-12-06)
+
+`quicken merge` now writes what `dials.merge` writes, except the HTML report:
+
+- **The log** (`merging/report.rs`): the per-shell table (`Merging statistics by
+  resolution bin`), the `Resolution limit suggested from CC½ fit` line where there are
+  cut statistics, and table 1 (`Summary of merging statistics`), each in DIALS' layout
+  down to the column widths. The old one-line-per-shell table is gone.
+- **`output.json`** (`merged.json`; default none, as `dials.merge`): one key, the
+  wavelength as `"%.5f"`, holding `scaling_tables`, `merging_stats`,
+  `merging_stats_anom` and `table_1_stats` in `dials.merge.json`'s layout, and
+  quicken's additions under `quicken`: the resolution estimate, the cut statistics, the
+  Wilson B (or why there is none), the R-free settings and counts, and the version.
+  Not written: the plots, xtriage, unit-cell and orientation data, which only feed the
+  HTML report.
+- **`output.mtz`** (default `merged.mtz`; `None` for none): every column DIALS writes,
+  FreeR_flag included (layout: [formats §7](formats.md#7-mtz-merged-written-by-quicken-merge)).
+- **Wilson B** (`merging/wilson.rs`): mmtbx's `ml_iso_absolute_scaling` as
+  `show_wilson_scaling_analysis` calls it, ported: the 0.008 ≤ d*² ≤ 0.69 range and
+  positive intensities, `n_residues` (200) × the group's order of protein (H 8, C 5,
+  N 1.5, O 1.2; the wk1995 form factors), ε, the `gamma_protein` Chebyshev table,
+  and the two-parameter likelihood minimised by LBFGS from (0, 50). It uses the
+  anomalous array with `anomalous`, as DIALS. None in a centric group and none with no
+  data in range (DIALS logs mmtbx's `AttributeError` there), as DIALS.
+- **R-free flags** (`merging/rfree.rs`): cctbx's `generate_r_free_flags` in the ccp4
+  format, with DIALS' settings (`fraction` 0.05, `max_free` 2000, lattice symmetry
+  within 5°, `relative_to_complete_set`, `d_eps`, `d_min`/`d_max`):
+  flags 0 to `flag_max = round(1/f) − 1` with `f = min(n·fraction, max_free)/n`, one
+  flag per lattice-symmetry class. The classes are cctbx's: the Niggli cell, the
+  lattice two-folds within `max_delta` (cctbx's table of 81, grown into a group as
+  `lattice_symmetry::group` does), and a reflection's class is the largest index of its
+  orbit under those, the space group's rotations and −I. cctbx draws each class's flag
+  with Python's `random`, unseeded; quicken hashes the class with
+  `r_free_flags.seed` (default 0), so a run is reproducible and a reflection's flag
+  does not depend on the other reflections. `use_dataman_shells` with the ccp4
+  format fails as in cctbx; `r_free_flags.reference` and `extend` are rejected.
+
+New parameters, with DIALS' names and defaults: `n_residues`, `r_free_flags.*`,
+`output.mtz`, `output.json`, `output.project_name`, `output.crystal_names`,
+`output.dataset_names`; quicken's own: `r_free_flags.seed`.
+
+### Check
+
+`compare_merge_outputs.py`, every capture (in `merge_parity.sh`), against the DIALS
+outputs of the entry point (the command's, or xia2's `work/`):
+
+- **Wilson B** within rtol 1e-6 (floor 1e-5 Å²), or none where DIALS has none.
+- **The log's per-shell table**: same columns and rows; every word identical except
+  r_splt, cc1/2 and cc_ano (the split's, reported).
+- **Table 1**: same header and rows in the same order, each row's text identical
+  except the split's rows (Rsplit, CC half, the anomalous correlations, σ-weighted or
+  not; reported). Where DIALS suggested a limit, the table compared is from a run at
+  DIALS' limit (`merging.cut_d_min`); quicken's own limit depends on its split
+  (packet 5).
+- **xia2's parse**: its regular expression finds the limit on table 1's second line
+  in `merged.json` and in the log, with the suggested limit first and the full limit
+  fourth when there is a "Suggested" column.
+- **`scaling_tables`**: same rows, headers and summary keys, every cell identical
+  except the split's; and the same wavelength key.
+- **R-free**: one flag per class, flags 0 to `flag_max`; `flag_max` DIALS' largest
+  FreeR_flag; quicken's classes the same partition as cctbx's, computed with cctbx on
+  the same reflections; DIALS' flags constant on cctbx's classes (the control); and
+  the test set, overall and in 20 equal-count shells, within 4 sd of its expectation
+  (whole classes are free, so the variance is p(1 − p)Σ size²), for quicken and, as a
+  control, for DIALS.
+
+Then `compare_scale_merge.py` on `merged.mtz` and `merging_stats`/`merging_stats_anom`,
+informational only for FreeR_flag, IHALF/SIGIHALF/NHALF, CC½, CCano and their
+significance, Rsplit, and the completeness (packet 4's complete-set ties, ruled on by
+`compare_merge_stats.py`).
+
+### Results
+
+**All 18 captures pass.**
+
+- **Wilson B**: within 3.0e-7 to 8.2e-7 Å² of DIALS' on every capture with one (rel
+  1.3e-8 to 1.4e-7), 2.2e-6 Å² on ccp-replicated's xia2 cut, and 2.9e-7 Å² on
+  ccp-replicated's B of 0.079 Å² (rel 3.7e-6, the reason for the floor). None on
+  ccp-centric and ccp-small, as DIALS.
+- **Tables**: the per-shell table, table 1 and `scaling_tables` are identical outside
+  the split's values on every capture; xia2's expression finds both limits (3.56 and
+  1.44 Å on helsinki-error-fit, 2.40 and 1.45 Å on ccp-replicated).
+- **R-free**: the classes are cctbx's on all 18 (104 to 55,238 classes; lattice orders
+  4 and 12), `flag_max` is DIALS' everywhere (19 or 71), and the test set is within
+  4 sd overall and per shell, for quicken (worst |z| 3.80, a shell of
+  helsinki-error-fit's xia2 cut) and for DIALS (worst 2.56).
+- **MTZ and `merging_stats`**: every non-informational column and statistic within
+  compare_scale_merge.py's tolerances, the cell, space group, labels and HKL set exact.
+
+### Findings
+
+- **The LBFGS stops ~3e-7 Å² from scitbx's.** The Wilson fit is the same likelihood
+  and gradient, but quicken's LBFGS (`quicken_index::lbfgs`) and scitbx's stop at
+  slightly different points of a flat minimum. The difference is far below table 1's
+  0.001.
+- **DIALS mislabels a centric group's per-shell table in `merged.json`.** It inserts
+  the R_split header two from the end, so with no CC_ano column it lands before R_anom
+  while the values stay in order: the column headed R_anom holds R_split and the one
+  headed R_split holds the (empty) R_anom. quicken copies it; the comparator maps the
+  cells by what they hold.
+- **DIALS stars a σ-weighted CC wherever the bin has a critical value**, not where the
+  CC exceeds it. quicken copies it.
+- **ccp-small**: quicken writes `merged.json` where DIALS crashes in xtriage (packet 1).
+  It has no `scaling_tables` comparison, and its MTZ is compared alone.
+- **The MTZ wavelength** is the crystals' common one, or their plain mean (xia2's);
+  `dials.merge` weights each crystal by its reflections. The two agree whenever the
+  wavelengths do, as on every fixture.

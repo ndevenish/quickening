@@ -35,7 +35,8 @@ quicken merge scaled.expt scaled.refl \
   `d_max`, `best_unit_cell` (default: median cell), `partiality_threshold` (default 0.4;
   xia2 passes 0.25), `combine_partials` (xia2: False), `anomalous` (True),
   `merging.n_bins` (20), `merging.use_internal_variance` (False), `truncate` (True),
-  `french_wilson.*`, `r_free_flags.*`, `output.additional_stats` (xia2: True). One
+  `french_wilson.*`, `r_free_flags.*`, `n_residues` (200, Wilson B),
+  `output.additional_stats` (xia2: True). One
   wavelength only; fail clearly on several, and on `exclude_images`,
   `assess_space_group=True`, `r_free_flags.reference` and `french_wilson.implementation=cctbx`.
   `assess_space_group` defaults to False (`dials.merge`: True), so the default run works.
@@ -43,9 +44,10 @@ quicken merge scaled.expt scaled.refl \
   unsupported, not ignored. quicken's own: `merging.block_rows` (Design).
 - **Outputs**: the MTZ (same columns, types and order as DIALS,
   [reduction §6](dials-reduction.md#6-merging-merge--merge_scaled_array_to_mtz_with_report_collection)
-  step 7), `merged.json` with the `merging_stats`, `merging_stats_anom` and cut statistics
-  in `dials.merge.json`'s layout, and the table-1 log text xia2 parses ("High resolution
-  limit", "Suggested"). No HTML report.
+  step 7), `merged.json` with the `scaling_tables`, `merging_stats`, `merging_stats_anom`
+  and `table_1_stats` in `dials.merge.json`'s layout (quicken's additions, such as the
+  cut statistics, under `quicken`), and the table-1 log text xia2 parses ("High
+  resolution limit", "Suggested"). No HTML report, plots or xtriage.
 - **Out of scope**: multi-wavelength MTZ datasets, the space-group assessment, the HTML
   report, and the xia2 back end (a follow-on, [reduction §8.4](dials-reduction.md#84-order-and-benefit) step 3).
 
@@ -64,8 +66,8 @@ built on it agree with DIALS only statistically.
 | Random-half CC½, CCano (cctbx computes it from the same random halves), Rsplit, IHALF1/2, NHALF1/2 | **statistical**: a different split from DIALS'. Within the reseeded mean ± 4 sd of DIALS' values over 50 reseeded splits, per bin and overall (the rule and its exceptions: [parity record, packet 1](quicken-merge-parity.md#statistical-tolerances-reseeded-splits)); NHALF1 + NHALF2 = N for groups with N ≥ 2. σ-τ CC½ is the exact cross-check |
 | CC½ resolution fit ("Suggested") | the fit itself: rtol 1e-8 when fed DIALS' per-bin CC½ values. End to end it uses quicken's split (`cc_half_method=half_dataset` is the default), so the limit is checked against the reseeded DIALS limits by the same rule, including whether a limit is suggested at all |
 | F, SIGF, F(±), SIGF(±), DANO, SIGDANO | rtol 1e-10 |
-| FreeR_flag | not compared: Python `random`, unseeded. quicken uses a seeded generator with the same fraction and binning, documented as a difference |
-| Wilson B | decided in packet 7 |
+| FreeR_flag | values not compared: DIALS draws them with Python `random`, unseeded; quicken hashes each class with `r_free_flags.seed`. The classes are cctbx's lattice-symmetry classes exactly, the largest flag DIALS', and the test set overall and in 20 shells within 4 sd of its expectation |
+| Wilson B | ported (mmtbx ML isotropic fit): rtol 1e-6 |
 
 Every relative tolerance has an absolute floor (1e-12 × the value's σ, or 1e-12 for
 correlations and R factors), so a mean or a correlation near zero does not fail on rounding.
@@ -233,7 +235,7 @@ buffer. So the limit is one streaming read of the input, plus the `.expt` parse.
 | **4. Merging statistics** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-4-merging-statistics-2026-12-06)) | iotbx `dataset_statistics` as `ExtendedDatasetStatistics` uses it: equal-volume binning (20 bins), complete set per bin (absences, ASU, centrics), every statistic in `merging_stats` and `merging_stats_anom`, with the optional pass 2 for the R factors (`merging.r_factors`), the hashed half split for CC½ and Rsplit, and the `additional_stats` set. IHALF1/2 and NHALF1/2 into the MTZ. | Split-independent statistics within rtol 1e-10, every bin and overall. With `merging.r_factors=False` the input is read once and every other value is unchanged bit for bit. CC½, Rsplit within packet 1's reseeded spread. IHALF/NHALF consistent with IMEAN/N. Document each definition (singletons in Rmerge, which σ, CC½ significance, the split) next to the code. |
 | **5. Resolution estimate** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-5-resolution-estimate-2026-12-06)) | `resolution_cc_half(limit=0.3)` (DIALS `util/resolution_analysis.py`) and the cut statistics at the suggested limit when it is > 0.005 Å inside the data, rebinned from the per-reflection sums. | Fed DIALS' per-bin CC½, the suggested d_min is within rtol 1e-8. End to end, within packet 1's spread. Cut statistics as in packet 4, and a fixture where the fit fails (DIALS logs and omits the column). |
 | **6. French–Wilson and DANO** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-6-frenchwilson-amplitudes-2026-12-06)) | DIALS' `french_wilson` (`algorithms/merging/french_wilson.py`): binning, expected intensities, acentric and centric posterior moments, the < 200-reflection flat-prior fallback, and the anomalous path (F± → F by merging, DANO/SIGDANO). | F, SIGF, F±, SIGF±, DANO, SIGDANO within rtol 1e-10, the rejected-reflection count identical, on every fixture including the centric and fallback ones. |
-| **7. Reports and remaining columns** | `merged.json`, the table-1 text in DIALS' layout, R-free flags (seeded; `fraction`, `max_free`, `n_shells`, lattice symmetry, relative to the complete set), and a decision on Wilson B: port mmtbx `wilson_scaling` (n_residues 200) or report a documented, simpler estimate. | `compare_scale_merge.py` passes on DIALS-scaled input for every fixture, with only FreeR_flag, the split-dependent columns (and Wilson B, if not ported) informational. xia2's regular expressions find both limits in the log. The free fraction and shell distribution match DIALS' to statistical tolerance. |
+| **7. Reports and remaining columns** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-7-reports-wilson-b-and-r-free-flags-2026-12-06)) | `merged.json`, the table-1 text in DIALS' layout, R-free flags (seeded; `fraction`, `max_free`, `n_shells`, lattice symmetry, relative to the complete set), and a decision on Wilson B: port mmtbx `wilson_scaling` (n_residues 200) or report a documented, simpler estimate. | `compare_scale_merge.py` passes on DIALS-scaled input for every fixture, with only FreeR_flag, the split-dependent columns (and Wilson B, if not ported) informational. xia2's regular expressions find both limits in the log. The free fraction and shell distribution match DIALS' to statistical tolerance. |
 | **8. Full-size acceptance** | Merge the full Helsinki `scaled.refl` (DIALS' and quicken's) and the full CcP output, against both DIALS' standalone `dials.merge` and xia2's in-process merges. Then synthetic 400k- and 2M-crystal inputs: a fixture's crystals replicated with new identifiers and noise, generated as a stream or as files. Report wall time, peak RSS, stage times and scaling with `nproc`, with and without the R-factor pass. | Helsinki and CcP: the parity checks at full size. Synthetic: within the [budgets](#budgets), with the read floor and the `.expt` parse measured on the same files, RSS flat between 400k and 2M without the R factors and 12 B per observation above that with them, the retained and re-read pass 2 bit-identical, merged intensities consistent with the source fixture's. Recorded in the parity doc. |
 | **9. Partial and incremental merges** (follow-on) | The merge state file (Design), `quicken merge` writing and reading it (`output.state=`, `input.state=`), and a `combine` step for job-array partials. Incremental adds are checked against the stored cell, space group and identifiers. | A fixture split into k parts and combined, and the same fixture added in k increments, both match the single-run merge within the parity tolerances (R factors off, or rerun as a second pass). A repeated crystal is refused. The state's size does not grow with the crystal count beyond its identifier list. |
 
@@ -262,5 +264,6 @@ keeps the state serialisable, so packet 9 adds only I/O, `combine` and the check
   measurements in a fixed period (the synthetic ccp-replicated) splits a measurement's
   copies less evenly than a random subset, and CC½ comes out lower (parity record,
   packet 4). Real data has no repeated measurements.
-- **Wilson B.** An mmtbx ML fit with a composition model. It is reported only, so a
-  documented difference is acceptable if porting proves large.
+- **Wilson B.** An mmtbx ML fit with a composition model. Ported in packet 7 (decided
+  2026-12-06: small, a 2-parameter LBFGS fit with one Chebyshev table), so table 1's
+  Wilson B row is DIALS'.

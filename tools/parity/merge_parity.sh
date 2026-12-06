@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# `quicken merge` against the DIALS merge captures (merge plan, packets 2 and 4 to 6):
-# the filtered rows, the merged intensities, the merging statistics and the
-# French-Wilson amplitudes of every fixture and entry point, and the same output for
-# any thread count.
+# `quicken merge` against the DIALS merge captures (merge plan, packets 2 and 4 to 7):
+# the filtered rows, the merged intensities, the merging statistics, the
+# French-Wilson amplitudes, the reports, Wilson B, R-free flags and the MTZ of every
+# fixture and entry point, and the same output for any thread count.
 #
 #   QUICKEN_PARITY_ROOT  the parity bundle (fixtures/<case>/merge-1 from merge_pal.py)
 #   DIALS_PYTHON         a python with numpy, h5py and hdf5plugin (any DIALS python)
@@ -25,6 +25,11 @@
 # merging.r_factors=False (every other value unchanged), merging.retain_limit=0 (the
 # R factors' second pass re-reads the input: statistics byte-identical) and, where
 # DIALS suggested a limit, merging.cut_d_min at it (the cut statistics against DIALS').
+# The outputs (compare_merge_outputs.py, packet 7): Wilson B, the log's per-shell
+# table, table 1 (where DIALS suggested a limit, from the run at it) and xia2's parse
+# of it, merged.json's scaling_tables, and the R-free flags against cctbx's lattice
+# classes; and compare_scale_merge.py on merged.mtz and merging_stats, wherever DIALS
+# wrote them, with the split-dependent columns and statistics informational.
 # Last, the CC½ fit itself on DIALS' per-shell CC½ (compare_merge_resolution.py), and
 # the French-Wilson amplitudes on DIALS' own merged intensities, to the bit
 # (compare_merge_fw.py --exact; end to end, compare_merge.py checks them within rtol 1e-10).
@@ -46,7 +51,13 @@ check() {
   for block in default 4096; do
     local extra=(); [ "$block" = default ] || extra=(merging.block_rows=$block)
     for n in 1 2 8; do
-      "$quicken" merge --nproc $n "$@" ${extra[@]+"${extra[@]}"} \
+      # The MTZ and merged.json of the default run (the MTZ's history has the date).
+      local out=(output.mtz=None)
+      if [ "$block-$n" = default-1 ]; then
+        mkdir -p "$tmp/$name-out"
+        out=(output.mtz="$tmp/$name-out/merged.mtz" output.json="$tmp/$name-out/merged.json")
+      fi
+      "$quicken" merge --nproc $n "$@" ${extra[@]+"${extra[@]}"} "${out[@]}" \
         output.checkpoints="$tmp/$name-$block-$n" > "$tmp/$name-$block-$n.log" 2>&1 ||
         { echo "  FAIL  quicken merge (block_rows=$block, nproc=$n)"; cat "$tmp/$name-$block-$n.log"; status=1; return; }
     done
@@ -63,9 +74,10 @@ check() {
   done
   # The statistics.
   local base=$tmp/$name-default-1
-  "$quicken" merge "$@" merging.r_factors=False output.checkpoints="$tmp/$name-norf" \
+  cp "$tmp/$name-default-1.log" "$tmp/$name-out/merge.log"
+  "$quicken" merge "$@" output.mtz=None merging.r_factors=False output.checkpoints="$tmp/$name-norf" \
     > "$tmp/$name-norf.log" 2>&1 || { echo "  FAIL  quicken merge (r_factors=False)"; status=1; return; }
-  "$quicken" merge "$@" merging.retain_limit=0 output.checkpoints="$tmp/$name-reread" \
+  "$quicken" merge "$@" output.mtz=None merging.retain_limit=0 output.checkpoints="$tmp/$name-reread" \
     > "$tmp/$name-reread.log" 2>&1 || { echo "  FAIL  quicken merge (retain_limit=0)"; status=1; return; }
   if grep -q 'reading the input again' "$tmp/$name-reread.log" &&
      cmp -s "$base/statistics.json" "$tmp/$name-reread/statistics.json"; then
@@ -74,19 +86,42 @@ check() {
     echo "  FAIL  R factors' second pass: re-read differs from retained"; status=1
   fi
   # DIALS' suggested limit, if any: the cut statistics at it.
-  local limit cut=()
+  local limit cut=() cut_out=()
   limit=$("$py" -c 'import json,sys; f=json.load(open(sys.argv[1]))["resolution_fits"]
 print(repr(f[0]["d_min"]) if f and f[0]["d_min"] is not None else "")' "$capture/checkpoints.json")
   if [ -n "$limit" ]; then
+    mkdir -p "$tmp/$name-cut-out"
     "$quicken" merge "$@" merging.cut_d_min="$limit" output.checkpoints="$tmp/$name-cut" \
+      output.mtz=None output.json="$tmp/$name-cut-out/merged.json" \
       > "$tmp/$name-cut.log" 2>&1 || { echo "  FAIL  quicken merge (cut_d_min)"; status=1; return; }
+    cp "$tmp/$name-cut.log" "$tmp/$name-cut-out/merge.log"
     cut=(--cut "$tmp/$name-cut")
+    cut_out=(--cut "$tmp/$name-cut-out")
   fi
   "$py" "$here/compare_merge_stats.py" "$capture" "$base" --r-factors-off "$tmp/$name-norf" \
     ${cut[@]+"${cut[@]}"} ${copies:+--copies} ${VERBOSE:+-v} > "$tmp/$name-stats.cmp" 2>&1 || status=1
   sed "s/^all /  statistics: all /" "$tmp/$name-stats.cmp"
+  # The outputs.
+  "$py" "$here/compare_merge_outputs.py" "$capture" "$base" "$tmp/$name-out" \
+    ${cut_out[@]+"${cut_out[@]}"} ${VERBOSE:+-v} > "$tmp/$name-outputs.cmp" 2>&1 || status=1
+  sed "s/^all /  outputs: all /" "$tmp/$name-outputs.cmp"
+  local dials=$capture; [ ! -d "$capture/work" ] || dials=$capture/work
+  if [ -f "$dials/merged.mtz" ]; then
+    "$py" "$here/compare_scale_merge.py" "$dials" "$tmp/$name-out" --informational "$split_items" \
+      > "$tmp/$name-mtz.cmp" 2>&1 || status=1
+    { if [ -n "${VERBOSE:-}" ]; then cat; else grep -v '^  ok \|^  info \|^merge' || true; fi; } \
+      < "$tmp/$name-mtz.cmp" | sed "s/^all /  MTZ and merging_stats: all /"
+  fi
   rm -rf "$tmp/$name"-*
 }
+
+# compare_scale_merge.py's informational items: the R-free flags (a different random
+# draw; compare_merge_outputs.py checks them), the split's columns and statistics
+# (compare_merge_stats.py checks them against DIALS' reseeded splits), and the
+# completeness, whose complete-set ties compare_merge_stats.py rules on.
+split_items=FreeR_flag,IHALF1,SIGIHALF1,IHALF2,SIGIHALF2,NHALF1,NHALF2
+split_items+=,cc_one_half,cc_one_half_significance,cc_anom,cc_anom_significance,r_split
+split_items+=,completeness,anom_completeness
 
 cell() {  # the capture's best unit cell, as a PHIL value
   "$py" -c 'import json,sys; print(",".join(repr(x) for x in json.load(open(sys.argv[1]))["best_unit_cell"]))' "$1/checkpoints.json"

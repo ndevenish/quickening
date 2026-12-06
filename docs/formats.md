@@ -380,6 +380,12 @@ every DIALS `merged.mtz` of the merge captures ([merge parity, packet 3](quicken
   `FreeR_flag`, dataset 1 `AUTOMATIC`/`XTAL`/`NATIVE` at the wavelength with the other
   columns, every `DCELL` equal to `CELL`; missing values NaN (`VALM NAN`).
   The 27 columns and types: [reduction §6](dials-reduction.md#6-merging-merge--merge_scaled_array_to_mtz_with_report_collection).
+- **What quicken puts in it** (packet 7). The same, except the title `From quicken
+  merge` and the history line `From quicken <version>, run on <date> at <time> GMT`;
+  the names come from `output.project_name`, `output.crystal_names` and
+  `output.dataset_names` (DIALS' defaults). Rows in increasing (h, k, l), as DIALS'
+  rows come out. The wavelength is the crystals' common one, or their plain mean
+  (`dials.merge` weights each crystal by its reflections, xia2 does not).
 - **Symmetry.** `SYMINF` and `SYMM` describe the first setting in gemmi's table with the
   space group's operations (`find_spacegroup_by_ops`), its operations in gemmi's
   generation order. `quicken-index`'s settings table carries gemmi's CCP4 number, point

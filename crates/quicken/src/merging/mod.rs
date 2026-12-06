@@ -24,10 +24,13 @@ mod french_wilson_tables;
 pub mod minpack;
 pub mod mtz;
 pub mod numpy_tanh;
+pub mod report;
 pub mod resolution;
+pub mod rfree;
 pub mod source;
 pub mod state;
 pub mod statistics;
+pub mod wilson;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

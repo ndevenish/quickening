@@ -281,6 +281,18 @@ impl SpaceGroup {
         Ok(smx)
     }
 
+    /// The lattice (centring) symbol of the Hall symbol: `P`, `A`, `B`, `C`,
+    /// `I`, `R`, `S`, `T` or `F`.
+    pub fn lattice_symbol(&self) -> char {
+        self.hall
+            .trim()
+            .trim_start_matches('-')
+            .chars()
+            .next()
+            .unwrap_or('P')
+            .to_ascii_uppercase()
+    }
+
     /// Whether the group contains the inversion (cctbx's `is_centric`).
     pub fn is_centric(&self) -> bool {
         let inversion = IDENTITY.map(|row| row.map(|v| -v));
