@@ -890,6 +890,5 @@ flags and the outputs 0.4 s.
   DIALS and quicken `scaled.{expt,refl}`, with the `dials.merge` directories of the
   scale parity doc's packet 7 report (`merge-dials/`, `merge-quicken/`, where those runs
   finished) and xia2's own merge output and cut, and record the comparisons here.
-- **The wall-time budget**: decide whether 2–2.5× a warm-cache floor is acceptable, or
-  shorten the reader's path (filter straight into the shard parts, without the row and
-  observation copies) and measure again.
+- **The wall-time budget**: merge plan packet 10 (lower bounds first, then the
+  optimisations they justify, or a revised budget).
