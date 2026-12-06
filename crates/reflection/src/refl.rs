@@ -12,7 +12,7 @@ use std::path::Path;
 
 use quicken_codecs::bslz4;
 use quicken_h5io::chunk::{
-    ElemType, chunk_dims, dcpl_with_filter, elem_type, filters, read_chunk, write_chunk,
+    ChunkIndex, ElemType, chunk_dims, dcpl_with_filter, elem_type, filters, read_chunk, write_chunk,
 };
 use quicken_h5io::hdf5::plist::group_create::LinkCreationOrder;
 use quicken_h5io::hdf5::types::{H5Type, VarLenUnicode};
@@ -630,8 +630,9 @@ fn read_bytes(ds: &Dataset, elem: usize) -> Result<Vec<u8>> {
 
 /// One table of a `.refl` file opened for reading row ranges of its columns, so
 /// a file larger than memory can be read block by block and from several threads
-/// at once. Only the chunks that cover a range are read; they are decompressed by
-/// the caller's thread, outside the HDF5 lock.
+/// at once. Only the chunks that cover a range are read, by positional reads of the
+/// file from each column's chunk index (built on the column's first read), and
+/// decompressed by the caller's thread: no HDF5 call, so no HDF5 lock, per chunk.
 ///
 /// Columns stored without a filter (DIALS and quicken compress every non-empty
 /// column) are read whole on first use and kept.
@@ -644,6 +645,9 @@ pub struct TableReader {
     // Keeps the file open for the datasets.
     _file: hdf5::File,
 }
+
+/// The file a [`TableReader`] reads chunks from, opened for positional reads.
+type RawFile = std::sync::Arc<std::fs::File>;
 
 impl std::fmt::Debug for TableReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -658,6 +662,10 @@ impl std::fmt::Debug for TableReader {
 struct ColumnReader {
     ds: Dataset,
     h: String,
+    /// The file, for chunk reads outside HDF5.
+    raw: RawFile,
+    /// Where the column's chunks are in `raw`; built on first read.
+    index: std::sync::OnceLock<ChunkIndex>,
     elem: ElemType,
     /// Elements per row: 1 for an `(N,)` dataset.
     cols: usize,
@@ -675,6 +683,7 @@ impl TableReader {
     pub fn open(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Self> {
         let h = path.display().to_string();
         let (file, mut groups) = open_tables(path)?;
+        let raw: RawFile = std::sync::Arc::new(std::fs::File::open(path).ctx(&h)?);
         if groups.len() != 1 {
             return Err(e(
                 &h,
@@ -692,7 +701,7 @@ impl TableReader {
             let Ok(ds) = group.dataset(&name) else {
                 continue;
             };
-            let column = ColumnReader::new(ds)?;
+            let column = ColumnReader::new(ds, raw.clone())?;
             let rows = column.ds.shape().first().copied().unwrap_or(0);
             if *nrows.get_or_insert(rows) != rows {
                 return Err(e(&column.h, "columns differ in length"));
@@ -741,7 +750,7 @@ impl TableReader {
 }
 
 impl ColumnReader {
-    fn new(ds: Dataset) -> Result<Self> {
+    fn new(ds: Dataset, raw: RawFile) -> Result<Self> {
         let h = ds.name();
         let elem = elem_type(&ds).map_err(|err| e(&h, err))?;
         let shape = ds.shape();
@@ -773,6 +782,8 @@ impl ColumnReader {
             cols: width.unwrap_or(1),
             width,
             chunk,
+            raw,
+            index: std::sync::OnceLock::new(),
             whole: std::sync::OnceLock::new(),
         })
     }
@@ -789,6 +800,11 @@ impl ColumnReader {
             let whole = self.whole.get().expect("just set");
             return Ok(whole[rows.start * row_bytes..rows.end * row_bytes].to_vec());
         };
+        if self.index.get().is_none() {
+            // A racing thread builds the same index; the first to finish is kept.
+            let _ = self.index.set(ChunkIndex::of(&self.ds).ctx(&self.h)?);
+        }
+        let index = self.index.get().expect("just set");
         let mut out = vec![0u8; rows.len() * row_bytes];
         let mut raw = Vec::new();
         let mut dec = vec![0u8; crows * ccols * elem];
@@ -803,7 +819,9 @@ impl ColumnReader {
                 } else {
                     vec![r0 as u64, c0 as u64]
                 };
-                let mask = read_chunk(&self.ds, &offset, &mut raw).ctx(&self.h)?;
+                let mask = index
+                    .read(&self.raw, &self.h, &offset, &mut raw)
+                    .ctx(&self.h)?;
                 let chunk: &[u8] = if mask & 1 != 0 {
                     &raw
                 } else {

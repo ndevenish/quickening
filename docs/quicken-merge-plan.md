@@ -102,29 +102,31 @@ the crystal count.
   buffer over its limit, below).
 - **ASU table.** Each observation maps to its ASU index and Friedel sign (`quicken-index`
   space groups, the ASU map of `scaling::groups`). The table of unique reflections is a
-  hash map keyed by ASU index that grows as indices are first seen. Only the combiner
-  (below) inserts, in block order, so growth needs no locking and slot numbers are the
-  same on every run. Nearly every unique reflection appears within the first few
-  blocks, so growth is over almost at once. d, centric flags, epsilon, the complete set
-  and the bins are computed after pass 1, from the d range of the observations that
-  passed the filter, as DIALS does. Sizing the table up front from `d_min` or the
-  detector geometry is possible (it fixes the slots before pass 1) but needs a margin
-  and an overflow path, so it is held back unless packet 8 shows growth or the combiner
-  costs time. `scaling::groups`' sorted observation index is not used: it is
-  per-observation and `u32`.
+  hash map keyed by ASU index that grows as indices are first seen. It is split into 64
+  shards by a hash of the index (Parallel, below), each grown by one thread at a time in
+  input order; at the end the reflections are put in the order of their first
+  observation, so slot numbers are the same on every run. Nearly every unique
+  reflection appears within the first few blocks, so growth is over almost at once. d,
+  centric flags, epsilon, the complete set and the bins are computed after pass 1, from
+  the d range of the observations that passed the filter, as DIALS does. Sizing the
+  table up front from `d_min` or the detector geometry is not needed (packet 8: the
+  adds cost ~35 ns per observation). `scaling::groups`' sorted observation index is not
+  used: it is per-observation and `u32`.
 - **Pass 1** accumulates, per unique reflection and Friedel sign, and for each half:
   n, Σw, ΣwI, Σw², ΣI, ΣI/σ, and the sums of squared deviations about the unweighted
-  and the weighted means (Welford's and West's updates, with the pairwise rules to
-  combine workers; a plain ΣI² cancels at multiplicities in the thousands). Normal, anomalous and half-dataset merges and σ-τ CC½
+  and the weighted means (Welford's and West's updates, observation by observation in
+  input order; a plain ΣI² cancels at multiplicities in the thousands. The pairwise
+  rules combine whole states, packet 9). Normal, anomalous and half-dataset merges and σ-τ CC½
   all come from these, so everything except the R factors needs one pass. Also, per
   reflection, the smallest and largest weight (Parity bar, σ dynamic range).
 - **Pass 2, optional**, accumulates Σ|I − ⟨I⟩| against the normal and the anomalous means
   from pass 1, for Rmerge, Rmeas and Rpim only. `merging.r_factors=False` (a quicken
   parameter; default True, as DIALS reports them) skips the pass and leaves those entries
   empty in the JSON and table 1. They say little at multiplicities in the thousands.
-  Pass 2 does not re-read the input: pass 1 keeps what it needs (the block's local
-  reflection number with the Friedel sign, and intensity: 12 B per observation, ~8 GB at 400k crystals and ~40 GB at
-  2M) in memory, block by block, and pass 2 replays that in parallel. Machines
+  Pass 2 does not re-read the input: pass 1 keeps what it needs (per shard, the
+  reflection's slot with the Friedel sign, and the intensity: 12 B per observation,
+  ~7 GB at 400k crystals and ~36 GB at 2M) in memory, and pass 2 replays each shard's
+  in parallel. Machines
   with 350 GB are in regular use, so this is the default. `merging.retain_limit` (bytes)
   bounds it. Above the limit pass 2 re-reads the input, with identical results.
 - **Half split** (`merging.split`). DIALS draws a random n/2 subset of each group
@@ -137,10 +139,9 @@ the crystal count.
   Where both signs end on an unpaired observation in the same half, the minus one
   moves to the other at the end, so each sign has n/2 within one (the anomalous
   statistics' groups) and every reflection with two or more observations has both
-  halves (the normal ones'). A block cannot know whether its first observation of a
-  sign starts a pair or completes an earlier block's, so it holds that one apart and
-  sums the rest both ways; absorbing the block in input order picks the right sums.
-  The split depends on input order only, not on block length or thread count. One
+  halves (the normal ones'). Each shard adds its observations in input order, so it
+  places each one as it comes. The split depends on input order only, not on block
+  length or thread count. One
   assignment serves the overall row, every bin, the cut statistics and IHALF/NHALF.
   `crystal` instead sends each crystal to the half a hash of its identifier picks
   (hash (file ordinal, row) where the input has no identifiers, as `group_*` tables),
@@ -157,21 +158,30 @@ the crystal count.
   to the end of its last crystal, so it holds all of a reflection's parts. The rows of a
   crystal must then be together and in `id` order, which is checked (packet 1 confirms
   it for scaled files). Workers read
-  their blocks' chunks directly (`quicken_h5io::chunk::read_chunk`) and decompress outside
-  the HDF5 lock, filter, map and reduce each block to partial sums per ASU index. One
-  combiner adds the blocks' partials into the table in input order, and records each
-  block's index-to-slot map for the retained pass-2 rows. The block
-  boundaries do not depend on `nproc`, so the result is identical for any thread count.
-  This grouping of the sums differs from DIALS' by rounding, which the tolerances allow,
-  and a different `merging.block_rows` changes the result by rounding too.
+  their blocks' chunks with positional reads of the file, from each column's chunk
+  index (read once, `quicken_h5io::chunk::ChunkIndex`; no HDF5 call per chunk, so no
+  HDF5 lock), decompress, filter, and map each observation to its ASU index, Friedel
+  sign and shard. The table's 64 shards each take their part of every block strictly
+  in input order: a worker queues its block's parts with every shard, then adds the
+  ready parts of each shard that is free; a worker that may not start its next block
+  yet adds other blocks' parts meanwhile. So every reflection's observations are added
+  one by one in input order, as a single-threaded merge adds them: the result is
+  identical for any thread count and any `merging.block_rows`, and differs from DIALS'
+  (which sums in its own order) by rounding, which the tolerances allow. (Packets 2 to
+  7 reduced each block to partial sums and added those in a serial combiner. On data
+  like Helsinki a block holds about one observation per reflection, so the reduction
+  saved nothing and the combiner did one add per observation on one thread: packet 8.)
   Counters are `u64`. Workers may run at most 2 × `nproc` + 2 blocks ahead of the
-  combiner, which bounds the memory beyond the table: at the default block length a
-  block in flight is at most ~50 MB (decoded columns, filtered rows and its sums), so
-  ~1.7 GB at `nproc=16`. An input file is open only while its blocks are being read
+  last block every shard has added, which bounds the memory beyond the table: at the
+  default block length a block in flight is ~20 MB (decoded columns, filtered and
+  mapped observations), so ~0.7 GB at `nproc=16` (packet 8: 2.5 GiB peak at
+  `nproc=64` without the R factors). An input file is open only while its blocks are being read
   (HDF5 holds megabytes per open file, and xia2 passes one group table per input).
 - **Per-crystal data.** Only the unit cells (for the median cell), space groups and
-  identifiers are read from each `.expt`, streaming, before pass 1 (the filter needs d
-  from the median cell). Fail clearly if the space groups differ.
+  identifiers are kept from each `.expt`, parsed before pass 1 (the filter needs d from
+  the median cell); the other models are skipped while parsing. Each file is read whole
+  into memory and parsed from there, several times faster than from a stream, and freed
+  before pass 1 (packet 8). Fail clearly if the space groups differ.
 - **Merge state as a file (partial and incremental merges).** Pass 1's per-reflection
   sums are the whole merge state (~210 MB per million unique reflections, whatever the
   crystal count), and they combine exactly as workers' partials do. So packet 2 keeps
@@ -236,7 +246,7 @@ buffer. So the limit is one streaming read of the input, plus the `.expt` parse.
 | **5. Resolution estimate** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-5-resolution-estimate-2026-12-06)) | `resolution_cc_half(limit=0.3)` (DIALS `util/resolution_analysis.py`) and the cut statistics at the suggested limit when it is > 0.005 Å inside the data, rebinned from the per-reflection sums. | Fed DIALS' per-bin CC½, the suggested d_min is within rtol 1e-8. End to end, within packet 1's spread. Cut statistics as in packet 4, and a fixture where the fit fails (DIALS logs and omits the column). |
 | **6. French–Wilson and DANO** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-6-frenchwilson-amplitudes-2026-12-06)) | DIALS' `french_wilson` (`algorithms/merging/french_wilson.py`): binning, expected intensities, acentric and centric posterior moments, the < 200-reflection flat-prior fallback, and the anomalous path (F± → F by merging, DANO/SIGDANO). | F, SIGF, F±, SIGF±, DANO, SIGDANO within rtol 1e-10, the rejected-reflection count identical, on every fixture including the centric and fallback ones. |
 | **7. Reports and remaining columns** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-7-reports-wilson-b-and-r-free-flags-2026-12-06)) | `merged.json`, the table-1 text in DIALS' layout, R-free flags (seeded; `fraction`, `max_free`, `n_shells`, lattice symmetry, relative to the complete set), and a decision on Wilson B: port mmtbx `wilson_scaling` (n_residues 200) or report a documented, simpler estimate. | `compare_scale_merge.py` passes on DIALS-scaled input for every fixture, with only FreeR_flag, the split-dependent columns (and Wilson B, if not ported) informational. xia2's regular expressions find both limits in the log. The free fraction and shell distribution match DIALS' to statistical tolerance. |
-| **8. Full-size acceptance** | Merge the full Helsinki `scaled.refl` (DIALS' and quicken's) and the full CcP output, against both DIALS' standalone `dials.merge` and xia2's in-process merges. Then synthetic 400k- and 2M-crystal inputs: a fixture's crystals replicated with new identifiers and noise, generated as a stream or as files. Report wall time, peak RSS, stage times and scaling with `nproc`, with and without the R-factor pass. | Helsinki and CcP: the parity checks at full size. Synthetic: within the [budgets](#budgets), with the read floor and the `.expt` parse measured on the same files, RSS flat between 400k and 2M without the R factors and 12 B per observation above that with them, the retained and re-read pass 2 bit-identical, merged intensities consistent with the source fixture's. Recorded in the parity doc. |
+| **8. Full-size acceptance** (synthetic part done 2026-12-06; full Helsinki/CcP on PAL and the wall-time budget open: [parity record](quicken-merge-parity.md#packet-8-full-size-acceptance-2026-12-06)) | Merge the full Helsinki `scaled.refl` (DIALS' and quicken's) and the full CcP output, against both DIALS' standalone `dials.merge` and xia2's in-process merges. Then synthetic 400k- and 2M-crystal inputs: a fixture's crystals replicated with new identifiers and noise, generated as a stream or as files. Report wall time, peak RSS, stage times and scaling with `nproc`, with and without the R-factor pass. | Helsinki and CcP: the parity checks at full size. Synthetic: within the [budgets](#budgets), with the read floor and the `.expt` parse measured on the same files, RSS flat between 400k and 2M without the R factors and 12 B per observation above that with them, the retained and re-read pass 2 bit-identical, merged intensities consistent with the source fixture's. Recorded in the parity doc. |
 | **9. Partial and incremental merges** (follow-on) | The merge state file (Design), `quicken merge` writing and reading it (`output.state=`, `input.state=`), and a `combine` step for job-array partials. Incremental adds are checked against the stored cell, space group and identifiers. | A fixture split into k parts and combined, and the same fixture added in k increments, both match the single-run merge within the parity tolerances (R factors off, or rerun as a second pass). A repeated crystal is refused. The state's size does not grow with the crystal count beyond its identifier list. |
 
 Packets 2 and 3 can run in parallel. Packet 4 needs 2. Packets 5 and 6 need 4 (5 reuses
@@ -248,14 +258,16 @@ keeps the state serialisable, so packet 9 adds only I/O, `combine` and the check
 - **Reading is the cost.** With the arithmetic reduced to sums, time is decompressing and
   filtering the input: ~160 GB of `scaled.refl` at 400k crystals. Read only the merge columns
   and parallelise by row block. The input is read once: pass 2 replays the retained buffer
-  unless that exceeds `merging.retain_limit`. Measure both paths in packet 8.
+  unless that exceeds `merging.retain_limit`. Packet 8 measured both paths, and found the
+  HDF5 chunk lookup, not decompression, limiting the read (parity record, packet 8).
 - **The `.expt` at millions of crystals.** A scaled `.expt` carries a scaling model per
-  crystal, so at 2M crystals it is many GB of JSON read before any reflection. Measure
-  it in packet 8. If it matters, skip the models while parsing or parallelise it.
-- **The combiner.** It is serial and handles every block's partials. Where a block has
-  few repeats of each reflection it does nearly one add per observation. Measure it in
-  packet 8. If it limits scaling, split the table by a hash of the ASU index and give
-  each worker one part, or size the table up front (Design, ASU table).
+  crystal, so at 2M crystals it is many GB of JSON read before any reflection. Packet 8:
+  parsed from memory at ~0.9 GB/s, the models skipped; under a fifth of the merge at
+  400k and 2M crystals.
+- **The combiner** (resolved in packet 8). It was serial and, where a block has few
+  repeats of each reflection, did nearly one add per observation: ~7M observations per
+  second whatever the thread count. The table is now split by a hash of the ASU index
+  and the shards add in parallel (Design, Parallel).
 - **iotbx definitions.** The statistics have many small conventions (bins at the edges,
   centric handling in CCano, which σ ⟨I/σ⟩ uses, which mean Rmerge uses). Port each from
   the source, not from descriptions, and pin each with a fixture value.

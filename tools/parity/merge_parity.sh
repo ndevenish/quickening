@@ -17,7 +17,7 @@
 # For each capture, quicken runs with the capture's settings at the default block
 # length and at merging.block_rows=4096 (many blocks, so the combiner is exercised),
 # each on 1, 2 and 8 threads. The checkpoint directories must be byte-identical across
-# thread counts, and each block length must pass compare_merge.py.
+# thread counts and block lengths, and each block length must pass compare_merge.py.
 #
 # The statistics (compare_merge_stats.py, default block length): split-independent
 # values against DIALS', split-dependent ones against DIALS' reseeded splits, the half
@@ -72,6 +72,15 @@ check() {
     grep -v 'Warning' "$tmp/$name-$block.cmp" | sed "s/^all /  block_rows=$block: all /" |
       { if [ -n "${VERBOSE:-}" ]; then cat; else grep -v '^  ok \|^/' || true; fi; }
   done
+  # Observations are added one by one in input order (packet 8): the block length
+  # changes nothing but the recorded setting.
+  if diff -rq -x checkpoints.json "$tmp/$name-default-1" "$tmp/$name-4096-1" > /dev/null &&
+     cmp -s <(grep -v '"block_rows"' "$tmp/$name-default-1/checkpoints.json") \
+            <(grep -v '"block_rows"' "$tmp/$name-4096-1/checkpoints.json"); then
+    [ -z "${VERBOSE:-}" ] || echo "  ok    block_rows=4096 identical to the default"
+  else
+    echo "  FAIL  block_rows=4096 differs from the default"; status=1
+  fi
   # The statistics.
   local base=$tmp/$name-default-1
   cp "$tmp/$name-default-1.log" "$tmp/$name-out/merge.log"

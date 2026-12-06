@@ -20,7 +20,7 @@ use quicken::merging::rfree;
 use quicken::merging::source::{GroupSource, ScaledSource, Source};
 use quicken::merging::state::{Merged, Resolution, STATE_VERSION, Selection, Split, State};
 use quicken::merging::statistics::{self, CompleteSet, Query, Settings, Statistics};
-use quicken::merging::{Accumulated, Retained, accumulate, crystals, deviations, wilson};
+use quicken::merging::{Accumulated, accumulate, crystals, deviations, wilson};
 use quicken_index::scale_asu;
 use quicken_index::symmetry::SpaceGroup;
 use quicken_reflection::mtz::MtzDataset;
@@ -211,6 +211,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         split_seed: params.merging.split_seed,
     };
     let block_rows = params.merging.block_rows;
+    let open = Instant::now();
     let mut sources: Vec<Box<dyn Source>> = Vec::with_capacity(pairs.len());
     for (ordinal, ((_, refl), pair_identifiers)) in pairs.iter().zip(&per_pair).enumerate() {
         sources.push(if GroupSource::matches(refl)? {
@@ -231,6 +232,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         });
     }
     let keep = !params.output.checkpoints.is_empty();
+    let open_s = open.elapsed().as_secs_f64();
     let pass = Instant::now();
     let retain = params
         .merging
@@ -242,6 +244,8 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         observed_d_star_sq,
         kept,
         retained,
+        shard_slots,
+        timing,
     } = accumulate(
         &sources,
         asu,
@@ -252,6 +256,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         retain,
     )?;
     let pass_s = pass.elapsed().as_secs_f64();
+    info!(
+        "First pass {pass_s:.2} s: reading {:.2} s, mapping {:.2} s, adding {:.2} s, waiting or \
+         helping {:.2} s (summed over {threads} thread(s)); keeping {:.2} s, ordering {:.2} s",
+        timing.read_s, timing.map_s, timing.add_s, timing.wait_s, timing.keep_s, timing.finish_s
+    );
 
     let state = State {
         version: STATE_VERSION,
@@ -321,14 +330,18 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     // Pass 2, for the R factors.
     let pass2 = Instant::now();
     let pass2_how = match &retained {
-        Some(r) => format!(
-            "from {:.1} MB kept by the first",
-            r.iter().map(Retained::bytes).sum::<usize>() as f64 / 1e6
-        ),
+        Some(r) => format!("from {:.1} MB kept by the first", r.bytes() as f64 / 1e6),
         None => "reading the input again".into(),
     };
     let devs = if params.merging.r_factors {
-        let d = deviations(&sources, asu, &state.table, retained.as_deref(), threads)?;
+        let d = deviations(
+            &sources,
+            asu,
+            &state.table,
+            &shard_slots,
+            retained.as_ref(),
+            threads,
+        )?;
         info!(
             "R factors: second pass {pass2_how}, {:.2} s",
             pass2.elapsed().as_secs_f64()
@@ -337,6 +350,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     } else {
         None
     };
+    let pass2_s = pass2.elapsed().as_secs_f64();
     drop(retained);
     drop(sources);
 
@@ -382,6 +396,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     };
     let fw_s = fw_start.elapsed().as_secs_f64();
 
+    let outputs = Instant::now();
     // The Wilson B, of the intensities French–Wilson took.
     let cell = state.cell()?;
     let merged_normal = state.merged(false, resolution)?;
@@ -537,8 +552,10 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         info!("Checkpoints written to {}", dir.display());
     }
     info!(
-        "Time: crystals {crystals_s:.2} s, reflections {pass_s:.2} s on {threads} thread(s), \
-         statistics {stats_s:.2} s, amplitudes {fw_s:.2} s, total {:.2} s{}",
+        "Time: crystals {crystals_s:.2} s, opening {open_s:.2} s, first pass {pass_s:.2} s and \
+         second pass {pass2_s:.2} s on {threads} thread(s), statistics {stats_s:.2} s, \
+         amplitudes {fw_s:.2} s, Wilson B, R-free flags and outputs {:.2} s, total {:.2} s{}",
+        outputs.elapsed().as_secs_f64(),
         start.elapsed().as_secs_f64(),
         machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
     );

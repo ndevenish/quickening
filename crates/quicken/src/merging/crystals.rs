@@ -3,8 +3,6 @@
 //! (scaling models, detectors, scans, profiles) is skipped while parsing, not
 //! built and dropped.
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -59,9 +57,12 @@ struct Beam {
 
 /// Read the summary of the experiment list at `path`.
 pub fn read(path: &Path) -> Result<Summary, String> {
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let list: List = serde_json::from_reader(BufReader::with_capacity(1 << 20, file))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    // Parsing from memory is several times faster than from a reader (packet 8:
+    // 0.70 GB of a 400k-crystal `.expt`). The bytes are freed once parsed.
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let list: List =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    drop(bytes);
     summarise(list).map_err(|e| format!("{}: {e}", path.display()))
 }
 

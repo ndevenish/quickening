@@ -8,9 +8,7 @@ use hdf5::Dataset;
 use hdf5::dataset::DatasetCreate;
 use hdf5::types::{IntSize, TypeDescriptor};
 use hdf5_sys::h5::{hsize_t, htri_t};
-use hdf5_sys::h5d::{
-    H5D_layout_t, H5Dget_chunk_info_by_coord, H5Dget_create_plist, H5Dread_chunk, H5Dwrite_chunk,
-};
+use hdf5_sys::h5d::{H5D_layout_t, H5Dget_create_plist, H5Dread_chunk, H5Dwrite_chunk};
 use hdf5_sys::h5i::hid_t;
 use hdf5_sys::h5p::{
     H5P_DEFAULT, H5Pclose, H5Pget_chunk, H5Pget_filter2, H5Pget_layout, H5Pget_nfilters,
@@ -188,22 +186,31 @@ pub fn filters(ds: &Dataset) -> Result<Vec<Filter>> {
     })
 }
 
+unsafe extern "C" {
+    /// `H5Dget_chunk_storage_size` (HDF5 ≥ 1.10.2), which hdf5-sys does not bind.
+    fn H5Dget_chunk_storage_size(
+        dset_id: hid_t,
+        offset: *const hsize_t,
+        chunk_nbytes: *mut hsize_t,
+    ) -> hdf5_sys::h5::herr_t;
+}
+
 /// Read the stored (still filtered) bytes of the chunk at element offset `offset` into
 /// `buf`, bypassing the filter pipeline. Returns the chunk's filter mask: bit `i` set
 /// means filter `i` was skipped when the chunk was written.
+///
+/// The chunk's size comes from `H5Dget_chunk_storage_size`, a lookup in the chunk
+/// index. (`H5Dget_chunk_info_by_coord` would also give the mask, but in HDF5 2.2 it
+/// walks every chunk of the dataset: 0.13 ms a call at 4,620 chunks, under the
+/// library lock, which made reading a large `.refl` slower the more threads read it.)
 pub fn read_chunk(ds: &Dataset, offset: &[u64], buf: &mut Vec<u8>) -> Result<u32> {
     hdf5::sync::sync(|| {
         let mut mask: c_uint = 0;
-        let mut addr = 0;
         let mut size: hsize_t = 0;
         let off: Vec<hsize_t> = offset.to_vec();
-        let r = unsafe {
-            H5Dget_chunk_info_by_coord(ds.id(), off.as_ptr(), &mut mask, &mut addr, &mut size)
-        };
-        if r < 0 {
-            return Err(err(ds.name(), format!("no chunk info at {offset:?}")));
-        }
-        if addr == hdf5_sys::h5::HADDR_UNDEF {
+        // HDF5 fails, or gives 0 bytes, for a chunk never written.
+        let r = unsafe { H5Dget_chunk_storage_size(ds.id(), off.as_ptr(), &mut size) };
+        if r < 0 || size == 0 {
             return Err(err(
                 ds.name(),
                 format!("chunk at {offset:?} is not written"),
@@ -230,6 +237,117 @@ pub fn read_chunk(ds: &Dataset, offset: &[u64], buf: &mut Vec<u8>) -> Result<u32
         buf.truncate(bufsize);
         Ok(mask)
     })
+}
+
+/// Where each stored chunk of a dataset is in its file, so chunks can be read with
+/// positional reads of the file and no HDF5 call: many threads at once, outside the
+/// library lock ([`ChunkIndex::read`]).
+#[derive(Debug, Clone, Default)]
+pub struct ChunkIndex {
+    /// Chunk offset (elements) → (file address, stored bytes, filter mask).
+    chunks: std::collections::HashMap<Vec<u64>, (u64, u64, u32)>,
+}
+
+/// [`ChunkIndex::of`]'s visitor data: the rank, and per chunk (offset, address,
+/// size, filter mask).
+type Found = (usize, Vec<(Vec<u64>, u64, u64, u32)>);
+
+impl ChunkIndex {
+    /// The index of every written chunk of `ds`, from one pass over its chunk index
+    /// (`H5Dchunk_iter`). Addresses are absolute file offsets (the user block added).
+    pub fn of(ds: &Dataset) -> Result<ChunkIndex> {
+        unsafe extern "C" fn visit(
+            offset: *const hsize_t,
+            filter_mask: c_uint,
+            addr: hdf5_sys::h5::haddr_t,
+            size: hsize_t,
+            data: *mut std::ffi::c_void,
+        ) -> std::ffi::c_int {
+            let (rank, out) = unsafe { &mut *data.cast::<Found>() };
+            let offset = unsafe { std::slice::from_raw_parts(offset, *rank) }.to_vec();
+            out.push((offset, addr, size, filter_mask));
+            0
+        }
+        hdf5::sync::sync(|| {
+            let rank = ds.ndim();
+            let mut found: Found = (rank, Vec::new());
+            let r = unsafe {
+                hdf5_sys::h5d::H5Dchunk_iter(
+                    ds.id(),
+                    H5P_DEFAULT,
+                    Some(visit),
+                    (&raw mut found).cast(),
+                )
+            };
+            if r < 0 {
+                return Err(err(ds.name(), "cannot list the chunks"));
+            }
+            let base = user_block(ds)?;
+            Ok(ChunkIndex {
+                chunks: found
+                    .1
+                    .into_iter()
+                    .map(|(offset, addr, size, mask)| (offset, (base + addr, size, mask)))
+                    .collect(),
+            })
+        })
+    }
+
+    /// The number of chunks.
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Read the stored bytes of the chunk at element offset `offset` from `file` (the
+    /// dataset's file, opened for reading) into `buf`; returns its filter mask, as
+    /// [`read_chunk`].
+    pub fn read(
+        &self,
+        file: &std::fs::File,
+        name: &str,
+        offset: &[u64],
+        buf: &mut Vec<u8>,
+    ) -> Result<u32> {
+        use std::os::unix::fs::FileExt;
+        let &(addr, size, mask) = self
+            .chunks
+            .get(offset)
+            .ok_or_else(|| err(name, format!("chunk at {offset:?} is not written")))?;
+        buf.resize(size as usize, 0);
+        file.read_exact_at(buf, addr)
+            .map_err(|e| err(name, format!("reading the chunk at {offset:?}: {e}")))?;
+        Ok(mask)
+    }
+}
+
+/// The size of the user block of `ds`'s file: the base of its addresses.
+fn user_block(ds: &Dataset) -> Result<u64> {
+    use hdf5_sys::h5f::{H5Fclose, H5Fget_create_plist};
+    let file = unsafe { hdf5_sys::h5i::H5Iget_file_id(ds.id()) };
+    if file < 0 {
+        return Err(err(ds.name(), "cannot find the dataset's file"));
+    }
+    let fcpl = unsafe { H5Fget_create_plist(file) };
+    let mut size: hsize_t = 0;
+    let r = if fcpl < 0 {
+        -1
+    } else {
+        unsafe { hdf5_sys::h5p::H5Pget_userblock(fcpl, &mut size) }
+    };
+    unsafe {
+        if fcpl >= 0 {
+            H5Pclose(fcpl);
+        }
+        H5Fclose(file);
+    }
+    if r < 0 {
+        return Err(err(ds.name(), "cannot read the file's user block size"));
+    }
+    Ok(size)
 }
 
 /// Write already-filtered bytes as the chunk at element offset `offset`, bypassing the

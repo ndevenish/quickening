@@ -753,3 +753,143 @@ significance, Rsplit, and the completeness (packet 4's complete-set ties, ruled 
 - **The MTZ wavelength** is the crystals' common one, or their plain mean (xia2's);
   `dials.merge` weights each crystal by its reflections. The two agree whenever the
   wavelengths do, as on every fixture.
+
+## Packet 8: full-size acceptance (2026-12-06)
+
+**Status**: the synthetic 400k- and 2M-crystal runs are done (this machine: 72-core
+aarch64, 573 GB). The full Helsinki and CcP merges against DIALS' standalone and xia2's
+merges need the PAL data and are **not yet run**: `tools/parity/merge_full.sh` is the
+command (below).
+
+### What changed in quicken
+
+Packet 8's first measurement (400k crystals, 605M rows) found pass 1 at 84 s whatever
+the thread count, against a 2.3 s read floor, and the read floor itself getting slower
+with more threads. Three fixes, each in the plan's Design:
+
+- **Chunk reads.** `quicken_h5io::chunk::read_chunk` asked HDF5 for each chunk's size
+  with `H5Dget_chunk_info_by_coord`, which in HDF5 2.2 walks the dataset's whole chunk
+  index: 0.002 ms a call at 45 chunks, 0.13 ms at 4,620, under the library lock. It now
+  uses `H5Dget_chunk_storage_size` (constant time). And `TableReader` no longer calls
+  HDF5 per chunk at all: each column lists its chunks once (`ChunkIndex`, one
+  `H5Dchunk_iter` pass) and reads them with positional reads of the file, outside the
+  lock. 400k read floor, 8 / 32 / 64 threads: 49 / 140 / 140 s → 6.3 / 2.3 / 2.9 s.
+- **Pass 1 without a serial combiner.** Packets 2–7 reduced each block to partial sums
+  and added them in one combiner thread. A 131k-row block of Helsinki-like data holds
+  about one observation per reflection, so the reduction saved nothing and the combiner
+  did one add per observation: ~7M observations/s, on one thread. Now workers only
+  read, filter and map each observation to its ASU index and one of 64 shards (a hash
+  of the index); each shard adds its parts of the blocks strictly in input order, the
+  shards in parallel (merge plan, Design, "Parallel from the start"). Observations are
+  added one by one in input order, so the result no longer depends on
+  `merging.block_rows` either; `merge_parity.sh` now checks that the checkpoints are
+  byte-identical across block lengths as well as thread counts. The sums are grouped
+  differently from packets 2–7 (sequentially rather than per block), which changed
+  results by rounding only: every packet 1–7 check passes as before (`merge_parity.sh`:
+  "all captures match").
+- **The `.expt` parse** reads the file into memory and parses from there:
+  `serde_json::from_reader` took 2.0 s for the 400k `.expt` (0.70 GB), `from_slice`
+  0.8 s.
+
+The retained second-pass input is now exactly 12 bytes per observation (per shard:
+slot and sign, intensity), with no per-block maps, and replays in well under a second.
+
+### Synthetic inputs
+
+`crates/quicken/examples/merge_synthetic.rs` copies a fixture's crystals under new
+identifiers (`<id>-c<k>`), adds N(0, σ²) to `intensity.scale.value` (a hash of seed,
+copy and row), and writes one `.refl` with only the merge columns and one `.expt` (the
+per-experiment crystal, profile and scaling models copied, indented as dxtbx writes;
+1.76 kB per experiment against the fixture's 2.4 kB). Source: helsinki-error-fit (192
+crystals, 290,531 rows, 285,299 merged observations; full Helsinki has 1,631 rows per
+crystal, the fixture 1,513).
+
+| Input | Copies | Crystals | Rows | `.refl` | `.expt` | Generated in |
+|---|---:|---:|---:|---:|---:|---:|
+| syn400k | 2,084 | 400,128 | 605,466,604 | 18.2 GB | 0.70 GB | 71 s |
+| syn2m | 10,417 | 2,000,064 | 3,026,461,427 | 90.6 GB | 3.52 GB | 352 s |
+
+Merged over all copies, each reflection is the fixture's mean plus noise of variance
+1/Σw, so `tools/parity/compare_merge_synthetic.py` checks N = copies × the fixture's,
+σ = the fixture's / √copies, and (I − the fixture's I)/σ a standard normal, for IMEAN
+and I(±). Neither input is in the parity bundle: regenerate with
+
+```bash
+F=$QUICKEN_PARITY_ROOT/fixtures/helsinki-error-fit/run-1
+target/release/examples/merge_synthetic $F/scaled.expt $F/scaled.refl syn400k 2084
+target/release/examples/merge_synthetic $F/scaled.expt $F/scaled.refl syn2m 10417
+quicken merge $F/scaled.{expt,refl} partiality_threshold=0.25 combine_partials=False \
+  output.mtz=fixture/merged.mtz
+PY=~/dist/conda_base/bin/python tools/parity/merge_bench.sh syn400k fixture/merged.mtz bench400k 1 8 16 32 64
+PY=~/dist/conda_base/bin/python tools/parity/merge_bench.sh syn2m fixture/merged.mtz bench2m 16 32 64
+```
+
+`merge_bench.sh` measures the read floor (`examples/merge_read_floor.rs`: the merge
+columns of every block, read and decoded through `TableReader` on the same threads and
+blocks, nothing else) and the merge with the R factors at each thread count, then
+without them and with the second pass re-reading the input at the last, and checks
+`merged.json` identical across thread counts and between the two second passes. Both
+inputs fit in the page cache, and the script reads them once first, so these are
+warm-cache numbers: the floor is decompression, not I/O.
+
+### Results: synthetic inputs
+
+`merge_bench.sh` logs: `bench400k.log`, `bench2m.log`. Settings as xia2
+(`partiality_threshold=0.25 combine_partials=False`), R factors on unless stated.
+"Merge" is the whole command less the `.expt` parse (which the budget counts
+separately); "pass 1" is the first pass alone.
+
+| Input | Threads | Read floor | Pass 1 | Merge | Merge / floor | `.expt` parse | Peak RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| syn400k | 1 | 48.1 s | 95.2 s | 97.2 s | 2.0 | 0.82 s | 7.7 GiB |
+| | 8 | 6.40 s | 13.0 s | 14.1 s | 2.2 | 0.84 s | 8.2 GiB |
+| | 16 | 3.60 s | 7.64 s | 8.60 s | 2.4 | 0.80 s | 8.3 GiB |
+| | 32 | 2.71 s | 4.69 s | 5.64 s | 2.1 | 0.82 s | 8.7 GiB |
+| | 64 | 2.85 s | 5.17 s | 6.11 s | 2.1 | 0.80 s | 9.6 GiB |
+| | 64, no R factors | | 3.89 s | 4.68 s | 1.6 | 0.80 s | 2.5 GiB |
+| | 64, pass 2 re-read | | 4.36 s | 10.96 s | 3.8 | 0.79 s | 5.0 GiB |
+| syn2m | 16 | 16.3 s | 34.3 s | 36.9 s | 2.3 | 4.28 s | 36.0 GiB |
+| | 32 | 9.73 s | 21.4 s | 23.9 s | 2.5 | 4.12 s | 35.9 GiB |
+| | 64 | 8.52 s | 18.4 s | 20.7 s | 2.4 | 4.26 s | 38.5 GiB |
+| | 64, no R factors | | 16.4 s | 18.4 s | 2.2 | 4.14 s | 3.8 GiB |
+| | 64, pass 2 re-read | | 16.3 s | 38.4 s | 4.5 | 4.10 s | 6.0 GiB |
+
+The other stages are small and do not grow with the input: opening the `.refl` 0.2 s
+(400k) and 1.4 s (2M: the identifier map), pass 2 from the retained buffer 0.06–1.1 s
+(400k) and 0.16–0.36 s (2M), statistics 0.2 s, French–Wilson 0.03 s, Wilson B, R-free
+flags and the outputs 0.4 s.
+
+- **Correctness.** `merged.json` is byte-identical across every thread count (1 to 64
+  at 400k, 16 to 64 at 2M), and between the retained and re-read second passes. The
+  merged intensities against the fixture's (`compare_merge_synthetic.py`): the same
+  143,552 reflections (98,463 and 95,470 per Friedel sign); N exactly copies × the
+  fixture's; σ the fixture's / √copies within 1.05e-7 (the MTZ's float32); the noise
+  z-scores of IMEAN, I(+) and I(−) mean within ±0.004 and sd within 1 ± 0.0033 at both
+  sizes. All pass.
+- **The retained buffer is 12 bytes per observation exactly**: 7,134.8 MB for 594.6M
+  observations, 35,663.5 MB for 2,972M. With it the peak is that plus 1–3 GB.
+- **Without the R factors the peak is 2.5 GiB at 400k and 3.8 GiB at 2M**: under the
+  8 GB budget, but not flat. Unattributed so far; the 2M `.expt` (3.5 GB, held whole
+  while it is parsed, before pass 1) is the likely difference.
+- **The wall-time budget (1.5× the read floor) is not met** at any thread count: the
+  merge is 2.0–2.5× a warm-cache floor (1.6× without the R factors at 400k). The work
+  beyond the read is mapping (~30–40 ns per observation) and adding to the shards
+  (~25–35 ns), both parallel; at 32 and 64 threads the merge's own reads also cost
+  ~1.5× the floor's per row (filtered rows and observations are copied twice more,
+  competing for memory bandwidth). The floor here is decompression from the page
+  cache (2–3 GB/s of compressed `.refl` at 32 threads); from production storage it
+  would be I/O and the ratio smaller. In absolute terms the merge is far inside the
+  plan's estimate (3 min at 400k and 15 min at 2M on 16 threads): 9.4 s and 41 s.
+- **Thread scaling** stops at 32: neither the floor nor the merge is faster on 64.
+- **The `.expt` parse** is 0.8 s at 400k and 4.2 s at 2M (0.85 GB/s): a sixth of the
+  merge, not more.
+
+### Not yet done
+
+- **Full Helsinki and CcP** (PAL): run `tools/parity/merge_full.sh` on each job's
+  DIALS and quicken `scaled.{expt,refl}`, with the `dials.merge` directories of the
+  scale parity doc's packet 7 report (`merge-dials/`, `merge-quicken/`, where those runs
+  finished) and xia2's own merge output and cut, and record the comparisons here.
+- **The wall-time budget**: decide whether 2–2.5× a warm-cache floor is acceptable, or
+  shorten the reader's path (filter straight into the shard parts, without the row and
+  observation copies) and measure again.
