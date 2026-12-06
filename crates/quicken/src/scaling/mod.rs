@@ -94,13 +94,35 @@ fn unit_cell_parameters(crystal: &serde_json::Value) -> Result<[f64; 6], String>
 
 /// The unit cell parameters of real-space vectors `a, b, c`, as dxtbx's
 /// `Crystal::set_unit_cell` computes them: the vector lengths, and the angles
-/// as `rad_as_deg(acos(dot / (|u| |v|)))`, unclamped.
+/// as `rad_as_deg(acos(dot / (|u| |v|)))`, unclamped. The dot products are the
+/// plain left-to-right sums (an x86-64 dxtbx); [`dxtbx_unit_cell_from_vectors`]
+/// follows the platform.
 pub fn unit_cell_from_vectors(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 6] {
+    cell_from_vectors(a, b, c, false)
+}
+
+/// [`unit_cell_from_vectors`] as dxtbx computes it on this platform: scitbx's
+/// `vec3` dot product (`result += lhs[i] * rhs[i]` from zero) is contracted by
+/// GCC into `fma(z, z', fma(y, y', x·x'))` on linux-aarch64, so the lengths and
+/// angles can differ from the plain sums in the last bit (merge parity record,
+/// packets 2 and 6). The merge uses this: French–Wilson's bins are sensitive
+/// to the median cell's last bit.
+pub fn dxtbx_unit_cell_from_vectors(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 6] {
+    cell_from_vectors(a, b, c, cfg!(target_arch = "aarch64"))
+}
+
+fn cell_from_vectors(a: [f64; 3], b: [f64; 3], c: [f64; 3], fused: bool) -> [f64; 6] {
     let pi_180 = f64::atan(1.0) / 45.0;
-    let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let dot = |u: [f64; 3], v: [f64; 3]| -> f64 {
+        if fused {
+            u[2].mul_add(v[2], u[1].mul_add(v[1], u[0] * v[0]))
+        } else {
+            u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+        }
+    };
+    let length = |v: [f64; 3]| dot(v, v).sqrt();
     let angle = |u: [f64; 3], v: [f64; 3]| -> f64 {
-        let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-        f64::acos(dot / (length(u) * length(v))) / pi_180
+        f64::acos(dot(u, v) / (length(u) * length(v))) / pi_180
     };
     [
         length(a),
@@ -448,6 +470,21 @@ impl<'a> Input<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dxtbx_cell_follows_the_platform() {
+        // A length whose fused and plain sums of squares differ in the last bit.
+        let a = [-83.8520582344, 32.3665579884, 88.3308737144];
+        let (b, c) = ([0.0, 50.0, 0.0], [0.0, 0.0, 60.0]);
+        assert_eq!(unit_cell_from_vectors(a, b, c)[0], 126.0202562975927);
+        let want = if cfg!(target_arch = "aarch64") {
+            126.02025629759268
+        } else {
+            126.0202562975927
+        };
+        assert_eq!(dxtbx_unit_cell_from_vectors(a, b, c)[0], want);
+        assert_eq!(dxtbx_unit_cell_from_vectors(b, c, a)[1], 60.0);
+    }
 
     #[test]
     fn cuts_precede_partial_combination_and_fit_selection() {

@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# `quicken merge` against the DIALS merge captures (merge plan, packets 2 and 4): the
-# filtered rows, the merged intensities and the merging statistics of every fixture and
-# entry point, and the same output for any thread count.
+# `quicken merge` against the DIALS merge captures (merge plan, packets 2 and 4 to 6):
+# the filtered rows, the merged intensities, the merging statistics and the
+# French-Wilson amplitudes of every fixture and entry point, and the same output for
+# any thread count.
 #
 #   QUICKEN_PARITY_ROOT  the parity bundle (fixtures/<case>/merge-1 from merge_pal.py)
 #   DIALS_PYTHON         a python with numpy, h5py and hdf5plugin (any DIALS python)
 #   QUICKEN              the quicken binary (default: target/debug/quicken)
 #   QUICKEN_FIT          the merge_resolution example (default:
 #                        target/debug/examples/merge_resolution)
+#   QUICKEN_FW           the merge_french_wilson example (default:
+#                        target/debug/examples/merge_french_wilson)
 #   VERBOSE=1            print every check, not only failures and the summaries
 #   ONLY                 the fixtures to run (default: all)
 #
@@ -22,11 +25,14 @@
 # merging.r_factors=False (every other value unchanged), merging.retain_limit=0 (the
 # R factors' second pass re-reads the input: statistics byte-identical) and, where
 # DIALS suggested a limit, merging.cut_d_min at it (the cut statistics against DIALS').
-# Last, the CC½ fit itself on DIALS' per-shell CC½ (compare_merge_resolution.py).
+# Last, the CC½ fit itself on DIALS' per-shell CC½ (compare_merge_resolution.py), and
+# the French-Wilson amplitudes on DIALS' own merged intensities, to the bit
+# (compare_merge_fw.py --exact; end to end, compare_merge.py checks them within rtol 1e-10).
 set -euo pipefail
 : "${QUICKEN_PARITY_ROOT:?set QUICKEN_PARITY_ROOT}" "${DIALS_PYTHON:?set DIALS_PYTHON}"
 quicken=${QUICKEN:-target/debug/quicken}
 fit=${QUICKEN_FIT:-target/debug/examples/merge_resolution}
+fw=${QUICKEN_FW:-target/debug/examples/merge_french_wilson}
 root=$QUICKEN_PARITY_ROOT/fixtures
 py=$DIALS_PYTHON
 here=$(dirname "$0")
@@ -87,12 +93,16 @@ cell() {  # the capture's best unit cell, as a PHIL value
 }
 
 fits=()  # the captures whose CC½ fit is checked
+amplitudes=()  # the captures whose French-Wilson amplitudes are checked
 xia2_settings=(partiality_threshold=0.25 combine_partials=False assess_space_group=False
   output.additional_stats=True)
 for f in ${ONLY:-ccp helsinki ccp-error-fit helsinki-error-fit ccp-partials ccp-centric ccp-small ccp-replicated}; do
   m=$root/$f/merge-1
   run=$root/$f/run-1
   fits+=("$m/command"); [ ! -d "$m/xia2" ] || fits+=("$m/xia2")
+  for e in command combine-partials xia2 xia2/cut; do
+    [ ! -f "$m/$e/checkpoints.npz" ] || amplitudes+=("$m/$e")
+  done
   # ccp-replicated repeats every measurement (compare_merge_stats.py --copies).
   copies=; [ "$f" != ccp-replicated ] || copies=1
   # The dials.merge command.
@@ -115,5 +125,8 @@ done
 # The CC½ fit on DIALS' own per-shell CC½, every capture that fitted.
 echo "== CC½ resolution fit"
 "$py" "$here/compare_merge_resolution.py" "$fit" "${fits[@]}" \
+  ${VERBOSE:+-v} | sed "s/^all /  all /" || status=1
+echo "== French-Wilson amplitudes on DIALS' merged intensities"
+"$py" "$here/compare_merge_fw.py" "$fw" "${amplitudes[@]}" --exact \
   ${VERBOSE:+-v} | sed "s/^all /  all /" || status=1
 [ $status = 0 ] && echo "MERGE PARITY: all captures match" || { echo "MERGE PARITY: FAILURES"; exit 1; }

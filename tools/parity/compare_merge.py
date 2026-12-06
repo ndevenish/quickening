@@ -1,5 +1,5 @@
 """Compare a `quicken merge` checkpoint directory with a DIALS merge capture
-(merge plan, packet 2).
+(merge plan, packets 2 and 6).
 
   compare_merge.py <capture> <quicken-checkpoints>
 
@@ -18,9 +18,14 @@ Checks, against the merge plan's parity bar:
 - **Merged arrays**, normal and anomalous: identical HKL sets, multiplicities identical,
   intensity and σ within rtol 1e-12 (intensity with an absolute floor of 1e-12 σ).
 - **Counts** in `checkpoints.json` against the capture's.
+- **Amplitudes** (packet 6, French–Wilson): F/SIGF, F(+)/F(-) and their σ, DANO/SIGDANO:
+  identical HKL sets, values within rtol 1e-10 (with an absolute floor of 1e-12 σ), the
+  method (French–Wilson or the flat prior) and the rejected count identical. The number
+  of values identical to the bit is reported.
 
-d is compared loosely because the median cell is not bit-identical across platforms: an
-aarch64 DIALS build fuses the multiply-adds in the cell lengths (parity record, packet 2).
+d is compared loosely (rtol 1e-13): the median cell depends on whether dxtbx's build fuses
+the multiply-adds in the cell lengths, which quicken follows by platform (parity record,
+packets 2 and 6), so a capture made on another platform differs in the last bit.
 
 Runs under the DIALS python (numpy, h5py, hdf5plugin). Exits non-zero on any failure.
 """
@@ -35,6 +40,7 @@ import numpy as np
 RTOL_ROW = 1e-14
 RTOL_D = 1e-13
 RTOL_MERGED = 1e-12
+RTOL_AMPLITUDES = 1e-10
 
 
 class Report:
@@ -177,6 +183,54 @@ def compare_merged(report, dials, quicken, prefix, label):
     report.close(quicken[f"{prefix}_sigma"][q], sigma, RTOL_MERGED, f"{label}: sigma")
 
 
+def compare_amplitudes(report, fw, quicken, summary, captured):
+    """French-Wilson output: the capture's `fw0_*` against quicken's `fw_*`."""
+    truncated = summary.get("truncate")
+    calls = captured.get("truncate", [])
+    if not calls:
+        report.check(truncated is None, "amplitudes: absent from both")
+        return
+    if truncated is None:
+        report.check(False, "amplitudes: missing from quicken (truncate)")
+        return
+    call = calls[0]
+    flat = call["n_input"] < call["kwargs"].get("min_reflections", 200)
+    report.check(
+        truncated["method"] == ("flat_prior" if flat else "french_wilson"),
+        "amplitudes: method", f"{truncated['method']}, {call['n_input']} reflections",
+    )
+    report.check(
+        truncated["n_input"] == call["n_input"] and truncated["n_rejected"] == call["n_rejected"],
+        "amplitudes: rejected count identical",
+        f"{truncated['n_rejected']} of {truncated['n_input']} vs {call['n_rejected']} of {call['n_input']}",
+    )
+    for dials_name, quicken_name, label in [
+        ("fw0_F", "fw_F", "F"), ("fw0_Fanom", "fw_Fanom", "F(+/-)"), ("fw0_dano", "fw_dano", "DANO"),
+    ]:
+        if f"{dials_name}_hkl" not in fw:
+            report.check(f"{quicken_name}_hkl" not in quicken, f"{label}: absent from both")
+            continue
+        if f"{quicken_name}_hkl" not in quicken:
+            report.check(False, f"{label}: missing from quicken")
+            continue
+        d_hkl, q_hkl = fw[f"{dials_name}_hkl"], quicken[f"{quicken_name}_hkl"]
+        d, q = hkl_order(d_hkl), hkl_order(q_hkl)
+        same = d_hkl.shape == q_hkl.shape and np.array_equal(d_hkl[d], q_hkl[q])
+        report.check(same, f"{label}: HKL sets identical", f"{len(d_hkl)} DIALS, {len(q_hkl)} quicken")
+        if not same:
+            continue
+        sigma = fw[f"{dials_name}_sigma"][d]
+        for what, want, got in [
+            ("value", fw[f"{dials_name}_data"][d], quicken[f"{quicken_name}_f"][q]),
+            ("sigma", sigma, quicken[f"{quicken_name}_sigma"][q]),
+        ]:
+            exact = int(np.sum(want == got))
+            report.close(
+                got, want, RTOL_AMPLITUDES, f"{label}: {what} ({exact} of {len(want)} bit-identical)",
+                floor=1e-12 * sigma,
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -185,6 +239,7 @@ def main():
     args = parser.parse_args()
     with np.load(args.capture / "checkpoints.npz") as z:
         dials = {name: z[name] for name in z.files if not name.startswith(("stats", "fw"))}
+        fw = {name: z[name] for name in z.files if name.startswith("fw0_")}
     captured = json.loads((args.capture / "checkpoints.json").read_text())
     quicken, summary = load_quicken(args.quicken)
     report = Report()
@@ -216,6 +271,7 @@ def main():
     compare_rows(report, dials, quicken, summary)
     compare_merged(report, dials, quicken, "merged", "merged")
     compare_merged(report, dials, quicken, "merged_anom", "merged anomalous")
+    compare_amplitudes(report, fw, quicken, summary, captured)
 
     if report.failures:
         print(f"{len(report.failures)} of {report.checks} checks FAILED: {', '.join(report.failures)}")

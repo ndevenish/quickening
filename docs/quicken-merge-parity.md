@@ -276,6 +276,9 @@ Pass 1 ran at about 5 M observations per second per core here (ccp-replicated 10
   `a` differs by 1 ulp. d then agrees to ~5e-16, not exactly. No row or merged value
   depends on it without a resolution limit; a limit within 1 ulp of a reflection's d
   could. The xia2 captures pass `best_unit_cell`, where the cell is exact.
+  **Superseded in packet 6**: French–Wilson does depend on it, so the merge now
+  computes the crystals' cells as dxtbx does on the platform, and the median cell is
+  bit-identical to DIALS' on every fixture.
 - **Python's `sum` is compensated** (3.12 on): DIALS adds combined partialities with
   it. quicken does the same (Neumaier), since the result is compared with the
   threshold.
@@ -569,3 +572,76 @@ ccp-small both programs fail them alike (Findings).
   the limit although it lies within the fitted values' range (a fitted value exactly at
   0.3), and DIALS then fails on `1 / sqrt(None)`. quicken gives no limit. No fixture
   reaches it.
+
+## Packet 6: French–Wilson amplitudes (2026-12-06)
+
+`quicken merge` estimates amplitudes after the statistics, as `dials.merge`'s
+`truncate`: DIALS' French–Wilson on the anomalous merged intensities (the normal ones
+with `anomalous=False`), cctbx's flat-prior `enforce_positive_amplitudes` below
+`french_wilson.min_reflections`, F by merging F⁺ and F⁻, and DANO/SIGDANO. The
+definitions are in `merging/french_wilson.rs`, the posterior tables (generated from
+cctbx) in `merging/french_wilson_tables.rs`. `output.checkpoints` writes `fw_F_*`,
+`fw_Fanom_*` and `fw_dano_*`, and `checkpoints.json`'s `truncate` (method and counts).
+
+New parameters, with DIALS' names and defaults: `truncate` (True),
+`french_wilson.min_reflections` (200), `french_wilson.fallback_to_flat_prior` (True),
+and `french_wilson.implementation` (`dials`; `cctbx` fails clearly, as the plan says).
+With too few reflections and no fallback, quicken fails as DIALS does.
+
+### Check
+
+- **End to end** (`compare_merge.py`, every capture, both block lengths): the method,
+  the rejected count, HKL sets of F, F(±) and DANO identical, values and σ within
+  rtol 1e-10 with a floor of 1e-12 σ; the number of bit-identical values is printed.
+- **On DIALS' own input** (`compare_merge_fw.py --exact`, through the
+  `merge_french_wilson` example): each capture's captured `truncate` input with DIALS'
+  cell, after checking that DIALS' `truncate` rerun on it reproduces the capture to the
+  bit; also its normal merged intensities (the non-anomalous path) and its first 150
+  rows (the flat prior, and with `fallback_to_flat_prior=False`, where both fail).
+  Every value must be bit-identical.
+
+Both run in `merge_parity.sh`.
+
+### Results
+
+**All 18 captures pass.** On DIALS' own input, all 72 cases (18 captures × 4) give
+3,995,202 of 3,995,202 values bit-identical, and the same outcomes and rejected counts.
+
+End to end, the rejected counts are identical everywhere (1 of 149 on ccp-small's flat
+prior to 103,876 of 193,933 on helsinki-error-fit), and 2,506,038 of 2,868,716 values
+(87%) are bit-identical. The rest differ by at most 2.8e-11 relative (a DANO near zero)
+and 4.1e-12 σ: they inherit the merged intensities' last-bit differences (packet 2).
+French–Wilson takes 0.6 s on helsinki-error-fit's 193,933 reflections (debug build).
+
+### Findings
+
+- **French–Wilson is discontinuous in the cell's last bit.** Its ⟨I⟩ comes from the
+  median intensity of bins of equal counts in d*³. The bin edges are interpolated in
+  the sorted d*³, and many reflections share a d exactly (in P 3₁, h k l and k h l are
+  not equivalent), so a one-ulp change in the cell reorders tied d*³ values across a
+  bin edge. On helsinki-error-fit, quicken's median cell (a and b 1 to 3 ulps from
+  DIALS', the dxtbx finding of packet 2) moved ⟨I⟩ by up to 0.14% and moved reflections
+  across h = −4 both ways: 5 more amplitudes than DIALS, net. The merge now computes
+  each crystal's cell as dxtbx does on the platform (`dxtbx_unit_cell_from_vectors`:
+  scitbx's dot product, fused on linux-aarch64). The median cell is then bit-identical
+  to DIALS' on all eight fixtures, and every count matches. `quicken scale` keeps the
+  plain sums (`unit_cell_from_vectors`); its parity was not rechecked here.
+- **cctbx's arithmetic is fused on linux-aarch64 here too.** `merge_equivalents_obs`
+  accumulates Σwx as `fma(x₂, w₂, x₁w₁)` and `additive_sigma` is `√fma(σ⁺, σ⁺, σ⁻²)`.
+  Without the fused forms, 3% of the merged F and 8 to 10% of SIGDANO miss by one ulp
+  (ccp, helsinki-error-fit). The pair is merged in cctbx's order, the lexicographically
+  smaller of h and −h first (a stable sort of the anomalous array, itself in index
+  order); with fused arithmetic the order matters.
+- **numpy is not fused.** `np.interp` evaluates `slope·(x − xp[j]) + fp[j]` as two
+  rounded operations (checked against fused arithmetic on 3,000 cases: 484 differ). The
+  posterior moments are numpy expressions evaluated operation by operation, and the
+  flat prior is one flex operation per step, so nothing there is fused either.
+- **DIALS' expected intensity has no ε and mixes centric and acentric reflections.**
+  Every input reflection, rejected ones included, goes into the bins, and the median
+  is divided by ln 2 for both classes. quicken follows it.
+- **scipy fails on a zero-width bin** ("The smallest edge difference is numerically
+  0.", when ties fill a whole bin), and so does `dials.merge`. quicken fails the same
+  way; `truncate=False` gets past it. No fixture reaches it.
+- **cctbx's σ dynamic range applies to F⁺/F⁻** as to the intensities (a side whose σ
+  is at most 1e-6 of the other's is left out). quicken follows it here: with two
+  observations it costs nothing. No fixture reaches it.

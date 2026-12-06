@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::scaling::unit_cell_from_vectors;
+use crate::scaling::dxtbx_unit_cell_from_vectors;
 
 /// What the merge keeps of one experiment list.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,7 +79,7 @@ fn summarise(list: List) -> Result<Summary, String> {
         .iter()
         .map(|c| {
             c.recalculated_unit_cell.unwrap_or_else(|| {
-                unit_cell_from_vectors(c.real_space_a, c.real_space_b, c.real_space_c)
+                dxtbx_unit_cell_from_vectors(c.real_space_a, c.real_space_b, c.real_space_c)
             })
         })
         .collect();

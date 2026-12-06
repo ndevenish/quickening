@@ -14,6 +14,8 @@ pub const MASTER: Master = Master {
 pub struct Params {
     pub assess_space_group: bool,
     pub anomalous: bool,
+    pub truncate: bool,
+    pub french_wilson: FrenchWilson,
     pub d_min: Option<f64>,
     pub d_max: Option<f64>,
     pub wavelength_tolerance: f64,
@@ -23,6 +25,21 @@ pub struct Params {
     pub best_unit_cell: Option<String>,
     pub merging: Merging,
     pub output: Output,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct FrenchWilson {
+    pub implementation: FrenchWilsonImplementation,
+    pub min_reflections: usize,
+    pub fallback_to_flat_prior: bool,
+}
+
+/// `french_wilson.implementation`: quicken implements `dials` only.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FrenchWilsonImplementation {
+    Dials,
+    Cctbx,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -67,6 +84,13 @@ mod tests {
         let p = Params::from_value(&r.value).unwrap();
         assert!(!p.assess_space_group);
         assert!(p.anomalous);
+        assert!(p.truncate);
+        assert_eq!(
+            p.french_wilson.implementation,
+            FrenchWilsonImplementation::Dials
+        );
+        assert_eq!(p.french_wilson.min_reflections, 200);
+        assert!(p.french_wilson.fallback_to_flat_prior);
         assert_eq!((p.d_min, p.d_max), (None, None));
         assert_eq!(p.wavelength_tolerance, 1e-4);
         assert!(p.combine_partials);
@@ -103,6 +127,9 @@ mod tests {
                     "merging.cut_d_min=2.4".into(),
                     "output.additional_stats=True".into(),
                     "output.checkpoints=cp".into(),
+                    "truncate=False".into(),
+                    "french_wilson.min_reflections=10".into(),
+                    "french_wilson.fallback_to_flat_prior=False".into(),
                 ],
             )
             .unwrap();
@@ -119,6 +146,9 @@ mod tests {
         assert_eq!(p.merging.retain_limit, Some(1_000_000));
         assert!(p.output.additional_stats);
         assert_eq!(p.output.checkpoints, "cp");
+        assert!(!p.truncate);
+        assert_eq!(p.french_wilson.min_reflections, 10);
+        assert!(!p.french_wilson.fallback_to_flat_prior);
     }
 
     #[test]
@@ -128,7 +158,6 @@ mod tests {
         for known in [
             "exclude_images=0:1:2",
             "r_free_flags.reference=free.mtz",
-            "french_wilson.implementation=cctbx",
             "merging.use_internal_variance=True",
         ] {
             let e = MASTER.resolve(&[], &[known.into()]).unwrap_err();

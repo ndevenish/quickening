@@ -1,18 +1,19 @@
 //! `quicken merge`: merge scaled intensities, as `dials.merge`
 //! (docs/quicken-merge-plan.md).
 //!
-//! So far (packets 2, 4 and 5): the inputs, the filter, pass 1, the optional
+//! So far (packets 2, 4 to 6): the inputs, the filter, pass 1, the optional
 //! pass 2 for the R factors, the merging statistics, the CC½ resolution
-//! estimate and the statistics cut at it. The command reads the crystals'
-//! cells, streams the reflections once and logs the merged intensities'
-//! counts and the statistics; `output.checkpoints` writes the arrays and the
-//! statistics. French–Wilson amplitudes, the MTZ and the reports follow in
-//! later packets.
+//! estimate and the statistics cut at it, and the French–Wilson amplitudes
+//! (`truncate`). The command reads the crystals' cells, streams the
+//! reflections once and logs the merged intensities' counts and the
+//! statistics; `output.checkpoints` writes the arrays, the statistics and the
+//! amplitudes. The MTZ and the reports follow in packet 7.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use quicken::merging::cell::{Cell, median_cell};
+use quicken::merging::french_wilson::{self, Method, Truncated};
 use quicken::merging::resolution::{self, CC_HALF_LIMIT, Fit, Shell};
 use quicken::merging::source::{GroupSource, ScaledSource, Source};
 use quicken::merging::state::{Resolution, STATE_VERSION, Selection, Split, State};
@@ -26,7 +27,7 @@ use tracing::{info, warn};
 use super::CommandResult;
 use super::machine;
 use super::merge_checkpoint as checkpoint;
-use crate::params::merge::{Params, SplitMethod};
+use crate::params::merge::{FrenchWilsonImplementation, Params, SplitMethod};
 
 fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
@@ -65,6 +66,13 @@ fn validate(params: &Params) -> Result<Resolution, String> {
     if params.assess_space_group {
         return Err(
             "assess_space_group=True: quicken does not implement the space group assessment".into(),
+        );
+    }
+    if params.truncate && params.french_wilson.implementation == FrenchWilsonImplementation::Cctbx {
+        return Err(
+            "french_wilson.implementation=cctbx: known dials.merge setting, not supported \
+                    by quicken (it implements dials)"
+                .into(),
         );
     }
     let positive = |name: &str, value: Option<f64>| match value {
@@ -361,6 +369,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     }
     let stats_s = stats_start.elapsed().as_secs_f64();
 
+    // Amplitudes (DIALS' truncate).
+    let fw_start = Instant::now();
+    let truncated = if params.truncate {
+        Some(truncate(&state, &group, asu, resolution, params)?)
+    } else {
+        None
+    };
+    let fw_s = fw_start.elapsed().as_secs_f64();
+
     if keep {
         let names: Vec<String> = pairs
             .iter()
@@ -378,16 +395,63 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 let resolution = estimate.as_ref().map_or(Value::Null, CutEstimate::to_json);
                 (s, resolution)
             }),
+            truncated.as_ref(),
         )?;
         info!("Checkpoints written to {}", dir.display());
     }
     info!(
         "Time: crystals {crystals_s:.2} s, reflections {pass_s:.2} s on {threads} thread(s), \
-         statistics {stats_s:.2} s, total {:.2} s{}",
+         statistics {stats_s:.2} s, amplitudes {fw_s:.2} s, total {:.2} s{}",
         start.elapsed().as_secs_f64(),
         machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
     );
     Ok(())
+}
+
+/// French–Wilson amplitudes of the merged intensities, anomalous with
+/// `anomalous`, as DIALS' `truncate`.
+fn truncate(
+    state: &State,
+    group: &SpaceGroup,
+    asu: &scale_asu::Asu,
+    resolution: Resolution,
+    params: &Params,
+) -> Result<Truncated, String> {
+    info!("Performing French-Wilson treatment of scaled intensities");
+    let merged = state.merged(state.anomalous, resolution)?;
+    let settings = french_wilson::Settings {
+        min_reflections: params.french_wilson.min_reflections,
+        fallback_to_flat_prior: params.french_wilson.fallback_to_flat_prior,
+    };
+    let t = french_wilson::truncate(
+        &merged,
+        state.anomalous,
+        &state.cell()?,
+        group,
+        asu,
+        settings,
+    )?;
+    if t.method == Method::FlatPrior {
+        info!(
+            "Insufficient reflections for French & Wilson procedure ({} < {}), falling back to \
+             assumption of a flat, positive prior, i.e.: |F| = sqrt((Io+sqrt(Io**2 +2sigma**2))/2.0)",
+            t.n_input, settings.min_reflections
+        );
+    }
+    info!("Total number of rejected intensities {}", t.n_rejected);
+    info!(
+        "  {} amplitudes{}",
+        t.amplitudes.hkl.len(),
+        match (&t.anomalous, &t.dano) {
+            (Some(a), Some(d)) => format!(
+                ", {} with Friedel mates apart, {} anomalous differences",
+                a.hkl.len(),
+                d.hkl.len()
+            ),
+            _ => String::new(),
+        }
+    );
+    Ok(t)
 }
 
 /// How the resolution limit was chosen.
@@ -587,6 +651,15 @@ mod tests {
         let r = validate(&params(&["d_min=1.5", "d_max=40"])).unwrap();
         assert_eq!((r.d_min, r.d_max), (Some(1.5), Some(40.0)));
         assert!(validate(&params(&["assess_space_group=True"])).is_err());
+        let e = validate(&params(&["french_wilson.implementation=cctbx"])).unwrap_err();
+        assert!(e.contains("not supported by quicken"), "{e}");
+        assert!(
+            validate(&params(&[
+                "french_wilson.implementation=cctbx",
+                "truncate=False"
+            ]))
+            .is_ok()
+        );
         assert!(validate(&params(&["d_min=0"])).is_err());
         assert!(validate(&params(&["d_min=3", "d_max=2"])).is_err());
     }

@@ -19,6 +19,8 @@
 
 pub mod cell;
 pub mod crystals;
+pub mod french_wilson;
+mod french_wilson_tables;
 pub mod minpack;
 pub mod mtz;
 pub mod numpy_tanh;

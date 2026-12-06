@@ -17,6 +17,9 @@
 //! - `half_*`, with `output.additional_stats`: the half datasets (`hkl`,
 //!   `intensity1/2` and `sigma1/2`, NaN for a half with no observation,
 //!   `n1/2`), in slot order.
+//! - `fw_F_*`, and with `anomalous` `fw_Fanom_*` and `fw_dano_*`, with
+//!   `truncate`: the amplitudes, F± and DANO (`hkl`, `f`, `sigma`), and
+//!   `checkpoints.json`'s `truncate`: the method and counts.
 //!
 //! Nothing here depends on the thread count, so two runs' directories can be
 //! compared byte for byte.
@@ -25,6 +28,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use quicken::merging::Kept;
+use quicken::merging::french_wilson::{Amplitudes, Method, Truncated};
 use quicken::merging::state::{Merged, Resolution, State};
 use quicken::merging::statistics::Statistics;
 use serde_json::{Value, json};
@@ -95,10 +99,21 @@ fn merged(dir: &Path, prefix: &str, m: &Merged) -> Result<(), String> {
     npy(dir, &format!("{prefix}_n"), m.n.iter().map(|&x| [x]))
 }
 
+fn amplitudes(dir: &Path, prefix: &str, a: &Amplitudes) -> Result<(), String> {
+    npy(dir, &format!("{prefix}_hkl"), a.hkl.iter().copied())?;
+    npy(dir, &format!("{prefix}_f"), a.f.iter().map(|&x| [x]))?;
+    npy(
+        dir,
+        &format!("{prefix}_sigma"),
+        a.sigma.iter().map(|&x| [x]),
+    )
+}
+
 /// Write the checkpoints to `dir` (created if missing). `kept` is every
 /// merged observation; the rows written are those inside `resolution`.
 /// `statistics`: the merging statistics, with the resolution estimate's JSON
-/// for `statistics.json`'s `resolution`.
+/// for `statistics.json`'s `resolution`. `truncated`: the amplitudes.
+#[allow(clippy::too_many_arguments)]
 pub fn write(
     dir: &Path,
     inputs: &[String],
@@ -107,6 +122,7 @@ pub fn write(
     resolution: Resolution,
     block_rows: usize,
     statistics: Option<(&Statistics, Value)>,
+    truncated: Option<&Truncated>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cell = state.cell()?;
@@ -148,6 +164,15 @@ pub fn write(
     } else {
         None
     };
+    if let Some(t) = truncated {
+        amplitudes(dir, "fw_F", &t.amplitudes)?;
+        if let Some(a) = &t.anomalous {
+            amplitudes(dir, "fw_Fanom", a)?;
+        }
+        if let Some(d) = &t.dano {
+            amplitudes(dir, "fw_dano", d)?;
+        }
+    }
     let c = &state.counts;
     let summary = json!({
         "inputs": inputs,
@@ -181,6 +206,17 @@ pub fn write(
         "merged": normal.hkl.len(),
         "merged_anomalous": anomalous,
         "dynamic_range_reflections": state.dynamic_range_reflections(),
+        "truncate": truncated.map(|t| json!({
+            "method": match t.method {
+                Method::FrenchWilson => "french_wilson",
+                Method::FlatPrior => "flat_prior",
+            },
+            "n_input": t.n_input,
+            "n_rejected": t.n_rejected,
+            "n_amplitudes": t.amplitudes.hkl.len(),
+            "n_anom_amplitudes": t.anomalous.as_ref().map(|a| a.hkl.len()),
+            "n_dano": t.dano.as_ref().map(|d| d.hkl.len()),
+        })),
     });
     write_json(&dir.join("checkpoints.json"), &summary)?;
     if let Some((s, resolution_estimate)) = statistics {
