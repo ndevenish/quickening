@@ -85,23 +85,31 @@ fn unit_cell_parameters(crystal: &serde_json::Value) -> Result<[f64; 6], String>
         }
         Ok(out)
     };
-    let a = read_vec("real_space_a")?;
-    let b = read_vec("real_space_b")?;
-    let c = read_vec("real_space_c")?;
+    Ok(unit_cell_from_vectors(
+        read_vec("real_space_a")?,
+        read_vec("real_space_b")?,
+        read_vec("real_space_c")?,
+    ))
+}
+
+/// The unit cell parameters of real-space vectors `a, b, c`, as dxtbx's
+/// `Crystal::set_unit_cell` computes them: the vector lengths, and the angles
+/// as `rad_as_deg(acos(dot / (|u| |v|)))`, unclamped.
+pub fn unit_cell_from_vectors(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 6] {
     let pi_180 = f64::atan(1.0) / 45.0;
     let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     let angle = |u: [f64; 3], v: [f64; 3]| -> f64 {
         let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
         f64::acos(dot / (length(u) * length(v))) / pi_180
     };
-    Ok([
+    [
         length(a),
         length(b),
         length(c),
         angle(b, c),
         angle(c, a),
         angle(a, b),
-    ])
+    ]
 }
 
 #[derive(Debug, Default)]

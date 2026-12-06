@@ -1,0 +1,109 @@
+//! `merge` parameters (`dials.merge`).
+
+use serde::Deserialize;
+
+use super::Master;
+
+pub const MASTER: Master = Master {
+    dials_program: "dials.merge",
+    text: include_str!("merge.phil"),
+    dials_paths: include_str!("dials_merge.paths"),
+};
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Params {
+    pub assess_space_group: bool,
+    pub anomalous: bool,
+    pub d_min: Option<f64>,
+    pub d_max: Option<f64>,
+    pub wavelength_tolerance: f64,
+    pub combine_partials: bool,
+    pub partiality_threshold: f64,
+    /// `a b c α β γ`.
+    pub best_unit_cell: Option<String>,
+    pub merging: Merging,
+    pub output: Output,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Merging {
+    pub block_rows: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Output {
+    /// Optional checkpoint directory; empty = none.
+    pub checkpoints: String,
+}
+
+impl Params {
+    pub fn from_value(v: &phil_rs::Value) -> Result<Self, super::ParamError> {
+        phil_rs::from_value(v).map_err(|e| super::ParamError(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults() {
+        let r = MASTER.resolve(&[], &[]).unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert!(!p.assess_space_group);
+        assert!(p.anomalous);
+        assert_eq!((p.d_min, p.d_max), (None, None));
+        assert_eq!(p.wavelength_tolerance, 1e-4);
+        assert!(p.combine_partials);
+        assert_eq!(p.partiality_threshold, 0.4);
+        assert_eq!(p.best_unit_cell, None);
+        assert_eq!(p.merging.block_rows, 1 << 17);
+        assert_eq!(p.output.checkpoints, "");
+    }
+
+    #[test]
+    fn overrides() {
+        // xia2's settings.
+        let r = MASTER
+            .resolve(
+                &[],
+                &[
+                    "partiality_threshold=0.25".into(),
+                    "combine_partials=False".into(),
+                    "assess_space_group=False".into(),
+                    "d_min=1.8".into(),
+                    "best_unit_cell=51.5,76.8,107.6,90,90,90".into(),
+                    "merging.block_rows=4096".into(),
+                    "output.checkpoints=cp".into(),
+                ],
+            )
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.partiality_threshold, 0.25);
+        assert!(!p.combine_partials);
+        assert_eq!(p.d_min, Some(1.8));
+        assert!(p.best_unit_cell.as_deref().unwrap().starts_with("51.5"));
+        assert_eq!(p.merging.block_rows, 4096);
+        assert_eq!(p.output.checkpoints, "cp");
+    }
+
+    #[test]
+    fn rejects_unknown_and_unsupported() {
+        let e = MASTER.resolve(&[], &["banana=1".into()]).unwrap_err();
+        assert!(e.0.contains("Unknown parameter"), "{e}");
+        for known in [
+            "exclude_images=0:1:2",
+            "r_free_flags.reference=free.mtz",
+            "french_wilson.implementation=cctbx",
+            "merging.use_internal_variance=True",
+        ] {
+            let e = MASTER.resolve(&[], &[known.into()]).unwrap_err();
+            assert!(e.0.contains("not supported by quicken"), "{e}");
+        }
+        assert!(
+            MASTER
+                .resolve(&[], &["merging.block_rows=0".into()])
+                .is_err()
+        );
+    }
+}

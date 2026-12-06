@@ -9,6 +9,7 @@ pub mod find_spots;
 pub mod import;
 pub mod index;
 pub mod integrate;
+pub mod merge;
 pub mod scale;
 pub mod screen;
 

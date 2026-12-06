@@ -38,6 +38,9 @@ quicken merge scaled.expt scaled.refl \
   `french_wilson.*`, `r_free_flags.*`, `output.additional_stats` (xia2: True). One
   wavelength only; fail clearly on several, and on `exclude_images`,
   `assess_space_group=True`, `r_free_flags.reference` and `french_wilson.implementation=cctbx`.
+  `assess_space_group` defaults to False (`dials.merge`: True), so the default run works.
+  A `dials.merge` parameter that no packet has implemented yet is rejected as known but
+  unsupported, not ignored. quicken's own: `merging.block_rows` (Design).
 - **Outputs**: the MTZ (same columns, types and order as DIALS,
   [reduction §6](dials-reduction.md#6-merging-merge--merge_scaled_array_to_mtz_with_report_collection)
   step 7), `merged.json` with the `merging_stats`, `merging_stats_anom` and cut statistics
@@ -67,6 +70,14 @@ built on it agree with DIALS only statistically.
 Every relative tolerance has an absolute floor (1e-12 × the value's σ, or 1e-12 for
 correlations and R factors), so a mean or a correlation near zero does not fail on rounding.
 
+**One documented difference: cctbx's σ dynamic range.** cctbx's `merge_equivalents` leaves
+out of a reflection's mean every observation whose σ is at most 1e-6 of the largest σ in
+the group (`sigma_dynamic_range`), though it still counts it in the multiplicity. That
+needs the group's largest σ before any observation is added, so the streaming sums
+cannot apply it. quicken includes those observations, keeps the smallest and largest
+weight per reflection, and warns with the number of reflections affected. None of the
+fixtures has one.
+
 Comparisons use DIALS' own `scaled.{expt,refl}` as input, so the crystal-vector ULPs that
 make quicken-scaled Helsinki differ in the French–Wilson columns (parity doc, packet 6)
 don't apply. `tools/parity/compare_scale_merge.py` already compares two `dials.merge`
@@ -79,7 +90,7 @@ DIALS holds every observation as a cctbx miller array and re-sorts and re-merges
 each statistics pass ([reduction §8.3](dials-reduction.md#83-components) item 8). quicken
 holds **no per-observation state**: it streams the input and keeps sums per unique
 reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique reflections
-(of order 100 MB per million), whatever the crystal count.
+(~210 MB per million: 192 B of sums and 16 B of index each), whatever the crystal count.
 
 - **Observation stream.** The merge core consumes batches of
   (crystal key, Miller index, intensity, σ) that have already passed the filter. Readers
@@ -102,7 +113,8 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
   n, Σw, ΣwI, and a running unweighted mean and sum of squared deviations (Welford's
   update, with the pairwise rule to combine workers; a plain ΣI² cancels at
   multiplicities in the thousands). Normal, anomalous and half-dataset merges and σ-τ CC½
-  all come from these, so everything except the R factors needs one pass.
+  all come from these, so everything except the R factors needs one pass. Also, per
+  reflection, the smallest and largest weight (Parity bar, σ dynamic range).
 - **Pass 2, optional**, accumulates Σ|I − ⟨I⟩| against the normal and the anomalous means
   from pass 1, for Rmerge, Rmeas and Rpim only. `merging.r_factors=False` (a quicken
   parameter; default True, as DIALS reports them) skips the pass and leaves those entries
@@ -125,21 +137,29 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
   input for the cut.
 - **Parallel from the start.** The unit of work is a block of rows, not a file:
   `quicken scale` writes one `scaled.refl`, so per-file parallelism would give none on
-  the main input. Blocks are fixed row ranges that end on crystal boundaries (so
-  `combine_partials`, on by default in `dials.merge`, sees all of a reflection's parts;
-  packet 1 confirms that scaled files keep a crystal's rows together). Workers read
+  the main input. Blocks are fixed row ranges of `merging.block_rows` rows (default
+  131,072). Where partials are combined (`combine_partials`, on by default in
+  `dials.merge`, and the file has `partiality` and `partial_id`), each block is extended
+  to the end of its last crystal, so it holds all of a reflection's parts. The rows of a
+  crystal must then be together and in `id` order, which is checked (packet 1 confirms
+  it for scaled files). Workers read
   their blocks' chunks directly (`quicken_h5io::chunk::read_chunk`) and decompress outside
   the HDF5 lock, filter, map and reduce each block to partial sums per ASU index. One
   combiner adds the blocks' partials into the table in input order, and records each
   block's index-to-slot map for the retained pass-2 rows. The block
   boundaries do not depend on `nproc`, so the result is identical for any thread count.
-  This grouping of the sums differs from DIALS' by rounding, which the tolerances allow.
-  Counters are `u64`.
+  This grouping of the sums differs from DIALS' by rounding, which the tolerances allow,
+  and a different `merging.block_rows` changes the result by rounding too.
+  Counters are `u64`. Workers may run at most 2 × `nproc` + 2 blocks ahead of the
+  combiner, which bounds the memory beyond the table: at the default block length a
+  block in flight is at most ~50 MB (decoded columns, filtered rows and its sums), so
+  ~1.7 GB at `nproc=16`. An input file is open only while its blocks are being read
+  (HDF5 holds megabytes per open file, and xia2 passes one group table per input).
 - **Per-crystal data.** Only the unit cells (for the median cell), space groups and
   identifiers are read from each `.expt`, streaming, before pass 1 (the filter needs d
   from the median cell). Fail clearly if the space groups differ.
 - **Merge state as a file (partial and incremental merges).** Pass 1's per-reflection
-  sums are the whole merge state (~100 MB per million unique reflections, whatever the
+  sums are the whole merge state (~210 MB per million unique reflections, whatever the
   crystal count), and they combine exactly as workers' partials do. So packet 2 keeps
   them as a serialisable, versioned state rather than private to one run. Two uses
   follow. **Partial merges** split one input across jobs (a plain job array, no MPI),
@@ -153,7 +173,8 @@ reflection, as `cctbx.xfel.merge` does. Memory is set by the number of unique re
     own median drifts from it.
   - **No d cut at accumulation.** d depends only on the index and the stored cell,
     so `d_min`/`d_max` select reflections at statistics time, not observations at
-    read time. The state keeps everything that passed the per-observation filters
+    read time. The limits test the d of the ASU index (kept if `d_min < d < d_max`, as
+    DIALS' filter), which equals the observation's d except in the last bit. The state keeps everything that passed the per-observation filters
     (flags, inverse scale, partiality), which are fixed when the observation is added.
   - **The crystal identifiers seen**, so a crystal added twice is refused. The half
     split hashes the identifier, so increments need no shared split state.
@@ -195,7 +216,7 @@ buffer. So the limit is one streaming read of the input, plus the `.expt` parse.
 | Packet | Deliverable | Completion check |
 |---|---|---|
 | **1. Capture DIALS baselines** (done 2026-12-06, [parity record](quicken-merge-parity.md)) | Extend `tools/parity/scale_pal.py` (or a sibling `merge_pal.py`) to run `dials.merge` with recorded parameters on each fixture's DIALS `run-1/scaled.{expt,refl}` and dump checkpoints: the filtered rows (keys), the merged normal and anomalous arrays with redundancies, every merging-statistics bin, the CC½ fit with its input values, and the French–Wilson outputs. Capture both entry points, the `dials.merge` command and xia2's in-process `merge_scaled_array_to_mtz_with_report_collection` on `group_*` tables. Re-run the statistics with ~50 reseeded half splits and record the spread of per-bin CC½, Rsplit and the suggested limit: these are the statistical tolerances. Record the cctbx version. Agree the wall-time and RSS budgets for 400k and 2M crystals (done 2026-12-06: [Budgets](#budgets)). | Run twice: everything except the R-free flags is identical. Fixtures: the five scaling fixtures (ccp, helsinki, the two error-fit fixtures, ccp-partials), plus one with a centric space group and one small enough (<200 unique reflections) to take the flat-prior French–Wilson fallback. |
-| **2. Input and merged intensities** | The observation stream and its two readers. `quicken merge` takes the median cell, recomputes d, applies `filter_reflection_table(intensity_choice=scale)` (scaled, not bad, not outliers, inverse scale > 0, partiality ≥ threshold, d limits; `combine_partials` both ways), and runs pass 1 in parallel over row blocks: weighted mean, σ = (Σw)^-½, redundancy, normal and anomalous. The pass-1 sums are a self-contained state (cell, space group and settings included) that later packets read, ready for packet 9 to serialise. | Row keys identical to packet 1's filtered rows. Merged arrays and redundancies within rtol 1e-12 on every fixture. Bit-identical output for `nproc` 1, 2 and 8. RSS does not change when a fixture's input is given ten times over. |
+| **2. Input and merged intensities** (done 2026-12-06, [parity record](quicken-merge-parity.md#packet-2-input-and-merged-intensities-2026-12-06)) | The observation stream and its two readers. `quicken merge` takes the median cell, recomputes d, applies `filter_reflection_table(intensity_choice=scale)` (scaled, not bad, not outliers, inverse scale > 0, partiality ≥ threshold, d limits; `combine_partials` both ways), and runs pass 1 in parallel over row blocks: weighted mean, σ = (Σw)^-½, redundancy, normal and anomalous. The pass-1 sums are a self-contained state (cell, space group and settings included) that later packets read, ready for packet 9 to serialise. | Row keys identical to packet 1's filtered rows. Merged arrays and redundancies within rtol 1e-12 on every fixture. Bit-identical output for `nproc` 1, 2 and 8. RSS does not change when a fixture's input is given ten times over. |
 | **3. MTZ writer** | A minimal MTZ writer (header records, column types, one crystal/dataset at the mean wavelength, symmetry operators, cell; missing values as MTZ NaN), in its own module with no merge logic. Independent of packet 2, so it can run alongside. | Round trip through gemmi and iotbx: header, cell, space group, column labels and types match DIALS' `merged.mtz`. Write DIALS' own columns back out and compare value by value. |
 | **4. Merging statistics** | iotbx `dataset_statistics` as `ExtendedDatasetStatistics` uses it: equal-volume binning (20 bins), complete set per bin (absences, ASU, centrics), every statistic in `merging_stats` and `merging_stats_anom`, with the optional pass 2 for the R factors (`merging.r_factors`), the hashed half split for CC½ and Rsplit, and the `additional_stats` set. IHALF1/2 and NHALF1/2 into the MTZ. | Split-independent statistics within rtol 1e-10, every bin and overall. With `merging.r_factors=False` the input is read once and every other value is unchanged bit for bit. CC½, Rsplit within packet 1's reseeded spread. IHALF/NHALF consistent with IMEAN/N. Document each definition (singletons in Rmerge, which σ, CC½ significance, the split) next to the code. |
 | **5. Resolution estimate** | `resolution_cc_half(limit=0.3)` (DIALS `util/resolution_analysis.py`) and the cut statistics at the suggested limit when it is > 0.005 Å inside the data, rebinned from the per-reflection sums. | Fed DIALS' per-bin CC½, the suggested d_min is within rtol 1e-8. End to end, within packet 1's spread. Cut statistics as in packet 4, and a fixture where the fit fails (DIALS logs and omits the column). |

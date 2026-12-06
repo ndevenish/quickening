@@ -1,0 +1,331 @@
+//! `quicken merge`: merge scaled intensities, as `dials.merge`
+//! (docs/quicken-merge-plan.md).
+//!
+//! So far (packet 2): the inputs, the filter and pass 1. The command reads
+//! the crystals' cells, streams the reflections once and reports the merged
+//! intensities' counts; `output.checkpoints` writes the arrays. The
+//! statistics, French–Wilson amplitudes, MTZ and reports follow in later
+//! packets.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use quicken::merging::cell::{Cell, median_cell};
+use quicken::merging::source::{GroupSource, ScaledSource, Source};
+use quicken::merging::state::{Resolution, STATE_VERSION, Selection, State};
+use quicken::merging::{accumulate, crystals};
+use quicken_index::scale_asu;
+use tracing::{info, warn};
+
+use super::CommandResult;
+use super::machine;
+use super::merge_checkpoint as checkpoint;
+use crate::params::merge::Params;
+
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+}
+
+/// Pair the inputs: the n-th `.expt` with the n-th `.refl`, in any order on
+/// the command line (as `dials.merge` takes them).
+fn pair_inputs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let mut expts = Vec::new();
+    let mut refls = Vec::new();
+    for input in inputs {
+        if has_extension(input, "expt") {
+            expts.push(input.clone());
+        } else if has_extension(input, "refl") {
+            refls.push(input.clone());
+        } else {
+            return Err(format!(
+                "{}: merge takes .expt and .refl files",
+                input.display()
+            ));
+        }
+    }
+    if expts.is_empty() || expts.len() != refls.len() {
+        return Err(format!(
+            "merge needs one .refl for each .expt, at least one pair: got {} .expt and {} .refl",
+            expts.len(),
+            refls.len()
+        ));
+    }
+    Ok(expts.into_iter().zip(refls).collect())
+}
+
+/// Settings quicken does not implement, and values that make no sense.
+fn validate(params: &Params) -> Result<Resolution, String> {
+    if params.assess_space_group {
+        return Err(
+            "assess_space_group=True: quicken does not implement the space group assessment".into(),
+        );
+    }
+    let positive = |name: &str, value: Option<f64>| match value {
+        Some(v) if !(v.is_finite() && v > 0.0) => Err(format!("{name}={v}: expected a positive d")),
+        _ => Ok(()),
+    };
+    positive("d_min", params.d_min)?;
+    positive("d_max", params.d_max)?;
+    if let (Some(d_min), Some(d_max)) = (params.d_min, params.d_max)
+        && d_min >= d_max
+    {
+        return Err(format!("d_min={d_min} is not below d_max={d_max}"));
+    }
+    if !params.partiality_threshold.is_finite() {
+        return Err(format!(
+            "partiality_threshold={}: expected a number",
+            params.partiality_threshold
+        ));
+    }
+    Ok(Resolution {
+        d_min: params.d_min,
+        d_max: params.d_max,
+    })
+}
+
+/// The first identifier that appears twice, if any. Empty identifiers are
+/// not compared.
+fn duplicate(identifiers: &[String]) -> Option<&str> {
+    let mut sorted: Vec<&str> = identifiers
+        .iter()
+        .map(String::as_str)
+        .filter(|i| !i.is_empty())
+        .collect();
+    sorted.sort_unstable();
+    sorted.windows(2).find(|w| w[0] == w[1]).map(|w| w[0])
+}
+
+pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
+    let resolution = validate(params)?;
+    let pairs = pair_inputs(inputs)?;
+    let threads = nproc
+        .filter(|&n| n > 0)
+        .or_else(|| std::thread::available_parallelism().ok().map(usize::from))
+        .unwrap_or(1);
+    let start = Instant::now();
+
+    // The crystals: identifiers, cells, one space group and one wavelength.
+    let mut identifiers = Vec::new();
+    let mut per_pair = Vec::with_capacity(pairs.len());
+    let mut cells = Vec::new();
+    let mut wavelengths = Vec::new();
+    let mut hall: Option<String> = None;
+    for (expt, _) in &pairs {
+        let summary = crystals::read(expt)?;
+        match &hall {
+            Some(h) if *h != summary.space_group_hall => {
+                return Err(format!(
+                    "{}: space group {:?} differs from {h:?} of the first input",
+                    expt.display(),
+                    summary.space_group_hall
+                ));
+            }
+            Some(_) => {}
+            None => hall = Some(summary.space_group_hall.clone()),
+        }
+        cells.extend_from_slice(&summary.cells);
+        wavelengths.extend_from_slice(&summary.wavelengths);
+        identifiers.extend(summary.identifiers.iter().cloned());
+        per_pair.push(summary.identifiers);
+    }
+    let hall = hall.expect("at least one pair");
+    if let Some(twice) = duplicate(&identifiers) {
+        return Err(format!("crystal {twice:?} is in the input more than once"));
+    }
+    let groups =
+        crystals::wavelength_groups(wavelengths.iter().copied(), params.wavelength_tolerance);
+    if groups.len() > 1 {
+        return Err(format!(
+            "{} wavelengths ({}) further apart than wavelength_tolerance={}: quicken merges \
+             one wavelength",
+            groups.len(),
+            groups
+                .iter()
+                .map(|w| format!("{w:.5}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            params.wavelength_tolerance
+        ));
+    }
+    let asu = scale_asu::entry(&hall)
+        .ok_or_else(|| format!("space group {hall:?}: no asymmetric unit table"))?;
+    let cell = match &params.best_unit_cell {
+        Some(text) => Cell::parse(text).map_err(|e| format!("best_unit_cell: {e}"))?,
+        None => {
+            let cell = Cell::new(median_cell(&cells))?;
+            if cells.len() > 1 {
+                info!(
+                    "Using median unit cell across experiments: {}",
+                    cell.params.map(|p| format!("{p:.4}")).join(", ")
+                );
+            }
+            cell
+        }
+    };
+    let crystals_s = start.elapsed().as_secs_f64();
+    info!(
+        "{} crystals in {} input pair(s), space group {hall}, wavelength {:.5} Å",
+        identifiers.len(),
+        pairs.len(),
+        groups[0]
+    );
+
+    // The observation stream.
+    let selection = Selection {
+        partiality_threshold: params.partiality_threshold,
+        combine_partials: params.combine_partials,
+    };
+    let block_rows = params.merging.block_rows;
+    let mut sources: Vec<Box<dyn Source>> = Vec::with_capacity(pairs.len());
+    for (ordinal, ((_, refl), pair_identifiers)) in pairs.iter().zip(&per_pair).enumerate() {
+        sources.push(if GroupSource::matches(refl)? {
+            info!("{}: a merge group table (already filtered)", refl.display());
+            Box::new(GroupSource::open(refl, ordinal, block_rows)?)
+        } else {
+            Box::new(ScaledSource::open(
+                refl,
+                pair_identifiers,
+                selection,
+                block_rows,
+            )?)
+        });
+    }
+    let keep = !params.output.checkpoints.is_empty();
+    let pass = Instant::now();
+    let accumulated = accumulate(&sources, asu, threads, keep)?;
+    let pass_s = pass.elapsed().as_secs_f64();
+    drop(sources);
+
+    let state = State {
+        version: STATE_VERSION,
+        unit_cell: cell.params,
+        space_group_hall: hall,
+        anomalous: params.anomalous,
+        selection,
+        identifiers,
+        wavelength: groups[0],
+        counts: accumulated.counts,
+        table: accumulated.table,
+    };
+    let c = &state.counts;
+    info!("Read {} reflections", c.rows);
+    for (n, what) in [
+        (c.unassigned, "not assigned to an experiment"),
+        (c.bad_for_scaling, "excluded from or outliers in scaling"),
+        (
+            c.nonpositive_scale,
+            "with zero or negative inverse scale factors",
+        ),
+        (c.nonpositive_variance, "with zero or negative variance"),
+        (c.zero_partiality, "with zero partiality"),
+        (
+            c.combined_partials,
+            "partial reflections combined with other partials",
+        ),
+        (c.below_partiality, "below the partiality threshold"),
+    ] {
+        if n > 0 {
+            info!("  {n} {what}");
+        }
+    }
+    if c.observations == 0 {
+        return Err("no reflections remain after filtering".into());
+    }
+    let normal = state.merged(false, resolution)?;
+    info!(
+        "Merged {} observations into {} unique reflections",
+        c.observations,
+        state.table.len()
+    );
+    if resolution != Resolution::default() {
+        let inside: u64 = normal.n.iter().sum();
+        info!(
+            "  {} observations of {} unique reflections inside the resolution limits",
+            inside,
+            normal.hkl.len()
+        );
+    }
+    if state.anomalous {
+        info!(
+            "  {} unique reflections with Friedel mates apart",
+            state.merged(true, resolution)?.hkl.len()
+        );
+    }
+    let beyond = state.dynamic_range_reflections();
+    if beyond > 0 {
+        warn!(
+            "{beyond} reflections have observations with σ a million times smaller than \
+             another's: DIALS (cctbx's sigma_dynamic_range) leaves those out of the mean, \
+             quicken includes them"
+        );
+    }
+    if keep {
+        let names: Vec<String> = pairs
+            .iter()
+            .map(|(_, refl)| refl.display().to_string())
+            .collect();
+        let dir = Path::new(&params.output.checkpoints);
+        checkpoint::write(
+            dir,
+            &names,
+            &state,
+            &accumulated.kept,
+            resolution,
+            block_rows,
+        )?;
+        info!("Checkpoints written to {}", dir.display());
+    }
+    info!(
+        "Time: crystals {crystals_s:.2} s, reflections {pass_s:.2} s on {threads} thread(s), \
+         total {:.2} s{}",
+        start.elapsed().as_secs_f64(),
+        machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::merge::MASTER;
+
+    fn params(assignments: &[&str]) -> Params {
+        let a: Vec<String> = assignments.iter().map(|s| s.to_string()).collect();
+        Params::from_value(&MASTER.resolve(&[], &a).unwrap().value).unwrap()
+    }
+
+    #[test]
+    fn inputs_pair_in_order() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let pairs = pair_inputs(&paths(&["a.refl", "a.expt", "b.expt", "b.refl"])).unwrap();
+        assert_eq!(
+            pairs,
+            [
+                ("a.expt".into(), "a.refl".into()),
+                ("b.expt".into(), "b.refl".into())
+            ]
+        );
+        assert!(pair_inputs(&paths(&["a.expt"])).is_err());
+        assert!(pair_inputs(&paths(&[])).is_err());
+        assert!(pair_inputs(&paths(&["a.expt", "a.refl", "x.nxs"])).is_err());
+    }
+
+    #[test]
+    fn settings_are_validated() {
+        assert_eq!(validate(&params(&[])).unwrap(), Resolution::default());
+        let r = validate(&params(&["d_min=1.5", "d_max=40"])).unwrap();
+        assert_eq!((r.d_min, r.d_max), (Some(1.5), Some(40.0)));
+        assert!(validate(&params(&["assess_space_group=True"])).is_err());
+        assert!(validate(&params(&["d_min=0"])).is_err());
+        assert!(validate(&params(&["d_min=3", "d_max=2"])).is_err());
+    }
+
+    #[test]
+    fn duplicates_are_found() {
+        let ids = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(duplicate(&ids(&["a", "b", "c"])), None);
+        assert_eq!(duplicate(&ids(&["b", "a", "b"])), Some("b"));
+        assert_eq!(duplicate(&ids(&["", ""])), None);
+    }
+}

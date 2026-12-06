@@ -1,0 +1,66 @@
+# quicken merge master parameters (copied from dials.merge where they exist
+# there, with one quicken override: assess_space_group = False).
+#
+# quicken merge is being built packet by packet (docs/quicken-merge-plan.md).
+# The parameters here are the ones implemented so far; the other dials.merge
+# parameters are rejected as not supported.
+assess_space_group = False
+  .type = bool
+  .help = "Option to assess space group by testing presence of axial"
+          " reflections. quicken does not implement the assessment: only"
+          " False is accepted (dials.merge defaults to True)."
+
+anomalous = True
+  .type = bool
+  .help = "Output anomalous as well as mean intensities."
+
+d_min = None
+  .type = float
+  .help = "High resolution limit to apply to the data."
+
+d_max = None
+  .type = float
+  .help = "Low resolution limit to apply to the data."
+
+wavelength_tolerance = 1e-4
+  .type = float(value_min=0)
+  .help = "Absolute tolerance for determining wavelength grouping for merging."
+          " quicken merges one wavelength: it fails if the experiments form"
+          " more than one group."
+
+combine_partials = True
+  .type = bool
+  .help = "Combine partials that have the same partial id into one"
+          " reflection, with an updated partiality given by the sum of the"
+          " individual partialities."
+
+partiality_threshold = 0.4
+  .type = float
+  .help = "All reflections with partiality values above the partiality"
+          " threshold will be retained. This is done after any combination of"
+          " partials if applicable."
+
+best_unit_cell = None
+  .type = unit_cell
+  .help = "Best unit cell value, to use when performing resolution cutting,"
+          " and as the overall unit cell in the merged mtz. If undefined, the"
+          " median cell will be used."
+
+merging {
+  block_rows = 131072
+    .type = int(value_min=1)
+    .help = "The number of input rows read and reduced as one unit of"
+            " parallel work. The result is the same for any number of"
+            " threads; a different block_rows changes it by rounding only."
+    .expert_level = 2
+}
+
+output {
+  checkpoints = ""
+    .type = str
+    .help = "Optional directory for the merge's intermediate arrays (the"
+            " observations that passed the filter and the merged intensities),"
+            " compared against DIALS captures by tools/parity/compare_merge.py;"
+            " empty = none. Holds every observation in memory."
+    .expert_level = 3
+}

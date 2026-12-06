@@ -2,7 +2,7 @@
 # Re-run every packet's DIALS parity comparison against a relocated data bundle.
 #
 #   QUICKEN_PARITY_ROOT  directory holding fixtures/ and captures/ (the bundle)
-#   DIALS_PYTHON         a python with dials, dxtbx, numpy, gemmi (e.g. <dialsbin>/cctbx.python);
+#   DIALS_PYTHON         a python with dials, dxtbx, numpy, gemmi, h5py, hdf5plugin (e.g. <dialsbin>/cctbx.python);
 #                        dials.merge is taken from the same directory
 #   BUILD                command prefix for cargo (default: "pixi run")
 #
@@ -72,4 +72,8 @@ for d in $cases $partials; do
     --informational F,SIGF,F\(+\),SIGF\(+\),F\(-\),SIGF\(-\),DANO,SIGDANO,completeness |
     grep -v '^  ok '
 done
+# quicken merge: the filtered rows and merged intensities against the DIALS merge
+# captures (fixtures/*/merge-1), for both entry points and any thread count.
+echo "== quicken merge against the DIALS merge captures"
+QUICKEN=target/debug/quicken tools/parity/merge_parity.sh
 echo "ALL COMPARATORS RAN"

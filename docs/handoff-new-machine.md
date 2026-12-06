@@ -44,6 +44,10 @@ step prints `all N checks passed` for each fixture. That step needs each fixture
 The merge step prints `all 107 checks passed` for each fixture, with 10 informational
 differences for the two Helsinki fixtures (crystal-vector ULPs, parity doc packet 6). It
 runs `dials.merge` from the `DIALS_PYTHON` directory and needs `gemmi` in that python.
+The last step (`tools/parity/merge_parity.sh`, `quicken merge` against the DIALS merge
+captures) prints `all N checks passed` twice per capture and ends with `MERGE PARITY: all
+captures match`. It needs the bundle's `fixtures/*/merge-1` (added 2026-12-06) and `h5py`
+with `hdf5plugin` in that python.
 Unit tests: `pixi run test`.
 
 ## 5. What cannot move

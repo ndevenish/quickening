@@ -47,6 +47,9 @@ enum Command {
     /// Scale the intensities of stills (as dials.ssx_scale).
     #[command(name = "scale")]
     Scale(CommonArgs),
+    /// Merge scaled intensities (as dials.merge).
+    #[command(name = "merge")]
+    Merge(CommonArgs),
 }
 
 /// Subcommand names for the resolver. A test checks this matches the clap definitions.
@@ -78,6 +81,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "scale",
         aliases: &["ssx_scale"],
+    },
+    CommandName {
+        name: "merge",
+        aliases: &[],
     },
 ];
 
@@ -126,7 +133,8 @@ impl Command {
             | Command::Index(c)
             | Command::Integrate(c)
             | Command::Bench(c)
-            | Command::Scale(c) => c,
+            | Command::Scale(c)
+            | Command::Merge(c) => c,
         }
     }
     fn master(&self) -> Option<params::Master> {
@@ -141,6 +149,7 @@ impl Command {
             "integrate" => Some(params::integrate::MASTER),
             "bench" => Some(params::bench::MASTER),
             "scale" => Some(params::scale::MASTER),
+            "merge" => Some(params::merge::MASTER),
             _ => None,
         }
     }
@@ -153,6 +162,7 @@ impl Command {
             Command::Integrate(_) => "integrate",
             Command::Bench(_) => "bench",
             Command::Scale(_) => "scale",
+            Command::Merge(_) => "merge",
         }
     }
 }
@@ -366,6 +376,9 @@ fn main() -> ExitCode {
         Command::Scale(_) => params::scale::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::scale::run(&p, &classified.inputs)),
+        Command::Merge(_) => params::merge::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::merge::run(&p, &classified.inputs, common.nproc)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -429,6 +442,8 @@ mod tests {
             ("integrate", "integrate"),
             ("dials.ssx_integrate", "integrate"),
             ("ssx_scale", "scale"),
+            ("merge", "merge"),
+            ("dials.merge", "merge"),
         ] {
             assert_eq!(
                 cli::resolve_typo(input, COMMANDS),

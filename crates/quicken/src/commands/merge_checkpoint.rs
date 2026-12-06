@@ -1,0 +1,211 @@
+//! `output.checkpoints`: the intermediate arrays of a `quicken merge` run, for
+//! `tools/parity/compare_merge.py` to compare against the DIALS captures
+//! (`tools/parity/merge_pal.py`). NumPy `.npy` files, one array each:
+//!
+//! - `rows_*`: the observations that passed the filter and lie inside the
+//!   resolution limits, in input order: `source` (the input pair's ordinal),
+//!   `row` (the row of its reflection file; the first row for combined
+//!   partials), `hkl`, `intensity`, `sigma`, `partiality`, `d` and `half`.
+//! - `merged_*` and, with `anomalous`, `merged_anom_*`: `hkl`, `intensity`,
+//!   `sigma`, `n`, in slot order.
+//! - `checkpoints.json`: the cell, space group, settings and counts.
+//!
+//! Nothing here depends on the thread count, so two runs' directories can be
+//! compared byte for byte.
+
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+use quicken::merging::Kept;
+use quicken::merging::state::{Merged, Resolution, State};
+use serde_json::json;
+
+/// A little-endian element type NumPy can read.
+trait Element: Copy {
+    const DESCR: &'static str;
+    fn put(self, out: &mut Vec<u8>);
+}
+
+macro_rules! element {
+    ($($t:ty => $descr:literal),*) => {$(
+        impl Element for $t {
+            const DESCR: &'static str = $descr;
+            fn put(self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+        }
+    )*};
+}
+element!(u8 => "|u1", u32 => "<u4", u64 => "<u8", i32 => "<i4", f64 => "<f8");
+
+/// Write `rows` of `W` elements as a `.npy` (version 1.0) array of shape
+/// `(N,)` for `W = 1`, else `(N, W)`.
+fn npy<T: Element, const W: usize>(
+    dir: &Path,
+    name: &str,
+    rows: impl ExactSizeIterator<Item = [T; W]>,
+) -> Result<(), String> {
+    let path = dir.join(format!("{name}.npy"));
+    let shape = if W == 1 {
+        format!("({},)", rows.len())
+    } else {
+        format!("({}, {W})", rows.len())
+    };
+    let mut header = format!(
+        "{{'descr': '{}', 'fortran_order': False, 'shape': {shape}, }}",
+        T::DESCR
+    );
+    // The data starts on a 64-byte boundary; the header ends with a newline.
+    let unpadded = 10 + header.len() + 1;
+    header.push_str(&" ".repeat(unpadded.next_multiple_of(64) - unpadded));
+    header.push('\n');
+    let mut bytes = Vec::with_capacity(10 + header.len() + rows.len() * W * size_of::<T>());
+    bytes.extend_from_slice(b"\x93NUMPY\x01\x00");
+    bytes.extend_from_slice(&(header.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(header.as_bytes());
+    for row in rows {
+        for x in row {
+            x.put(&mut bytes);
+        }
+    }
+    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn merged(dir: &Path, prefix: &str, m: &Merged) -> Result<(), String> {
+    npy(dir, &format!("{prefix}_hkl"), m.hkl.iter().copied())?;
+    npy(
+        dir,
+        &format!("{prefix}_intensity"),
+        m.intensity.iter().map(|&x| [x]),
+    )?;
+    npy(
+        dir,
+        &format!("{prefix}_sigma"),
+        m.sigma.iter().map(|&x| [x]),
+    )?;
+    npy(dir, &format!("{prefix}_n"), m.n.iter().map(|&x| [x]))
+}
+
+/// Write the checkpoints to `dir` (created if missing). `kept` is every
+/// merged observation; the rows written are those inside `resolution`.
+pub fn write(
+    dir: &Path,
+    inputs: &[String],
+    state: &State,
+    kept: &[Kept],
+    resolution: Resolution,
+    block_rows: usize,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let cell = state.cell()?;
+    let rows: Vec<(&Kept, f64)> = kept
+        .iter()
+        .map(|k| (k, cell.d(k.observation.hkl)))
+        .filter(|(_, d)| resolution.contains(*d))
+        .collect();
+    npy(dir, "rows_source", rows.iter().map(|(k, _)| [k.source]))?;
+    npy(dir, "rows_row", rows.iter().map(|(k, _)| [k.origin.row]))?;
+    npy(dir, "rows_hkl", rows.iter().map(|(k, _)| k.observation.hkl))?;
+    npy(
+        dir,
+        "rows_intensity",
+        rows.iter().map(|(k, _)| [k.observation.intensity]),
+    )?;
+    npy(
+        dir,
+        "rows_sigma",
+        rows.iter().map(|(k, _)| [k.observation.sigma]),
+    )?;
+    npy(
+        dir,
+        "rows_partiality",
+        rows.iter().map(|(k, _)| [k.origin.partiality]),
+    )?;
+    npy(dir, "rows_d", rows.iter().map(|&(_, d)| [d]))?;
+    npy(
+        dir,
+        "rows_half",
+        rows.iter().map(|(k, _)| [k.observation.half]),
+    )?;
+    let normal = state.merged(false, resolution)?;
+    merged(dir, "merged", &normal)?;
+    let anomalous = if state.anomalous {
+        let m = state.merged(true, resolution)?;
+        merged(dir, "merged_anom", &m)?;
+        Some(m.hkl.len())
+    } else {
+        None
+    };
+    let c = &state.counts;
+    let summary = json!({
+        "inputs": inputs,
+        "state_version": state.version,
+        "unit_cell": state.unit_cell,
+        "space_group_hall_symbol": state.space_group_hall,
+        "anomalous": state.anomalous,
+        "partiality_threshold": state.selection.partiality_threshold,
+        "combine_partials": state.selection.combine_partials,
+        "d_min": resolution.d_min,
+        "d_max": resolution.d_max,
+        "block_rows": block_rows,
+        "wavelength": state.wavelength,
+        "crystals": state.identifiers.len(),
+        "counts": {
+            "rows": c.rows,
+            "unassigned": c.unassigned,
+            "bad_for_scaling": c.bad_for_scaling,
+            "nonpositive_scale": c.nonpositive_scale,
+            "nonpositive_variance": c.nonpositive_variance,
+            "zero_partiality": c.zero_partiality,
+            "combined_partials": c.combined_partials,
+            "below_partiality": c.below_partiality,
+            "observations": c.observations,
+        },
+        "rows_in_resolution": rows.len(),
+        "unique_reflections": state.table.len(),
+        "merged": normal.hkl.len(),
+        "merged_anomalous": anomalous,
+        "dynamic_range_reflections": state.dynamic_range_reflections(),
+    });
+    let path = dir.join("checkpoints.json");
+    let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut out, &summary)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            writeln!(out)
+                .and_then(|()| out.flush())
+                .map_err(|e| e.to_string())
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn npy_layout() {
+        let dir = std::env::temp_dir().join(format!("quicken-npy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        npy(&dir, "a", [[1i32, -2, 3], [4, 5, 6]].into_iter()).unwrap();
+        let bytes = std::fs::read(dir.join("a.npy")).unwrap();
+        assert_eq!(&bytes[..8], b"\x93NUMPY\x01\x00");
+        let header_len = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        assert_eq!((10 + header_len) % 64, 0);
+        let header = std::str::from_utf8(&bytes[10..10 + header_len]).unwrap();
+        assert!(header.starts_with("{'descr': '<i4', 'fortran_order': False, 'shape': (2, 3), }"));
+        assert!(header.ends_with('\n'));
+        let data = &bytes[10 + header_len..];
+        assert_eq!(data.len(), 24);
+        assert_eq!(&data[4..8], &(-2i32).to_le_bytes());
+        npy(&dir, "b", std::iter::empty::<[f64; 1]>()).unwrap();
+        let bytes = std::fs::read(dir.join("b.npy")).unwrap();
+        assert!(
+            std::str::from_utf8(&bytes[10..])
+                .unwrap()
+                .contains("'shape': (0,)")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

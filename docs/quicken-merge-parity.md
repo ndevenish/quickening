@@ -172,3 +172,121 @@ What this says:
 New in the parity bundle (2026-12-06): `fixtures/{ccp-centric,ccp-small,ccp-replicated}/`
 (`run-1/scaled.{expt,refl}`, `derived.json`) and `fixtures/*/merge-{1,2}/` for all eight
 fixtures (~400 MB per capture; `merge-2` only for re-checking repeatability).
+
+## Packet 2: input and merged intensities (2026-12-06)
+
+`quicken merge` reads the crystals and the reflections, applies DIALS' filter and runs
+pass 1. It reports counts; `output.checkpoints=DIR` writes the filtered rows and the
+merged arrays as `.npy` files. The statistics, amplitudes, MTZ and reports are later
+packets.
+
+Code: `crates/quicken/src/merging/` (`source` the observation stream and its two
+readers, `state` the per-reflection sums, `cell` the cctbx d and the median cell,
+`crystals` the `.expt` summary, `mod` the parallel pass), `commands/merge.rs`, and
+`quicken_reflection::refl::TableReader` (row ranges of a `.refl`, chunk by chunk).
+
+### Check
+
+```bash
+export QUICKEN_PARITY_ROOT=...  DIALS_PYTHON=~/dist/conda_base/bin/python
+tools/parity/merge_parity.sh        # VERBOSE=1 prints every check; also the last step of verify_all.sh
+```
+
+For every capture of packet 1 it runs `quicken merge` with the capture's settings, at
+the default block length and at `merging.block_rows=4096` (12 to 140 blocks, so the
+combiner is exercised; ccp-small's 433 rows are one block either way), each on 1, 2 and 8 threads, and compares with
+`tools/parity/compare_merge.py <capture> <checkpoints>`:
+
+- **`command`** (8 fixtures): `run-1/scaled.{expt,refl}` with `partiality_threshold=0.25
+  combine_partials=False`.
+- **`combine-partials`** (ccp-partials): the same with `combine_partials=True`.
+- **`xia2`** (7 fixtures): xia2's `work/group_0_0.{expt,refl}` with the capture's
+  `best_unit_cell`.
+- **`xia2/cut`** (helsinki-error-fit at 3.56 Å, ccp-replicated at 2.40 Å): the group
+  table with `d_min` at xia2's limit.
+
+Rows are keyed by the fixtures' `parity_pair`/`parity_source_row` columns: quicken
+reports the row of its input file and the comparator looks the key up there.
+
+### Results
+
+All 18 captures pass at both block lengths (36 comparisons, 10 to 20 checks each).
+
+| Check | Result |
+|---|---|
+| Filtered rows | identical key sets on every capture (403 to 561,208 rows). With `combine_partials=True`: 46,203 rows, 10 partials absorbed, the kept row being the first of each group, as DIALS |
+| Per row: Miller index, partiality | identical |
+| Per row: scaled intensity, σ | bit-identical (max relative difference 0) |
+| Per row: d from the best cell | within 6.5e-16 relative |
+| Merged and anomalous HKL sets, multiplicities | identical (104 to 143,552 unique; up to 193,933 anomalous; multiplicity up to 104) |
+| Merged I, normal and anomalous | within 2.4e-14 σ everywhere. Relative: 9.6e-14 to 4.2e-11, the large values on means near zero, which the 1e-12 σ floor of the parity bar covers |
+| Merged σ | within 5.8e-16 relative |
+| ccp-centric | the anomalous array equals the normal one (30,321 rows) |
+| `nproc` 1, 2, 8 | checkpoint directories byte-identical, at both block lengths |
+| σ dynamic range | no reflection affected on any fixture |
+
+The xia2 cut selects `d >= limit` on its array where quicken (as DIALS' filter) keeps
+`d > limit`. They agree on both fixtures (51,751 and 254,988 observations); a reflection
+exactly at the limit would differ.
+
+### Memory
+
+Peak RSS (`/usr/bin/time`, release build, this 72-core aarch64 machine), with the input
+copied 1, 10 and 30 times under new crystal identifiers (`tools/parity/merge_copies.py`;
+quicken refuses a crystal given twice), checkpoints off:
+
+| Fixture (observations per copy, unique) | Threads, block rows | 1× | 10× | 30× |
+|---|---|---:|---:|---:|
+| helsinki-error-fit (285,299; 143,552) | 1, 4096 | 54 MB | 45–54 | 45–54 |
+| | 8, 4096 | 45–54 | 27–45 | 36–54 |
+| | 1, default | 81–85 | 103–122 | 114–134 |
+| | 8, default | 90 | 433–480 | 557–608 |
+| ccp-replicated (561,208; 51,535) | 1, 4096 | 18–27 | 18–27 | 18–27 |
+| | 8, 4096 | 9–18 | 18–28 | 25–39 |
+| | 1, default | 63–72 | 63–77 | 82–92 |
+| | 8, default | 108–117 | 220–272 | 289–333 |
+
+(Ranges are three runs; this kernel's 64 kB pages make RSS step in 9 MB units.)
+
+- **Nothing is held per observation.** With small blocks the footprint is the table,
+  and it is the same for 0.29 M and 8.6 M observations.
+- **At the default block length the footprint is the blocks in flight**, not the table:
+  up to 2 × `nproc` + 2 blocks of at most ~50 MB each (merge plan, Design). One copy of
+  these fixtures has only 3 to 5 blocks, so it cannot reach that bound and 10× can.
+  That is why the default rows rise from 1× to 10×. The bound for 8 threads is 0.9 GB.
+- **The remaining rise from 10× to 30× is the allocator.** With glibc told to return
+  freed blocks (`MALLOC_MMAP_THRESHOLD_=65536 MALLOC_ARENA_MAX=1`), one thread at the
+  default block length gives 60, 96 and 91 MB for 1×, 10× and 30×.
+
+So the packet's check ("RSS does not change when a fixture's input is given ten times
+over") holds for the state and fails as worded at the default block length on inputs
+this small, for a reason that does not grow with the input. Packet 8 measures the
+in-flight memory at full size; reusing each worker's buffers would remove most of it.
+
+Pass 1 ran at about 5 M observations per second per core here (ccp-replicated 10×:
+5.6 M observations in 1.0 s on one thread, 0.21 s on eight), page cache warm.
+
+### Findings
+
+- **cctbx's σ dynamic range** (merge plan, Parity bar): `merge_equivalents` drops
+  observations with σ ≤ 1e-6 of the group's largest. Not reproducible from sums;
+  quicken counts the reflections affected and warns. None here.
+- **The median cell is not bit-identical across platforms.** dxtbx takes a cell length
+  as `sqrt(x² + y² + z²)`. The aarch64 build of DIALS used for packet 1 fuses the
+  multiply-adds (`fma(z, z, fma(y, y, x·x))`), so 23 of ccp's 64 crystal cells differ
+  by 1 ulp from the plain evaluation quicken (and an x86 DIALS) uses, and the median
+  `a` differs by 1 ulp. d then agrees to ~5e-16, not exactly. No row or merged value
+  depends on it without a resolution limit; a limit within 1 ulp of a reflection's d
+  could. The xia2 captures pass `best_unit_cell`, where the cell is exact.
+- **Python's `sum` is compensated** (3.12 on): DIALS adds combined partialities with
+  it. quicken does the same (Neumaier), since the result is compared with the
+  threshold.
+- **xia2's group tables store an empty `identifiers` attribute as float64** (h5py's
+  type for an empty list). The reader takes an empty attribute as no identifiers.
+- **DIALS-written `.refl` files chunk 2-D columns one column at a time** (`(rows, 1)`
+  chunks for `miller_index`), and each column has its own chunk length. `TableReader`
+  reads whichever chunks cover a row range.
+- **Filter order matters for the counts only.** quicken reports each dropped row under
+  the first DIALS filter that drops it (unassigned, bad for scaling, scale ≤ 0,
+  variance ≤ 0, partiality not > 0, then partials combined, then below the threshold).
+  The resolution limits are not part of the read filter (merge plan, Design).

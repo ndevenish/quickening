@@ -52,6 +52,26 @@ impl Asu {
         hkl
     }
 
+    /// The non-anomalous ASU representative of `hkl`, and whether `hkl` is on
+    /// the Friedel-minus side: its anomalous representative
+    /// (`map(hkl, true)`) is then the negated index. Always the plus side for
+    /// a centric space group, and for a centric reflection.
+    pub fn map_friedel(&self, hkl: [i32; 3]) -> ([i32; 3], bool) {
+        for r in &self.smx {
+            let hp = apply(hkl, r);
+            if self.inside(hp) {
+                return (hp, false);
+            }
+        }
+        for r in &self.smx {
+            let hn = negate(apply(hkl, r));
+            if self.inside(hn) {
+                return (hn, !self.centric);
+            }
+        }
+        (hkl, false)
+    }
+
     fn inside(&self, x: [i32; 3]) -> bool {
         self.pred_inside(apply(x, &self.cb))
     }
@@ -187,6 +207,24 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 564);
+    }
+
+    /// `map_friedel` agrees with the two `map` forms for every setting.
+    #[test]
+    fn friedel_sign_matches_the_anomalous_map() {
+        for (hall, asu) in &table() {
+            for h in -3..=3 {
+                for k in -3..=3 {
+                    for l in -3..=3 {
+                        let (rep, minus) = asu.map_friedel([h, k, l]);
+                        assert_eq!(rep, asu.map([h, k, l], false), "{hall}: ({h},{k},{l})");
+                        let anomalous = if minus { negate(rep) } else { rep };
+                        assert_eq!(anomalous, asu.map([h, k, l], true), "{hall}: ({h},{k},{l})");
+                        assert!(!(minus && asu.centric()), "{hall}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
