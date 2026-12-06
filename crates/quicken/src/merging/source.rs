@@ -32,7 +32,9 @@ pub struct Observation {
     pub intensity: f64,
     /// Its standard deviation.
     pub sigma: f64,
-    /// The half dataset (0 or 1) of the observation's crystal.
+    /// The half dataset (0 or 1): the crystal's with `merging.split=crystal`;
+    /// with the balanced split, where the block placed it until the block is
+    /// absorbed, then the half (`accumulate`).
     pub half: u8,
 }
 
@@ -877,6 +879,7 @@ mod tests {
         let selection = |combine_partials| Selection {
             partiality_threshold: 0.4,
             combine_partials,
+            split: crate::merging::state::Split::Balanced,
             split_seed: 0,
         };
         let combining = ScaledSource::open(&path, &identifiers, selection(true), 4).unwrap();
@@ -949,6 +952,7 @@ mod tests {
             Selection {
                 partiality_threshold: 0.4,
                 combine_partials: true,
+                split: crate::merging::state::Split::Balanced,
                 split_seed: 0,
             },
             4,

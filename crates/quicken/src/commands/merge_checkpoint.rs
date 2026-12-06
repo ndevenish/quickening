@@ -152,6 +152,7 @@ pub fn write(
         "anomalous": state.anomalous,
         "partiality_threshold": state.selection.partiality_threshold,
         "combine_partials": state.selection.combine_partials,
+        "split": format!("{:?}", state.selection.split).to_lowercase(),
         "split_seed": state.selection.split_seed,
         "observed_d_star_sq": state.observed_d_star_sq,
         "d_min": resolution.d_min,

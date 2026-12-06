@@ -63,6 +63,28 @@ impl Sums {
         self.sum_i_over_sigma += intensity / sigma;
     }
 
+    /// Take out one observation that [`Self::add`] put in: the updates run
+    /// backwards.
+    pub fn remove(&mut self, intensity: f64, sigma: f64) {
+        if self.n <= 1 {
+            *self = Sums::default();
+            return;
+        }
+        let weight = 1.0 / (sigma * sigma);
+        let (mean, wmean) = (self.mean(), self.weighted_mean());
+        self.n -= 1;
+        self.sum_i -= intensity;
+        self.m2 -= (intensity - mean) * (intensity - self.mean());
+        self.sum_w -= weight;
+        self.sum_wi -= weight * intensity;
+        self.sum_w2 -= weight * weight;
+        self.wm2 -= weight * (intensity - wmean) * (intensity - self.weighted_mean());
+        self.sum_i_over_sigma -= intensity / sigma;
+        // Rounding must not leave a spread below zero.
+        self.m2 = self.m2.max(0.0);
+        self.wm2 = self.wm2.max(0.0);
+    }
+
     /// The unweighted mean ΣI / n (0 for no observations).
     #[inline]
     pub fn mean(&self) -> f64 {
@@ -125,6 +147,13 @@ pub struct Reflection {
     /// σ dynamic-range rule would have dropped any ([`Self::exceeds_dynamic_range`]).
     pub w_min: f64,
     pub w_max: f64,
+    /// The balanced split's open pair, per Friedel sign (bit 0 plus, bit 1
+    /// minus): the pair bit of the sign's last observation, which opens a pair
+    /// where the sign's count is odd ([`Table::absorb_balanced`]).
+    pub open: u8,
+    /// The balanced split's last Friedel-minus observation (I, σ), which
+    /// [`Table::settle_balanced`] may move to the other half.
+    pub last_minus: [f64; 2],
 }
 
 impl Reflection {
@@ -134,6 +163,8 @@ impl Reflection {
             sums: [Sums::default(); 4],
             w_min: f64::INFINITY,
             w_max: 0.0,
+            open: 0,
+            last_minus: [0.0; 2],
         }
     }
 
@@ -141,9 +172,22 @@ impl Reflection {
     #[inline]
     pub fn add(&mut self, minus: bool, half: u8, intensity: f64, sigma: f64) {
         self.sums[2 * usize::from(minus) + usize::from(half & 1)].add(intensity, sigma);
+        self.note_weight(sigma);
+    }
+
+    /// Widen the weight range for an observation of σ `sigma`.
+    #[inline]
+    fn note_weight(&mut self, sigma: f64) {
         let weight = 1.0 / (sigma * sigma);
         self.w_min = self.w_min.min(weight);
         self.w_max = self.w_max.max(weight);
+    }
+
+    /// The observations of one Friedel sign, both halves.
+    #[inline]
+    pub fn count(&self, minus: bool) -> u64 {
+        let i = 2 * usize::from(minus);
+        self.sums[i].n + self.sums[i + 1].n
     }
 
     fn absorb(&mut self, other: &Reflection) {
@@ -278,11 +322,206 @@ impl Table {
             .collect()
     }
 
+    /// [`Self::absorb`] for the balanced split: a block's table and its
+    /// [`Pending`] split state. Returns the slots, as [`Self::absorb`], and per
+    /// reflection of `other` how its block observations were placed: for
+    /// Friedel sign s, bit 2s is set where the table held an odd count of the
+    /// sign (the block's pairing is the odd variant), and bit 2s + 1 is the
+    /// half of the block's first observation of the sign.
+    ///
+    /// The split: each reflection and sign's observations, in input order,
+    /// pair up as positions (0, 1), (2, 3), …; the pair's first observation
+    /// goes to the half its [`pair_bit`] names and the second to the other. A
+    /// block cannot know whether its first observation of a sign starts a pair
+    /// or completes the table's open one, so it keeps that observation apart
+    /// and sums the rest both ways ([`Pending::add`]); here the table's count
+    /// decides, and the open pair's bit ([`Reflection::open`]) places the
+    /// first observation. The result does not depend on the blocks.
+    pub fn absorb_balanced(
+        &mut self,
+        other: &Table,
+        pending: &Balancing,
+    ) -> Result<(Vec<u32>, Vec<u8>), String> {
+        let mut slots = Vec::with_capacity(other.len());
+        let mut codes = Vec::with_capacity(other.len());
+        for (local, reflection) in other.reflections.iter().enumerate() {
+            let slot = self.slot(reflection.asu)?;
+            let p = &pending.pending[local];
+            let mine = &mut self.reflections[slot];
+            let mut theirs = *reflection;
+            let mut code = 0u8;
+            for s in 0..2 {
+                let [intensity, sigma] = p.first[s];
+                if sigma == 0.0 {
+                    continue;
+                }
+                let minus = s == 1;
+                let first_half = if mine.count(minus) & 1 == 0 {
+                    p.bits[s] & 1
+                } else {
+                    // The odd variant; the first observation completes the open pair.
+                    if p.odd != 0 {
+                        let odd = &pending.odd[p.odd as usize - 1][s];
+                        theirs.sums[2 * s] = odd[0];
+                        theirs.sums[2 * s + 1] = odd[1];
+                    }
+                    code |= 1 << (2 * s);
+                    1 - (mine.open >> s & 1)
+                };
+                theirs.sums[2 * s + usize::from(first_half)].add(intensity, sigma);
+                code |= first_half << (2 * s + 1);
+                // The last observation's bit: the open pair, if the count is now odd.
+                mine.open = (mine.open & !(1 << s)) | ((p.bits[s] >> 1 & 1) << s);
+            }
+            if p.first[1][1] != 0.0 {
+                mine.last_minus = p.last_minus;
+            }
+            mine.absorb(&theirs);
+            slots.push(slot as u32);
+            codes.push(code);
+        }
+        Ok((slots, codes))
+    }
+
+    /// End the balanced split. Where both Friedel signs of a reflection end
+    /// on an open pair and the two open observations are in the same half,
+    /// move the minus sign's to the other half, so that every reflection of
+    /// two or more observations has both halves, as cctbx's normal split
+    /// (each sign still within one observation). Returns the ASU indices of
+    /// the reflections whose last minus observation moved.
+    pub fn settle_balanced(&mut self) -> Vec<[i32; 3]> {
+        let mut moved = Vec::new();
+        for r in &mut self.reflections {
+            if r.count(false) & 1 == 0 || r.count(true) & 1 == 0 {
+                continue;
+            }
+            let half = usize::from(r.open >> 1 & 1);
+            if usize::from(r.open & 1) != half {
+                continue;
+            }
+            let [intensity, sigma] = r.last_minus;
+            r.sums[2 + half].remove(intensity, sigma);
+            r.sums[3 - half].add(intensity, sigma);
+            r.open ^= 2;
+            moved.push(r.asu);
+        }
+        moved
+    }
+
     /// Empty the table, keeping its allocations.
     pub fn clear(&mut self) {
         self.reflections.clear();
         self.slots.clear();
     }
+}
+
+/// An observation's pair bit in the balanced split: a fixed hash of its
+/// reflection, Friedel sign, intensity and σ, and the split seed. The first
+/// observation of each pair goes to the half it names. It depends on nothing
+/// but the observation, so the split is the same whatever the blocks.
+#[inline]
+pub fn pair_bit(asu: [i32; 3], minus: bool, intensity: f64, sigma: f64, seed: u64) -> u8 {
+    let mut z = pack(asu).unwrap_or(0) ^ u64::from(minus) << 63;
+    for x in [intensity.to_bits(), sigma.to_bits(), seed] {
+        // splitmix64's finaliser on the running value.
+        z = (z ^ x).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+    }
+    (z & 1) as u8
+}
+
+/// A block's balanced-split state for one reflection, beside its table
+/// entry, whose sums hold the block's observations after the first of each
+/// sign paired as if the table's count of the sign is even.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Pending {
+    /// Per Friedel sign, the block's first observation (I, σ); σ = 0 for none.
+    first: [[f64; 2]; 2],
+    /// Per sign: bit 0 the first observation's pair bit, bit 1 the last's.
+    bits: [u8; 2],
+    /// 1 + the index of the odd-variant sums in [`Balancing::odd`], or 0
+    /// while the block has at most one observation of each sign.
+    odd: u32,
+    /// The block's last Friedel-minus observation (I, σ).
+    last_minus: [f64; 2],
+}
+
+/// A block's balanced-split state: a [`Pending`] per reflection of its table,
+/// and the odd-variant sums (per sign, by half) of the reflections it holds
+/// more than once.
+#[derive(Debug, Clone, Default)]
+pub struct Balancing {
+    pending: Vec<Pending>,
+    odd: Vec<[[Sums; 2]; 2]>,
+}
+
+impl Balancing {
+    /// Add one observation of the reflection in `slot` of the block's `table`.
+    /// Returns where it went: bit 0 its half if the table's count of the sign
+    /// is even, bit 1 if odd, bit 2 set for the block's first observation of
+    /// the sign (placed when the block is absorbed).
+    pub fn add(
+        &mut self,
+        table: &mut Table,
+        slot: usize,
+        minus: bool,
+        intensity: f64,
+        sigma: f64,
+        bit: u8,
+    ) -> u8 {
+        if self.pending.len() <= slot {
+            self.pending.resize(slot + 1, Pending::default());
+        }
+        let r = table.at_mut(slot);
+        let p = &mut self.pending[slot];
+        let s = usize::from(minus);
+        if minus {
+            p.last_minus = [intensity, sigma];
+        }
+        if p.first[s][1] == 0.0 {
+            p.first[s] = [intensity, sigma];
+            p.bits[s] = bit | bit << 1;
+            r.note_weight(sigma);
+            return 4;
+        }
+        // The k-th (k ≥ 1) observation of the sign in the block; its global
+        // position is g + k. At an even position it opens a pair (its own
+        // bit), at an odd one it completes the previous observation's.
+        let k = 1 + r.count(minus);
+        let prev = p.bits[s] >> 1 & 1;
+        let (even, odd) = if k & 1 == 1 {
+            (1 - prev, bit)
+        } else {
+            (bit, 1 - prev)
+        };
+        r.add(minus, even, intensity, sigma);
+        if p.odd == 0 {
+            self.odd.push(Default::default());
+            p.odd = self.odd.len() as u32;
+        }
+        self.odd[p.odd as usize - 1][s][usize::from(odd)].add(intensity, sigma);
+        p.bits[s] = (p.bits[s] & 1) | bit << 1;
+        even | odd << 1
+    }
+}
+
+/// How observations are split into half datasets (`merging.split`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    /// Within each reflection and Friedel sign, observations pair up in
+    /// input order and each pair splits one to each half, the way round a
+    /// hash of its first observation picks ([`Table::absorb_balanced`]);
+    /// where both signs end on an unpaired observation in the same half, the
+    /// minus one moves ([`Table::settle_balanced`]). Each sign then has n/2
+    /// each, within one, as cctbx's `split_unmerged`, and every reflection
+    /// with two or more has both halves.
+    Balanced,
+    /// Each crystal to the half a hash of its identifier picks: halves share
+    /// no crystal, but a reflection seen by crystals of one half only has an
+    /// empty half.
+    Crystal,
 }
 
 /// What the per-observation filter did, summed over the input.
@@ -330,6 +569,8 @@ pub struct Selection {
     pub partiality_threshold: f64,
     /// Whether partials with the same `partial_id` are combined first.
     pub combine_partials: bool,
+    /// How observations are split into half datasets (`merging.split`).
+    pub split: Split,
     /// Which fixed half-dataset split (`merging.split_seed`; 0 by default).
     pub split_seed: u64,
 }
@@ -554,6 +795,7 @@ mod tests {
             selection: Selection {
                 partiality_threshold: 0.4,
                 combine_partials: true,
+                split: Split::Balanced,
                 split_seed: 0,
             },
             identifiers: vec![],

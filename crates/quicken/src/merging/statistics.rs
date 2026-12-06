@@ -22,11 +22,11 @@
 //!   (absences left out of the complete set, but not out of the data).
 //! - **CC½ (half dataset)**: the correlation of the two halves' weighted means
 //!   over reflections with an observation in each half. The halves are
-//!   quicken's: a fixed hash of each crystal's identifier (or of the row, for
-//!   tables without identifiers), not cctbx's random per-observation split
-//!   (merge plan, Design). So CC½, CCano, Rsplit and the weighted CC½ agree
-//!   with DIALS statistically, and reflections whose observations all fall in
-//!   one half drop out (`cc_one_half_n_refl` is smaller).
+//!   quicken's (`merging.split`; merge plan, Design): by default n/2 of each
+//!   group's observations each, as cctbx's random split, but fixed, so CC½,
+//!   CCano, Rsplit and the weighted CC½ agree with DIALS statistically and
+//!   `cc_one_half_n_refl` exactly. With `merging.split=crystal`, reflections
+//!   whose observations all fall in one half drop out.
 //! - **CCano**: the correlation of the halves' anomalous differences, from
 //!   *unweighted* half means (cctbx splits with `weighted=False` here), over
 //!   acentric reflections with both halves on both Friedel sides.
@@ -832,9 +832,9 @@ fn dano_halves(refls: &[Refl]) -> Vec<Halves> {
 
 /// The merged half datasets of the reflections with at least two
 /// observations, as `IHALF1/2`, `SIGIHALF1/2` and `NHALF1/2` (DIALS'
-/// `merge_half_datasets`, non-anomalous). A half with no observation (all of
-/// a reflection's observations can come from crystals of one half) has no
-/// intensity.
+/// `merge_half_datasets`, non-anomalous). A half with no observation (with
+/// `merging.split=crystal`, all of a reflection's observations can come from
+/// crystals of one half) has no intensity.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HalfDatasets {
     pub hkl: Vec<[i32; 3]>,

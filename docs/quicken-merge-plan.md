@@ -125,15 +125,25 @@ the crystal count.
   2M) in memory, block by block, and pass 2 replays that in parallel. Machines
   with 350 GB are in regular use, so this is the default. `merging.retain_limit` (bytes)
   bounds it. Above the limit pass 2 re-reads the input, with identical results.
-- **Half split.** Decided per row while it is held: a fixed hash of the crystal
-  identifier picks the half, so all of a crystal's observations go to the same half. Where
-  the input carries no identifier (`group_*` tables), hash (file ordinal, row). One
+- **Half split** (`merging.split`). DIALS draws a random n/2 subset of each group
+  (cctbx `split_unmerged`, a default-seeded Mersenne twister per call), anew for the
+  overall row, each bin and the cut, which needs every group's observations held in
+  sorted order. quicken streams the same estimator, balanced halves, by default
+  (`balanced`): within each reflection and Friedel sign the observations pair up in
+  input order, (0, 1), (2, 3), …, and each pair splits one to each half, the way round
+  a hash of its first observation (index, sign, I, σ, `merging.split_seed`) picks.
+  Where both signs end on an unpaired observation in the same half, the minus one
+  moves to the other at the end, so each sign has n/2 within one (the anomalous
+  statistics' groups) and every reflection with two or more observations has both
+  halves (the normal ones'). A block cannot know whether its first observation of a
+  sign starts a pair or completes an earlier block's, so it holds that one apart and
+  sums the rest both ways; absorbing the block in input order picks the right sums.
+  The split depends on input order only, not on block length or thread count. One
   assignment serves the overall row, every bin, the cut statistics and IHALF/NHALF.
-  It does not depend on input order or thread count. `merging.split_seed` picks another
-  fixed split, to measure the statistics' spread over splits. DIALS instead redraws a
-  per-observation split inside each group for the overall row, for each bin and again at
-  the cut (cctbx `split_unmerged`, a default-seeded Mersenne twister per call), which needs
-  every group's observations held in sorted order. That is not reproduced.
+  `crystal` instead sends each crystal to the half a hash of its identifier picks
+  (hash (file ordinal, row) where the input has no identifiers, as `group_*` tables),
+  so the halves share no crystal; a reflection seen by crystals of one half then drops
+  out of CC½.
 - **Statistics once.** Every binned statistic, and the cut statistics at the suggested
   limit, are derived from the per-reflection sums by rebinning. Nothing re-reads the
   input for the cut.
@@ -247,9 +257,10 @@ keeps the state serialisable, so packet 9 adds only I/O, `combine` and the check
 - **iotbx definitions.** The statistics have many small conventions (bins at the edges,
   centric handling in CCano, which σ ⟨I/σ⟩ uses, which mean Rmerge uses). Port each from
   the source, not from descriptions, and pin each with a fixture value.
-- **Split by crystal.** At low multiplicity a crystal-level split leaves more groups with
-  an empty half than DIALS' within-group split, so CC½ uses fewer reflections in the
-  outer bins of small fixtures. Compare `cc_one_half_n_refl` in packet 4. This is not a
-  concern at the target sizes.
+- **Pairs in input order.** The balanced split is DIALS' estimator only while input
+  order carries no structure that lines up with the pairs. Input that repeats
+  measurements in a fixed period (the synthetic ccp-replicated) splits a measurement's
+  copies less evenly than a random subset, and CC½ comes out lower (parity record,
+  packet 4). Real data has no repeated measurements.
 - **Wilson B.** An mmtbx ML fit with a composition model. It is reported only, so a
   documented difference is acceptable if porting proves large.

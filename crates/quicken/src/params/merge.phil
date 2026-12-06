@@ -65,13 +65,25 @@ merging {
             " pass reads the input again, with identical results. None: no"
             " limit. quicken only."
     .expert_level = 2
+  split = *balanced crystal
+    .type = choice
+    .help = "How observations are split into half datasets (CC½, CCano, Rsplit"
+            " and the half-dataset columns). balanced: within each reflection"
+            " and Friedel sign, consecutive observations pair up in input"
+            " order and each pair splits one to each half, the way round a"
+            " hash picks, so each half has n/2, as cctbx's split_unmerged"
+            " (which draws a random subset). crystal: each crystal goes to one"
+            " half, by a hash of its identifier, so the halves share no"
+            " crystal (Rsplit as White et al. 2012 define it); a reflection"
+            " seen by crystals of one half then has an empty half and drops out"
+            " of CC½. quicken only."
+    .expert_level = 2
   split_seed = 0
     .type = int(value_min=0)
-    .help = "Which split into half datasets (CC½, CCano, Rsplit and the"
-            " half-dataset columns): each crystal goes to the half a fixed hash"
-            " of its identifier and this seed picks. Another seed gives another"
-            " split, to measure the statistics' spread over splits. quicken"
-            " only."
+    .help = "Which fixed split: the salt of the pair hash (balanced) or of"
+            " the crystal hash (crystal). Another seed"
+            " gives another split, to measure the statistics' spread over"
+            " splits. quicken only."
     .expert_level = 3
   block_rows = 131072
     .type = int(value_min=1)

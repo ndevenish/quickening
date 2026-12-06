@@ -1,7 +1,7 @@
 """Compare `quicken merge`'s merging statistics with a DIALS merge capture
 (merge plan, packet 4).
 
-  compare_merge_stats.py <capture> <quicken-checkpoints> [--seeds <capture with seeds.npz>]
+  compare_merge_stats.py <capture> <quicken-checkpoints> [--r-factors-off <dir>] [-v]
 
 `<capture>` is one entry point of a `merge_pal.py capture` (`checkpoints.json`,
 `checkpoints.npz`, and `seeds.npz` for the command and xia2 entry points);
@@ -17,25 +17,22 @@ statistics, every bin and overall:
   an absolute floor (1e-12 × ⟨σ⟩ for ⟨I⟩, 1e-12 otherwise); counts, histograms and
   flags identical.
 - **Split-dependent** values (CC½, CCano, Rsplit, weighted Rsplit, weighted CC½ and
-  CCano; quicken splits by crystal, DIALS by observation): within 4 sd of the mean of
-  DIALS' 50 reseeded splits (`seeds.npz`), the sd combining DIALS' spread over its
-  splits with quicken's over its own (`--quicken-seeds`: quicken runs with
-  `merging.split_seed` 1 to N, one `seed-N/statistics.json` each). A split by crystal
-  is much noisier than one by observation when there are few crystals, so DIALS'
-  spread alone is not the yardstick (parity record, packet 4). Without
-  `--quicken-seeds`, DIALS' spread alone. Where the combined sd is 0 the value is
-  reported. A value outside the window in a bin with fewer than 20 pairs (DIALS' CC½
-  pairs; quicken's Bijvoet pairs for the anomalous differences) is reported, not
-  failed (the rule of the parity record, packet 1). A value outside DIALS' window but
-  inside 4 sd of quicken's own reseeded mean is a **crystal-split offset**: the two
-  splits' estimators differ (quicken's leaves out the reflections with one half empty,
-  and a crystal's copies in a replicated data set share a half), so it is reported and
-  listed, not failed, provided the formula checks below pass. Rsplit and the weighted Rsplit are
-  ratios over ½Σ(I₁ + I₂): in a bin with ⟨I⟩/⟨σ⟩ < 1 that is near zero, the ratio
-  heavy-tailed (DIALS reports negative values there) and only reported. Without DIALS seeds (the cut and
-  combine-partials captures) they are reported only. The means over splits are
-  printed for the overall CC½ and CCano. `cc_one_half_n_refl`, `cc_star` and the CC½
-  and CCano significance follow the split and are reported only.
+  CCano): within the mean ± 4 sd of DIALS' 50 reseeded splits (`seeds.npz`). quicken's
+  default split (`merging.split=balanced`) is DIALS' estimator, n/2 observations of each
+  group to each half, so the CC½ pairs (`cc_one_half_n_refl`) must equal DIALS' exactly.
+  A value outside the window is reported, not failed, in a small bin: fewer than 20
+  pairs (DIALS' CC½ pairs; quicken's Bijvoet pairs for the anomalous differences, the
+  rule of the parity record, packet 1) or fewer than 20 groups of three or more
+  observations (a group of two always splits one and one, so only the larger groups
+  vary between splits, and with few of them the distribution over splits is lumpy and
+  heavy-tailed; parity record, packet 4), or anywhere with `--copies` (ccp-replicated,
+  whose input repeats every measurement in a fixed period, so that a split of
+  consecutive pairs divides a measurement's copies less evenly than cctbx's random
+  subset; parity record, packet 4). Rsplit and the weighted Rsplit are ratios
+  over ½Σ(I₁ + I₂): in a bin with ⟨I⟩/⟨σ⟩ < 1 that is near zero, the ratio heavy-tailed
+  (DIALS reports negative values there) and only reported. Without DIALS seeds (the cut
+  and combine-partials captures) they are reported only. `cc_star` and the CC½ and
+  CCano significance follow the split and are reported only.
 - **Complete-set ties**: a bin's completeness off by exactly one expected reflection
   (and its anomalous completeness by as little) is reported and listed, not failed:
   a reflection whose d ties the bin's highest-resolution d to the last bits, decided
@@ -77,7 +74,7 @@ CLOSE = ["d_max", "d_min", "completeness", "anom_completeness", "anom_signal",
          "cc_one_half_sigma_tau_critical_value"]
 PLOTS = ["anom_probability_plot_all_data", "anom_probability_plot_expected_delta"]
 SPLIT = ["cc_one_half", "cc_anom"]
-REPORTED = ["cc_one_half_n_refl", "cc_star", "cc_one_half_significance", "cc_anom_significance"]
+REPORTED = ["cc_star", "cc_one_half_significance", "cc_anom_significance"]
 R_FACTORS = {"r_merge", "r_meas", "r_pim"}
 
 
@@ -88,7 +85,9 @@ class Report:
         self.notes = []
         self.verbose = verbose
         self.worst = {}
-        self.offsets = []
+        self.small = []
+        self.copied = []
+        self.copies = False
         self.ties = []
         self.tie_bins = {}
 
@@ -186,8 +185,8 @@ def complete_set_tie(report, what, key, mine, theirs):
     return True
 
 
-class Spread:
-    """The mean and sd of a value over reseeded splits."""
+class Window:
+    """DIALS' reseeded mean ± 4 sd of a value."""
 
     def __init__(self, values):
         values = [v for v in values if v is not None and not (isinstance(v, float) and math.isnan(v))]
@@ -199,29 +198,24 @@ class Spread:
     def __str__(self):
         return f"{self.mean:.4f} ± {self.sd:.4f} (n={self.n})"
 
-
-class Window(Spread):
-    """DIALS' reseeded mean ± 4 sd, the sd combined with quicken's own spread."""
-
-    def check(self, report, what, value, pairs, dials, quicken=None):
-        sd = math.hypot(self.sd, quicken.sd) if quicken is not None and quicken.n > 1 else self.sd
-        ours = f", quicken reseeded {quicken}" if quicken is not None else ""
-        detail = (f"{value!r}; DIALS {dials!r}, reseeded {self}{ours}, pairs {pairs}")
+    def check(self, report, what, value, pairs, varying, dials):
+        detail = (f"{value!r}; DIALS {dials!r}, reseeded {self}, pairs {pairs}"
+                  + (f", groups of 3 or more {varying}" if varying is not None else ""))
         if value is None or self.n == 0:
             if value is None and self.n == 0:
                 return report.ok(what)
             return report.note(what, "undefined on one side: " + detail)
-        if sd == 0:
+        if self.sd == 0:
             return report.note(what, "reseeded sd 0: " + detail)
-        z = (value - self.mean) / sd
+        z = (value - self.mean) / self.sd
         if abs(z) <= WINDOW_SD:
             return report.ok(what, f"z {z:+.2f}")
-        if pairs is not None and pairs < MIN_PAIRS:
-            return report.note(what, f"z {z:+.2f}, outside with < {MIN_PAIRS} pairs: " + detail)
-        if quicken is not None and quicken.n > 1 and abs(value - quicken.mean) <= WINDOW_SD * quicken.sd:
-            report.offsets.append(f"{what}: quicken {quicken.mean:.4f} ± {quicken.sd:.4f}, "
-                                  f"DIALS {self.mean:.4f} ± {self.sd:.4f}")
-            return report.note(what, f"z {z:+.2f}, crystal-split offset: " + detail)
+        if (pairs is not None and pairs < MIN_PAIRS) or (varying is not None and varying < MIN_PAIRS):
+            report.small.append(f"{what}: z {z:+.2f}, {detail}")
+            return report.note(what, f"z {z:+.2f}, outside in a small bin: " + detail)
+        if report.copies:
+            report.copied.append(f"{what}: z {z:+.2f}, {detail}")
+            return report.note(what, f"z {z:+.2f}, outside with copied observations: " + detail)
         report.fail(what, f"z {z:+.2f}: " + detail)
 
 
@@ -233,42 +227,46 @@ def get(d, *path):
     return d
 
 
-def compare_split(report, label, mine, theirs, trials, anom, n_bins, ours):
-    """The split-dependent values against the reseeded trials (or just reported).
-    `ours`: quicken's reseeded statistics of the same data set, or None."""
+def compare_split(report, label, mine, theirs, trials, anom, n_bins):
+    """The split-dependent values against the reseeded trials (or just reported)."""
     side = (lambda t: t["anom"]) if anom else (lambda t: t)
     pairs_binned = [b["cc_one_half_n_refl"] for b in theirs["bins"]]
     pairs_overall = theirs["overall"]["cc_one_half_n_refl"]
+    # The groups a split can change: those of 3 or more (a pair always splits 1 + 1).
+    def varying(b):
+        return sum(v for k, v in b["redundancies"].items() if int(k) >= 3)
+    varying_binned = [varying(b) for b in theirs["bins"]]
+    varying_overall = varying(theirs["overall"])
     # The anomalous differences' pairs: quicken's Bijvoet pairs with both halves.
     anom_binned = [b["cc_anom_n_pairs"] for b in mine["bins"]]
     anom_overall = mine["overall"]["cc_anom_n_pairs"]
+    # A balanced split has DIALS' CC½ pairs: every group of two or more.
+    for i, (a, b) in enumerate(zip(mine["bins"] + [mine["overall"]], theirs["bins"] + [theirs["overall"]])):
+        where = f"bin {i + 1}" if i < n_bins else "overall"
+        (report.ok if a["cc_one_half_n_refl"] == b["cc_one_half_n_refl"] else report.fail)(
+            f"{label} {where} cc_one_half_n_refl", f"{a['cc_one_half_n_refl']} vs {b['cc_one_half_n_refl']}")
 
-    def check(what, value, dials, path, pairs, quicken_path=None, weak=False):
+    def check(what, value, dials, path, pairs, varying=None, weak=False):
         if weak:
             report.note(f"{label} {what}", f"{value!r} (DIALS {dials!r}; ⟨I⟩/⟨σ⟩ < 1)")
             return None
         if trials is None:
             report.note(f"{label} {what}", f"{value!r} (DIALS {dials!r}; no reseeded trials)")
             return None
-        quicken = None
-        if ours is not None:
-            quicken = Spread([get(q, *(quicken_path or path)) for q in ours])
         window = Window([get(side(t), *path) for t in trials])
-        window.check(report, f"{label} {what}", value, pairs, dials, quicken)
-        return window, quicken
+        window.check(report, f"{label} {what}", value, pairs, varying, dials)
+        return window
 
     for key in SPLIT:
         if anom and key == "cc_anom":
             continue  # the same pairs as the normal statistics'
-        bins = anom_binned if key == "cc_anom" else pairs_binned
+        diff = key == "cc_anom"
         for i in range(n_bins):
             check(f"bin {i + 1} {key}", mine["bins"][i][key], theirs["bins"][i][key],
-                  ("bins", i, key), bins[i])
-        spreads = check(f"overall {key}", mine["overall"][key], theirs["overall"][key],
-                        ("overall", key), anom_overall if key == "cc_anom" else pairs_overall)
-        if spreads is not None and spreads[1] is not None:
-            print(f"  {label} overall {key} over splits: DIALS {spreads[0]}, quicken {spreads[1]};"
-                  f" quicken's split 0: {mine['overall'][key]:.4f}")
+                  ("bins", i, key), anom_binned[i] if diff else pairs_binned[i],
+                  None if diff else varying_binned[i])
+        check(f"overall {key}", mine["overall"][key], theirs["overall"][key], ("overall", key),
+              anom_overall if diff else pairs_overall, None if diff else varying_overall)
     for name in ("r_split", "weighted_r_split", "weighted_cc_data", "weighted_cc_anom_data"):
         if mine.get(name) is None or theirs.get(name) is None:
             if (mine.get(name) is None) != (theirs.get(name) is None):
@@ -276,24 +274,25 @@ def compare_split(report, label, mine, theirs, trials, anom, n_bins, ours):
             continue
         if anom and name == "weighted_cc_anom_data":
             continue
-        bins = anom_binned if name == "weighted_cc_anom_data" else pairs_binned
+        diff = name == "weighted_cc_anom_data"
         ratio = name in ("r_split", "weighted_r_split")
         for i in range(n_bins):
             weak = ratio and not theirs["bins"][i]["i_mean_over_sigi_mean"] >= 1
             check(f"bin {i + 1} {name}", mine[name]["value_binned"][i],
-                  theirs[name]["value_binned"][i], (name, "value_binned", i), bins[i], weak=weak)
-        check(f"overall {name}", mine[name]["value"], theirs[name]["value"],
-              (name, "value"), anom_overall if name == "weighted_cc_anom_data" else pairs_overall)
+                  theirs[name]["value_binned"][i], (name, "value_binned", i),
+                  anom_binned[i] if diff else pairs_binned[i],
+                  None if diff else varying_binned[i], weak=weak)
+        check(f"overall {name}", mine[name]["value"], theirs[name]["value"], (name, "value"),
+              anom_overall if diff else pairs_overall, None if diff else varying_overall)
     # The CC½ of the bins, weighted by their pairs.
     if trials is not None:
         def weighted(t):
             bins = side(t)["bins"]
             n = sum(b["cc_one_half_n_refl"] for b in bins)
             return sum(b["cc_one_half"] * b["cc_one_half_n_refl"] for b in bins) / n if n else None
-        quicken = Spread([q["cc_one_half_overall"] for q in ours]) if ours is not None else None
         Window([weighted(t) for t in trials]).check(
             report, f"{label} cc_one_half_overall", mine["cc_one_half_overall"], pairs_overall,
-            theirs.get("cc_one_half_overall"), quicken)
+            varying_overall, theirs.get("cc_one_half_overall"))
     for i, (a, b) in enumerate(zip(mine["bins"] + [mine["overall"]], theirs["bins"] + [theirs["overall"]])):
         where = f"bin {i + 1}" if i < n_bins else "overall"
         report.note(f"{label} {where} split-derived",
@@ -402,11 +401,12 @@ def main():
     ap.add_argument("capture", type=Path)
     ap.add_argument("quicken", type=Path)
     ap.add_argument("--r-factors-off", type=Path)
-    ap.add_argument("--quicken-seeds", type=Path,
-                    help="a directory of seed-N/statistics.json (merging.split_seed=N)")
+    ap.add_argument("--copies", action="store_true",
+                    help="the input repeats each measurement in a fixed period (ccp-replicated)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     report = Report(args.verbose)
+    report.copies = args.copies
     capture = json.loads((args.capture / "checkpoints.json").read_text())
     call = capture["stats_calls"][0]
     mine = json.loads((args.quicken / "statistics.json").read_text())
@@ -418,12 +418,6 @@ def main():
         seed0, trials = trials[0], trials[1:]
     else:
         seed0 = None
-    reseeded = None
-    if args.quicken_seeds:
-        reseeded = [json.loads(p.read_text())
-                    for p in sorted(args.quicken_seeds.glob("seed-*/statistics.json"))]
-        if not reseeded:
-            sys.exit(f"no seed-*/statistics.json in {args.quicken_seeds}")
     for label, key, anom in (("normal", "stats", False), ("anomalous", "anom_stats", True)):
         theirs, ours = call[key], mine[key]
         if theirs is None or ours is None:
@@ -439,8 +433,7 @@ def main():
         compare_bin(report, f"{label} overall", ours["overall"], theirs["overall"], r_factors)
         close(report, f"{label} cc_one_half_sigma_tau_overall", "cc_one_half_sigma_tau_overall",
               ours["cc_one_half_sigma_tau_overall"], theirs["cc_one_half_sigma_tau_overall"], FLOOR)
-        compare_split(report, label, ours, theirs, trials, anom, n_bins,
-                      [q[key] for q in reseeded] if reseeded else None)
+        compare_split(report, label, ours, theirs, trials, anom, n_bins)
     if (args.quicken / "half_hkl.npy").exists():
         with np.load(args.capture / "checkpoints.npz") as z:
             compare_halves(report, args.quicken, z, seed0)
@@ -452,11 +445,14 @@ def main():
         compare_r_factors_off(report, args.quicken, args.r_factors_off)
     worst = ", ".join(f"{k} {v:.1e}" for k, v in sorted(report.worst.items(), key=lambda x: -x[1])[:4])
     print(f"  worst relative differences: {worst}")
-    outside = [n for n in report.notes if "outside" in n]
+    outside = report.small
     for tie in report.ties:
         print(f"  complete-set tie: {tie}")
-    for offset in report.offsets:
-        print(f"  crystal-split offset: {offset}")
+    for small in report.small:
+        print(f"  outside the window in a small bin: {small}")
+    if report.copied:
+        print(f"  {len(report.copied)} split-dependent values outside the window with copied "
+              "observations (--copies)")
     if report.failures:
         print(f"FAILED {len(report.failures)} of {report.checks} checks "
               f"({len(report.notes)} reported, {len(outside)} outside the window in small bins)")

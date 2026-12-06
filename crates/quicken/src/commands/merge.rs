@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use quicken::merging::cell::{Cell, median_cell};
 use quicken::merging::source::{GroupSource, ScaledSource, Source};
-use quicken::merging::state::{Resolution, STATE_VERSION, Selection, State};
+use quicken::merging::state::{Resolution, STATE_VERSION, Selection, Split, State};
 use quicken::merging::statistics::{self, Settings, Statistics};
 use quicken::merging::{Accumulated, Retained, accumulate, crystals, deviations};
 use quicken_index::scale_asu;
@@ -23,7 +23,7 @@ use tracing::{info, warn};
 use super::CommandResult;
 use super::machine;
 use super::merge_checkpoint as checkpoint;
-use crate::params::merge::Params;
+use crate::params::merge::{Params, SplitMethod};
 
 fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
@@ -182,6 +182,10 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let selection = Selection {
         partiality_threshold: params.partiality_threshold,
         combine_partials: params.combine_partials,
+        split: match params.merging.split {
+            SplitMethod::Balanced => Split::Balanced,
+            SplitMethod::Crystal => Split::Crystal,
+        },
         split_seed: params.merging.split_seed,
     };
     let block_rows = params.merging.block_rows;
@@ -216,7 +220,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         observed_d_star_sq,
         kept,
         retained,
-    } = accumulate(&sources, asu, &cell, threads, keep, retain)?;
+    } = accumulate(
+        &sources,
+        asu,
+        &cell,
+        (selection.split == Split::Balanced).then_some(selection.split_seed),
+        threads,
+        keep,
+        retain,
+    )?;
     let pass_s = pass.elapsed().as_secs_f64();
 
     let state = State {

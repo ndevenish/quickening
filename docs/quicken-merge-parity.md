@@ -162,10 +162,8 @@ What this says:
 - The suggested limit: if every reseed gave none, quicken gives none. If none of them
   failed, quicken gives one, within the reseeded mean ± 4 sd. If some failed, either
   outcome passes, and a limit given must lie within the mean ± 4 sd.
-- quicken splits by crystal, not within each group (merge plan, Design), so its spread
-  can exceed DIALS' at low multiplicity. A value outside the window on the small
-  fixtures is examined against `cc_one_half_n_refl` before it is called a failure
-  (merge plan, Risks, "Split by crystal").
+- quicken's split is its own (merge plan, Design, "Half split"): the rules it is
+  checked by are in packet 4.
 
 ### Bundle
 
@@ -370,8 +368,9 @@ and the t and normal quantiles). `quicken merge` logs the table and writes
 `statistics.json` and `half_*.npy` with `output.checkpoints`.
 
 New parameters: `merging.n_bins` (20), `merging.r_factors` (True), `merging.retain_limit`
-(pass 2's memory bound, unset), `merging.split_seed` (0; another fixed split, for the
-spread below) and `output.additional_stats` (False, as DIALS).
+(pass 2's memory bound, unset), `merging.split` (`balanced`; `crystal` is the
+alternative, merge plan, Design), `merging.split_seed` (0; another fixed split) and
+`output.additional_stats` (False, as DIALS).
 
 ### Check
 
@@ -386,9 +385,11 @@ captures used:
 - **Formulas**: the overall CC½, Rsplit, weighted Rsplit, weighted CC½ and its neff,
   recomputed from quicken's own half datasets by DIALS' and iotbx's definitions:
   rtol 1e-10. With these pinned, a gap between quicken and DIALS is the split.
-- **Split-dependent values** against DIALS' 50 reseeded splits (packet 1's rule), the
-  window's sd combining DIALS' spread with quicken's own over `merging.split_seed`
-  1 to 50 (below).
+- **Split-dependent values** against DIALS' 50 reseeded splits, the mean ± 4 sd
+  (packet 1's rule), with the default split. Its CC½ pairs (`cc_one_half_n_refl`) must
+  equal DIALS', every shell. A value outside the window is reported, not failed, in a
+  shell with fewer than 20 pairs (packet 1) or fewer than 20 groups of three or more
+  observations, and anywhere on ccp-replicated (`--copies`): Findings.
 - **Half datasets**: one row per reflection with N ≥ 2, the same reflections as
   DIALS', NHALF1 + NHALF2 = N, Σ NHALF equal to DIALS', and the halves combining to
   IMEAN and SIGIMEAN within 1e-12.
@@ -398,28 +399,16 @@ captures used:
 
 ### Results
 
-**All 18 captures pass**: 1,239 to 1,424 checks each, with the largest
-split-independent difference 2.6e-11 relative (a σ-τ CC½). Two kinds of value are
-reported rather than failed, and listed by the comparator:
+**All 18 captures pass**: 1,281 to 1,479 checks each, with the largest
+split-independent difference 2.6e-11 relative (a σ-τ CC½), and every capture's CC½
+pairs equal to DIALS'. Reported rather than failed, and listed by the comparator:
 
-- **Crystal-split offsets** (4 of the 18 captures, overall Rsplit, weighted Rsplit and
-  weighted CC values only). quicken's split by crystal and DIALS' split by observation
-  are different estimators. Both are reseeded 50 times, and the means differ by a few
-  per cent: quicken's Rsplit is lower on the error-fit fixtures (0.987 ± 0.005 against
-  1.025 ± 0.003 on ccp-error-fit-xia2) and higher on ccp-replicated-xia2 (1.81 ± 0.01
-  against 1.74 ± 0.01). The cause: quicken's CC½ pairs are the reflections with both
-  halves non-empty (a reflection seen only by crystals of one half drops out), and on
-  ccp-replicated each crystal's copies share a half, where DIALS' split puts identical
-  copies on opposite sides. The quicken value is then inside 4 sd of its own reseeded
-  mean, and the formula checks pass, so the offset is the split. The overall CC½ is
-  within the window everywhere (for example ccp: DIALS 0.276 ± 0.011, quicken
-  0.274 ± 0.033).
+- **Split-dependent values outside the window in small shells**: ccp (both entry
+  points), normal shell 5's CCano, 17 Bijvoet pairs (z +5.2).
+- **ccp-replicated** (both entry points): 11 weighted CC, Rsplit and weighted Rsplit
+  values, overall and in the inner shells (z 4 to 10). Findings, "Pairs in input order".
 - **One complete-set tie** (helsinki-error-fit-xia2, shell 19): 13,032 expected
   reflections against DIALS' 13,031 (26,064 against 26,062 anomalous). Below.
-
-A split by crystal is noisier than one by observation on these small fixtures (at most
-192 crystals): quicken's spread over seeds is 2 to 10 times DIALS'. Without it in the
-window, quicken's fixed split fails on most fixtures. It shrinks with the crystal count.
 
 ### Findings
 
@@ -453,3 +442,34 @@ window, quicken's fixed split fails on most fixtures. It shrinks with the crysta
 - **DIALS keeps the half-dataset means in single precision** (`split_unmerged` returns
   `float` arrays); quicken keeps them in f64. The CC½ values are unaffected within the
   window.
+- **The split** (merge plan, Design, "Half split"). The first design sent each crystal
+  to one half. On these fixtures (at most 192 crystals) that is a different, noisier
+  estimator: quicken's spread over 50 seeds was 2 to 10 times DIALS', and its means
+  differed by a few per cent (Rsplit 0.987 ± 0.005 against 1.025 ± 0.003 on
+  ccp-error-fit-xia2), because a reflection seen by crystals of one half only drops
+  out of CC½. Checking it took a window widened by quicken's own spread and an
+  exception for values inside it, which could hide a real error. The balanced split
+  is DIALS' estimator, and is checked against DIALS' window alone (it is now the
+  default; `merging.split=crystal` keeps the first).
+- **Alternating halves is not enough.** Strict alternation in input order (the
+  balanced split's first form, with only the starting half hashed) is n/2 per group,
+  but always isolates the middle observation of three. In shells where most groups
+  are pairs, which always split one and one, the few larger groups decide CC½, and
+  the structured partition fell outside the window (ccp anomalous shell 13, 8 groups
+  of three or more of 108: CC½ 0.045 against DIALS' −0.011 ± 0.007; 4 in 10,000
+  random balanced partitions go as far). Hashing which way each pair splits removed
+  it; the comparator reports values outside the window in such shells (fewer than 20
+  groups of three or more) rather than fails them. On ccp-replicated, alternation
+  failed 53 checks.
+- **Pairs in input order on ccp-replicated.** The fixture is four copies of every
+  crystal appended one after another (packet 1), each with the same measured value
+  plus noise, so a reflection's observations repeat with a fixed period and the copies
+  of one measurement always fall in different pairs. The number of a measurement's
+  copies in one half is then binomial rather than hypergeometric: over DIALS' filtered
+  rows, its variance (as a fraction of the copies) is 0.0488 with pairs in input
+  order, 0.0373 for a random subset, and 0.0371 for the same pairs on shuffled input.
+  The halves are less alike, so the weighted CC values come out lower and Rsplit
+  higher (anomalous weighted CC½ 0.475 ± 0.002 over quicken's seeds 1 to 10, DIALS'
+  0.494 ± 0.002). It is the input's structure, not the code: real data repeats no
+  measurement, and every other fixture is inside DIALS' window. The comparator takes
+  `--copies` for this fixture and reports such values.

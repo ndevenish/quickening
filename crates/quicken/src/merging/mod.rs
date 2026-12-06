@@ -32,7 +32,7 @@ use quicken_index::scale_asu::Asu;
 
 use cell::Cell;
 use source::{Block, Observation, Origin, Source};
-use state::{Counts, Table};
+use state::{Balancing, Counts, Table, pair_bit};
 use statistics::Deviations;
 
 /// An observation kept for the checkpoints: where it came from and what was
@@ -86,6 +86,8 @@ struct Reduced {
     slots: Vec<u32>,
     /// The d*² range of the observations' own indices.
     range: Option<[f64; 2]>,
+    /// The balanced split's state, with `merging.split=balanced`.
+    balancing: Option<Balancing>,
 }
 
 /// The gate that stops workers running far ahead of the combiner: a worker
@@ -183,12 +185,14 @@ fn reduce(
     asu: &Asu,
     cell: Option<&Cell>,
     origins: bool,
+    balanced: Option<u64>,
 ) -> Result<Reduced, String> {
-    let block = source.read(block, origins)?;
+    let mut block = source.read(block, origins)?;
     let mut table = Table::default();
     let mut slots = Vec::with_capacity(block.observations.len());
     let mut range: Option<[f64; 2]> = None;
-    for o in &block.observations {
+    let mut balancing = balanced.map(|_| Balancing::default());
+    for o in &mut block.observations {
         if let Some(cell) = cell {
             range = widen(range, cell.d_star_sq(o.hkl));
         }
@@ -196,7 +200,13 @@ fn reduce(
         let slot = table
             .slot(index)
             .map_err(|e| format!("{}: {e}", source.name()))?;
-        table.at_mut(slot).add(minus, o.half, o.intensity, o.sigma);
+        if let (Some(b), Some(seed)) = (&mut balancing, balanced) {
+            // Where the block put it, decoded when the block is absorbed.
+            let bit = pair_bit(index, minus, o.intensity, o.sigma, seed);
+            o.half = b.add(&mut table, slot, minus, o.intensity, o.sigma, bit);
+        } else {
+            table.at_mut(slot).add(minus, o.half, o.intensity, o.sigma);
+        }
         let local = u32::try_from(slot)
             .ok()
             .filter(|&s| s < 1 << 31)
@@ -208,6 +218,7 @@ fn reduce(
         block,
         slots,
         range,
+        balancing,
     })
 }
 
@@ -231,10 +242,13 @@ fn work(sources: &[Box<dyn Source>]) -> Vec<(usize, usize)> {
 /// the observations per unique reflection of `asu`. With `keep`, also return
 /// every merged observation (for checkpoints: memory per observation). With
 /// `retain`, keep what pass 2 needs while it takes at most that many bytes.
+/// With `balanced` (the seed), the halves are the balanced split's
+/// ([`Table::absorb_balanced`]); otherwise the sources' crystal halves.
 pub fn accumulate(
     sources: &[Box<dyn Source>],
     asu: &Asu,
     cell: &Cell,
+    balanced: Option<u64>,
     threads: usize,
     keep: bool,
     retain: Option<usize>,
@@ -252,7 +266,7 @@ pub fn accumulate(
         threads,
         |i| {
             let (s, b) = work[i];
-            reduce(sources[s].as_ref(), b, asu, Some(cell), keep)
+            reduce(sources[s].as_ref(), b, asu, Some(cell), keep, balanced)
         },
         |i, r| {
             let (s, _) = work[i];
@@ -267,10 +281,46 @@ pub fn accumulate(
                 }
                 last_crystal = Some((s, last));
             }
-            let map = out.table.absorb(&r.table)?;
+            let (map, codes) = match &r.balancing {
+                Some(b) => {
+                    let (map, codes) = out.table.absorb_balanced(&r.table, b)?;
+                    (map, Some(codes))
+                }
+                None => (out.table.absorb(&r.table)?, None),
+            };
             out.counts.add(&r.block.counts);
             if let Some([lo, hi]) = r.range {
                 out.observed_d_star_sq = widen(widen(out.observed_d_star_sq, lo), hi);
+            }
+            if keep {
+                out.kept.extend(
+                    r.block
+                        .observations
+                        .iter()
+                        .zip(&r.block.origins)
+                        .zip(&r.slots)
+                        .map(|((&observation, &origin), &slot)| {
+                            let mut observation = observation;
+                            if let Some(codes) = &codes {
+                                // Decode where the block put it (Balancing::add)
+                                // with how it was absorbed.
+                                let code = codes[(slot >> 1) as usize] >> (2 * (slot & 1));
+                                let placed = observation.half;
+                                observation.half = if placed & 4 != 0 {
+                                    code >> 1 & 1
+                                } else if code & 1 != 0 {
+                                    placed >> 1 & 1
+                                } else {
+                                    placed & 1
+                                };
+                            }
+                            Kept {
+                                source: s as u32,
+                                origin,
+                                observation,
+                            }
+                        }),
+                );
             }
             if let Some(retained) = &mut out.retained {
                 let block = Retained {
@@ -286,16 +336,6 @@ pub fn accumulate(
                     retained.push(block);
                 }
             }
-            if keep {
-                out.kept
-                    .extend(r.block.observations.iter().zip(&r.block.origins).map(
-                        |(&observation, &origin)| Kept {
-                            source: s as u32,
-                            origin,
-                            observation,
-                        },
-                    ));
-            }
             if work.get(i + 1).is_none_or(|&(next, _)| next != s) {
                 // Every block of the source is in: it can let go of its file.
                 sources[s].close();
@@ -303,6 +343,21 @@ pub fn accumulate(
             Ok(())
         },
     )?;
+    if balanced.is_some() {
+        let moved: std::collections::HashSet<[i32; 3]> =
+            out.table.settle_balanced().into_iter().collect();
+        if !moved.is_empty() {
+            // The kept copies of the moved observations: each reflection's
+            // last Friedel-minus one.
+            let mut left = moved;
+            for k in out.kept.iter_mut().rev() {
+                let (index, minus) = asu.map_friedel(k.observation.hkl);
+                if minus && left.remove(&index) {
+                    k.observation.half ^= 1;
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -362,7 +417,7 @@ pub fn deviations(
             }
             None => {
                 let (s, b) = work[i];
-                let r = reduce(sources[s].as_ref(), b, asu, None, false)?;
+                let r = reduce(sources[s].as_ref(), b, asu, None, false, None)?;
                 let map = r
                     .table
                     .reflections()
@@ -504,7 +559,7 @@ mod tests {
     #[test]
     fn identical_for_any_thread_count() {
         let sources = sources(&[(20_000, 1, 257), (1, 2, 257), (0, 3, 257), (5_000, 4, 100)]);
-        let one = accumulate(&sources, asu(), &cell(), 1, true, None).unwrap();
+        let one = accumulate(&sources, asu(), &cell(), None, 1, true, None).unwrap();
         assert_eq!(one.counts.observations, 25_001);
         assert_eq!(one.kept.len(), 25_001);
         // Kept rows are in input order.
@@ -512,7 +567,7 @@ mod tests {
         assert_eq!(one.kept[20_001].source, 3);
         assert_eq!(one.kept[20_002].origin.row, 1);
         for threads in [2, 3, 8, 64] {
-            let many = accumulate(&sources, asu(), &cell(), threads, true, None).unwrap();
+            let many = accumulate(&sources, asu(), &cell(), None, threads, true, None).unwrap();
             // Bit for bit: the same reflections in the same slots.
             assert_eq!(
                 many.table.reflections(),
@@ -523,7 +578,7 @@ mod tests {
             assert_eq!(many.kept, one.kept);
         }
         assert!(
-            accumulate(&sources, asu(), &cell(), 4, false, None)
+            accumulate(&sources, asu(), &cell(), None, 4, false, None)
                 .unwrap()
                 .kept
                 .is_empty()
@@ -533,15 +588,23 @@ mod tests {
     #[test]
     fn pass_two_retained_and_reread_agree() {
         let sources = sources(&[(20_000, 11, 300), (3_000, 12, 1000)]);
-        let one = accumulate(&sources, asu(), &cell(), 1, false, Some(usize::MAX)).unwrap();
+        let one = accumulate(&sources, asu(), &cell(), None, 1, false, Some(usize::MAX)).unwrap();
         let retained = one.retained.as_deref().unwrap();
         assert_eq!(retained.len(), 67 + 3);
         let bytes: usize = retained.iter().map(Retained::bytes).sum();
         assert!(bytes >= 12 * 23_000, "{bytes}");
         let want = deviations(&sources, asu(), &one.table, Some(retained), 1).unwrap();
         for threads in [1, 3, 8] {
-            let many =
-                accumulate(&sources, asu(), &cell(), threads, false, Some(usize::MAX)).unwrap();
+            let many = accumulate(
+                &sources,
+                asu(),
+                &cell(),
+                None,
+                threads,
+                false,
+                Some(usize::MAX),
+            )
+            .unwrap();
             assert_eq!(many.retained.as_deref(), Some(retained));
             let got = deviations(
                 &sources,
@@ -555,10 +618,11 @@ mod tests {
             assert_eq!(reread, want, "re-read, {threads} threads");
         }
         // Over the limit, nothing is retained.
-        let limited = accumulate(&sources, asu(), &cell(), 4, false, Some(bytes / 2)).unwrap();
+        let limited =
+            accumulate(&sources, asu(), &cell(), None, 4, false, Some(bytes / 2)).unwrap();
         assert!(limited.retained.is_none());
         assert!(
-            accumulate(&sources, asu(), &cell(), 4, false, None)
+            accumulate(&sources, asu(), &cell(), None, 4, false, None)
                 .unwrap()
                 .retained
                 .is_none()
@@ -595,9 +659,92 @@ mod tests {
     }
 
     #[test]
+    fn balanced_split_pairs_in_input_order() {
+        let seed = 5;
+        let input = |block| sources(&[(20_000, 11, block), (3_000, 12, block)]);
+        let reference = accumulate(&input(257), asu(), &cell(), Some(seed), 1, true, None).unwrap();
+        // Each reflection and sign's observations pair up in input order; the
+        // first of each pair goes to the half its pair bit names.
+        let mut seen: std::collections::HashMap<([i32; 3], bool), (u64, u8, usize)> =
+            Default::default();
+        let mut want = Vec::new();
+        for (i, k) in reference.kept.iter().enumerate() {
+            let o = k.observation;
+            let (index, minus) = asu().map_friedel(o.hkl);
+            let (count, first, last) = seen.entry((index, minus)).or_default();
+            want.push(if *count % 2 == 0 {
+                *first = pair_bit(index, minus, o.intensity, o.sigma, seed);
+                *first
+            } else {
+                1 - *first
+            });
+            *count += 1;
+            *last = i;
+        }
+        // Both signs ending on an open pair in the same half: the minus one moves.
+        for (&(index, minus), &(count, first, last)) in &seen {
+            if minus
+                && count % 2 == 1
+                && let Some(&(n, plus, _)) = seen.get(&(index, false))
+                && n % 2 == 1
+                && plus == first
+            {
+                want[last] ^= 1;
+            }
+        }
+        let got: Vec<u8> = reference.kept.iter().map(|k| k.observation.half).collect();
+        assert_eq!(got, want);
+        for r in reference.table.reflections() {
+            let n = |i: usize| r.sums[i].n as i64;
+            // Each sign within one observation; the reflection within two, and
+            // both halves wherever it has two or more.
+            assert!((n(0) - n(1)).abs() <= 1 && (n(2) - n(3)).abs() <= 1);
+            assert!((n(0) + n(2) - n(1) - n(3)).abs() <= 2, "{:?}", r.asu);
+            if n(0) + n(1) + n(2) + n(3) >= 2 {
+                assert!(n(0) + n(2) > 0 && n(1) + n(3) > 0, "{:?}", r.asu);
+            }
+        }
+        // The same halves for any block length and thread count.
+        let halves = |a: &Accumulated| {
+            a.kept
+                .iter()
+                .map(|k| k.observation.half)
+                .collect::<Vec<_>>()
+        };
+        for (block, threads) in [(1, 3), (2, 2), (7, 1), (100, 8), (50_000, 2)] {
+            let got = accumulate(
+                &input(block),
+                asu(),
+                &cell(),
+                Some(seed),
+                threads,
+                true,
+                None,
+            )
+            .unwrap();
+            assert_eq!(halves(&got), halves(&reference), "{block} {threads}");
+            for (mine, theirs) in got
+                .table
+                .reflections()
+                .iter()
+                .zip(reference.table.reflections())
+            {
+                assert_eq!(mine.asu, theirs.asu);
+                for (a, b) in mine.sums.iter().zip(&theirs.sums) {
+                    assert_eq!(a.n, b.n);
+                    assert!((a.sum_wi - b.sum_wi).abs() <= 1e-9 * b.sum_wi.abs().max(1.0));
+                }
+            }
+        }
+        // Another seed, another split.
+        let other = accumulate(&input(257), asu(), &cell(), Some(seed + 1), 1, true, None).unwrap();
+        assert_ne!(halves(&other), halves(&reference));
+    }
+
+    #[test]
     fn sums_match_a_direct_merge() {
         let sources = sources(&[(30_000, 7, 1000)]);
-        let got = accumulate(&sources, asu(), &cell(), 4, false, None).unwrap();
+        let got = accumulate(&sources, asu(), &cell(), None, 4, false, None).unwrap();
         // P 21 21 21: |h|, |k|, |l| is the ASU index; minus where the index
         // maps there by an odd number of sign changes.
         let mut want: std::collections::HashMap<[i32; 3], [Sums; 4]> = Default::default();
@@ -629,7 +776,7 @@ mod tests {
             crystals: Vec::new(),
         })];
         for threads in [1, 8] {
-            let e = accumulate(&failing, asu(), &cell(), threads, false, None).unwrap_err();
+            let e = accumulate(&failing, asu(), &cell(), None, threads, false, None).unwrap_err();
             assert_eq!(e, "block 123 failed");
         }
     }
@@ -645,9 +792,9 @@ mod tests {
             })]
         };
         let ok = source(vec![Some((0, 3)), None, Some((4, 4))]);
-        assert!(accumulate(&ok, asu(), &cell(), 2, false, None).is_ok());
+        assert!(accumulate(&ok, asu(), &cell(), None, 2, false, None).is_ok());
         let split = source(vec![Some((0, 3)), Some((3, 5)), None]);
-        let e = accumulate(&split, asu(), &cell(), 2, false, None).unwrap_err();
+        let e = accumulate(&split, asu(), &cell(), None, 2, false, None).unwrap_err();
         assert!(e.contains("not together"), "{e}");
     }
 }

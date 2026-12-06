@@ -30,8 +30,17 @@ pub struct Merging {
     pub n_bins: usize,
     pub r_factors: bool,
     pub retain_limit: Option<usize>,
+    pub split: SplitMethod,
     pub split_seed: u64,
     pub block_rows: usize,
+}
+
+/// `merging.split`.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitMethod {
+    Balanced,
+    Crystal,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -66,6 +75,7 @@ mod tests {
         assert_eq!(p.merging.n_bins, 20);
         assert!(p.merging.r_factors);
         assert_eq!(p.merging.retain_limit, None);
+        assert_eq!(p.merging.split, SplitMethod::Balanced);
         assert_eq!(p.merging.split_seed, 0);
         assert!(!p.output.additional_stats);
         assert_eq!(p.output.checkpoints, "");
@@ -87,6 +97,7 @@ mod tests {
                     "merging.n_bins=10".into(),
                     "merging.r_factors=False".into(),
                     "merging.retain_limit=1000000".into(),
+                    "merging.split=crystal".into(),
                     "output.additional_stats=True".into(),
                     "output.checkpoints=cp".into(),
                 ],
@@ -98,6 +109,7 @@ mod tests {
         assert_eq!(p.d_min, Some(1.8));
         assert!(p.best_unit_cell.as_deref().unwrap().starts_with("51.5"));
         assert_eq!(p.merging.block_rows, 4096);
+        assert_eq!(p.merging.split, SplitMethod::Crystal);
         assert_eq!(p.merging.n_bins, 10);
         assert!(!p.merging.r_factors);
         assert_eq!(p.merging.retain_limit, Some(1_000_000));

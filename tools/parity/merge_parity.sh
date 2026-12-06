@@ -7,7 +7,7 @@
 #   DIALS_PYTHON         a python with numpy, h5py and hdf5plugin (any DIALS python)
 #   QUICKEN              the quicken binary (default: target/debug/quicken)
 #   VERBOSE=1            print every check, not only failures and the summaries
-#   SEEDS                quicken split seeds per capture with DIALS seed trials (default 50)
+#   ONLY                 the fixtures to run (default: all)
 #
 # For each capture, quicken runs with the capture's settings at the default block
 # length and at merging.block_rows=4096 (many blocks, so the combiner is exercised),
@@ -15,8 +15,8 @@
 # thread counts, and each block length must pass compare_merge.py.
 #
 # The statistics (compare_merge_stats.py, default block length): split-independent
-# values against DIALS', split-dependent ones against DIALS' reseeded splits and
-# quicken's own (merging.split_seed=1..SEEDS), the half datasets, and two more runs:
+# values against DIALS', split-dependent ones against DIALS' reseeded splits, the half
+# datasets, and two more runs:
 # merging.r_factors=False (every other value unchanged) and merging.retain_limit=0 (the
 # R factors' second pass re-reads the input: statistics byte-identical).
 set -euo pipefail
@@ -27,8 +27,6 @@ py=$DIALS_PYTHON
 here=$(dirname "$0")
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 status=0
-seeds=${SEEDS:-50}
-jobs=$(( $(nproc) / 2 > 1 ? $(nproc) / 2 : 1 ))
 
 # check NAME CAPTURE ARGS...: run and compare one capture.
 check() {
@@ -64,18 +62,8 @@ check() {
   else
     echo "  FAIL  R factors' second pass: re-read differs from retained"; status=1
   fi
-  local reseeded=()
-  if [ -f "$capture/seeds.npz" ] && [ "$seeds" -gt 1 ]; then
-    mkdir -p "$tmp/$name-seeds"
-    # Keep only each run's statistics: the rows are per observation.
-    seq 1 "$seeds" | xargs -P "$jobs" -I{} sh -c '
-      d=$1/seed-{}; shift; "$@" merging.split_seed={} output.checkpoints="$d" > "$d.log" 2>&1 &&
-        find "$d" -name "*.npy" -delete' _ "$tmp/$name-seeds" "$quicken" merge --nproc 2 "$@" ||
-      { echo "  FAIL  quicken merge (split seeds)"; status=1; return; }
-    reseeded=(--quicken-seeds "$tmp/$name-seeds")
-  fi
   "$py" "$here/compare_merge_stats.py" "$capture" "$base" --r-factors-off "$tmp/$name-norf" \
-    ${reseeded[@]+"${reseeded[@]}"} ${VERBOSE:+-v} > "$tmp/$name-stats.cmp" 2>&1 || status=1
+    ${copies:+--copies} ${VERBOSE:+-v} > "$tmp/$name-stats.cmp" 2>&1 || status=1
   sed "s/^all /  statistics: all /" "$tmp/$name-stats.cmp"
   rm -rf "$tmp/$name"-*
 }
@@ -86,9 +74,11 @@ cell() {  # the capture's best unit cell, as a PHIL value
 
 xia2_settings=(partiality_threshold=0.25 combine_partials=False assess_space_group=False
   output.additional_stats=True)
-for f in ccp helsinki ccp-error-fit helsinki-error-fit ccp-partials ccp-centric ccp-small ccp-replicated; do
+for f in ${ONLY:-ccp helsinki ccp-error-fit helsinki-error-fit ccp-partials ccp-centric ccp-small ccp-replicated}; do
   m=$root/$f/merge-1
   run=$root/$f/run-1
+  # ccp-replicated repeats every measurement (compare_merge_stats.py --copies).
+  copies=; [ "$f" != ccp-replicated ] || copies=1
   # The dials.merge command.
   check "$f-command" "$m/command" "$run/scaled.expt" "$run/scaled.refl" "${xia2_settings[@]}"
   if [ -d "$m/combine-partials" ]; then
