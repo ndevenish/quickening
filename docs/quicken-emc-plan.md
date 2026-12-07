@@ -75,9 +75,11 @@ iteration from the same model on the same sparse frames should give the same P_j
 updated model, within floating-point tolerance. Dragonfly is a separate program with its
 own licence: run it as an external tool, never copy its code.
 
-Kernel rule (CLAUDE.md): every CPU SIMD and GPU kernel has a scalar reference and is
-bit-identical to it. Design §Determinism shows how this is achievable here. Decision 1
-asks whether to hold EMC to it.
+Kernels: every GPU and CPU SIMD kernel has the packet 3 scalar CPU implementation as its
+reference, but EMC is exempt from CLAUDE.md's bit-identical rule (decided 2026-12-07).
+There is no external algorithm to reproduce, so the bit-identical rule would only pin
+quicken's GPU code to quicken's CPU code. Kernels instead agree with the reference within
+the tolerances in Design §Numerics.
 
 ## Design
 
@@ -194,18 +196,28 @@ is the scalar reference and runs small problems, including on the Mac.
   Each frame tile is streamed once per orientation sweep over NVLink-C2C. The model
   grids live in HBM.
 
-### Determinism
+### Numerics
 
-All of the following make the results bit-identical between the CPU reference and the
-GPU, and independent of thread count and rank count:
+Fast GPU arithmetic is allowed: hardware `__logf`/`__expf`, FMA contraction, f32 atomics in
+any order, and (if packet 5 shows it pays) f16/bf16 model reads. Results may then differ
+between runs and between rank counts. Each (j, k) score is a sum of up to ~10⁴ terms, so
+it accumulates in f64, or in f32 with compensation; a few ulp in log W do not matter.
 
-- each (j, k) score summed by one thread in a fixed photon order;
-- explicit FMA in both Rust and CUDA (`-fmad=false` otherwise);
-- one software `log`/`exp` shared by Rust and CUDA, instead of libm or `__logf`;
-- splats and reductions accumulated in i64 fixed point, which makes atomics
-  order-independent.
+EM iterations amplify small differences: near-tied orientations can switch, and two runs
+can follow different but equally good paths. So implementations are compared in two
+ways:
 
-The cost is measured in packet 5.
+- **One iteration from the same model and frames** (packet 5 and 8 tests), against the
+  scalar reference:
+  - scores |ΔL_jk| ≤ 10⁻³ nats;
+  - posteriors max |ΔP_jk| ≤ 10⁻⁴;
+  - the same pruned sets, except entries within 10⁻³ nats of the ε_p cut;
+  - updated model voxels within relative 10⁻⁵ of max W.
+
+  These are starting values, to be tightened or loosened with packet 5's measurements,
+  and recorded in the parity doc.
+- **Whole runs**, by the usefulness metrics (Correctness bar): differences must sit
+  within the spread of reseeded runs of the reference.
 
 ### Distribution
 
@@ -213,8 +225,8 @@ Split by **frames**, as in [Lan] Appendix A:
 
 - Each rank holds its frames' photons, a model replica and its posterior entries.
 - S_j is split by orientation across ranks and all-gathered (M_rot floats).
-- The fixed-point W′ numerator and denominator are all-reduced (NCCL through `cudarc`)
-  once per iteration.
+- The W′ numerator and denominator are all-reduced (NCCL through `cudarc`) once per
+  iteration.
 
 Communication per iteration is two model volumes plus S_j: ≤ ~1 GB for HEWL, a few GB
 for a 200 Å cell. That is small next to the compute, so the same code serves one GH200,
@@ -245,8 +257,11 @@ global rescans at n = 40 and 10–20 local iterations takes 1–2 h on one GH200
   The GPU here is shared: 89 of 96 GB HBM were in use on 2026-12-07, so packet 0
   confirms what is free.
 - **A second GH200 helps only with wall time.** Frame sharding gives close to 2×, and
-  NVLink is not needed (one model-sized all-reduce per iteration). Commission it only if
-  packet 9 shows a production run over the agreed wall-time budget (Decision 3).
+  NVLink is not needed (one model-sized all-reduce per iteration). The goal is "as fast
+  as possible, and scales when needed" (decided 2026-12-07), so multi-rank (packet 8) is
+  a later milestone after single-GPU optimisation. From packet 3 on, frames, posteriors
+  and the update are kept per shard, even with one shard, so adding ranks is additive
+  and needs no restructuring.
 - **Many smaller nodes** run the same frame-sharded code. Per-node memory is a model
   replica (≤ 2 GB per volume up to 200 Å cells with the dense grid) plus a share of
   photons. Beyond that, the lattice-sparse model is required. Communication is the same
@@ -256,16 +271,16 @@ global rescans at n = 40 and 10–20 local iterations takes 1–2 h on one GH200
 
 | Packet | Deliverable | Completion check |
 |---|---|---|
-| **0. Feasibility census** | CPU only, existing readers. For albion (and a second, larger sparse SSX collection, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
+| **0. Feasibility census** | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
 | **1. Sparse frames and detector table** | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout; optional Dragonfly-format writer for the cross-check). Detector table with q_i, c_i, mask and per-shell ordering. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. |
 | **2. Rotation sampling** | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. |
 | **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score, scale (profiled and alternating), sparse posterior, fused update, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Optional: one iteration matches Dragonfly. |
 | **4. Schedule and local updates** | Resolution and n ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. |
-| **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Bit-identical to packet 3 on its fixtures (or within the Decision 1 tolerance). Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
+| **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
 | **7. Outputs** | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
-| **8. Multi-rank** | Frame sharding, S_j split, fixed-point all-reduce via NCCL; one process per GPU. | Results bit-identical for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200 if commissioned). Scaling efficiency measured. |
-| **9. Real-data acceptance** | Full runs on albion and the larger collection: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc. Wall time and peak memory against the budget agreed in Decision 3. |
+| **8. Multi-rank** (later milestone) | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
+| **9. Real-data acceptance** | Full runs on albion and the larger collection: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). |
 | **10. Model extensions** (follow-on, by need) | Explicit background term c_i(φ_k W + b_k B_i), with B_i from `screen`'s blank frames; a "no crystal" class in the posterior to soft-reject blanks; the lattice-sparse model with S_j from the reflections; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
 
 Packets 1 and 2 can run in parallel; 3 needs both; 4 and 5 need 3; 6 and 7 need 4; 8
@@ -297,18 +312,18 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
 - **Local minima.** A wrong seed cell or hand gives a self-consistent wrong model.
   The global rescans, two independent seeds' half-maps, and agreement with the indexed
   hits' orientations (prior-free run) detect it.
-- **Determinism cost.** Software log/exp and fixed-point atomics may cost 1.5–2× on the
-  GPU (Decision 1).
+- **Run-to-run variation.** With unordered f32 atomics, repeated runs differ. If that
+  makes debugging hard, a deterministic mode (fixed-order sums, i64 fixed-point splats)
+  can be added as an option, not the default.
 
-## Decisions needed
+## Decisions
 
-1. **Kernel rule for EMC.** Hold the GPU kernels bit-identical to the scalar reference
-   (CLAUDE.md), as the design allows, or accept a stated tolerance if packet 5 shows a
-   large cost. Recommended: bit-identical, revisited with packet 5's numbers.
-2. **Primary output.** The integrated map (MTZ), or the oriented frames fed to the
-   normal pipeline, or both. Recommended: both. The map is the EMC result; the oriented
-   frames reuse quicken's scale/merge and are easy to compare against hits.
-3. **Wall-time budget** for a production-sized run, which decides whether the second
-   GH200 is needed.
-4. **The second dataset**: a larger, sparse (low-dose or small-crystal) Diamond SSX
-   collection with a known structure, beyond albion's 1600 frames.
+1. **Kernel numerics** (2026-12-07): EMC kernels are compared with the scalar reference
+   within tolerances (Design §Numerics), not bit for bit.
+2. **Outputs** (2026-12-07): both the integrated map (MTZ) and the oriented frames
+   (`.expt`) for the normal integrate/scale/merge pipeline.
+3. **Speed** (2026-12-07): no fixed wall-time budget: as fast as possible, scaling to
+   more GPUs when needed. Multi-rank (packet 8) is a later milestone.
+4. **The second dataset** (open, to choose later): a larger, sparse (low-dose or
+   small-crystal) Diamond SSX collection with a known structure, beyond albion's 1600
+   frames. Until then, packets 0 and 9 use albion only.

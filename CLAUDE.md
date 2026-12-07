@@ -68,6 +68,8 @@ on-disk formats. Update them when a decision changes; each fact lives in one pla
   (`convert_stills_to_sequences=True` shape), never `ImageSet`/`ImageSweep`.
 - Serial data: spots on different images are never merged. Rotation: 3D merge as in DIALS.
 - Every SIMD kernel has a scalar reference, and tests require bit-identical output.
+  Exception: EMC kernels match their reference within stated tolerances
+  (`docs/quicken-emc-plan.md`, Design §Numerics).
 - Correctness bar: parity with `dials.find_spots` / `dials.import` on the reference datasets,
   for import and the DIALS threshold algorithms. `quicken screen` and quicken's own
   algorithms are judged by usefulness metrics (`docs/validation.md` §3) instead. Approximations are fine there.
