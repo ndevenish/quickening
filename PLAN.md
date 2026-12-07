@@ -118,6 +118,8 @@ quickening/
     integrate/               # stills integration, ellipsoid model (docs/integration.md)
     nxsubset/                # NeXus file of selected frames (VDS over the data files);
                              #   HDF5/NeXus only, independent of the other crates
+    emc/                     # EMC for sparse serial frames: frame store, detector table,
+                             #   rotation sampling (docs/quicken-emc-plan.md)
     accel/                   # backend trait, CPU feature detection, dispatch, buffer pools
     quicken/                 # the binary: CLI, subcommand resolution, pipelines, reporting
   external/phil-rs/          # git submodule → github.com/ndevenish/phil-rs (docs/phil.md)
@@ -128,7 +130,7 @@ quickening/
 Package names: `dx2rs` and `quicken` keep their names. The other crates are published
 under a `quicken-` prefix (`quicken-h5io`, `quicken-codecs`, `quicken-accel`,
 `quicken-reflection`, `quicken-spotfinder`, `quicken-screen`, `quicken-nxsubset`,
-`quicken-index`, `quicken-integrate`) so their generic directory names don't read as
+`quicken-index`, `quicken-integrate`, `quicken-emc`) so their generic directory names don't read as
 third-party crates. Workspace settings: edition 2024, `rust-version = "1.100"` (no
 `rust-toolchain.toml` pin; use the current stable), release profile with fat LTO and one
 codegen unit, and dependencies optimised in dev builds.

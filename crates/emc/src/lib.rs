@@ -1,0 +1,18 @@
+//! EMC for sparse serial frames (docs/quicken-emc-plan.md).
+//!
+//! Packet 1: the detector table ([`detector`]), the per-frame radial background
+//! ([`background`]), candidate peaks ([`peaks`]), and the sparse frame store
+//! ([`store`]) that [`extract`] fills. Packet 2: rotation sampling ([`sampling`]) in a
+//! fundamental zone of the Laue group ([`symmetry`]), and candidate orientations per
+//! frame ([`candidates`]).
+
+pub mod background;
+pub mod candidates;
+pub mod detector;
+pub mod extract;
+pub mod peaks;
+pub mod quaternion;
+pub mod rng;
+pub mod sampling;
+pub mod store;
+pub mod symmetry;

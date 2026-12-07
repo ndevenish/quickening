@@ -156,3 +156,169 @@ n_c = 0.4 n_f, N_p = 100.
   schedule is feasible on one GH200, with lysozyme-like runs taking hours to a day.
   Taking the background out of the score (plan Decision 5) is a further speed-up, not a
   requirement.
+
+## Packet 1: sparse frames and detector table (2026-12-07)
+
+Crate `quicken-emc` (`crates/emc`): the detector table (`detector.rs`), the radial
+background (`background.rs`), candidate peaks (`peaks.rs`), the frame store
+(`store.rs`, layout in [formats §8](formats.md#8-emc-frame-store-quicken-emc)) and
+extraction (`extract.rs`), which does all of a frame in one pass after decoding.
+
+```bash
+cargo build --release -p quicken-emc --examples
+target/release/examples/emc_extract --nproc 32 <quicken_ref>/imported.expt ~/data/emc_frames/<name>.h5
+python tools/emc/check_store.py <quicken_ref>/imported.expt ~/data/emc_frames/<name>.h5 \
+    --frames 0,283,500,1000,1599 --sample 100000      # DIALS python (source ~/dist/dials)
+target/release/examples/emc_peak_recall ~/data/emc_frames/<name>.h5 \
+    <quicken_ref>/indexed.expt <quicken_ref>/indexed.refl
+```
+
+| | albion | lysozyme_ssx_25keV |
+|---|---|---|
+| Frames, table pixels | 1600, 9 454 133 | 1000, 9 454 152 |
+| Extraction (32 threads), write | 6.4 s, 0.5 s | 5.4 s, 2.3 s |
+| Entries per frame, median (mean) | 84 249 (146 176) | 1 064 063 (1 057 296) |
+| Background iterations, median (max) | 3 (5) | 3 (6) |
+| Candidate peaks per frame, median (mean) | 15 (64.3) | 110 (118.3) |
+| Pixels masked as large clusters, mean per frame | 0 | 0.3 |
+| Store size | 1.31 GB (4 B per entry, uncompressed) | |
+
+Checks:
+
+- **q against dxtbx.** 10⁵ random table entries per dataset: max |q − (unit(panel.get_pixel_lab_coord(x + ½, y + ½))/λ − s0)| = 4.4·10⁻¹⁶ Å⁻¹ (albion), 8.9·10⁻¹⁶
+  (lysozyme), with dxtbx's parallax-corrected px→mm. Within the 10⁻¹² bar.
+- **Photon totals.** The store's counts and non-zero entries per frame equal
+  `get_raw_data` summed over `get_mask` (static mask and trusted range), exactly, on
+  albion frames 0, 283, 500, 1000, 1599 and lysozyme frames 0, 98, 300, 600, 999.
+- **Round trip.** `store::tests::round_trip`: write, read, equal (frames with and
+  without peaks, an empty frame).
+- **Background recovery.** `background::tests::recovers_radial_background`: a
+  synthetic 400 × 400 detector, 40 bins, b at 0.006 (albion's level), 0.3 and 5
+  photons per pixel with a radial modulation, plus 200 four-pixel spots of 30 counts
+  each. Every bin's estimate is within 5σ of the truth (σ = √(b/Σc)), and the mean z²
+  over the bins is < 2.2 (≈ 1 expected). At b = 0.006 the outlier threshold K_ε is 3
+  counts.
+- **Recall of DIALS' indexed spots** (a candidate peak's centroid within 2 px of the
+  DIALS centroid), albion, the 20 648 indexed reflections on 462 frames:
+
+  | Largest peak (outlier pixels) | Recall | Indexed spots inside masked large clusters |
+  |---|---|---|
+  | 10 ([Lan18]) | 0.033 | 19 866 |
+  | 25 | 0.187 | 16 634 |
+  | 50 | 0.442 | 11 110 |
+  | 100 | 0.906 | 1 049 |
+  | **200 (default)** | **0.957** | 0 |
+
+  At 200 pixels, by resolution: ∞–6 Å 0.981, 6–4 0.981, 4–3 0.963, 3–2 0.973,
+  < 2 Å 0.923; 0.918 within 1 px. 146 candidate peaks per indexed frame, 3.3 per
+  indexed spot. Lysozyme (1028 indexed reflections on 41 frames): 0.953.
+
+  [Lan18]'s 2–10 pixel peaks were on a PILATUS (172 µm pixels) and frames with
+  ≤ 20 peaks. On albion's 75 µm Eiger most of the indexed (strongest) frames' spots
+  have more than 25 pixels above K_ε = 3 counts, and none more than 200, so a
+  10-pixel limit masks almost all of them.
+  albion has no large non-Bragg clusters at all (nothing is masked at 200), so the
+  default is 200.
+
+## Packet 2: rotation sampling (2026-12-07)
+
+`sampling.rs` (600-cell, weights, fundamental zone, Hilbert order, parent map, nearest
+lookup, covering), `symmetry.rs` (dxtbx's B, the Laue group's Cartesian rotations),
+`candidates.rs` (peak-lattice matching).
+
+```bash
+target/release/examples/emc_sampling --n 4,8,20,40 --randoms 1000000
+target/release/examples/emc_sampling --space-group I23 --cell 51.07,51.07,51.07,90,90,90 \
+    --n 4,8,20,40 --parents 39,98
+target/release/examples/emc_sampling --space-group P43212 --cell 79.1,79.1,37.9,90,90,90 \
+    --n 4,8,20,40 --parents 60,151
+target/release/examples/emc_candidates --cell 51.07,51.07,51.07,90,90,90 --space-group I23 \
+    --n 70 --min-matches 3 --r-p 0.001,0.002,0.003,0.005,0.008 \
+    --screen ~/data/emc_census/albion_screen.parquet ~/data/emc_frames/albion.h5 <quicken_ref>/indexed.expt
+```
+
+### Sampling
+
+Over all of SO(3), n = 4, 8, 20, 40: the count is 10(5n³ + n) exactly (3240, 25 680,
+400 200, 3 200 400), Σw − 1 ≤ 7·10⁻¹², and the lightest/heaviest weight is 0.644
+([L&E] C14). Covering radius from 10⁶ random rotations: max 0.981–0.991 δθ, mean
+0.58 δθ, with δθ = 4/(nτ³) = 0.944/n.
+
+**Fundamental zones.** The 600-cell's vertices are the binary icosahedral group 2I,
+so the sample set is invariant under left multiplication by 2I. A Laue group that is
+conjugate to a subgroup of the icosahedral rotations (1, 2, 222, 3, 32, 23) is made an
+exact symmetry by rotating the samples by a fixed `u`. Groups with 4- or 6-fold axes
+are not, and only their largest such subgroup is exact.
+
+| Group | |G| | Exact for | Zone count × |G| / M_rot | Zone covering, max / δθ (mean; beyond δθ) | Expansion by G = full set |
+|---|---|---|---|---|---|
+| 2, 222, 3, 32 (unit test, n = 5) | 2–6 | |G| | 1 exactly | | yes |
+| I23 (albion), n = 4…40 | 12 | 12 | 1.0000 | 0.980–0.987 (0.58) | yes, n = 4, 8, 20, 40 |
+| P4₃2₁2 (HEWL), n = 8 / 20 / 40 | 8 | 4 | 0.998 / 1.001 / 1.000 | 1.27 / 1.26 / 1.21 (0.58; 2.2·10⁻³ / 4.9·10⁻⁴ / 2.7·10⁻⁴) | n/a |
+| P6₁22, n = 20 | 12 | 6 | 1.000 | 1.26 (0.58; 7.5·10⁻⁴) | n/a |
+| I432, n = 20 | 24 | 12 | 1.023 | 1.16 (0.58; 4.4·10⁻⁴) | n/a |
+
+For the inexact groups the zone's weights are still normalised to Σw = 1, the mean
+covering is unchanged, and the rotations farther than δθ from every sample are a
+boundary layer: 3·10⁻⁴ of SO(3) at n = 40, shrinking as 1/n.
+
+**Parent maps** (each fine sample's nearest coarse sample modulo G; brute-force
+agreement in `sampling::tests::parents_are_nearest`):
+
+| | (n_c, n_f) | Fine / coarse samples | Children per parent, min / median / max | Largest fine-to-parent angle | Time |
+|---|---|---|---|---|---|
+| albion, I23 | (39, 98) | 3 921 715 / 247 195 | 12 / 16 / 27 (mean 15.9) | 0.92 δθ(n_c) | 1.6 s |
+| HEWL, P4₃2₁2 | (60, 151) | 21 525 160 / 1 350 513 | 7 / 16 / 27 (mean 15.9) | 1.25 δθ(n_c) | 6.5 s |
+
+Every fine sample has exactly one parent. **Order**: samples are sorted along a 4D
+Hilbert curve; the mean angle between consecutive samples is < 3 δθ
+(`hilbert_order_is_local`), against ~2 rad in random order.
+
+### Candidate orientations
+
+Frames' candidate peaks with d ≥ 4 Å, matched at n = 70 (δθ = 13.5 mrad, [Lan18]'s
+order); a peak matches within r_p of a reciprocal-lattice point the space group
+allows. The DIALS orientation of each indexed frame (R = Uᵀ from `indexed.expt`) is
+within 11.1 mrad of the nearest zone sample (max over frames, < δθ), which checks
+the conventions.
+
+**albion** (I23, 1 429 225 zone samples; peaks with d ≥ 4 Å per frame: median 4,
+p90 15; 462 indexed frames, 256 other hits, 419 weak, 463 blank):
+
+| min matches | r_p (Å⁻¹) | Indexed: DIALS within δθ of a candidate (2δθ) | Candidates per indexed frame, median (p90) | Other frames with any candidate: hit / weak / blank | Candidates per such frame, median (p90) | Time |
+|---|---|---|---|---|---|---|
+| 3 | 0.001 | 0.926 (0.996) | 20 (39) | 255/256, 25/419, 2/463 | 18 (75) | 1.1 s |
+| 3 | **0.002** | **1.000** (1.000) | **381 (1487)** | 256/256, 242/419, 9/463 | 197 (2875) | 1.2 s |
+| 3 | 0.003 | 1.000 (1.000) | 2212 (9342) | 256/256, 260/419, 9/463 | 884 (10 501) | 1.2 s |
+| 3 | 0.005 | 1.000 (1.000) | 36 276 (93 532) | 256/256, 260/419, 9/463 | 13 529 (69 561) | 1.7 s |
+| 3 | 0.008 | 1.000 (1.000) | 497 583 (780 987) | 256/256, 260/419, 9/463 | 311 896 (529 586) | 3.6 s |
+| 5 | 0.001 | 0.173 (0.273) | 1 (4) | 81/256, 8/419, 0/463 | 1 (3) | 0.9 s |
+| 5 | 0.002 | 1.000 (1.000) | 43 (76) | 256/256, 24/419, 1/463 | 49 (125) | 1.0 s |
+| 5 | 0.003 | 1.000 (1.000) | 159 (392) | 256/256, 75/419, 1/463 | 179 (574) | 1.0 s |
+| 5 | 0.005 | 1.000 (1.000) | 1461 (7876) | 256/256, 76/419, 1/463 | 1536 (6175) | 1.3 s |
+
+At DIALS' own orientation a median of 11 peaks match within 0.001 Å⁻¹ and 14 within
+0.002. With [Lan18]'s ≥ 3 matches, r_p = 0.002 Å⁻¹ finds every indexed frame's
+orientation among a few hundred candidates (≈ 3·10⁻⁴ of the zone), and gives
+candidates to all non-indexed hits and 58 % of weak frames. Blank frames almost never
+get any, so under Decision 7 they take the full search.
+
+**lysozyme** (P4₃2₁2, 2 144 176 zone samples; peaks with d ≥ 4 Å per frame: median 71,
+p90 143; 41 indexed frames, 779 other hits, 180 weak):
+
+| min matches | r_p | Indexed: DIALS within δθ of a candidate | Candidates per indexed frame, median (p90) | Other frames with any: hit / weak | Per such frame, median (p90) |
+|---|---|---|---|---|---|
+| 3 | 0.001 | 0.390 | 119 (484) | 778/779, 63/180 | 311 (1531) |
+| 3 | 0.002 | 0.976 | 22 674 (75 289) | 779/779, 126/180 | 57 043 (252 540) |
+| 3 | 0.003 | 1.000 | 307 054 (834 502) | 779/779, 130/180 | 691 049 (1 572 082) |
+| 6 | 0.002 | 0.732 | 26 (522) | 756/779, 29/180 | 333 (4626) |
+| 6 | 0.003 | 0.927 | 8144 (71 343) | 779/779, 69/180 | 51 239 (454 130) |
+| 10 | 0.003 | 0.585 | 7 (710) | 713/779, 7/180 | 685 (23 218) |
+| 15 | 0.003 | 0.341 | 0 (4) | 400/779, 0/180 | 8 (208) |
+
+(13–14 s each.) Lysozyme's frames carry ~20× albion's peaks, and only a median of 10
+of them (within 0.002 Å⁻¹) match the DIALS lattice at its own orientation: most are
+other lattices or not Bragg peaks. So a fixed match count either admits chance
+matches (10⁴–10⁵ candidates per frame) or loses the true orientation. [Lan18]'s
+criterion assumed ≤ 20 peaks per frame. See the plan's open point on the
+criterion (Design, Rotation sampling).

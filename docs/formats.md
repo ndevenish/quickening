@@ -394,3 +394,34 @@ every DIALS `merged.mtz` of the merge captures ([merge parity, packet 3](quicken
   ties up and prints `NaN`/`Inf` (`mtz/stb.rs`, a port checked against the C). `RESO`
   is computed from the full-precision cell, so a writer given the cell from a `CELL`
   record (4 decimals) writes a different `RESO`.
+
+## 8. EMC frame store (`quicken-emc`)
+
+Decided 2026-12-07 ([EMC plan](quicken-emc-plan.md), packet 1). quicken's own HDF5
+layout for the sparse frames EMC reads, written and read by
+`quicken_emc::store::FrameStore` (`emc_extract` makes one). Version 1, uncompressed,
+contiguous datasets. Root attributes: `format` = `quicken-emc-frames`, `version` (1),
+`source` (the `.expt` or `.nxs` read), `data` (the image file), `d_min`, `d_max` (Å,
+NaN for no limit), `epsilon` (the background outlier tail probability),
+`peak_min_pixels`, `peak_max_pixels`.
+
+- **`/detector`**: the detector table, one entry per usable pixel (the file's pixel
+  mask and the panel's mask rectangles; single panel), in ascending |q| (ties by
+  pixel). `pixel` (u32, `y·width + x`), `q` (f64, M × 3: s1 − s0 in Å⁻¹, lab frame, at
+  the pixel centre, dxtbx's px→mm with parallax), `correction` (f64: relative solid
+  angle × polarisation × absorption efficiency), `s0` (f64 × 3), `image_size` (u64,
+  `[fast, slow]`), `bin_start` (u32, n_bins + 1: the table index where each radial
+  background bin starts, then M), attribute `wavelength`.
+- **`/frames`**: F frames, CSR-style. `image` (u32, 0-based in the imageset),
+  `photons` (u64, total counts), `background_iterations` (u32), `background` (f64,
+  F × n_bins: b per bin, the expected count of entry i being `correction[i]·b`), and
+  `ones`, `multi` + `multi_count`, `masked`, each a concatenation of per-frame lists of
+  table indices (ascending within a frame; u32) with an `*_offset` (u64, F + 1).
+  `ones` holds the entries with one count, `multi` those with ≥ 2 and `multi_count`
+  their counts. `masked` holds the entries unusable on that frame: outside the trusted
+  range (no counts kept) or in an outlier cluster too large to be a peak (counts kept
+  in `ones`/`multi`).
+- **`/peaks`**: the candidate peaks of all frames, frame-major, located by
+  `/frames/peak_offset`. `xy` (f64, P × 2: count-weighted centroid in pixels), `q`
+  (f64, P × 3: s1 − s0 at the centroid), `counts` (u32), `excess` (f64: counts above
+  the background), `pixels` (u16).

@@ -1426,6 +1426,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "quicken-emc"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "dx2rs",
+ "libm",
+ "quicken-h5io",
+ "quicken-index",
+ "quicken-reflection",
+ "quicken-screen",
+ "rayon",
+ "serde_json",
+]
+
+[[package]]
 name = "quicken-h5io"
 version = "0.1.0"
 dependencies = [

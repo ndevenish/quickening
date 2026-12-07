@@ -26,6 +26,7 @@ quicken-screen = { path = "crates/screen" }
 quicken-nxsubset = { path = "crates/nxsubset" }
 quicken-index = { path = "crates/index" }
 quicken-integrate = { path = "crates/integrate" }
+# quicken-emc = { path = "crates/emc" }
 #
 # External crates
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
