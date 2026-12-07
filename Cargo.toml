@@ -32,7 +32,10 @@ clap = { version = "4.6", features = ["derive", "wrap_help"] }
 anstream = "1"
 terminal_size = "0.4"
 hdf5 = { package = "hdf5-metno", version = "0.15" }
-hdf5-sys = { package = "hdf5-metno-sys", version = "0.12.7" }
+# static + zlib: build the bundled HDF5 (2.2.0) from source and link it statically,
+# unless HDF5_DIR is set (then that install is used). Needs cmake >= 3.26 and a C
+# compiler (pixi.toml supplies both).
+hdf5-sys = { package = "hdf5-metno-sys", version = "0.12.7", features = ["static", "zlib"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 schemars = "1.2"

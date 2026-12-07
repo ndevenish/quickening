@@ -128,8 +128,8 @@ pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
 root="$pal/scratch/nickd/quicken-scale-parity-v1"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-pixi run cargo test -p quicken --lib --features static-hdf5
-pixi run cargo build -p quicken --example scale_prepared --features static-hdf5
+pixi run cargo test -p quicken --lib
+pixi run cargo build -p quicken --example scale_prepared
 for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
   f="$root/$dataset"
   target/debug/examples/scale_prepared "$f"/input-{0.expt,0.refl,1.expt,1.refl} |
@@ -202,8 +202,8 @@ set -o pipefail
 pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
 root="$pal/scratch/nickd/quicken-scale-parity-v1"
-pixi run cargo test -p quicken-index scale_asu --features static-hdf5
-pixi run cargo build -p quicken --example scale_groups --features static-hdf5
+pixi run cargo test -p quicken-index scale_asu
+pixi run cargo build -p quicken --example scale_groups
 for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
   f="$root/$dataset"
   target/debug/examples/scale_groups "$f"/input-{0.expt,0.refl,1.expt,1.refl} |
@@ -264,8 +264,8 @@ pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
 root="$pal/scratch/nickd/quicken-scale-parity-v1"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-pixi run cargo test -p quicken --lib --features static-hdf5 scaling::objective
-pixi run cargo build -p quicken --example scale_objective --features static-hdf5
+pixi run cargo test -p quicken --lib scaling::objective
+pixi run cargo build -p quicken --example scale_objective
 for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
   f="$root/$dataset"
   mask="/tmp/$dataset-cold-mask.txt"
@@ -337,8 +337,8 @@ bin="$pal/software/dials/experimental/dialsbin"
 root="$pal/scratch/nickd/quicken-scale-parity-v1"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 pixi run cargo test -p quicken-index lbfgs
-pixi run cargo test -p quicken --lib --features static-hdf5 scaling::refinery
-pixi run cargo build -p quicken --example scale_refine --features static-hdf5
+pixi run cargo test -p quicken --lib scaling::refinery
+pixi run cargo build -p quicken --example scale_refine
 for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
   f="$root/$dataset"
   extra=()
@@ -424,8 +424,8 @@ set -o pipefail
 pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
 root="$pal/scratch/nickd/quicken-scale-parity-v1"
-pixi run cargo test -p quicken --lib --features static-hdf5 scaling::outlier
-pixi run cargo build -p quicken --example scale_outlier --features static-hdf5
+pixi run cargo test -p quicken --lib scaling::outlier
+pixi run cargo build -p quicken --example scale_outlier
 for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
   "$bin/cctbx.python" tools/parity/compare_scale_outlier.py \
     "$root/$dataset/cap5a" target/debug/examples/scale_outlier
@@ -525,8 +525,8 @@ Build the checkpoint example in the Rust build environment and compare the saved
 set -o pipefail
 pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
-pixi run cargo test -p quicken --lib --features static-hdf5 scaling::error_model
-pixi run cargo build -p quicken --example scale_error --features static-hdf5
+pixi run cargo test -p quicken --lib scaling::error_model
+pixi run cargo build -p quicken --example scale_error
 for cap in /tmp/cap5b-ccp /tmp/cap5b-helsinki \
            /tmp/cap5b-ccp-error-fit-fixed2 /tmp/cap5b-helsinki-error-fit-fixed2; do
   "$bin/cctbx.python" tools/parity/compare_scale_error_model.py \
