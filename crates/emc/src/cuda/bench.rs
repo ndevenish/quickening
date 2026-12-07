@@ -254,3 +254,66 @@ impl Cuda {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn multi_block_splat_matches_scalar() {
+        let (model, store) = fixture([160, 128], 3).unwrap();
+        assert!(
+            store
+                .frames
+                .iter()
+                .all(|f| f.entries() > PHOTONS_PER_BLOCK as usize)
+        );
+        let sampling = Sampling::full(1);
+        let initial = vec![
+            FrameFit {
+                scale: 1.,
+                posterior: vec![]
+            };
+            store.frames.len()
+        ];
+        let searches = vec![Some(vec![0, 15, 30]); initial.len()];
+        let options = Options {
+            d_min: 4.,
+            beta: 0.1,
+            epsilon: 1e-6,
+            fit_scale: false,
+            update: Update::ExpectedSplit,
+        };
+        let mut expected = model.clone();
+        reference::iterate(
+            &mut expected,
+            &store,
+            &sampling,
+            &mut initial.clone(),
+            &searches,
+            options,
+        )
+        .unwrap();
+        let mut actual = model;
+        Cuda::new(0)
+            .unwrap()
+            .iterate(
+                &mut actual,
+                &store,
+                &sampling,
+                &mut initial.clone(),
+                &searches,
+                options,
+            )
+            .unwrap();
+        let peak = expected.values().iter().copied().fold(0., f32::max);
+        let error = expected
+            .values()
+            .iter()
+            .zip(actual.values())
+            .map(|(a, b)| (a - b).abs() / peak)
+            .fold(0., f32::max);
+        assert!(error <= 1e-5, "max relative voxel error {error}");
+    }
+}

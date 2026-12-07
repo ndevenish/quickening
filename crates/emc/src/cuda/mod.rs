@@ -7,6 +7,8 @@ pub use bench::{Benchmark, Rate};
 pub use packed::PackedFrameStore;
 use packed::PackedPhotons;
 
+use rayon::prelude::*;
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use quicken_accel::cuda::driver::{
@@ -786,18 +788,24 @@ impl StreamFrames<'_> {
                     vec![0.; tile.rows.len()],
                 )
             };
+            let scales: Vec<_> = if problem.options.fit_scale {
+                tile.frames
+                    .par_iter()
+                    .zip(posterior.par_iter())
+                    .map(|((_, data), p)| problem.scale(data, p))
+                    .collect()
+            } else {
+                tile.rows.iter().map(|row| row.scale).collect()
+            };
             let mut updated = Vec::with_capacity(tile.rows.len());
-            for ((p, likelihood), ((k, data), row)) in posterior
+            for (((p, likelihood), scale), ((k, data), row)) in posterior
                 .into_iter()
                 .zip(likelihood)
+                .zip(scales)
                 .zip(tile.frames.iter().zip(&tile.rows))
             {
                 let fit = FrameFit {
-                    scale: if problem.options.fit_scale {
-                        problem.scale(data, &p)
-                    } else {
-                        row.scale
-                    },
+                    scale,
                     posterior: p,
                 };
                 let mut entropy = 0.;
