@@ -9,6 +9,8 @@
 
 pub mod background;
 pub mod candidates;
+#[cfg(feature = "cuda")]
+pub mod cuda;
 pub mod detector;
 pub mod extract;
 pub mod model;

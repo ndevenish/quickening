@@ -56,6 +56,7 @@ indicatif = "0.18"
 png = "0.18"
 jpeg-encoder = "0.7"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
 #
 # External projects
 phil-rs = { path = "external/phil-rs", features = ["serde"] } # git submodule; separate project
