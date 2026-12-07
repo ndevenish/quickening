@@ -125,11 +125,15 @@ impl Cuda {
         let mut last = None;
         for _ in 0..5 {
             let start = stream
-                .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
+                .record_event(Some(
+                    quicken_accel::cuda::driver::sys::CUevent_flags::CU_EVENT_DEFAULT,
+                ))
                 .map_err(cuda_error)?;
             last = Some(run()?);
             let end = stream
-                .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
+                .record_event(Some(
+                    quicken_accel::cuda::driver::sys::CUevent_flags::CU_EVENT_DEFAULT,
+                ))
                 .map_err(cuda_error)?;
             samples.push(f64::from(start.elapsed_ms(&end).map_err(cuda_error)?) / 1000.);
         }

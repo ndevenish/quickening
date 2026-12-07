@@ -1434,6 +1434,9 @@ dependencies = [
 [[package]]
 name = "quicken-accel"
 version = "0.1.0"
+dependencies = [
+ "cudarc",
+]
 
 [[package]]
 name = "quicken-codecs"
@@ -1450,9 +1453,9 @@ name = "quicken-emc"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
- "cudarc",
  "dx2rs",
  "libm",
+ "quicken-accel",
  "quicken-h5io",
  "quicken-index",
  "quicken-reflection",

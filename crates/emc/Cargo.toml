@@ -8,10 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-cuda = ["dep:cudarc"]
+cuda = ["dep:quicken-accel", "quicken-accel/cuda"]
 
 [dependencies]
-cudarc = { workspace = true, optional = true }
+quicken-accel = { workspace = true, optional = true }
 dx2rs.workspace = true
 quicken-index.workspace = true
 quicken-h5io.workspace = true

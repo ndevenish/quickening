@@ -7,7 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+cuda = ["dep:cudarc"]
+
 [dependencies]
+cudarc = { workspace = true, optional = true }
 
 [lints]
 workspace = true

@@ -5,9 +5,9 @@ pub use bench::{Benchmark, Rate};
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use cudarc::driver::{
-    CudaContext, CudaFunction, CudaSlice, CudaStream, DeviceRepr, DriverError, LaunchConfig,
-    PinnedHostSlice, PushKernelArg, ValidAsZeroBits,
+use quicken_accel::cuda::driver::{
+    CudaFunction, CudaSlice, CudaStream, DeviceRepr, DriverError, LaunchConfig, PinnedHostSlice,
+    PushKernelArg, ValidAsZeroBits,
 };
 
 use crate::{
@@ -46,22 +46,23 @@ pub struct Cuda {
 
 impl Cuda {
     pub fn new(device: usize) -> Result<Self, String> {
-        Self::load(device).map_err(cuda_error)
-    }
-
-    fn load(device: usize) -> Result<Self, DriverError> {
-        let ctx = CudaContext::new(device)?;
-        let module = ctx.load_module(include_str!(concat!(env!("OUT_DIR"), "/emc.ptx")).into())?;
-        Ok(Self {
-            stream: ctx.new_stream()?,
-            transfer: ctx.new_stream()?,
-            integrate: module.load_function("integrate")?,
-            score: module.load_function("score")?,
-            posterior: module.load_function("posterior")?,
-            compact: module.load_function("compact")?,
-            numerator: module.load_function("numerator")?,
-            denominator: module.load_function("denominator")?,
-        })
+        let (ctx, module) = quicken_accel::cuda::load(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/emc.fatbin")),
+        )?;
+        let load = || -> Result<Self, DriverError> {
+            Ok(Self {
+                stream: ctx.new_stream()?,
+                transfer: ctx.new_stream()?,
+                integrate: module.load_function("integrate")?,
+                score: module.load_function("score")?,
+                posterior: module.load_function("posterior")?,
+                compact: module.load_function("compact")?,
+                numerator: module.load_function("numerator")?,
+                denominator: module.load_function("denominator")?,
+            })
+        };
+        load().map_err(cuda_error)
     }
 }
 

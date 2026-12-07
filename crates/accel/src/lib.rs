@@ -12,6 +12,9 @@
 
 use std::sync::OnceLock;
 
+#[cfg(feature = "cuda")]
+pub mod cuda;
+
 /// The SIMD levels quicken dispatches on, lowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
