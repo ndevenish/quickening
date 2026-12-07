@@ -440,9 +440,9 @@ with δθ ≈ 0.944/n, so the fraction is 2–7 % at n_f = 190 and 10–38 % at 
 ([parity](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)). Patch-only work
 therefore brings the local stage and the detector passes to minutes but leaves a
 global iteration over every frame at a day or more. The patch rows assume a pixel in
-a patch costs what a scored entry costs today; packet 12's first GPU patch score costs
-about 4× that per pixel (6.6·10⁹ patch pixels/s against 2.8·10¹⁰ on galileo), so they
-are optimistic by up to that factor until the kernel improves
+a patch costs what a scored entry costs today; packet 12's GPU patch score costs about
+2× that per pixel (1.2·10¹⁰ patch pixels/s against 2.8·10¹⁰ on galileo), so they are
+optimistic by up to that factor until the kernel improves
 ([parity](quicken-emc-parity.md#packet-12-patch-only-work)).
 
 The matrix screen (Decision 9) takes the global stage instead. A galileo global

@@ -248,8 +248,10 @@ struct Patches {
 #define PATCHES Patches patches{centers, centers_len, starts, entries, {low0, low1, low2}, \
     {dims0, dims1, dims2}, cell, reach, {s00, s01, s02}}
 
-// Call f(i, stencil) in some thread for each table entry within reach of a reflection
-// at orientation j; every thread of the block must call this. The reflections near the
+// Call f(valid, i, stencil) for each table entry within reach of a reflection at
+// orientation j, in chunks of one entry per thread: every thread calls f the same number
+// of times (valid false when it has no entry this round), so f may synchronise the block.
+// Every thread of the block must call this. The reflections near the
 // Ewald sphere are compacted into shared memory, then the whole block sweeps each one's
 // cells (at most 3 per axis, since a cell is one reach wide). Under patch storage the
 // reaches of different reflections are disjoint, so every patch pixel is visited once.
@@ -307,15 +309,20 @@ __device__ void for_patch_pixels(Grid grid, const Patches &p, uint32_t j, F f) {
             }
             __syncthreads();
             uint32_t total = prefix[27];
-            for (uint32_t k = threadIdx.x; k < total; k += threads) {
-                int t = 0;
-                while (prefix[t + 1] <= k) ++t;
-                uint32_t i = p.entries[cell_start[t] + k - prefix[t]];
-                const double *q = grid.q + 3ull * i;
-                double d0 = q[0] - c[0], d1 = q[1] - c[1], d2 = q[2] - c[2];
-                if (d0 * d0 + d1 * d1 + d2 * d2 > reach2) continue;
+            for (uint32_t chunk = 0; chunk < total; chunk += threads) {
+                uint32_t k = chunk + threadIdx.x;
+                bool valid = false;
+                uint32_t i = 0;
                 Stencil s;
-                if (stencil(grid, j, i, s)) f(i, s);
+                if (k < total) {
+                    int t = 0;
+                    while (prefix[t + 1] <= k) ++t;
+                    i = p.entries[cell_start[t] + k - prefix[t]];
+                    const double *q = grid.q + 3ull * i;
+                    double d0 = q[0] - c[0], d1 = q[1] - c[1], d2 = q[2] - c[2];
+                    valid = d0 * d0 + d1 * d1 + d2 * d2 <= reach2 && stencil(grid, j, i, s);
+                }
+                f(valid, i, s);
             }
             __syncthreads();
         }
@@ -361,31 +368,43 @@ extern "C" __global__ void patch_score(GRID_ARGS, PATCH_ARGS, const float *prior
     }
     __syncthreads();
     uint32_t j = pairs[group_pairs[first]].orientation;
-    double log_ratio[group_max], integral[group_max];
-    #pragma unroll
-    for (unsigned u = 0; u < group_max; ++u) log_ratio[u] = integral[u] = 0;
-    for_patch_pixels(grid, patches, j, [&](uint32_t i, const Stencil &s) {
-        float w = gather(grid, s);
-        if (!(w > 0)) return;
-        float cw = grid.correction[i] * w;
-        #pragma unroll
-        for (unsigned u = 0; u < group_max; ++u) {
-            if (u >= members || masked[base[u] + i]) continue;
-            integral[u] += double(cw);
-            float k = counts[base[u] + i];
-            if (k > 0) log_ratio[u] += double(k * log1p_signal(scale[u] * w / backgrounds[base[u] + i]));
+    // Stage each chunk's W in shared memory, then let `lanes` threads per group member
+    // consume it, so each thread holds two accumulators, not two per member.
+    constexpr unsigned lanes = threads / group_max;
+    __shared__ float staged_w[threads];
+    __shared__ uint32_t staged_i[threads];
+    __shared__ double totals[group_max][2];
+    if (threadIdx.x < group_max) totals[threadIdx.x][0] = totals[threadIdx.x][1] = 0;
+    unsigned member = threadIdx.x / lanes, lane = threadIdx.x % lanes;
+    double log_ratio = 0, integral = 0;
+    for_patch_pixels(grid, patches, j, [&](bool valid, uint32_t i, const Stencil &s) {
+        staged_w[threadIdx.x] = valid ? gather(grid, s) : 0;
+        staged_i[threadIdx.x] = i;
+        __syncthreads();
+        if (member < members) {
+            uint64_t row = base[member];
+            for (unsigned e = lane; e < threads; e += lanes) {
+                float w = staged_w[e];
+                if (!(w > 0)) continue;
+                uint32_t pixel = staged_i[e];
+                if (masked[row + pixel]) continue;
+                integral += double(grid.correction[pixel] * w);
+                float k = counts[row + pixel];
+                if (k > 0)
+                    log_ratio += double(k * log1p_signal(scale[member] * w / backgrounds[row + pixel]));
+            }
         }
+        __syncthreads();
     });
-    #pragma unroll
-    for (unsigned u = 0; u < group_max; ++u) {
-        if (u >= members) break;
-        double photons_total = sum(log_ratio[u]);
-        double integral_total = sum(integral[u]);
-        if (threadIdx.x == 0) {
-            uint32_t k = group_pairs[first + u];
-            scores[k] = double(prior[j] + pairs[k].prior_offset) + photons_total
-                - double(scale[u] * float(integral_total));
-        }
+    if (member < members) {
+        atomicAdd(&totals[member][0], log_ratio);
+        atomicAdd(&totals[member][1], integral);
+    }
+    __syncthreads();
+    if (threadIdx.x < members) {
+        uint32_t k = group_pairs[first + threadIdx.x];
+        scores[k] = double(prior[j] + pairs[k].prior_offset) + totals[threadIdx.x][0]
+            - double(scale[threadIdx.x] * float(totals[threadIdx.x][1]));
     }
 }
 
