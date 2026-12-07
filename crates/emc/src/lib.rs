@@ -14,6 +14,7 @@ pub mod cuda;
 pub mod detector;
 pub mod extract;
 pub mod model;
+pub mod oriented;
 pub mod output;
 pub mod peaks;
 pub mod prior;
