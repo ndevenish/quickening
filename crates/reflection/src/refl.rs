@@ -242,8 +242,9 @@ impl Scalar for bool {
     }
 }
 
-/// Write rows of `W` scalars as an `(N,)` (`W = 1`) or `(N, W)` dataset, chunked by
-/// whole rows and compressed with bitshuffle/LZ4.
+/// Write rows of `W` scalars as an `(N,)` (`W = 1`) or `(N, W)` dataset, compressed
+/// with bitshuffle/LZ4. An `(N, W)` dataset is chunked `(R, 1)`, one component per
+/// chunk, as DIALS writes it: the components compress better apart than interleaved.
 fn write_column<T: Scalar, const W: usize>(
     group: &Group,
     name: &str,
@@ -255,8 +256,9 @@ fn write_column<T: Scalar, const W: usize>(
 }
 
 /// One column dataset being written chunk by chunk: rows are buffered until a
-/// whole chunk is ready, and the last (edge) chunk is padded and written by
-/// [`ColumnSink::finish`]. The dataset's extent, `n` rows, is fixed at creation.
+/// whole chunk row is ready (`chunk_rows` rows, one chunk per component), and the
+/// last (edge) chunks are padded and written by [`ColumnSink::finish`]. The
+/// dataset's extent, `n` rows, is fixed at creation.
 struct ColumnSink {
     /// `None` for an empty column (stored contiguous, nothing to write).
     ds: Option<Dataset>,
@@ -277,7 +279,8 @@ impl ColumnSink {
         let h = (format!("{}/{name}", group.name())).to_string();
         let shape: Vec<usize> = if W == 1 { vec![n] } else { vec![n, W] };
         let row_bytes = W * T::SIZE;
-        let chunk_rows = (CHUNK_BYTES / row_bytes).clamp(1, n.max(1));
+        // Each chunk holds one component: CHUNK_BYTES of it.
+        let chunk_rows = (CHUNK_BYTES / T::SIZE).clamp(1, n.max(1));
         let ds = if n == 0 {
             // A chunk may not exceed a fixed empty extent: store it contiguous.
             group.new_dataset::<T>().shape(shape).create(name).ctx(&h)?;
@@ -286,7 +289,7 @@ impl ColumnSink {
             let chunk: Vec<usize> = if W == 1 {
                 vec![chunk_rows]
             } else {
-                vec![chunk_rows, W]
+                vec![chunk_rows, 1]
             };
             let dcpl = dcpl_with_filter(
                 bslz4::FILTER_ID as i32,
@@ -346,12 +349,23 @@ impl ColumnSink {
         // Edge chunks are written whole.
         self.buf
             .resize(self.chunk_rows * self.width * self.elem_size, 0);
-        let offset: Vec<u64> = if self.width == 1 {
-            vec![self.start as u64]
+        if self.width == 1 {
+            let offset = [self.start as u64];
+            write_chunk(ds, &offset, 0, &bslz4::encode(&self.buf, self.elem_size, 0))
+                .ctx(&self.h)?;
         } else {
-            vec![self.start as u64, 0]
-        };
-        write_chunk(ds, &offset, 0, &bslz4::encode(&self.buf, self.elem_size, 0)).ctx(&self.h)?;
+            // The buffer is row-major; each chunk is one component's column.
+            let (w, size) = (self.width, self.elem_size);
+            let mut component = Vec::with_capacity(self.chunk_rows * size);
+            for c in 0..w {
+                component.clear();
+                for row in self.buf.chunks_exact(w * size) {
+                    component.extend_from_slice(&row[c * size..(c + 1) * size]);
+                }
+                let offset = [self.start as u64, c as u64];
+                write_chunk(ds, &offset, 0, &bslz4::encode(&component, size, 0)).ctx(&self.h)?;
+            }
+        }
         self.start += self.chunk_rows;
         self.buf.clear();
         Ok(())

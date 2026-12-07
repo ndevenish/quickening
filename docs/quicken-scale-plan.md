@@ -110,12 +110,22 @@ result at that level. The merges inherit it (parity doc, "Packet 7: full CcP (PA
     ("(re-run needed)", TEMP debug prints, `/tmp/cap5b-*` paths) and repeated facts.
     Reduce it to the contract, commands and current results, and move history to git.
     (`CLAUDE.md` now lists the scaling docs.)
-12. **Output column layout.** quicken's `scaled.refl` holds each column in one run per
-    input pair, interleaved with the other columns, and chunks vector columns `(n, 3)`;
-    DIALS writes each column contiguously, `(n, 1)`. quicken's file is 20% larger, and a
-    cold 20-thread read of the merge columns from Lustre is 2× slower on the same OST
-    (merge parity doc, packet 8). Write each column contiguously (for example, reserve
-    each column's extent, or write columns in turn from a spooled copy).
+12. **Output column layout.** Two independent parts:
+    - ~~**Vector chunks.**~~ Done 2026-12-07: vector columns are chunked `(R, 1)`, one
+      component per chunk, as DIALS writes them (they were `(R, 3)`, components
+      interleaved). All of the size gap was this: on Helsinki the vector columns were
+      5.17 GB larger and the scalar ones the same. Full CcP: `scaled.refl` 4.91 → 4.09 GB
+      (DIALS' 4.09 GB), every column and attribute identical, output writing unchanged
+      (57.8 → 59.3 s, so it is not limited by bytes written). Disk only: the merge reads
+      one vector column, `miller_index`, and it was 0.05 GB of the gap.
+    - **Contiguous columns.** Each column is still stored in one run per input pair,
+      interleaved with the others; DIALS writes each column contiguously. A cold
+      20-thread read of the merge columns from Lustre is 2× slower for it on the same
+      OST (merge parity doc, packet 8). Fix: spool each column's compressed chunks
+      (the writer compresses them itself and writes them with `write_chunk`, so no
+      recompression) and copy them into the file column by column at the end. The
+      cost is one more write and read of the compressed output (~4 GB for CcP,
+      ~24 GB for Helsinki).
 
 ## Next: `quicken merge`
 

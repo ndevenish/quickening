@@ -721,9 +721,9 @@ Run on 2026-12-06 at `43aed0f` (release, static HDF5 2.2.0, AVX2, PAL UI node
   pairs. LBFGS, outlier rejection and per-crystal setup grow linearly.
 - **Output size.** quicken's `scaled.refl` is 29.3 GB against DIALS' 24.2 GB, with the same
   columns. quicken chunks vector columns `(n, 3)` and DIALS `(n, 1)`, and the interleaved
-  components compress worse. Each column is also stored in one run per input pair rather than
-  contiguously, which halves cold parallel reads of the merge columns (merge parity doc,
-  packet 8; scale plan, item 12).
+  components compress worse (since fixed: scale plan, item 12). Each column is also stored
+  in one run per input pair rather than contiguously, which halves cold parallel reads of
+  the merge columns (merge parity doc, packet 8; scale plan, item 12).
 - **Merge: pass.** `dials.merge` (3.dev.1589, `partiality_threshold=0.25
   combine_partials=False r_free_flags.generate=False`) of DIALS' and of quicken's output
   (`merge-dials/`, `merge-quicken/`), compared by `compare_scale_merge.py merge-dials
