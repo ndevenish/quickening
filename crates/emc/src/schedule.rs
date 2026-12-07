@@ -805,8 +805,14 @@ mod tests {
             order: 1,
             indices: vec![vec![0], vec![], vec![0], vec![]],
         };
-        let mut original =
-            Reconstruction::new(model, &data.store, schedule, Some(candidates)).unwrap();
+        let exact = crate::quaternion::normalize([1., 0.013, 0.02, 0.04]);
+        let mut original = Reconstruction::new(model, &data.store, schedule, Some(candidates))
+            .unwrap()
+            .with_priors(Priors {
+                mode: PriorMode::Fixed,
+                orientations: BTreeMap::from([(2, exact)]),
+            })
+            .unwrap();
         assert!(original.step(&data.store).unwrap());
         assert!(original.fits()[1].posterior.is_empty());
         let file =
@@ -822,6 +828,27 @@ mod tests {
         assert_eq!(resumed.history().len(), 5);
         assert!(resumed.history()[3].fixed_posterior_change.is_some());
         assert!(resumed.fits().iter().all(|f| !f.posterior.is_empty()));
+        let sampling = resumed.posterior_sampling().unwrap();
+        let fixed = &resumed.fits()[2].posterior;
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].probability, 1.);
+        for (a, b) in sampling.quats[fixed[0].orientation as usize]
+            .iter()
+            .zip(exact)
+        {
+            assert!((a - b).abs() < 1e-15);
+        }
+        assert!(
+            resumed
+                .fits()
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != 2)
+                .all(|(_, f)| f
+                    .posterior
+                    .iter()
+                    .all(|p| (p.orientation as usize) < sampling.len() - 1))
+        );
         std::fs::remove_file(file).unwrap();
     }
 }

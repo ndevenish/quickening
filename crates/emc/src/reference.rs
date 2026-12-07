@@ -592,13 +592,12 @@ pub(crate) fn run(
         return Err("no detector pixels in the stage resolution range".into());
     }
     let rotations: Vec<_> = sampling.quats.iter().copied().map(matrix).collect();
-    let global: Vec<u32> = (0..execution.global_len.unwrap_or(sampling.len()) as u32).collect();
+    let global_len = execution.global_len.unwrap_or(sampling.len());
     let mut needed = vec![false; sampling.len()];
+    if searches.iter().flatten().any(Vec::is_empty) {
+        needed[..global_len].fill(true);
+    }
     for search in searches.iter().flatten() {
-        if search.is_empty() {
-            needed[..global.len()].fill(true);
-            continue;
-        }
         for &j in search {
             needed[j as usize] = true;
         }
@@ -624,6 +623,7 @@ pub(crate) fn run(
             scored,
         ));
     }
+    let global: Vec<u32> = (0..global_len as u32).collect();
     let signal_sum = rotations
         .par_iter()
         .zip(&needed)
