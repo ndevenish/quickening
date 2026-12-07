@@ -372,9 +372,34 @@ around the true orientation, not chance. The |q| term helps when r_p is small an
 hurts when it is large (μ grows as r³). The lost 19 % on lysozyme are frames where
 DIALS' lattice explains too few of the peaks (median 10 of 71, and the threshold
 is 8): no peak-count threshold separates those from chance. Under Decision 7 they
-take the full search. 6 of the 41 indexed frames (15 %) have candidates but none near
-DIALS' orientation. On frames with this many unexplained peaks those may be other
-lattices, which was not checked.
+take the full search.
+
+6 of the 41 indexed frames (15 %) have candidates but none near DIALS' orientation
+(`emc_candidates ... --kappa 0.5 --false-rate 10 --r-p 0.001 --diagnose`). For the
+best candidate and for DIALS' orientation, "refined" is the most matches over 20 000
+rotations within δθ of it, with the same radii. "Chance" is the number of orientations
+expected to reach that count by chance over the zone and those trials (≪ 1: not
+chance; conservative, as the local trials are correlated).
+
+| Image | Peaks | Needed (μ) | Best candidate: matches, refined (chance) | Its angle to DIALS | DIALS: matches, refined (chance) |
+|---|---|---|---|---|---|
+| 371 | 71 | 8 (0.76) | 13, 14 (5·10⁻³) | 1010 mrad | 11, 13 (0.1) |
+| 381 | 49 | 7 (0.48) | 10, 10 (5) | 1440 mrad | 6, 7 (3·10⁴) |
+| 519 | 32 | 6 (0.31) | 6, 6 (4·10⁴) | 902 mrad | 6, 7 (2·10³) |
+| 786 | 33 | 6 (0.39) | 9, 9 (20) | 1079 mrad | 6, 6 (2·10⁵) |
+| 855 | 50 | 7 (0.50) | 8, 8 (3·10³) | 1046 mrad | 11, 11 (0.3) |
+| 971 | 12 | 5 (0.14) | 6, 6 (4·10²) | 1199 mrad | 2, 2 (4·10⁸) |
+
+- **A second lattice: image 371.** Its best candidate gains a match on refinement
+  (14) and no chance accounts for it. DIALS' lattice is as strong (13), 1 rad away:
+  two crystals.
+- **The true orientation lost to sampling: 371 and 855.** At DIALS' own orientation
+  11 peaks match against a threshold of 8 and 7, but the nearest zone sample, up to
+  δθ away, falls below it. A local refinement of near-threshold orientations would
+  recover these.
+- **DIALS' lattice barely visible within 4 Å: 381, 519, 786, 971** (2–7 matches,
+  consistent with chance). DIALS indexed these on spots beyond 4 Å. Their candidates
+  are chance matches, as F = 10 allows.
 
 ### Zone weights (Monte Carlo)
 

@@ -19,6 +19,14 @@
 //!   chance-match rate) and the expected chance matches μ.
 //!
 //! `--kappa K` widens each peak's radius by K·δθ·|q|.
+//!
+//! `--diagnose` lists the indexed frames with candidates but none within δθ of
+//! DIALS' orientation: the threshold and the chance candidates expected there, the
+//! best candidate's matches, how many candidates lie within 2δθ of it (a real lattice
+//! gives a cluster of neighbouring samples), its angle to DIALS' orientation, and the
+//! matches at DIALS' own orientation; then, for both, the most matches over 20 000
+//! random rotations within δθ of it (local refinement: a real lattice gains matches,
+//! a chance coincidence barely does), and the chance probability of that many.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -63,6 +71,7 @@ fn run() -> Result<(), String> {
     let mut min_matches = 3;
     let mut d_peaks = 4.0;
     let mut screen: Option<PathBuf> = None;
+    let mut diagnose = false;
     let mut kappa = 0.0;
     let mut false_rate = None;
     let mut paths = Vec::new();
@@ -83,6 +92,7 @@ fn run() -> Result<(), String> {
             "--kappa" => kappa = floats(args.next())[0],
             "--false-rate" => false_rate = Some(floats(args.next())[0]),
             "--d-peaks" => d_peaks = floats(args.next())[0],
+            "--diagnose" => diagnose = true,
             "--screen" => screen = Some(args.next().unwrap_or_else(|| usage()).into()),
             s if s.starts_with('-') => usage(),
             _ => paths.push(PathBuf::from(a)),
@@ -321,6 +331,113 @@ fn run() -> Result<(), String> {
             let [h, w, b] = by_class.map(|(a, n)| format!("{a}/{n}"));
             println!("|   | other frames with any candidate: hit {h}, weak {w}, blank {b} |");
         }
+        if diagnose {
+            println!(
+                "| image | peaks | needed (μ) | chance candidates expected | candidates | best matches | candidates within 2δθ of the best | best to DIALS (mrad) | matches at DIALS' orientation | best, refined | DIALS, refined |"
+            );
+            println!("|---|---|---|---|---|---|---|---|---|---|---|");
+            for (k, &(count, best)) in results.iter().enumerate() {
+                let Some(ds) = indexed[k] else { continue };
+                if count == 0 || best <= dtheta {
+                    continue;
+                }
+                let mut cands: Vec<(u32, usize)> = Vec::new();
+                matcher.for_each_candidate(&peaks[k], &params, |j, m| cands.push((j, m)));
+                let (need, mu) = matcher.threshold(&peaks[k], &params);
+                let &(jb, mb) = cands.iter().max_by_key(|c| c.1).expect("candidates");
+                let qb = zone.quats[jb as usize];
+                let cluster = cands
+                    .iter()
+                    .filter(|c| modg(zone.quats[c.0 as usize], qb) <= 2.0 * dtheta)
+                    .count();
+                let to_dials = ds.iter().map(|&d| modg(qb, d)).fold(f64::MAX, f64::min);
+                // Matches at DIALS' orientation, with the same radii.
+                let own = Sampling {
+                    n,
+                    group: vec![quicken_emc::quaternion::IDENTITY],
+                    align: quicken_emc::quaternion::IDENTITY,
+                    exact_order: 1,
+                    quats: ds.clone(),
+                    weights: vec![1.0 / ds.len() as f64; ds.len()],
+                    zone_fraction: 1.0,
+                };
+                // Most matches within δθ of an orientation, with the same radii.
+                let refine = |q0: Quat| -> Result<usize, String> {
+                    let mut rng = quicken_emc::rng::Rng::new(u64::from(store.frames[k].image));
+                    let mut quats = vec![q0];
+                    while quats.len() < 20_000 {
+                        let r = rng.quaternion();
+                        let (axis, _) = quicken_emc::quaternion::axis_angle(r);
+                        let theta = dtheta * rng.uniform().cbrt();
+                        quats.push(mul(
+                            quicken_emc::quaternion::from_axis_angle(axis, theta),
+                            q0,
+                        ));
+                    }
+                    let local = Sampling {
+                        n,
+                        group: vec![quicken_emc::quaternion::IDENTITY],
+                        align: quicken_emc::quaternion::IDENTITY,
+                        exact_order: 1,
+                        weights: vec![1.0 / quats.len() as f64; quats.len()],
+                        quats,
+                        zone_fraction: 1.0,
+                    };
+                    let lm = Matcher::new(&local, b, &sg)?;
+                    let mut best = 0;
+                    lm.for_each_candidate(
+                        &peaks[k],
+                        &CandidateParams {
+                            min_matches: 1,
+                            false_rate: None,
+                            ..params
+                        },
+                        |_, c| best = best.max(c),
+                    );
+                    Ok(best)
+                };
+                let rb = refine(qb)?;
+                let rd = ds
+                    .iter()
+                    .map(|&d| refine(d))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let rd = rd.into_iter().max().unwrap_or(0);
+                // Chance of that many among the zone and the local trials.
+                let p_of = |c: usize| chance(zone.len() * 20_000, c, mu);
+                let m = Matcher::new(&own, b, &sg)?;
+                let mut at_dials = 0;
+                m.for_each_candidate(
+                    &peaks[k],
+                    &CandidateParams {
+                        min_matches: 1,
+                        false_rate: None,
+                        ..params
+                    },
+                    |_, c| at_dials = at_dials.max(c),
+                );
+                let expected = chance(zone.len(), need, mu);
+                println!(
+                    "| {} | {} | {need} ({mu:.2}) | {expected:.1} | {} | {mb} | {cluster} | {:.0} | {at_dials} | {rb} (chance {:.0e}) | {rd} (chance {:.0e}) |",
+                    store.frames[k].image + 1,
+                    peaks[k].len(),
+                    cands.len(),
+                    to_dials * 1e3,
+                    p_of(rb),
+                    p_of(rd)
+                );
+            }
+        }
     }
     Ok(())
+}
+
+/// Chance candidates expected: M · P(X ≥ need), X ~ Poisson(μ).
+fn chance(m: usize, need: usize, mu: f64) -> f64 {
+    let mut term = (-mu).exp();
+    let mut cdf = 0.0;
+    for k in 0..need {
+        cdf += term;
+        term *= mu / (k + 1) as f64;
+    }
+    m as f64 * (1.0 - cdf).max(0.0)
 }
