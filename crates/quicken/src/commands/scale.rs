@@ -617,6 +617,9 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     let timing_file = &params.output.timing;
     let mut tally = Tally::new(!timing_file.is_empty());
     validate(params)?;
+    if let Some(Auto::Value(n)) = params.nproc {
+        warn!("nproc={n} is not used yet: quicken scale runs on one thread");
+    }
     let pairs = load_pairs(inputs)?;
 
     let lists: Vec<ExperimentList> = pairs

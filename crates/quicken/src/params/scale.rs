@@ -17,6 +17,8 @@ pub struct Params {
     #[serde(rename = "KB")]
     pub kb: Kb,
     pub output: Output,
+    /// Worker threads; not used yet (quicken scale warns).
+    pub nproc: Option<Auto<usize>>,
     pub anomalous: bool,
     pub overwrite_existing_models: bool,
     pub cold_start_mode: String,
@@ -124,6 +126,7 @@ mod tests {
         assert!(p.output.additional_stats);
         assert_eq!(p.output.timing, "");
         assert_eq!(p.output.checkpoints, "");
+        assert_eq!(p.nproc, Some(Auto::Auto));
         assert!(!p.anomalous);
         assert!(!p.overwrite_existing_models);
         assert_eq!(p.cold_start_mode, "dataset");
@@ -168,11 +171,14 @@ mod tests {
                     "output.experiments=out.expt".into(),
                     "output.reflections=out.refl".into(),
                     "output.timing=timing.json".into(),
+                    "nproc=20".into(),
                 ],
             )
             .unwrap();
         let p = Params::from_value(&r.value).unwrap();
         assert_eq!(p.reflection_selection.e2_range, [0.5, 4.0]);
+        // nproc is the top-level thread count, not scaling_options.nproc
+        assert_eq!(p.nproc, Some(Auto::Value(20)));
         assert_eq!(p.scaling_options.nproc, 4);
         assert_eq!(p.scaling_options.outlier_zmax, 3.5);
         assert_eq!(p.cold_start_mode, "joint");

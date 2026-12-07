@@ -77,7 +77,10 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
 7. **Parallelism and `nproc`.** Deferred to "After parity" (decided 2026-12-05): most of
    the gain needs summation orders DIALS doesn't use, and the profile that should guide it
    comes from the full replays. Before packet 7, only rename `scaling_options.nproc`'s role
-   as the DIALS block count so it isn't mistaken for a thread count.
+   as the DIALS block count so it isn't mistaken for a thread count. The thread count has
+   its own top-level `nproc` (quicken's; `dials.ssx_scale` has none), which xia2's
+   quicken backend sets from its `nproc`. It is not used yet: quicken scale warns and runs
+   on one thread.
 
 Packet 7: done. Helsinki (2026-12-06): the full 72,856-crystal scale matches DIALS with
 no hard failure (25.7 min, 28.5 GiB, one core; DIALS 88.7 h), and its merge matches DIALS'

@@ -47,6 +47,12 @@ output {
     .expert_level = 3
 }
 
+nproc = Auto
+  .type = int(value_min=1, allow_none=True)
+  .help = "The number of worker threads (quicken; not in dials.ssx_scale, whose"
+          " scaling_options.nproc is the refinement block count). Not used yet:"
+          " quicken scale warns and runs on one thread."
+
 anomalous = False
   .type = bool
   .help = "Allow anisotropic scattering (quicken implements non-anomalous scaling)"
