@@ -112,8 +112,19 @@ rotation.
   when I(K,Ω|W) saturates (GroEL: n = 5 → 7 → 8 with 2·10⁵ → 5·10⁵ → 10⁶ frames).
   Each refinement needs only a few iterations.
 - **Cost.** Memory for W_ij and W′_ij is M_pix × M_rot ∝ R⁵ (1 GB at R = 8). Time is
-  N·M_data·M_rot ∝ R⁶ per iteration (GroEL: 40 min per iteration at n = 5 and 24 h at
-  n = 8, one 2009 CPU core). The iteration count is roughly independent of R.
+  N·M_data·M_rot ∝ R⁶ per iteration, dominated by the M-step; E and C "use far less
+  time" (§V, §VIII B). The iteration count is roughly independent of R. The only
+  timings (§VII E, GroEL, N = 100, "a 3 GHz machine"; no core count or parallelism is
+  stated) imply these throughputs, with p·o one photon scored against one orientation:
+  | Stage | M_rot | M_data | p·o per iteration | Time per iteration | p·o/s |
+  |---|---|---|---|---|---|
+  | n = 5 | 6300 | 2·10⁵ | 1.3·10¹¹ | 40 min | 5.3·10⁷ |
+  | n = 8 | 25 680 | 10⁶ | 2.6·10¹² | ~24 h | 3.0·10⁷ |
+
+  Their M-step reads precomputed log W_ij from the materialised tomograms (1 GB at
+  n = 8), with no interpolation in the inner loop: about 60–100 cycles per p·o at
+  3 GHz if it ran on one core. The rate falls at n = 8, plausibly as the tomograms
+  outgrow the cache. [Lan] gives no hardware or timing at all.
 - **Parallelism proposed.** Distribute blocks of orientations j. A master does E and C;
   workers correlate their tomograms with all the data.
 - **Known gaps** (§VIII). The paper flags shot-to-shot fluence variation (one more latent

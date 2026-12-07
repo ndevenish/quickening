@@ -245,7 +245,12 @@ two NVLinked GH200s, or many PCIe GPU nodes over InfiniBand.
 ## Budgets
 
 "p·o" is one sparse entry (a non-zero pixel) scored against one orientation. The assumed
-rate is **10¹² p·o/s per GH200**, until packet 5 measures it. N, the entries per frame, is
+rate is **10¹² p·o/s per GH200**, until packet 5 measures it. The only published rate is
+[L&E]'s, 3–5·10⁷ p·o/s on "a 3 GHz machine" in 2009 ([emc.md §2.4](emc.md#24-techniques-worth-keeping)).
+So the assumption is ~3·10⁴ times that. The CPU path (packet 3) at even 10⁹–10¹⁰ p·o/s
+on 72 Grace cores takes 10–100 min per global iteration on albion as it is (6.2·10¹²
+p·o), and 4.5–45 h on lysozyme (1.6·10¹⁴). It is the reference for small synthetic
+problems, not a way to run the real datasets; packet 3 measures its rate. N, the entries per frame, is
 measured by packet 0's census ([parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)),
 which also has the full tables. The model, as `tools/emc/census_budget.py` evaluates it:
 
