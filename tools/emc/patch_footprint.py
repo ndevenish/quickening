@@ -7,7 +7,7 @@ against every pixel for the full-detector passes. Single-panel detectors, orthog
 cells (the case measured); no mask.
 
     python tools/emc/patch_footprint.py imported.expt --cell 54,94,100 \\
-        [--d-min 4,3,2] [--r-p 0.0035,0.00175,0.001] [--orientations 6] [--step S]
+        [--d-min 4,3,2] [--r-p 0.0035,0.00175,0.001] [--orientations 6] [--blur B] [--step S]
 """
 
 from __future__ import annotations
@@ -54,6 +54,12 @@ def main() -> None:
     p.add_argument("--orientations", type=int, default=6)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument(
+        "--blur",
+        type=float,
+        default=0.0,
+        help="add blur·|q| to r_p (Å⁻¹ per Å⁻¹): κ·δθ, the orientation-sampling error",
+    )
+    p.add_argument(
         "--step",
         type=float,
         default=None,
@@ -72,18 +78,19 @@ def main() -> None:
             rng = np.random.default_rng(args.seed)
             pixels, spots = [], []
             for _ in range(args.orientations):
+                radius = r_p + args.blur * np.linalg.norm(sel, axis=1)
                 qc = sel @ random_rotation(rng)  # q in the crystal frame
                 h = qc * cell  # fractional hkl
                 nearest = np.round(h)
                 if args.step is None:
-                    inside = np.linalg.norm((h - nearest) / cell, axis=1) < r_p
+                    inside = np.linalg.norm((h - nearest) / cell, axis=1) < radius
                 else:
                     base = np.floor(qc / args.step)
                     inside = np.zeros(len(qc), bool)
                     for corner in np.ndindex(2, 2, 2):
                         v = (base + corner) * args.step
                         hv = v * cell
-                        free = np.linalg.norm((hv - np.round(hv)) / cell, axis=1) < r_p
+                        free = np.linalg.norm((hv - np.round(hv)) / cell, axis=1) < radius
                         inside |= free
                 pixels.append(inside.sum())
                 spots.append(len(np.unique(nearest[inside], axis=0)))

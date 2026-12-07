@@ -400,7 +400,7 @@ uses the following work estimates. [Census tables](quicken-emc-parity.md#packet-
 | lysozyme-like frames, 10⁶ of them | as lysozyme | 1.6·10¹⁷ ≈ 81 d | 1.3·10¹⁵ ≈ 16 h | 1.3·10¹⁴ ≈ 48 min | photons 3.1 TiB, P 12 GiB |
 | 200 Å cell, 2 Å, order 4, 10⁶ frames | — | global only at low n | ≈ HEWL's if n_c and n_f scale together | 6.9·10¹⁵ ≈ 43 h | model 2 GB/volume |
 | **galileo, the normal case**: 25 600 frames, 100 Å, 222, global at 4 Å (n_g = 38), (n_c, n_f) = (76, 190) | 1.2·10⁶ to 4 Å / 4.4·10⁶ | 2.1·10¹⁶ ≈ 10 d | 1.8·10¹⁴ ≈ 2.1 h | 4.8·10¹⁴ ≈ 2.9 h | photons 556 GiB sparse, ~140 GB dense |
-| galileo, patch-only (r_p = 0.00175 Å⁻¹, voxel 0.0005 Å⁻¹, 2.0 % of pixels) | — | ≈ 4.8 h | ≈ 2.5 min | ≈ 3.5 min | as above; model patches |
+| galileo, patch-only (r_p = 0.001 Å⁻¹ + κ·δθ·\|q\|, voxel 0.0005 Å⁻¹, κ = 0.5–1) | — | ≈ 1–4 d | ≈ 3–8 min | ≈ 4–12 min | as above; model patches |
 
 The full-detector column assumes every orientation is scored. The denominator adds
 about 74% of the S_j time if every orientation has exposure. Restricted searches
@@ -417,11 +417,14 @@ The galileo rows set the design. With every entry scored, its global stage takes
 days, and the detector passes at n_f take hours because the cell is large, whatever
 the photon count. Patch-only work divides all four columns by the fraction of pixels
 inside the lattice patches. With a voxel finer than the patch, that fraction grows as
-r_p³: 12 % at the 0.0035 Å⁻¹ default, 2.0 % at 0.00175 Å⁻¹ and 0.5 % at 0.001 Å⁻¹
-for a 0.0005 Å⁻¹ voxel. At r_p = 0.001 Å⁻¹ the global iteration takes about 1.2 h
-([parity](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)). The patch rows
-assume a pixel in a patch costs what a scored entry costs today. Packet 12 measures
-the real rate.
+r_p³. The patch must also cover the orientation-sampling error, δθ·|q| for an order n
+with δθ ≈ 0.944/n, so the fraction is 2–7 % at n_f = 190 and 10–38 % at n_g = 38
+([parity](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)). Patch-only work
+therefore brings the local stage and the detector passes to minutes but leaves a
+global iteration over every frame at a day or more. The global stage has to search
+fewer orientations per frame (Risks, "Photons per frame"). The patch rows assume a
+pixel in a patch costs what a scored entry costs today. Packet 12 measures the real
+rate.
 
 ## Machine: one GH200, two or many
 
@@ -497,14 +500,18 @@ map-to-MTZ path already uses these photons independently of still integration.
   8·10⁵, and galileo, the normal case, 4.4·10⁶ (10⁷ photons). A score over every
   photon costs days per global iteration on galileo (Budgets). The patch-only score
   (Decision 8) makes the cost independent of the photons. What remains:
-  - **r_p and the voxel.** The cost grows as r_p³ once the voxel is finer than r_p.
-    Too small a radius cuts off the peaks' radial
+  - **r_p and the voxel.** The cost grows as r_p³ once the voxel is finer than r_p,
+    and r_p must also cover the orientation-sampling error κ·δθ·|q|. Too small a radius cuts off the peaks' radial
     extent (Ewald offset, mosaicity, cell spread × |q|), which the detector does not
     show. Packet 12 sets it from the indexed hits and checks completeness of the map's
     peaks against a larger radius.
-  - **A global stage on every frame** still takes hours. A frame subset at lower
-    resolution, then the local stage on every frame ([L&E]'s coarse-to-fine), and
-    spot-matched candidates for frames with ≥ 3 peaks, cut it further.
+  - **The global stage** still takes a day or more per iteration over every frame,
+    because coarse sampling needs wide patches. Searching fewer orientations per frame
+    is the remedy: spot-matched candidates for frames with ≥ 3 peaks (Decision 7),
+    priors for the indexed frames (packet 6), a frame subset followed by the local stage
+    on every frame ([L&E]'s coarse-to-fine), and binned pixels at lower resolution,
+    where the sampling blur already exceeds a pixel. How many galileo frames get
+    candidates is not yet measured.
   - **The water-ring band** can be excluded from the global search.
 - **Full-detector passes.** S_j and the denominator cost M_rot × M_pix per iteration,
   whatever the photon count. For galileo's 100 Å cell at 2 Å (M_rot = 8.6·10⁷ at n_f)
@@ -555,5 +562,6 @@ map-to-MTZ path already uses these photons independently of still integration.
    lattice patches only, on a patch-stored model with voxels finer than the spots
    (The iteration; Model; packet 12), and frames are kept in a dense
    compressed store when most pixels are non-zero (packet 11). The full sums remain
-   the scalar reference. This replaces "a packet 5 option": without it the normal case
-   takes days per global iteration.
+   the scalar reference. This replaces "a packet 5 option": without it the local
+   stage and detector passes take hours per iteration on the normal case. It does not
+   make the global stage cheap (Risks, "Photons per frame").

@@ -243,20 +243,63 @@ margin. `--step` counts that way (3 orientations; 0.0025 Å⁻¹ is today's 0.25
 | 0.0005 | 0.001 | 0.0049 | 0.0048 | 25 |
 
 On today's grid a patch-only pass saves 3–35×. With a voxel of about r_p/2 the saving
-approaches the r_p³ rate: 50× at r_p = 0.00175 Å⁻¹ (2.3× the spot FWHM) and 200× at
-0.001 Å⁻¹. A dense grid at 0.0005 Å⁻¹ would be ~2000³ voxels (32 GB per f32 volume);
-patch storage holds ~30 voxels per reflection at r_p = 0.001 Å⁻¹. At a 0.0005 Å⁻¹
-voxel and r_p = 0.00175 Å⁻¹, the per-iteration times above become about 4.8 h global
-over every frame, 2.5 min local, and 3.5 and 2.6 min for S_j and the denominator. At
-r_p = 0.001 Å⁻¹: 1.2 h, 37 s, 51 s and 39 s. Both assume a pixel in a patch costs what
-a scored entry costs today. The radial width of the patches (Ewald offset, mosaicity,
-cell spread × |q|) is not visible on the detector and is not yet measured.
+approaches the r_p³ rate. A dense grid at 0.0005 Å⁻¹ would be ~2000³ voxels (32 GB per
+f32 volume); patch storage holds ~30 voxels per reflection at r_p = 0.001 Å⁻¹.
+
+**The orientation sampling sets a floor on r_p.** The nearest sample is up to
+δθ ≈ 0.944/n from a frame's true orientation, which moves a reflection by up to δθ·|q|.
+A patch must cover that as well as the spot, so r_p(q) = r₀ + κ·δθ·|q|. With
+r₀ = 0.001 Å⁻¹ and a 0.0005 Å⁻¹ voxel (`--blur κ·0.944/n`, 2 orientations):
+
+| Order n | δθ (rad) | Fraction to 4 Å, κ = 0.5 / 1 | Fraction to 2 Å, κ = 0.5 / 1 |
+|---|---|---|---|
+| 38 (global n_g) | 0.025 | 0.098 / 0.377 | 0.381 / 0.816 |
+| 76 (n_c) | 0.012 | 0.032 / 0.098 | 0.100 / 0.381 |
+| 190 (n_f) | 0.005 | 0.013 / 0.024 | 0.024 / 0.067 |
+
+So the per-iteration times of the budget above become:
+
+| Stage | Today | Patch-only, κ = 0.5 | κ = 1 |
+|---|---|---|---|
+| global, n_g = 38, 4 Å | 10 d | 24 h | 3.8 d |
+| local (76, 190), 2 Å | 2.1 h | 3.0 min | 8.4 min |
+| S_j at n_f, 2 Å | 2.9 h | 4.2 min | 12 min |
+| denominator at n_f, 2 Å | 2.2 h | 3.2 min | 8.8 min |
+
+Both assume a pixel in a patch costs what a scored entry costs today. Coarser sampling
+does not help the global stage: M_rot falls as n³ but the fraction rises towards 1, and
+M_rot × fraction is smallest at the coarsest order. The global stage has to search
+fewer orientations per frame instead. The radial width of the spots (Ewald offset,
+mosaicity, cell spread × |q|), which sets r₀, is not visible on the detector and is not
+yet measured.
 
 **Go/no-go: no-go for today's design on the normal case.** The sparse store does not
-fit, and a global iteration takes days. A background-free score and patch-only
-detector passes on a patch-stored model with voxels finer than the spots, with a dense
-compressed store, bring every stage to minutes or about an hour. The plan now makes
-them the core design.
+fit, and a global iteration takes days. Patch-only work, on a patch-stored model with
+voxels finer than the spots, brings the local stage and the detector passes to
+minutes. The global stage still takes about a day per iteration over every frame. It
+needs a restricted search: spot-matched candidates, priors for the indexed frames,
+a frame subset, or binned pixels at lower resolution.
+
+**Spot-matched candidates** (frames 1–1000, extracted to 4 Å in 12 s, 8.6 GB; defaults
+of the [chance-rate criterion](#candidate-criterion-chance-rate-threshold-and-q-dependent-radius)):
+
+```bash
+emc_extract --d-min 4.0 --images 1-1000 imported.expt sub1000_4A.h5
+emc_candidates --cell 54,94,100,90,90,90 --space-group P212121 --n 70 --r-p 0.001 \
+    --kappa 0.5 --false-rate 10 --screen galileo_screen.csv sub1000_4A.h5 indexed.expt
+```
+
+| Frames | With any candidate | Candidates per frame, median (p90) |
+|---|---|---|
+| indexed (80) | 80, all with the indexed orientation within δθ | 47 (229) |
+| hit, not indexed (91) | 77 | 6 (30), over all non-indexed frames with any |
+| weak (829) | 73 (8.8 %) | as above |
+
+Candidate peaks to 4 Å per frame: median 1, p90 21. On the whole collection, weak
+frames without candidates are about 60 % of the frames (8.8 % of 17 397 weak frames
+get candidates), and they need the full global search: about 15 h per iteration at
+κ = 0.5. Whether such frames can be oriented at all, at galileo's background, is not
+yet measured.
 
 ## Packet 1: sparse frames and detector table (2026-12-07)
 
