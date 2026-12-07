@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path};
 use quicken_index::symmetry::SpaceGroup;
 
 use crate::{
-    model::{Model, Storage},
+    model::{Model, Radius, Storage},
     rng::Rng,
     symmetry::{b_matrix, laue_rotations},
 };
@@ -34,14 +34,14 @@ pub fn from_cell(
     )
 }
 
-/// [`from_cell`] on a grid with the given voxel (Å⁻¹), or
-/// [`Model::default_step`], stored as `storage`.
+/// [`from_cell`] with a patch radius that may grow with |q|, on a grid with the given
+/// voxel (Å⁻¹), or [`Model::default_step`], stored as `storage`.
 #[allow(clippy::too_many_arguments)]
 pub fn from_cell_with_step(
     cell: [f64; 6],
     group: &SpaceGroup,
     d_min: f64,
-    radius: f64,
+    radius: impl Into<Radius>,
     sigma: f64,
     step: Option<f64>,
     storage: Storage,

@@ -230,6 +230,7 @@ extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double
 // Lattice patches of an orientation (patches.rs, PatchIndex): reflections, and a dense
 // grid of cells over the table's q, each listing its entries.
 struct Patches {
+    // x, y, z and reach (patch radius + √3·step) of each reflection.
     const double *centers;
     uint32_t centers_len;
     const uint32_t *starts;
@@ -237,7 +238,7 @@ struct Patches {
     double low[3];
     uint32_t dims[3];
     double cell;
-    double reach;
+    double reach;  // the widest reach
     double s0[3];
 };
 
@@ -253,43 +254,44 @@ struct Patches {
 // of times (valid false when it has no entry this round), so f may synchronise the block.
 // Every thread of the block must call this. The reflections near the
 // Ewald sphere are compacted into shared memory, then the whole block sweeps each one's
-// cells (at most 3 per axis, since a cell is one reach wide). Under patch storage the
+// cells (at most 3 per axis, since a cell is one widest reach wide). Under patch storage the
 // reaches of different reflections are disjoint, so every patch pixel is visited once.
 template <class F>
 __device__ void for_patch_pixels(Grid grid, const Patches &p, uint32_t j, F f) {
-    __shared__ double lab[threads][3];
+    __shared__ double lab[threads][4];
     __shared__ uint32_t hit_count;
     __shared__ uint32_t cell_start[27];
     __shared__ uint32_t prefix[28];
     const double *r = grid.rotations + 9ull * j;
     double ewald = sqrt(p.s0[0] * p.s0[0] + p.s0[1] * p.s0[1] + p.s0[2] * p.s0[2]);
-    double reach2 = p.reach * p.reach;
     for (uint32_t first = 0; first < p.centers_len; first += threads) {
         if (threadIdx.x == 0) hit_count = 0;
         __syncthreads();
         uint32_t center = first + threadIdx.x;
         if (center < p.centers_len) {
-            const double *h = p.centers + 3ull * center;
+            const double *h = p.centers + 4ull * center;
             double c[3];
             for (int a = 0; a < 3; ++a) c[a] = r[a] * h[0] + r[3 + a] * h[1] + r[6 + a] * h[2];
             double s1[3] = {c[0] + p.s0[0], c[1] + p.s0[1], c[2] + p.s0[2]};
             double length = sqrt(s1[0] * s1[0] + s1[1] * s1[1] + s1[2] * s1[2]);
-            if (fabs(length - ewald) <= p.reach) {
+            if (fabs(length - ewald) <= h[3]) {
                 uint32_t slot = atomicAdd(&hit_count, 1u);
                 for (int a = 0; a < 3; ++a) lab[slot][a] = c[a];
+                lab[slot][3] = h[3];
             }
         }
         __syncthreads();
         uint32_t hits = hit_count;
         for (uint32_t hit = 0; hit < hits; ++hit) {
             const double *c = lab[hit];
+            double reach = c[3], reach2 = reach * reach;
             if (threadIdx.x < 27) {
                 uint32_t t = threadIdx.x;
                 int64_t cell[3];
                 bool valid = true;
                 for (int a = 0; a < 3; ++a) {
-                    int64_t lo = int64_t(floor((c[a] - p.reach - p.low[a]) / p.cell));
-                    int64_t hi = int64_t(floor((c[a] + p.reach - p.low[a]) / p.cell));
+                    int64_t lo = int64_t(floor((c[a] - reach - p.low[a]) / p.cell));
+                    int64_t hi = int64_t(floor((c[a] + reach - p.low[a]) / p.cell));
                     cell[a] = lo + int64_t(a == 0 ? t % 3 : a == 1 ? t / 3 % 3 : t / 9);
                     valid &= cell[a] <= hi && cell[a] >= 0 && cell[a] < int64_t(p.dims[a]);
                 }

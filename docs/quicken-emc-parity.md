@@ -1156,6 +1156,56 @@ order-8 search over 1000 mostly unorientable frames
 ([above](#orientability-and-the-matrix-screen-galileo)) does not cover them, so the run
 measures time only.
 
-Still to do: r_p growing with |q|; the local stage (indexed priors, hierarchical
-orders) timed on all galileo frames; the patch walk's barriers.
+**r_p growing with |q|** (`model::Radius`). The radius around lattice point h is
+r₀ + g·|h|: the model mask, the brick size (sized for the widest patch), each reflection's
+reach in `PatchIndex` and the CUDA walk (stored with its center), and the integration
+window and shell all follow it. Checkpoints record g; older ones load with g = 0.
+`quicken emc` takes `radius_growth=` and `profile=`:
+
+- **`profile=`** (an integrated `.expt` with ellipsoid profiles) sets r₀ = 3σ and the
+  seed σ from the median profile's widest axis. On galileo's hits that gives
+  r₀ = 0.00218 Å⁻¹ and σ = 7.3·10⁻⁴ Å⁻¹, matching the table above.
+- **The growth** defaults to half the finest orientation spacing, 0.472/n. It is capped
+  so the widest patch, plus its stencil margin, stays within 0.45 of half the lattice
+  spacing at the resolution limit. On galileo at order 12 the cap takes it from 0.039 to
+  0.0017, with a warning. The uncapped patches would be 0.012 Å⁻¹ at 4 Å, wider than
+  half the 0.005 Å⁻¹ spacing.
+- **The voxel** with patch storage defaults to r₀/4. Its stencil margin then adds little
+  to the patch ([plan, Budgets](quicken-emc-plan.md#budgets)).
+
+The CPU tests cover:
+- the mask against each point's own radius;
+- dense against patch storage with growth;
+- patch pixels and patch sums against full sums with growth.
+
+The CUDA tests (`patch_storage_iteration_matches_scalar`, `patch_score_matches_full_score`)
+add a growing radius. A 16-frame galileo run with `profile=`, patch storage and the
+default growth, exported on the GPU, matches the CPU export of its resumed checkpoint to
+1.8·10⁻⁷ on 54 reflections.
+
+**One iteration against the scalar reference.** On packet 3's fixtures, `emc_reference
+--check-cuda --patches 0.012,0.004,0.02` uses the same truth and seed heights, patch-stored
+with r = 0.012 + 0.02·|q| on a 0.004 Å⁻¹ voxel. Its fixtures' 0.035 Å⁻¹ radius does not fit
+patch storage in their 12–16 Å cells. `max_score_error` now scores a patch-stored model
+over its patch pixels. On albion, `emc_patch_check` runs 32 frames, I23 zone at order 4
+(270 samples), 5 Å, r = 0.004 + 0.005·|q|, voxel 0.002, scale fit:
+
+```bash
+target/release/examples/emc_patch_check --cell 51.07,51.07,51.07,90,90,90 --space-group I23 \
+    --d-min 5 --radius 0.004 --growth 0.005 --step 0.002 --order 4 --frames 32 albion.h5
+```
+
+| Fixture | Max score error (nats) | Max posterior error | Frames with different pruned sets | Max voxel error / peak W | Max scale error / max(φ, 1) |
+|---|---:|---:|---:|---:|---:|
+| P1, truth and global steps | 0 | 4.7·10⁻¹⁰ | 0 | 2.4·10⁻⁷ | — |
+| P4₃2₁2, truth and continuous global steps | 0 | 4.7·10⁻¹⁰ | 0 | 2.1·10⁻⁷ | — |
+| albion, 32 frames, global at order 4 | 4.5·10⁻¹³ | 4.7·10⁻¹⁰ | 0 | 3.7·10⁻⁷ | 9.4·10⁻¹⁰ |
+| Plan tolerance | 10⁻³ | 10⁻⁴ | 0 outside the cutoff margin | 10⁻⁵ | 10⁻⁵ (the CUDA tests') |
+
+On the fixtures the f32 terms summed in f64 come out exact, so the scores agree
+exactly. The reference took 21 s for albion's annealed iteration, and CUDA 0.95 s.
+
+Packet 12 is done. Open, and not needed by later packets:
+- the local stage (indexed priors, hierarchical orders) timed on all galileo frames;
+- the patch walk's block barriers (43 % of stalls).
 

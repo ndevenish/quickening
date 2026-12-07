@@ -5,7 +5,7 @@ use std::{io::BufWriter, path::PathBuf};
 use quicken_emc::{
     candidates::{CandidateParams, Matcher},
     extract::{self, ExtractParams},
-    model::Storage,
+    model::{Radius, Storage},
     oriented,
     output::{self, MapOptions, Window},
     prior::{PriorMode, Priors, indexed_orientations_for},
@@ -130,8 +130,14 @@ fn reconstruct(
                 "a resume uses the prior, seed and schedule saved in the checkpoint".into(),
             );
         }
-        if params.voxel.is_some() || params.storage != "dense" {
-            return Err("a resume uses the voxel and storage saved in the checkpoint".into());
+        if params.voxel.is_some()
+            || params.storage != "dense"
+            || params.radius_growth.is_some()
+            || params.profile.is_some()
+        {
+            return Err(
+                "a resume uses the voxel, storage and patch radius saved in the checkpoint".into(),
+            );
         }
         let run = Reconstruction::load(path, &store)?;
         if run.model.cell() != cell || run.model.rotations() != rotations {
@@ -139,20 +145,72 @@ fn reconstruct(
         }
         run
     } else {
-        let radius = params.radius.unwrap_or(0.35 / longest);
-        let sigma = params.sigma.unwrap_or(radius / 2.);
+        let schedule: Schedule = if let Some(path) = &params.schedule {
+            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display()))?
+        } else {
+            default_schedule(params.d_min, longest)
+        };
+        // The spot size from the hits' profiles sets the base radius: 3σ of the widest axis.
+        let spot = params.profile.as_deref().map(profile_sigma).transpose()?;
+        let radius = params
+            .radius
+            .or(spot.map(|sigma| 3. * sigma))
+            .unwrap_or(0.35 / longest);
+        let sigma = params
+            .sigma
+            .or(spot.filter(|_| params.radius.is_none()))
+            .unwrap_or(radius / 2.);
+        // Patches also cover half the finest orientation spacing, δθ·|q| / 2.
+        let finest = schedule
+            .stages
+            .iter()
+            .filter_map(|stage| stage.orders.last().copied())
+            .max()
+            .ok_or("the schedule has no stages")?;
         let storage = if params.storage == "patches" {
             Storage::Patches
         } else {
             Storage::Dense
         };
+        // A patch-stored model resolves the patch: a voxel of r_p/4, whose stencil margin
+        // (√3·voxel) adds little to the patch (docs/quicken-emc-plan.md, Budgets).
+        let voxel = params
+            .voxel
+            .or((storage == Storage::Patches).then_some(radius / 4.));
+        let growth = params.radius_growth.unwrap_or_else(|| {
+            let wanted = 0.5 * 0.944 / f64::from(finest);
+            // Keep the widest patch (with its stencil margin) within 0.45 of half the
+            // lattice spacing at the resolution limit, so patches stay separate.
+            let step = voxel.unwrap_or_else(|| quicken_emc::model::Model::default_step(cell));
+            let spacing = quicken_emc::quaternion::inverse(&b)
+                .map(|inverse| inverse.map(|row| row.iter().map(|x| x * x).sum::<f64>().sqrt()))
+                .map_or(f64::INFINITY, |l| l[0].max(l[1]).max(l[2]));
+            let half = 0.5 / spacing;
+            let q = 1. / params.d_min + half;
+            let cap = ((0.9 * half - 3f64.sqrt() * step - radius) / q).max(0.);
+            if wanted > cap {
+                tracing::warn!(
+                    wanted,
+                    cap,
+                    finest,
+                    "EMC radius growth capped: patches covering half the orientation \
+                     spacing would overlap at this order"
+                );
+            }
+            wanted.min(cap)
+        });
+        tracing::info!(radius, growth, sigma, voxel, ?storage, "EMC model");
         let model = seed::from_cell_with_step(
             cell,
             group,
             params.d_min,
-            radius,
+            Radius {
+                base: radius,
+                growth,
+            },
             sigma,
-            params.voxel,
+            voxel,
             storage,
             params.seed.random,
             params
@@ -161,12 +219,6 @@ fn reconstruct(
                 .as_deref()
                 .map(|path| (path, params.seed.label.as_str())),
         )?;
-        let schedule = if let Some(path) = &params.schedule {
-            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display()))?
-        } else {
-            default_schedule(params.d_min, longest)
-        };
         let candidates = params
             .candidate_order
             .map(|order| {
@@ -252,6 +304,64 @@ fn reconstruct(
     );
     tracing::debug!(seconds = started.elapsed().as_secs_f64(), "EMC outputs");
     result
+}
+
+/// The median reciprocal-lattice-point σ (Å⁻¹) along the widest axis of the ellipsoid
+/// profiles (DIALS `simple6`/`simple1`, each with a `sigma` covariance) in an
+/// integrated experiment list.
+fn profile_sigma(path: &std::path::Path) -> Result<f64, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut widest: Vec<f64> = json["profile"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|profile| {
+            let rows = profile["sigma"].as_array()?;
+            let m: Vec<Vec<f64>> = rows
+                .iter()
+                .map(|row| {
+                    row.as_array()
+                        .map(|r| r.iter().filter_map(|x| x.as_f64()).collect())
+                })
+                .collect::<Option<_>>()?;
+            if m.len() != 3 || m.iter().any(|r| r.len() != 3) {
+                return None;
+            }
+            let m = std::array::from_fn(|i| std::array::from_fn(|j| m[i][j]));
+            Some(largest_eigenvalue(m).max(0.).sqrt())
+        })
+        .filter(|s| s.is_finite() && *s > 0.)
+        .collect();
+    if widest.is_empty() {
+        return Err(format!(
+            "{}: no ellipsoid profiles with a sigma matrix",
+            path.display()
+        ));
+    }
+    widest.sort_unstable_by(f64::total_cmp);
+    Ok(widest[widest.len() / 2])
+}
+
+/// The largest eigenvalue of a symmetric 3×3 matrix (trigonometric closed form).
+fn largest_eigenvalue(m: [[f64; 3]; 3]) -> f64 {
+    let p1 = m[0][1].powi(2) + m[0][2].powi(2) + m[1][2].powi(2);
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    if p1 == 0. {
+        return m[0][0].max(m[1][1]).max(m[2][2]);
+    }
+    let q = trace / 3.;
+    let p2 = (0..3).map(|i| (m[i][i] - q).powi(2)).sum::<f64>() + 2. * p1;
+    let p = (p2 / 6.).sqrt();
+    let b: [[f64; 3]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| (m[i][j] - if i == j { q } else { 0. }) / p)
+    });
+    let det = b[0][0] * (b[1][1] * b[2][2] - b[1][2] * b[2][1])
+        - b[0][1] * (b[1][0] * b[2][2] - b[1][2] * b[2][0])
+        + b[0][2] * (b[1][0] * b[2][1] - b[1][1] * b[2][0]);
+    let phi = (det / 2.).clamp(-1., 1.).acos() / 3.;
+    q + 2. * p * phi.cos()
 }
 
 fn default_schedule(d_min: f64, longest: f64) -> Schedule {
@@ -381,4 +491,25 @@ fn write_outputs(
         output::write_mtz(path, &run.model, group, wavelength, &map.reflections)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn largest_eigenvalue_of_rotated_diagonal() {
+        // diag(1, 4, 9) rotated by 30° about z, then about x.
+        let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+        let r = [[c, -s, 0.], [s * c, c * c, -s], [s * s, c * s, c]];
+        let d = [1., 4., 9.];
+        let m = std::array::from_fn(|i| {
+            std::array::from_fn(|j| (0..3).map(|k| r[i][k] * d[k] * r[j][k]).sum())
+        });
+        assert!((largest_eigenvalue(m) - 9.).abs() < 1e-12);
+        assert_eq!(
+            largest_eigenvalue([[2., 0., 0.], [0., 5., 0.], [0., 0., 3.]]),
+            5.
+        );
+    }
 }

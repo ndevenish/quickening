@@ -605,6 +605,7 @@ impl Reconstruction {
             cell: self.model.cell,
             d_min: self.model.d_min,
             radius: self.model.radius,
+            growth: self.model.growth,
             sigma: self.model.sigma,
             step: Some(self.model.step()),
             storage: self.model.storage(),
@@ -648,7 +649,10 @@ impl Reconstruction {
         let mut model = Model::gaussian_with(
             meta.cell,
             meta.d_min,
-            meta.radius,
+            crate::model::Radius {
+                base: meta.radius,
+                growth: meta.growth,
+            },
             meta.sigma,
             meta.step.unwrap_or_else(|| Model::default_step(meta.cell)),
             meta.storage,
@@ -689,6 +693,9 @@ struct Checkpoint<P> {
     cell: [f64; 6],
     d_min: f64,
     radius: f64,
+    /// The radius growth with |q|, absent (zero) before it existed.
+    #[serde(default)]
+    growth: f64,
     sigma: f64,
     /// The voxel, absent from checkpoints before patch storage (the default voxel).
     #[serde(default)]

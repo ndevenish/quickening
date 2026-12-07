@@ -19,6 +19,8 @@ pub struct Params {
     pub backend: String,
     pub radius: Option<f64>,
     pub sigma: Option<f64>,
+    pub radius_growth: Option<f64>,
+    pub profile: Option<PathBuf>,
     pub voxel: Option<f64>,
     pub storage: String,
     pub schedule: Option<PathBuf>,

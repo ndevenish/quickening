@@ -17,8 +17,9 @@ use crate::{
 };
 use rayon::prelude::*;
 
-/// Integration semi-axes in the model's Cartesian frame, in Å⁻¹.
-/// The background shell uses these same axes, scaled by the two factors.
+/// Integration semi-axes in the model's Cartesian frame, in Å⁻¹, at |q| = 0; each
+/// reflection scales them by its patch radius over the model's base radius. The
+/// background shell uses these same axes, scaled by the two factors.
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Window {
     pub axes: [f64; 3],
@@ -72,7 +73,6 @@ fn apertures(
     let inv = inverse(&b).ok_or("singular reciprocal cell")?;
     let q_max = 1. / d_min;
     let limit = inv.map(|row| (norm(row) * q_max).ceil() as i32);
-    let reach = window.axes.map(|a| a * outer);
     let mut out = Vec::new();
     for h in -limit[0]..=limit[0] {
         for k in -limit[1]..=limit[1] {
@@ -86,6 +86,10 @@ fn apertures(
                 if length > q_max {
                     continue;
                 }
+                // The window grows with the patch radius.
+                let radius = model.radius_at(length);
+                let axes = window.axes.map(|a| a * radius / model.radius);
+                let reach = axes.map(|a| a * outer);
                 let lower = std::array::from_fn::<_, 3, _>(|i| {
                     ((q[i] - reach[i]) / model.step).ceil() as i64
                 });
@@ -104,7 +108,7 @@ fn apertures(
                             let g = [x, y, z];
                             let pos = g.map(|v| v as f64 * model.step);
                             let offset = std::array::from_fn(|i| pos[i] - q[i]);
-                            let r = norm(std::array::from_fn(|i| offset[i] / window.axes[i]));
+                            let r = norm(std::array::from_fn(|i| offset[i] / axes[i]));
                             let index = model.voxel(g);
                             if index.is_none() && (dense || r <= 1.) {
                                 // Outside the dense cube, or a peak voxel outside its
@@ -121,8 +125,7 @@ fn apertures(
                                     None => unstored += 1,
                                     Some(index)
                                         if covered(index)
-                                            && (!model.mask[index]
-                                                || norm(offset) <= model.radius) =>
+                                            && (!model.mask[index] || norm(offset) <= radius) =>
                                     {
                                         // Off-lattice voxels are fixed zero. Lattice voxels
                                         // outside this patch may belong to a neighbouring

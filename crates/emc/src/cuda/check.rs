@@ -3,7 +3,8 @@ use crate::quaternion::matrix;
 
 impl Cuda {
     /// Evaluate the maximum absolute score error across a full search. Use small
-    /// reference fixtures: this deliberately evaluates every pair on the CPU.
+    /// reference fixtures: this deliberately evaluates every pair on the CPU. A
+    /// patch-stored model is scored over its patch pixels (`mode` is then unused).
     pub fn max_score_error(
         &self,
         model: &Model,
@@ -46,8 +47,16 @@ impl Cuda {
         };
         let grid = Grid::upload(&self.stream, model, store, &problem.rotations, pixels)?;
         let orientations: Vec<_> = (0..sampling.len() as u32).collect();
-        let score =
-            DeviceScore::prepare(self, &grid, &orientations, &sampling.weights, mode, None)?;
+        let patches =
+            super::patch::DevicePatches::for_model(&self.stream, model, &store.table, pixels)?;
+        let score = DeviceScore::prepare(
+            self,
+            &grid,
+            &orientations,
+            &sampling.weights,
+            mode,
+            patches.as_ref(),
+        )?;
         let mut device = DeviceTile::new(&self.transfer).map_err(cuda_error)?;
         let mut maximum = 0f64;
         for start in (0..scales.len()).step_by(TILE_FRAMES) {
@@ -57,9 +66,15 @@ impl Cuda {
                 tile.push(k, problem.frame(&store.frames[k]), &orientations, scale);
             }
             device.upload(&self.transfer, &tile).map_err(cuda_error)?;
-            let scores = score
-                .score(self, &grid, &device, tile.pairs.len())
-                .map_err(cuda_error)?;
+            let scores = if let Some(patches) = &patches {
+                let dense =
+                    super::patch::DenseTile::build(self, &device, tile.rows.len(), grid.pixels)?;
+                self.patch_scores(&grid, patches, &score.prior, &dense, &device, &tile.pairs)?
+            } else {
+                score
+                    .score(self, &grid, &device, tile.pairs.len())
+                    .map_err(cuda_error)?
+            };
             let values = self.stream.clone_dtoh(&scores).map_err(cuda_error)?;
             use rayon::prelude::*;
             let error = values

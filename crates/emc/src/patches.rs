@@ -5,7 +5,7 @@
 //! A model voxel is free when it lies within the patch radius of a lattice point
 //! ([`Model::lattice_points`]). A pixel's trilinear stencil holds its eight surrounding
 //! voxels, each within √3 voxels of the rotated q, so a pixel can see a free voxel only
-//! when R·q lies within radius + √3·step of a lattice point. [`PatchIndex::pixels`]
+//! when R·q lies within radius(|h|) + √3·step of lattice point h. [`PatchIndex::pixels`]
 //! returns every table entry that close to a reflection, a superset of the pixels with
 //! W ≠ 0. Every other pixel adds exactly zero to the score, to S_j and to the
 //! denominator, so the patch sums equal the full ones.
@@ -20,6 +20,9 @@ use crate::quaternion::{M3, mat_vec, transpose};
 #[derive(Debug)]
 pub struct PatchIndex {
     pub(crate) centers: Vec<[f64; 3]>,
+    /// Each center's reach, its patch radius + √3·step.
+    pub(crate) reaches: Vec<f64>,
+    /// The widest reach, and the cell edge.
     pub(crate) reach: f64,
     pub(crate) cell: f64,
     pub(crate) s0: [f64; 3],
@@ -34,8 +37,19 @@ pub struct PatchIndex {
 impl PatchIndex {
     /// An index of the first `pixels` table entries for `model`'s patches.
     pub fn new(model: &Model, table: &DetectorTable, pixels: usize) -> Result<Self, String> {
-        let reach = model.radius() + 3f64.sqrt() * model.step();
-        // A ball of radius `reach` spans at most three cells per axis.
+        let margin = 3f64.sqrt() * model.step();
+        let q_max = table.q_len[..pixels].last().copied().unwrap_or(0.);
+        let (centers, reaches): (Vec<_>, Vec<_>) = model
+            .lattice_points()
+            .into_iter()
+            .map(|c| (c, model.radius_at(norm(c)) + margin))
+            .filter(|&(c, reach)| norm(c) <= q_max + reach)
+            .unzip();
+        let reach = reaches
+            .iter()
+            .copied()
+            .fold(model.radius() + margin, f64::max);
+        // A ball no wider than `reach` spans at most three cells per axis.
         let cell = reach;
         let q = &table.q[..pixels];
         let mut low = [f64::INFINITY; 3];
@@ -74,14 +88,9 @@ impl PatchIndex {
             entries[fill[c] as usize] = i as u32;
             fill[c] += 1;
         }
-        let q_max = table.q_len[..pixels].last().copied().unwrap_or(0.);
-        let centers = model
-            .lattice_points()
-            .into_iter()
-            .filter(|c| norm(*c) <= q_max + reach)
-            .collect();
         Ok(Self {
             centers,
+            reaches,
             reach,
             cell,
             s0: table.s0,
@@ -92,7 +101,7 @@ impl PatchIndex {
         })
     }
 
-    /// The radius around each lattice point within which a pixel is in a patch.
+    /// The widest radius around a lattice point within which a pixel is in a patch.
     pub fn reach(&self) -> f64 {
         self.reach
     }
@@ -103,17 +112,17 @@ impl PatchIndex {
         out.clear();
         let to_lab = transpose(rotation);
         let ewald = norm(self.s0);
-        for &center in &self.centers {
+        for (&center, &reach) in self.centers.iter().zip(&self.reaches) {
             let c = mat_vec(&to_lab, center);
             // Table q lie on the Ewald sphere, |q + s0| = 1/λ.
             let s1 = std::array::from_fn(|a| c[a] + self.s0[a]);
-            if (norm(s1) - ewald).abs() > self.reach {
+            if (norm(s1) - ewald).abs() > reach {
                 continue;
             }
             // Cells overlapping the ball, clipped to the box.
             let range = |a: usize| {
-                let lo = ((c[a] - self.reach - self.low[a]) / self.cell).floor();
-                let hi = ((c[a] + self.reach - self.low[a]) / self.cell).floor();
+                let lo = ((c[a] - reach - self.low[a]) / self.cell).floor();
+                let hi = ((c[a] + reach - self.low[a]) / self.cell).floor();
                 let top = self.dims[a] as f64 - 1.;
                 (lo.max(0.) as usize, hi.min(top))
             };
@@ -129,7 +138,7 @@ impl PatchIndex {
                         for &i in &self.entries[span] {
                             let q = table.q[i as usize];
                             let d = norm(std::array::from_fn(|a| q[a] - c[a]));
-                            if d <= self.reach {
+                            if d <= reach {
                                 out.push(i);
                             }
                         }
@@ -231,12 +240,15 @@ mod tests {
 
     /// Patches of radius 0.006 Å⁻¹ on a 0.004 Å⁻¹ voxel, finer than the default
     /// quarter-spacing one, as packet 12 uses.
-    fn model(storage: crate::model::Storage) -> Model {
+    fn model(storage: crate::model::Storage, growth: f64) -> Model {
         let mut rng = Rng::new(5);
         Model::gaussian_with(
             [21., 23., 26., 90., 90., 90.],
             2.2,
-            0.006,
+            crate::model::Radius {
+                base: 0.006,
+                growth,
+            },
             0.003,
             0.004,
             storage,
@@ -246,18 +258,23 @@ mod tests {
         .unwrap()
     }
 
-    const STORAGES: [crate::model::Storage; 2] =
-        [crate::model::Storage::Dense, crate::model::Storage::Patches];
+    /// Both storages, with a fixed radius and one growing with |q|.
+    const SHAPES: [(crate::model::Storage, f64); 4] = [
+        (crate::model::Storage::Dense, 0.),
+        (crate::model::Storage::Patches, 0.),
+        (crate::model::Storage::Dense, 0.01),
+        (crate::model::Storage::Patches, 0.01),
+    ];
 
     #[test]
     fn patches_hold_every_pixel_that_sees_a_free_voxel() {
-        for storage in STORAGES {
-            hold_every_pixel(storage);
+        for (storage, growth) in SHAPES {
+            hold_every_pixel(storage, growth);
         }
     }
 
-    fn hold_every_pixel(storage: crate::model::Storage) {
-        let (model, table) = (model(storage), table());
+    fn hold_every_pixel(storage: crate::model::Storage, growth: f64) {
+        let (model, table) = (model(storage, growth), table());
         let pixels = table.prefix_for(2.2);
         let index = PatchIndex::new(&model, &table, pixels).unwrap();
         let mut rng = Rng::new(3);
@@ -285,13 +302,13 @@ mod tests {
 
     #[test]
     fn patch_sums_equal_full_sums() {
-        for storage in STORAGES {
-            sums_equal(storage);
+        for (storage, growth) in SHAPES {
+            sums_equal(storage, growth);
         }
     }
 
-    fn sums_equal(storage: crate::model::Storage) {
-        let (model, table) = (model(storage), table());
+    fn sums_equal(storage: crate::model::Storage, growth: f64) {
+        let (model, table) = (model(storage, growth), table());
         let pixels = table.prefix_for(2.2);
         let index = PatchIndex::new(&model, &table, pixels).unwrap();
         let mut rng = Rng::new(9);

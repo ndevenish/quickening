@@ -45,6 +45,16 @@ pub(crate) fn fixture_with(
     frames: usize,
     storage: crate::model::Storage,
 ) -> Result<(Model, FrameStore), String> {
+    fixture_shaped(shape, frames, storage, 0.)
+}
+
+/// [`fixture_with`] with the patch radius growing with |q| (patch storage only).
+pub(crate) fn fixture_shaped(
+    shape: [usize; 2],
+    frames: usize,
+    storage: crate::model::Storage,
+    growth: f64,
+) -> Result<(Model, FrameStore), String> {
     let [width, height] = shape;
     let len = width
         .checked_mul(height)
@@ -70,7 +80,10 @@ pub(crate) fn fixture_with(
             Model::gaussian_with(
                 [51., 51., 51., 90., 90., 90.],
                 4.,
-                0.0045,
+                crate::model::Radius {
+                    base: 0.0045,
+                    growth,
+                },
                 0.0025,
                 0.002,
                 storage,
@@ -303,6 +316,8 @@ mod tests {
     #[ignore = "requires a CUDA device"]
     fn patch_storage_iteration_matches_scalar() {
         iteration_matches_scalar(crate::model::Storage::Patches, false);
+        // A radius growing with |q|: per-reflection reaches and wider bricks.
+        iteration_matches_scalar_shaped(crate::model::Storage::Patches, 0.005, true);
     }
 
     #[test]
@@ -363,7 +378,15 @@ mod tests {
     }
 
     fn iteration_matches_scalar(storage: crate::model::Storage, fit_scale: bool) {
-        let (model, mut store) = fixture_with([160, 128], 3, storage).unwrap();
+        iteration_matches_scalar_shaped(storage, 0., fit_scale);
+    }
+
+    fn iteration_matches_scalar_shaped(
+        storage: crate::model::Storage,
+        growth: f64,
+        fit_scale: bool,
+    ) {
+        let (model, mut store) = fixture_shaped([160, 128], 3, storage, growth).unwrap();
         // Exercise the frame masks in the score, the scale fit and the denominator.
         store.frames[1].masked = (0..store.table.len() as u32).step_by(7).collect();
         assert!(

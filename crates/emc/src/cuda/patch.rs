@@ -61,7 +61,14 @@ impl DevicePatches {
             .map(|d| u32::try_from(d).map_err(|_| "patch index too large"));
         Ok(Self {
             centers: stream
-                .clone_htod(index.centers.as_flattened())
+                .clone_htod(
+                    &index
+                        .centers
+                        .iter()
+                        .zip(&index.reaches)
+                        .flat_map(|(c, &r)| [c[0], c[1], c[2], r])
+                        .collect::<Vec<_>>(),
+                )
                 .map_err(cuda_error)?,
             centers_len: u32::try_from(index.centers.len()).map_err(|_| "too many reflections")?,
             starts: stream.clone_htod(&index.starts).map_err(cuda_error)?,
@@ -422,13 +429,16 @@ mod tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn patch_score_matches_full_score() {
-        let (model, store) = bench::fixture_with([160, 128], 3, Storage::Patches).unwrap();
-        let sampling = Sampling::full(2);
-        let rate = Cuda::new(0)
-            .unwrap()
-            .patch_rate(&model, &store, &sampling, &[1., 2., 0.5], 4.)
-            .unwrap();
-        assert!(rate.patch_fraction < 0.5, "{rate:?}");
-        assert!(rate.max_relative_difference < 1e-5, "{rate:?}");
+        for growth in [0., 0.005] {
+            let (model, store) =
+                bench::fixture_shaped([160, 128], 3, Storage::Patches, growth).unwrap();
+            let sampling = Sampling::full(2);
+            let rate = Cuda::new(0)
+                .unwrap()
+                .patch_rate(&model, &store, &sampling, &[1., 2., 0.5], 4.)
+                .unwrap();
+            assert!(rate.patch_fraction < 0.5, "{rate:?}");
+            assert!(rate.max_relative_difference < 1e-5, "{rate:?}");
+        }
     }
 }

@@ -28,3 +28,7 @@ quicken-screen.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "emc_patch_check"
+required-features = ["cuda"]

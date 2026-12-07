@@ -11,13 +11,19 @@ backend = *cpu cuda
   .type = choice
 radius = None
   .type = float(value_min=0)
-  .help = "Peak patch radius in inverse angstroms, defaults to 0.35 divided by the longest cell edge."
+  .help = "Peak patch radius at the origin in inverse angstroms (radius_growth adds to it with |q|), defaults to 3σ from the profiles, otherwise 0.35 divided by the longest cell edge."
 sigma = None
   .type = float(value_min=0)
   .help = "Seed peak width in inverse angstroms, defaults to half the patch radius."
+radius_growth = None
+  .type = float(value_min=0)
+  .help = "Growth of the patch radius with |q|, in radians: the radius at a lattice point is radius + radius_growth·|q|. Defaults to half the finest orientation spacing in the schedule, 0.472/n."
+profile = None
+  .type = path
+  .help = "Integrated experiments with ellipsoid profiles (DIALS integrated.expt of the indexed hits): radius defaults to 3σ and sigma to σ of the median profile's widest axis."
 voxel = None
   .type = float(value_min=0)
-  .help = "Model voxel in inverse angstroms, defaults to a quarter of the shortest reciprocal-lattice spacing."
+  .help = "Model voxel in inverse angstroms, defaults to a quarter of the patch radius with patch storage and otherwise a quarter of the shortest reciprocal-lattice spacing."
 storage = *dense patches
   .type = choice
   .help = "Hold the whole resolution sphere, or only boxes around the lattice points, which needs patches well inside half the lattice spacing and makes a fine voxel affordable."

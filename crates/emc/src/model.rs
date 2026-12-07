@@ -20,6 +20,28 @@ pub enum Storage {
     Patches,
 }
 
+/// The patch radius around a lattice point at distance |q| from the origin:
+/// `base + growth·|q|` (Å⁻¹). The growth term covers what widens a spot with |q|: the
+/// orientation sampling's error δθ·|q|, mosaicity and cell spread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Radius {
+    pub base: f64,
+    /// Radians: Å⁻¹ of radius per Å⁻¹ of |q|.
+    pub growth: f64,
+}
+
+impl Radius {
+    pub fn at(&self, q: f64) -> f64 {
+        self.base + self.growth * q
+    }
+}
+
+impl From<f64> for Radius {
+    fn from(base: f64) -> Self {
+        Self { base, growth: 0. }
+    }
+}
+
 /// Global voxel g sits at q = g·step; storage index i of the dense cube holds
 /// g = (x, y, z) − half.
 #[derive(Clone, Debug)]
@@ -77,7 +99,9 @@ pub struct Model {
     pub(crate) step: f64,
     pub(crate) d_min: f64,
     pub(crate) cell: [f64; 6],
+    /// The patch radius at |q| = 0; [`Model::radius_at`] adds the growth.
     pub(crate) radius: f64,
+    pub(crate) growth: f64,
     pub(crate) sigma: f64,
     pub(crate) group: Vec<Quat>,
     pub(crate) mask: Vec<bool>,
@@ -122,33 +146,44 @@ impl Model {
         0.25 / cell[0].max(cell[1]).max(cell[2])
     }
 
+    /// Gaussian peaks of width `sigma` and the given heights in patches of `radius`, on a
+    /// grid of voxel `step` stored as `storage`. `height` is called once per lattice
+    /// point; supply symmetry-consistent heights.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn gaussian_with(
+    pub fn gaussian_with(
         cell: [f64; 6],
         d_min: f64,
-        radius: f64,
+        radius: impl Into<Radius>,
         sigma: f64,
         step: f64,
         storage: Storage,
         group: &[Quat],
         mut height: impl FnMut([i32; 3]) -> f32,
     ) -> Result<Self, String> {
+        let shape: Radius = radius.into();
         if cell.iter().any(|x| !x.is_finite())
-            || [d_min, radius, sigma, step]
+            || [d_min, shape.base, sigma, step]
                 .iter()
                 .any(|x| !x.is_finite() || *x <= 0.0)
+            || !(0.0..0.5).contains(&shape.growth)
             || group.is_empty()
         {
-            return Err("invalid model resolution, peak width or symmetry".into());
+            return Err("invalid model resolution, peak width, radius growth or symmetry".into());
         }
+        let radius = shape.base;
         let b = b_matrix(cell)?;
         let inverse = inverse(&b).ok_or("singular reciprocal cell")?;
-        let half = ((1.0 / d_min + radius) / step).ceil() as usize;
+        let half = ((1.0 / d_min + shape.at(1.0 / d_min)) / step).ceil() as usize;
         let side = half
             .checked_mul(2)
             .and_then(|v| v.checked_add(1))
             .ok_or("grid too large")?;
-        let points = lattice_points(&b, &inverse, d_min, radius);
+        let points = lattice_points(&b, &inverse, d_min, shape);
+        // Bricks are sized for the widest patch.
+        let widest = points
+            .iter()
+            .map(|p| shape.at(norm(p.1)))
+            .fold(radius, f64::max);
         let (layout, len) = match storage {
             Storage::Dense => (
                 Layout::Dense { side },
@@ -161,13 +196,13 @@ impl Model {
                 let lengths = inverse.map(norm);
                 if lengths
                     .iter()
-                    .any(|&l| (radius + 3f64.sqrt() * step) * l >= 0.5)
+                    .any(|&l| (widest + 3f64.sqrt() * step) * l >= 0.5)
                 {
                     return Err("patch storage needs radius + √3·step below half the \
                                 lattice spacing"
                         .into());
                 }
-                let edge = radius + 1.5 * step;
+                let edge = widest + 1.5 * step;
                 let n = (2. * edge / step).floor() as usize + 2;
                 let bounds =
                     std::array::from_fn(|a| points.iter().map(|p| p.0[a].abs()).max().unwrap_or(0));
@@ -202,6 +237,7 @@ impl Model {
             d_min,
             cell,
             radius,
+            growth: shape.growth,
             sigma,
             group: group.to_vec(),
             values: vec![0.; len],
@@ -209,6 +245,7 @@ impl Model {
         };
         for (hkl, center) in points {
             let height = height(hkl).max(0.);
+            let radius = shape.at(norm(center));
             let lower = center.map(|x| ((x - radius) / step).ceil() as i64);
             let upper = center.map(|x| ((x + radius) / step).floor() as i64);
             let brick = match &model.layout {
@@ -240,19 +277,32 @@ impl Model {
     }
 
     /// The reciprocal-lattice points whose patches make up the mask, in the crystal
-    /// frame: every hkl ≠ 0 with |B·hkl| ≤ 1/d_min + radius.
+    /// frame: every hkl ≠ 0 whose patch reaches inside 1/d_min.
     pub fn lattice_points(&self) -> Vec<[f64; 3]> {
         let b = b_matrix(self.cell).expect("the model's cell was validated");
         let inverse = inverse(&b).expect("the model's cell was validated");
-        lattice_points(&b, &inverse, self.d_min, self.radius)
+        lattice_points(&b, &inverse, self.d_min, self.shape())
             .into_iter()
             .map(|(_, center)| center)
             .collect()
     }
 
-    /// The patch radius around each lattice point (Å⁻¹).
+    /// The patch radius at |q| = 0 (Å⁻¹).
     pub fn radius(&self) -> f64 {
         self.radius
+    }
+
+    /// The patch radius and its growth with |q|.
+    pub fn shape(&self) -> Radius {
+        Radius {
+            base: self.radius,
+            growth: self.growth,
+        }
+    }
+
+    /// The patch radius around a lattice point at distance `q` from the origin (Å⁻¹).
+    pub fn radius_at(&self, q: f64) -> f64 {
+        self.shape().at(q)
     }
 
     /// The voxel edge (Å⁻¹).
@@ -405,8 +455,10 @@ impl Model {
     }
 }
 
-fn lattice_points(b: &M3, inverse: &M3, d_min: f64, radius: f64) -> Vec<([i32; 3], [f64; 3])> {
-    let reach = 1.0 / d_min + radius;
+/// Every hkl ≠ 0 within 1/d_min + radius(|q|) of the origin.
+fn lattice_points(b: &M3, inverse: &M3, d_min: f64, radius: Radius) -> Vec<([i32; 3], [f64; 3])> {
+    // |q| ≤ 1/d_min + base + growth·|q|.
+    let reach = (1.0 / d_min + radius.base) / (1.0 - radius.growth);
     let bounds =
         inverse.map(|row| (row.iter().map(|x| x * x).sum::<f64>().sqrt() * reach).ceil() as i32);
     let mut points = Vec::new();
@@ -446,7 +498,7 @@ mod tests {
     use super::*;
     use crate::quaternion::IDENTITY;
 
-    fn build(storage: Storage) -> Model {
+    fn build(storage: Storage, growth: f64) -> Model {
         let mut rng = Rng::new(11);
         // P222's rotations, so symmetrisation reads across bricks.
         let group = [
@@ -458,7 +510,10 @@ mod tests {
         Model::gaussian_with(
             [21., 23., 26., 90., 90., 90.],
             3.,
-            0.006,
+            Radius {
+                base: 0.006,
+                growth,
+            },
             0.003,
             0.003,
             storage,
@@ -470,7 +525,42 @@ mod tests {
 
     #[test]
     fn patch_storage_samples_as_dense() {
-        let (dense, patches) = (build(Storage::Dense), build(Storage::Patches));
+        for growth in [0., 0.01] {
+            samples_as_dense(growth);
+        }
+    }
+
+    #[test]
+    fn radius_grows_with_q() {
+        let (fixed, grown) = (build(Storage::Patches, 0.), build(Storage::Patches, 0.01));
+        assert!(grown.values.len() > fixed.values.len());
+        for model in [&fixed, &grown] {
+            // Every free voxel lies within its own lattice point's radius.
+            for (i, _) in model.mask.iter().enumerate().filter(|&(_, &m)| m) {
+                let q = model.coordinate(i);
+                let distance = model
+                    .lattice_points()
+                    .into_iter()
+                    .map(|c| (norm(std::array::from_fn(|a| q[a] - c[a])), norm(c)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap();
+                assert!(distance.0 <= model.radius_at(distance.1) + 1e-12);
+            }
+        }
+        let count = |m: &Model| m.mask.iter().filter(|&&m| m).count();
+        assert!(
+            count(&grown) > count(&fixed) * 3 / 2,
+            "{} vs {}",
+            count(&grown),
+            count(&fixed)
+        );
+    }
+
+    fn samples_as_dense(growth: f64) {
+        let (dense, patches) = (
+            build(Storage::Dense, growth),
+            build(Storage::Patches, growth),
+        );
         assert!(patches.values.len() * 4 < dense.values.len());
         // Every stored voxel holds the dense value of the same global voxel. The dense
         // cube clips patches beyond the resolution limit, which bricks keep whole.

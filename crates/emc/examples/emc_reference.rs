@@ -462,6 +462,8 @@ fn run() -> Result<(), String> {
     let mut output_check = None;
     #[cfg(feature = "cuda")]
     let mut check_cuda = false;
+    #[cfg(feature = "cuda")]
+    let mut patches = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--expt" => expt = Some(args.next().ok_or("missing experiment list")?),
@@ -476,6 +478,18 @@ fn run() -> Result<(), String> {
             "--output-check" => output_check = Some(args.next().ok_or("missing output MTZ path")?),
             #[cfg(feature = "cuda")]
             "--check-cuda" => check_cuda = true,
+            #[cfg(feature = "cuda")]
+            "--patches" => {
+                let values = args.next().ok_or("missing patch radius,step,growth")?;
+                let values = values
+                    .split(',')
+                    .map(str::parse::<f64>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "invalid patch radius,step,growth")?;
+                patches = Some(
+                    <[f64; 3]>::try_from(values).map_err(|_| "need patch radius,step,growth")?,
+                );
+            }
             "--mc-weights" => {
                 mc_draws = args
                     .next()
@@ -612,6 +626,36 @@ fn run() -> Result<(), String> {
         data.background_photons / f64::from(settings.frames)
     );
     let dense = vec![Some(Vec::new()); data.store.frames.len()];
+    #[cfg(feature = "cuda")]
+    if let (true, Some([base, step, growth])) = (check_cuda, patches) {
+        // The same truth and seed heights in patch storage, the radius growing with |q|.
+        let stored = |heights: &BTreeMap<[i32; 3], f32>, seed: u64| {
+            let mut rng = Rng::new(seed);
+            Model::gaussian_with(
+                cell,
+                4.,
+                quicken_emc::model::Radius { base, growth },
+                sigma,
+                step,
+                quicken_emc::model::Storage::Patches,
+                &group,
+                |hkl| {
+                    heights
+                        .get(&hkl)
+                        .copied()
+                        .unwrap_or_else(|| (0.1 + rng.uniform()) as f32)
+                },
+            )
+        };
+        let truth = stored(&heights, 7)?;
+        let seed = stored(&BTreeMap::new(), 11)?;
+        println!(
+            "patch storage: radius {base} + {growth}·|q|, voxel {step}, {} voxels",
+            truth.values().len()
+        );
+        cuda_check(&truth, &fixed, &sampling, &searches)?;
+        return cuda_check(&seed, &data, &sampling, &dense);
+    }
     #[cfg(feature = "cuda")]
     if check_cuda {
         cuda_check(&truth, &fixed, &sampling, &searches)?;
