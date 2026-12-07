@@ -1108,7 +1108,54 @@ gave 1.2·10¹⁰. A patch pixel still costs about 2× a full-kernel pixel; the 
 puts 43 % of stalls at block barriers (per chunk and per reflection) and most of the
 rest on L1/TEX reads.
 
-Still to do: S_j, the denominator and the numerator over patch pixels; the scale fit on
-the device; the patch kernels inside the iteration (local stage); r_p growing with |q|;
-a galileo iteration timed.
+**Patch kernels in the iteration.** With patch storage the CUDA iteration scores,
+fits scales (`scale_terms`, then the reference's 32-step bisection), and splats the
+numerator and denominator over patch pixels only. Masked pixels are excluded throughout.
+Device tests (`patch_storage_iteration_matches_scalar`, `scale_fit_matches_scalar`, a
+masked frame) match the scalar reference within 10⁻⁵ of the peak voxel and in every
+fitted scale.
+
+**A galileo iteration** (`quicken emc`, 2026-12-07). All 1000 frames of `sub1000_4A.h5`;
+one stage at 4 Å; a global search over the P2₁2₁2₁ zone at order 8 (6 420 samples, so
+6.4·10⁶ pairs); two iterations, the first holding the scale; voxel 0.0005 Å⁻¹ and
+r_p = 0.002 Å⁻¹ on both storages:
+
+```bash
+quicken emc -v hits/imported.expt unit_cell=54,94,100,90,90,90 space_group=P212121 \
+  d_min=4 radius=0.002 voxel=0.0005 storage=patches schedule=schedule.json \
+  backend=cuda input.store=cand/sub1000_4A.h5
+```
+
+| storage | model voxels | iteration 1 (s) | iteration 2, with scale fit (s) | map export (s) | wall (s) |
+|---|---|---|---|---|---|
+| dense | 1.0·10⁹ | 1 583 | — (stopped) | — | — |
+| patches | 7.5·10⁷ | 22.7 | 23.6 | 13.5 | 63 |
+
+Both storages give the same first-iteration log-likelihood (−418 308 799.57). The patch
+score therefore runs at about 1.9·10¹⁰ patch pixels/s inside the iteration. The dense
+full score, at 5.3·10⁹ pixels/s, is slower than its
+2.8·10¹⁰ above because its 10⁹-voxel grid no longer caches.
+
+Three fixes made this run usable:
+
+| Fix | Before | After |
+|---|---|---|
+| Galileo frames are nearly dense (1.2·10⁶ photon entries per frame against 1.28·10⁶ table entries). The 2M-entry tile limit left one frame per tile, so no orientation walk was shared. Raising it to 32M gives 16-frame tiles. | 471 s per iteration | 23 s |
+| Tiles now unpack their frames in parallel. | 15 s of serial tile preparation | 6 s, hidden behind the GPU score |
+| The exported full and half maps take their fixed-posterior volumes from the CUDA compress pass (the CPU reference remains for `backend=cpu`), and the photon variances run in parallel over frames. | 153 s export | 13.5 s |
+
+`fixed_volumes_match_scalar` checks the device volumes against the CPU split within 10⁻⁵
+on both storages. With `backend=cuda` the GPU's float atomics vary the exported MTZ in
+the last bits between runs (7·10⁻⁸ relative here). The CPU export still reproduces the
+MTZ byte for byte from a resumed checkpoint, now including the voxel and storage the
+checkpoint records.
+
+This run maps only 2 reflections. A fine voxel puts about 140 voxels in each peak
+aperture, and an aperture is used only if every one of them is covered. A global
+order-8 search over 1000 mostly unorientable frames
+([above](#orientability-and-the-matrix-screen-galileo)) does not cover them, so the run
+measures time only.
+
+Still to do: r_p growing with |q|; the local stage (indexed priors, hierarchical
+orders) timed on all galileo frames; the patch walk's barriers.
 
