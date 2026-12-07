@@ -421,3 +421,34 @@ counting noise for SO(3) and I23). In the inexact zones, the boundary samples' w
 are off by ~15 % rms and up to ~50 %, and the interior ones by ~3 %. The boundary is
 a layer about one sample thick, so its share of the zone falls as 1/n: 22–33 % here
 at n = 8, a few % at the n_f of the local stage.
+
+### Candidate local refinement
+
+The matcher now fits a small rotation to samples within two matches of the
+threshold, using their matched reciprocal-lattice points as correspondences.
+It bounds the fit by δθ, then recounts at r_p and returns the original sample
+index if the fit qualifies. With F set, it runs the same search on one
+deterministically scrambled copy of each frame's peaks, preserving each |q|.
+It raises the Poisson threshold until at most F samples qualify on that copy.
+This measures the chance budget on the scrambled control.
+
+Repeat the candidate runs above at n = 70 with `--kappa 0.5 --false-rate 10`.
+Add `--refine` for the calibrated fit. Recall counts indexed frames with a
+candidate within δθ modulo the Laue group.
+
+| Dataset | r_p (Å⁻¹) | Local fit | Indexed recall | Candidates per indexed frame, median (p90) | Other frames with any candidate, hit / weak / blank |
+|---|---|---|---|---|---|
+| albion | 0.001 | off | 462/462 | 122 (375) | 256/256, 249/419, 9/463 |
+| albion | 0.001 | on | 462/462 | 115 (313) | 256/256, 249/419, 9/463 |
+| albion | 0.0007 | off | 462/462 | 182 (349) | 256/256, 228/419, 9/463 |
+| albion | 0.0007 | on | 462/462 | 136 (275) | 256/256, 228/419, 9/463 |
+| lysozyme | 0.001 | off | 33/41 | 9 (27) | 772/779, 93/180, — |
+| lysozyme | 0.001 | on | 33/41 | 9 (27) | 772/779, 93/180, — |
+
+At the default radius, refinement reduced albion's candidate counts while
+preserving indexed recall and weak-frame coverage. At the tighter radius,
+indexed recall was already complete without refinement, and both runs had fewer
+weak frames with candidates. Lysozyme's aggregate recall stayed at 33/41, below
+the projected 85–88%. Refinement is opt-in because calibration adds a full scan.
+A synthetic regression verifies that a sample two matches short can qualify
+after fitting and keeps its grid index.

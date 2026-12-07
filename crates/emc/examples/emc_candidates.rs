@@ -3,7 +3,7 @@
 //!
 //!   emc_candidates --cell a,b,c,al,be,ga --space-group SG [--n 70] [--r-p 0.005,...]
 //!                  [--min-matches 3] [--kappa K] [--false-rate F] [--d-peaks 4]
-//!                  [--screen TABLE]
+//!                  [--refine] [--screen TABLE]
 //!                  <frames.h5> <indexed.expt>
 //!
 //! Samples the Laue group's fundamental zone at order n, matches every frame's
@@ -18,7 +18,9 @@
 //! - the match count each frame needed (with `--false-rate`, set per frame from the
 //!   chance-match rate) and the expected chance matches μ.
 //!
-//! `--kappa K` widens each peak's radius by K·δθ·|q|.
+//! `--kappa K` widens each peak's radius by K·δθ·|q|. `--refine` tries a
+//! local fit for near-threshold samples. With `--false-rate`, refinement calibrates
+//! against scrambled peaks. The table reports the initial Poisson threshold.
 //!
 //! `--diagnose` lists the indexed frames with candidates but none within δθ of
 //! DIALS' orientation: the threshold and the chance candidates expected there, the
@@ -43,7 +45,7 @@ use rayon::prelude::*;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: emc_candidates --cell a,b,c,al,be,ga --space-group SG [--n 70] [--r-p R,...] [--min-matches 3] [--kappa K] [--false-rate F] [--d-peaks 4] [--screen TABLE] <frames.h5> <indexed.expt>"
+        "usage: emc_candidates --cell a,b,c,al,be,ga --space-group SG [--n 70] [--r-p R,...] [--min-matches 3] [--kappa K] [--false-rate F] [--d-peaks 4] [--refine] [--screen TABLE] <frames.h5> <indexed.expt>"
     );
     std::process::exit(2)
 }
@@ -72,6 +74,7 @@ fn run() -> Result<(), String> {
     let mut d_peaks = 4.0;
     let mut screen: Option<PathBuf> = None;
     let mut diagnose = false;
+    let mut refine = false;
     let mut kappa = 0.0;
     let mut false_rate = None;
     let mut paths = Vec::new();
@@ -93,6 +96,7 @@ fn run() -> Result<(), String> {
             "--false-rate" => false_rate = Some(floats(args.next())[0]),
             "--d-peaks" => d_peaks = floats(args.next())[0],
             "--diagnose" => diagnose = true,
+            "--refine" => refine = true,
             "--screen" => screen = Some(args.next().unwrap_or_else(|| usage()).into()),
             s if s.starts_with('-') => usage(),
             _ => paths.push(PathBuf::from(a)),
@@ -222,7 +226,7 @@ fn run() -> Result<(), String> {
 
     let matcher = Matcher::new(&zone, b, &sg)?;
     println!(
-        "| r_p (Å⁻¹) | matches needed, median (p90); μ median | indexed: DIALS within δθ of a candidate | within 2δθ | with any candidate | candidates per indexed frame, median (p90) | other frames with any candidate | candidates per other frame with any, median (p90) | peaks matching at DIALS' orientation, median | time (s) |"
+        "| r_p (Å⁻¹) | initial matches needed, median (p90); μ median | indexed: DIALS within δθ of a candidate | within 2δθ | with any candidate | candidates per indexed frame, median (p90) | other frames with any candidate | candidates per other frame with any, median (p90) | peaks matching at DIALS' orientation, median | time (s) |"
     );
     println!("|---|---|---|---|---|---|---|---|---|---|");
     for &r_p in &r_ps {
@@ -233,6 +237,7 @@ fn run() -> Result<(), String> {
             kappa,
             min_matches,
             false_rate,
+            refine,
         };
         let (mut need, mut mu): (Vec<f64>, Vec<f64>) = peaks
             .iter()
@@ -281,6 +286,7 @@ fn run() -> Result<(), String> {
                         min_matches: 1,
                         kappa: 0.0,
                         false_rate: None,
+                        refine: false,
                         ..params
                     },
                     |_, c| best = best.max(c),
@@ -390,6 +396,7 @@ fn run() -> Result<(), String> {
                         &CandidateParams {
                             min_matches: 1,
                             false_rate: None,
+                            refine: false,
                             ..params
                         },
                         |_, c| best = best.max(c),
@@ -411,6 +418,7 @@ fn run() -> Result<(), String> {
                     &CandidateParams {
                         min_matches: 1,
                         false_rate: None,
+                        refine: false,
                         ..params
                     },
                     |_, c| at_dials = at_dials.max(c),

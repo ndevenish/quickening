@@ -17,12 +17,16 @@
 //!   peaks. The threshold is the smallest m ≥ `min_matches` with
 //!   M · P(X ≥ m) ≤ `false_rate`, M the orientations searched: about `false_rate`
 //!   chance candidates per frame.
+//!
+//! A local fit can promote a sample up to two matches short. With refinement,
+//! a direction-scrambled copy of the frame calibrates the combined search.
 
 use quicken_index::symmetry::SpaceGroup;
 use rayon::prelude::*;
 
 use crate::background::poisson_tail;
-use crate::quaternion::{M3, inverse, mat_mul, mat_vec, matrix};
+use crate::quaternion::{M3, from_axis_angle, inverse, mat_mul, mat_vec, matrix};
+use crate::rng::Rng;
 use crate::sampling::{Sampling, delta_theta};
 
 /// Matching settings.
@@ -39,6 +43,13 @@ pub struct CandidateParams {
     /// Raise the count per frame so that about this many chance candidates are
     /// expected (`None`: the count is `min_matches`).
     pub false_rate: Option<f64>,
+    /// Fit a local rotation to samples up to two matches below the threshold.
+    /// Off by default because calibration adds a full search.
+    pub refine: bool,
+}
+
+fn norm2(q: [f64; 3]) -> f64 {
+    q[0] * q[0] + q[1] * q[1] + q[2] * q[2]
 }
 
 impl Default for CandidateParams {
@@ -51,6 +62,7 @@ impl Default for CandidateParams {
             kappa: 0.5,
             min_matches: 3,
             false_rate: Some(10.0),
+            refine: false,
         }
     }
 }
@@ -63,6 +75,7 @@ pub struct Matcher<'a> {
     pub group: &'a SpaceGroup,
     /// Allowed reciprocal-lattice points per Å⁻³ (centring absences removed).
     pub density: f64,
+    b_inv: M3,
     to_hkl: Vec<[[f32; 3]; 3]>,
 }
 
@@ -92,6 +105,7 @@ impl<'a> Matcher<'a> {
             b,
             group,
             density: 1.0 / (det.abs() * centring as f64),
+            b_inv,
             to_hkl,
         })
     }
@@ -105,8 +119,8 @@ impl<'a> Matcher<'a> {
             .collect()
     }
 
-    /// The number of matches a frame's candidate needs, and the expected chance
-    /// matches μ of a wrong orientation.
+    /// The initial Poisson threshold and expected chance matches μ.
+    /// Refinement can raise this threshold after scanning the scrambled peaks.
     pub fn threshold(&self, peaks: &[[f64; 3]], params: &CandidateParams) -> (usize, f64) {
         let mu: f64 = self
             .radii(peaks, params)
@@ -146,36 +160,139 @@ impl<'a> Matcher<'a> {
         if peaks.len() < need {
             return;
         }
-        let r2: Vec<f64> = self.radii(peaks, params).iter().map(|r| r * r).collect();
-        let b = self.b;
+        let radii2: Vec<f64> = self.radii(peaks, params).iter().map(|r| r * r).collect();
+        let seed_min = need.saturating_sub(2).max(3).min(need);
+        let refinement = params.refine.then_some((seed_min, params.r_p.powi(2)));
+        let scan = |peaks: &[[f64; 3]], threshold, visit: &mut dyn FnMut(u32, usize)| {
+            self.scan(peaks, &radii2, threshold, refinement, visit);
+        };
+        let need = if let Some(rate) = params.false_rate.filter(|_| params.refine) {
+            // Scramble each direction independently, preserving the radii and the
+            // number of peaks. Calibrate the combined search on the entire zone:
+            // subsampling would make a budget of only a few candidates too noisy.
+            let mut rng = Rng::new(5);
+            let scrambled: Vec<_> = peaks
+                .iter()
+                .map(|&q| mat_vec(&matrix(rng.quaternion()), [norm2(q).sqrt(), 0.0, 0.0]))
+                .collect();
+            let mut histogram = vec![0usize; peaks.len() + 1];
+            scan(&scrambled, need, &mut |_, score| histogram[score] += 1);
+            let mut tail = 0;
+            let mut calibrated = need;
+            for (score, &count) in histogram.iter().enumerate().skip(need).rev() {
+                tail += count;
+                if tail as f64 > rate {
+                    calibrated = score + 1;
+                    break;
+                }
+            }
+            calibrated
+        } else {
+            need
+        };
+        scan(peaks, need, &mut visit);
+    }
+
+    fn scan(
+        &self,
+        peaks: &[[f64; 3]],
+        radii2: &[f64],
+        need: usize,
+        refinement: Option<(usize, f64)>,
+        visit: &mut dyn FnMut(u32, usize),
+    ) {
+        if need > peaks.len() {
+            return;
+        }
+        let cutoff = refinement.map_or(need, |(seed_min, _)| seed_min.max(need.saturating_sub(2)));
         let pk: Vec<[f32; 3]> = peaks.iter().map(|q| q.map(|v| v as f32)).collect();
         for (j, m) in self.to_hkl.iter().enumerate() {
             let mut matches = 0;
-            for (i, p) in pk.iter().enumerate() {
-                if matches + (pk.len() - i) < need {
+            for (i, &p) in pk.iter().enumerate() {
+                if matches + (pk.len() - i) < cutoff {
                     break;
                 }
-                let h = [
-                    m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2],
-                    m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2],
-                    m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2],
-                ];
-                let hr = h.map(f32::round);
-                let dh = [0, 1, 2].map(|k| f64::from(h[k] - hr[k]));
-                let dq = mat_vec(&b, dh);
-                if dq[0] * dq[0] + dq[1] * dq[1] + dq[2] * dq[2] >= r2[i] {
-                    continue;
-                }
-                let hi = hr.map(|v| v as i32);
-                if hi == [0, 0, 0] || self.group.is_absent(hi) {
-                    continue;
-                }
-                matches += 1;
+                let h = m.map(|row| row[0] * p[0] + row[1] * p[1] + row[2] * p[2]);
+                matches += usize::from(self.match_hkl(h.map(f64::from), radii2[i]).is_some());
+            }
+            if let Some((_, tight_radius2)) = refinement.filter(|_| matches >= cutoff) {
+                matches = matches.max(
+                    self.refined_count(j, peaks, radii2, tight_radius2)
+                        .min(matches + 2),
+                );
             }
             if matches >= need {
                 visit(j as u32, matches);
             }
         }
+    }
+
+    #[inline]
+    fn match_hkl(&self, h: [f64; 3], radius2: f64) -> Option<[f64; 3]> {
+        let rounded = h.map(f64::round);
+        let residual = [0, 1, 2].map(|k| h[k] - rounded[k]);
+        if norm2(mat_vec(&self.b, residual)) >= radius2 {
+            return None;
+        }
+        let index = rounded.map(|v| v as i32);
+        (index != [0, 0, 0] && !self.group.is_absent(index)).then_some(rounded)
+    }
+
+    fn refined_count(
+        &self,
+        j: usize,
+        peaks: &[[f64; 3]],
+        radii2: &[f64],
+        tight_radius2: f64,
+    ) -> usize {
+        let rotation = matrix(self.sampling.quats[j]);
+        let to_hkl = mat_mul(&self.b_inv, &rotation);
+        let mut normal = [[0.0; 3]; 3];
+        let mut rhs = [0.0; 3];
+        for (&peak, &radius2) in peaks.iter().zip(radii2) {
+            let Some(hkl) = self.match_hkl(mat_vec(&to_hkl, peak), radius2) else {
+                continue;
+            };
+            let q = mat_vec(&rotation, peak);
+            let target = mat_vec(&self.b, hkl);
+            // Minimise |q + ω × q − target|² for the local rotation vector ω.
+            for i in 0..3 {
+                let (a, b) = ((i + 1) % 3, (i + 2) % 3);
+                rhs[i] += q[a] * target[b] - q[b] * target[a];
+                for k in 0..3 {
+                    normal[i][k] -= q[i] * q[k];
+                }
+                normal[i][i] += norm2(q);
+            }
+        }
+        // Nearly collinear correspondences cannot constrain the local rotation.
+        let scale = normal[0][0] + normal[1][1] + normal[2][2];
+        if scale <= 0.0 {
+            return 0;
+        }
+        let Some(inv) = inverse(&normal.map(|row| row.map(|v| v / scale))) else {
+            return 0;
+        };
+        if inv.iter().flatten().any(|v| v.abs() > 1e8) {
+            return 0;
+        }
+        let step = mat_vec(&inv, rhs.map(|v| v / scale));
+        let angle = norm2(step).sqrt();
+        if !angle.is_finite() || angle <= f64::EPSILON {
+            return 0;
+        }
+        let correction = matrix(from_axis_angle(
+            step.map(|v| v / angle),
+            angle.min(delta_theta(self.sampling.n)),
+        ));
+        let refined = mat_mul(&self.b_inv, &mat_mul(&correction, &rotation));
+        peaks
+            .iter()
+            .filter(|&&q| {
+                self.match_hkl(mat_vec(&refined, q), tight_radius2)
+                    .is_some()
+            })
+            .count()
     }
 
     /// A frame's candidate orientations (sample indices, ascending).
@@ -230,6 +347,7 @@ mod tests {
             kappa: 0.0,
             min_matches: peaks.len(),
             false_rate: None,
+            refine: false,
             ..CandidateParams::default()
         };
         let cands = matcher.candidates(&peaks, &params);
@@ -252,6 +370,43 @@ mod tests {
             })
             .collect();
         assert!(matcher.candidates(&random, &params).len() < cands.len().max(1));
+    }
+
+    #[test]
+    fn refinement_recovers_a_sample_two_matches_short() {
+        let sg = SpaceGroup::from_name("P1").unwrap();
+        let b = b_matrix([50.0, 50.0, 50.0, 90.0, 90.0, 90.0]).unwrap();
+        let sampling = Sampling {
+            n: 70,
+            group: vec![crate::quaternion::IDENTITY],
+            align: crate::quaternion::IDENTITY,
+            exact_order: 1,
+            quats: vec![crate::quaternion::IDENTITY],
+            weights: vec![1.0],
+            zone_fraction: 1.0,
+        };
+        let matcher = Matcher::new(&sampling, b, &sg).unwrap();
+        let lab = matrix(from_axis_angle([0.0, 0.0, 1.0], 0.012));
+        let peaks = [
+            [1., 0., 5.],
+            [0., 2., 7.],
+            [2., 1., 4.],
+            [10., 0., 0.],
+            [0., 10., 0.],
+        ]
+        .map(|h| mat_vec(&lab, mat_vec(&b, h)));
+        let mut params = CandidateParams {
+            r_p: 0.0006,
+            kappa: 0.0,
+            min_matches: 5,
+            false_rate: None,
+            refine: false,
+            ..CandidateParams::default()
+        };
+        // The first three peaks are close to the rotation axis and seed the fit.
+        assert!(matcher.candidates(&peaks, &params).is_empty());
+        params.refine = true;
+        assert_eq!(matcher.candidates(&peaks, &params), vec![0]);
     }
 
     /// The chance-rate threshold rises with the frame's peaks and their radii.
