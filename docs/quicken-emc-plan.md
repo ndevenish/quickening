@@ -94,10 +94,21 @@ the tolerances in Design §Numerics.
 - **Detector table**: one entry per usable pixel. q_i = s1_i − s0 at the pixel centre
   from the `dx2rs` detector and beam models (multi-panel works unchanged), in the
   crystal-frame grid units of the model. Each entry also carries a correction c_i
-  (solid angle × polarisation × efficiency), so the expected count is c_i·W(R_j q_i).
+  (solid angle × polarisation × efficiency), which multiplies both the crystal and
+  the background terms of the expected count (Model).
   [L&E] had no corrections: its detector was idealised.
 - Photons per frame are recorded by resolution shell, so a stage that uses data to 3 Å
   only reads its own prefix: photons are sorted by |q|.
+- **Per-frame background** (Decision 5; [Lan18] §2.1, emc.md §5.2). b_ik = c_i b_k(|q_i|):
+  each frame's radial profile, from annular means of the corrected counts. It is
+  iterated with outlier pixels excluded, an outlier being a count ≥ the Poisson quantile
+  K_ε of the current b (ε = 10⁻⁵), until b_k converges. It is stored per frame as a short
+  profile (one value per |q| bin), not per pixel, and computed in the same pass as the
+  sparse store. No blank frames are needed.
+- **Candidate peaks**: the same pass groups each frame's outlier pixels into clusters.
+  Clusters of 2–10 contiguous pixels are candidate peaks (their centroids are kept);
+  larger ones are masked for that frame. Candidate peaks feed the candidate orientations
+  (Rotation sampling).
 
 ### Rotation sampling
 
@@ -117,55 +128,80 @@ the tolerances in Design §Numerics.
   (the C matrix of [Lan]). Orientation blocks are ordered along a space-filling curve on
   S³ so that consecutive orientations in a GPU block are close, which keeps model reads in
   cache.
-- **Candidate orientations per frame** (optional, Decision 7; [Lan18], emc.md §5.2).
-  Match the frame's spots within ~4 Å against the lattice at every sample of a moderate
-  order (n = 70 in [Lan18]), and record each orientation where ≥ 3 spots fall within r_p
-  of predicted reflections. The global search for that frame is then limited to these,
-  hundreds to thousands instead of M_rot. Frames with none are dropped (60 % in
-  [Lan18]). Cost per frame is ~(spots) × M_rot, about 10⁴× less than scoring every
-  photon. The price: frames with fewer than 3 detectable spots are lost, and those are
-  the sparsest frames EMC exists for.
+- **Candidate orientations per frame** (Decision 7; [Lan18], emc.md §5.2). Match the
+  frame's candidate peaks within ~4 Å against the lattice at every sample of a moderate
+  order (n = 70 in [Lan18]). Record each orientation where ≥ 3 peaks fall within r_p of
+  predicted reflections. The global stage then searches only these for that frame:
+  hundreds to thousands instead of M_rot. The matching costs ~(peaks) × M_rot per frame,
+  about 10⁴× less than scoring every photon. Unlike [Lan18], frames with no candidates
+  are **kept** and get the full search (Schedule), since frames with fewer than 3
+  detectable peaks are the sparsest, which EMC exists for. Wrong or missing candidates
+  are caught by the global rescans.
 
 ### Model
 
-- A dense f32 grid in the crystal frame. Voxel ≈ 1/(4·a_max), half-width q_max/voxel
-  (emc.md §3.4): 317³ for HEWL at 2 Å, 801³ for a 200 Å cell. Friedel and Laue symmetry
-  are imposed in C.
+- **Expected count** (Decision 5; [Lan18] eq. 3): μ_ijk = b_ik + c_i φ_k W(R_j q_i). The
+  per-frame background b_ik (Inputs) is fixed during EMC. W is the crystal's intensity
+  only.
+- **Lattice-restricted W** ([Lan18]): voxels within r_p of a predicted reciprocal-lattice
+  point (from the required cell) are free; all others are held at zero throughout.
+  Diffuse scatter off the lattice is left to b_ik or lost. r_p is a parameter set from
+  the peak width, and packet 3 measures its effect.
+- Storage: a dense f32 grid in the crystal frame with the restriction as a mask. Voxel
+  ≈ 1/(4·a_max), half-width q_max/voxel (emc.md §3.4): 317³ for HEWL at 2 Å, 801³ for a
+  200 Å cell. Friedel and Laue symmetry are imposed in C.
 - **Seed** ([Lan] §2.4.2): Gaussian peaks of random height at every predicted hkl. With
-  a seed MTZ, use its intensities as the heights instead, plus a radial background from
-  the frames' azimuthal average.
-- **Lattice-sparse model** (later, packet 10): store only patches around each hkl plus a
-  smooth radial background. This cuts memory for large cells. It also lets the
-  orientation-dependent total S_j be computed from the reflections near the Ewald sphere
-  instead of every pixel (see Risks, "full-detector passes").
+  a seed MTZ, use its intensities as the heights instead. A stage at higher resolution
+  reseeds outside the previous stage's limit and keeps its map inside it ([Lan18] §3.2.2).
+- **Patch storage** (packet 10): store only the patches around each hkl instead of the
+  masked dense grid. This cuts memory for large cells. With the restriction, S_j can also
+  be computed from the reflections near the Ewald sphere instead of every pixel (Risks,
+  "Full-detector passes").
 
 ### The iteration
 
 What packet 3 implements, with its departures from the papers marked:
 
 1. **Score.** For each frame k and each orientation j it searches:
-   L_jk = log w_j + Σ_{i∈photons(k)} K_ik log(c_i W(R_j q_i)) − φ_k S_j,
-   where S_j = Σ_i c_i W(R_j q_i) runs over all usable pixels. S_j is frame-independent:
-   one full-detector pass per orientation per iteration.
-2. **Scale.** A per-frame scale φ_k models crystal volume and flux; [L&E] has none.
-   The default profiles it out per (j, k): φ = N_k / S_j, so the last term becomes
-   −N_k log S_j at no extra cost. The alternative is Dragonfly's alternating per-frame
-   scale ([emc.md §4.1](emc.md#41-implementation), eqs. 22–23). Both are compared in packet 3.
+   L_jk = log w_j + Σ_{i∈photons(k)} K_ik log(b_ik + c_i φ_k W(R_j q_i)) − φ_k S_j,
+   where S_j = Σ_i c_i W(R_j q_i) runs over all usable pixels; Σ_i b_ik is the same for
+   every j and is dropped. S_j is frame-independent: one full-detector pass per
+   orientation per iteration. A photon whose R_j q_i misses every lattice patch adds
+   K_ik log b_ik, again the same for every j. The reflection-driven score that skips
+   those photons (Risks, "Photons per frame") is a packet 5 option, not the reference.
+2. **Scale.** A per-frame scale φ_k ≥ 0 models illuminated crystal volume and flux;
+   [L&E] has none. With a background term it has no closed form. As in [Lan18] (eq. 8),
+   it is updated in alternation with W, by a line search on a convex 1D function of each
+   frame. It starts from the frame's mean candidate-peak excess over b, and is held
+   fixed for the first iterations of a stage. The profiled φ = N_k/S_j of the earlier
+   plan assumed no background and is dropped. Frames converging to φ_k = 0 are
+   crystal-free ([Lan18] rejected 2142 such frames).
 3. **Posterior.** Per frame, keep a running maximum and normalise with log-sum-exp.
    Keep only entries with L_jk − max_j L ≥ log ε_p ([Lan] Appendix A, eq. 9). The
    result is a sparse P with N_p entries per frame. A temperature β ≤ 1 multiplies
    every L_jk before normalising: Dragonfly's deterministic annealing
    ([emc.md §4.1](emc.md#41-implementation)), raised by the schedule. The ε_p cut applies
    after β, so a low β keeps more entries.
-4. **Update (M and C fused).** The grid's ML update with linear interpolation:
-   W′(p) = Σ_jk P_jk Σ_i f(p − R_j q_i) K_ik / Σ_j B̃_j D_j(p), with
-   B̃_j = Σ_k P_jk φ_jk and D_j(p) = Σ_i c_i f(p − R_j q_i). [L&E]'s C-step instead weights
-   every tomogram equally (eq. 14). That is undefined when a pruned posterior leaves
-   B_j = 0, so quicken uses the data-weighted form. Dragonfly's tomogram update (eq. 22)
-   is data-weighted too, but its paper doesn't give the weights for the merge into the
-   grid. Packet 3 checks the form against eq. 14 on dense posteriors. The numerator is a sparse splat
-   (N_p orientations × N photons per frame). The denominator is a full-detector splat per
-   orientation with B̃_j > 0.
+4. **Update (M and C fused).** With the background, each photon is split in
+   expectation between crystal and background:
+   K̂_ijk = K_ik · c_i φ_k W(R_j q_i) / μ_ijk, evaluated at the current W (the E-step of
+   a two-source Poisson mixture). The grid's update with linear interpolation is then
+   closed form, inside the lattice mask:
+   W′(p) = Σ_jk P_jk Σ_i f(p − R_j q_i) K̂_ijk / Σ_j B̃_j D_j(p), with
+   B̃_j = Σ_k P_jk φ_k and D_j(p) = Σ_i c_i f(p − R_j q_i).
+   - *Departure from [Lan18]*, which solves each tomogram value by a line search
+     (eq. 7), allowing W′_ij < 0 from noise, then merges with the same B̃ weights
+     (eq. 9). The split keeps W ≥ 0. That biases weak reflections upward, and
+     French–Wilson downstream expects unbiased intensities, negative ones included.
+     Packet 3 compares the two on synthetic data, the weak-intensity bias included.
+     If the bias matters, the line search becomes the reference.
+   - *Weights.* The data-weighted denominator (B̃_j) is shared by [Lan18] eq. 9 and
+     Dragonfly eq. 22. [L&E]'s C-step weights every tomogram equally (eq. 14), which is
+     undefined when a pruned posterior leaves B_j = 0. Packet 3 checks the two forms
+     agree on dense posteriors.
+   - *Cost.* The numerator is a sparse splat (N_p orientations × the frame's photons;
+     K̂ = 0 for photons off the patches). The denominator is a full-detector splat per
+     orientation with B̃_j > 0.
 5. **Symmetrise** (Friedel, Laue) and compute the diagnostics: ΔW, I(K,Ω|W),
    log-likelihood, and the posterior entropy per frame.
 
@@ -174,7 +210,11 @@ What packet 3 implements, with its departures from the papers marked:
 [Lan]'s workflow, extended:
 
 1. A low-resolution global stage (d ≥ 4–5 Å, small n), started from the seed, at a low
-   β, raised as I(K,Ω|W) saturates. Our frames carry 10⁵–10⁶ photons, far above
+   β, raised as I(K,Ω|W) saturates. Frames with candidate orientations (Decision 7)
+   search only those. The model is built from them first. Frames without candidates join
+   once it has converged, with a full search at the stage's n, against a model that is
+   now good. On a large collection, a frame subset can do that first full search
+   (Budgets). Our frames carry 10⁵–10⁶ photons, far above
    Dragonfly's 2.8·10⁴ high-fluence case, so a β schedule is expected to be needed:
    frames collapsing onto too few orientations is the failure it prevents. The lattice
    seed may make it unnecessary, and packet 4 tests both.
@@ -333,16 +373,16 @@ it on a frame subset at a lower resolution, then the local stage on every frame.
 | Packet | Deliverable | Completion check |
 |---|---|---|
 | **0. Feasibility census** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)) | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
-| **1. Sparse frames and detector table** | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout; optional Dragonfly-format writer for the cross-check). Detector table with q_i, c_i, mask and per-shell ordering. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. |
-| **2. Rotation sampling** | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. |
-| **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score, scale (profiled and alternating), sparse posterior with temperature β, fused update, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Optional: one iteration matches Dragonfly. |
+| **1. Sparse frames and detector table** | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout; optional Dragonfly-format writer for the cross-check). Detector table with q_i, c_i, mask and per-shell ordering. Per-frame radial background b_k by [Lan18]'s iterated outlier rejection, and candidate peaks, in the same pass. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. On synthetic frames with a known radial background, b_k recovered within its Poisson error. On albion, DIALS' indexed spots are among the candidate peaks (recall recorded). |
+| **2. Rotation sampling** | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. Candidate orientations per frame: candidate peaks matched against the lattice (needs packet 1's peaks). | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. On albion's DIALS-indexed frames, the fraction whose DIALS orientation (modulo the Laue group) lies within δθ of a candidate, and the candidates per frame, recorded against r_p. |
+| **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score with the background term, per-frame scale by line search (alternating with W), sparse posterior with temperature β, lattice-restricted fused update with the expected photon split, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Expected-split update vs [Lan18]'s per-tomogram line search: map CC and weak-intensity bias recorded. Synthetic frames carry a radial background 10–100× the Bragg photons (as albion and [Lan18]). Optional: one iteration matches Dragonfly. |
 | **4. Schedule and local updates** | Resolution, n and β ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. High-signal synthetic frames from a random seed, with and without a β schedule: whether frames collapse onto too few orientations. |
 | **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
 | **7. Outputs** | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
 | **8. Multi-rank** (later milestone) | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
 | **9. Real-data acceptance** | Full runs on albion and the larger collection: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). |
-| **10. Model extensions** (follow-on, by need) | Explicit background term c_i(φ_k W + b_k B_i), with B_i from `screen`'s blank frames; a "no crystal" class in the posterior to soft-reject blanks; the lattice-sparse model with S_j from the reflections; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
+| **10. Model extensions** (follow-on, by need) | A fixed per-pixel background term B_i (detector-frame structure the radial b_k misses), from `screen`'s blank frames; a "no crystal" class in the posterior to soft-reject blanks; patch storage of W with S_j from the reflections; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
 
 Packets 1 and 2 can run in parallel; 3 needs both; 4 and 5 need 3; 6 and 7 need 4; 8
 needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
@@ -385,8 +425,8 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
     measured. The lookup of a frame's photons by pixel is the kernel's hard part. One
     layout keeps a tile of frames as dense per-pixel bitmaps (1.2 MB per frame), so
     that a spot's footprint is a coalesced gather across the tile.
-    This moves packet 10's background term and lattice-sparse model into the core design
-    (Decision 5).
+    Decision 5 adopted [Lan18]'s model (background term, lattice-restricted W) as the
+    core design. This reflection-driven score built on it remains a packet 5 option.
 - **Full-detector passes.** S_j and the denominator cost M_rot × M_pix per iteration.
   On a 16M detector they, not the data term, dominate the local stage (Budgets).
   Options:
@@ -399,8 +439,10 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
   partiality. Watch it in packet 9's high-resolution CC½. A per-frame cell is out of
   scope.
 - **Blank and multi-crystal frames.** Blanks dilute nothing if they get diffuse
-  posteriors, but they cost time: pre-select with `screen`. Multiple lattices give
-  wrong, confident posteriors (packet 10).
+  posteriors and φ_k → 0, but they cost time: pre-select with `screen`. Frames without
+  candidate orientations pay the full search, so blanks without peaks are the costliest
+  frames to keep. Multiple lattices give wrong, confident posteriors: packet 7 flags them
+  as [Lan18] did, and packet 10 adds normalised surprise.
 - **Local minima.** A wrong seed cell or hand gives a self-consistent wrong model.
   The global rescans, two independent seeds' half-maps, and agreement with the indexed
   hits' orientations (prior-free run) detect it.
@@ -421,22 +463,15 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
    frames. Until then, packets 0 and 9 use albion only. Packet 0 also measured the
    public `lysozyme_ssx_25keV` (HEWL, I24, 1000 frames, 41 indexed): small, but a
    known structure with mostly unindexable hits.
-5. **Background in the score** (open, raised by packet 0): whether the
-   background-factorised, reflection-driven score (Risks, "Photons per frame") becomes
-   packet 3's model and packet 5's kernel, rather than a packet 10 extension. The
-   datasets in hand don't need it. At 10⁶ frames the subset schedule alone gives roughly
-   1 h per global iteration on lysozyme-like data, so this is a speed choice, not a
-   feasibility one. [Lan18] used both halves of the model on real serial data with
-   heavy LCP background: a per-frame radial background b_ik = p_i b_qk (no blank frames
-   needed), and W non-zero only within r_p of Bragg positions. It scored every pixel,
-   not reflection footprints, so only the model has precedent, not the reflection-driven
-   score. Recommendation: make [Lan18]'s model packet 3's model, and leave the
-   reflection-driven score as a packet 5 option.
+5. **Background in the model** (2026-12-07): [Lan18]'s model is the core design from
+   packet 3: a per-frame radial background b_ik in the expected count, and W restricted
+   to patches of radius r_p around the reciprocal-lattice points (Design, Model and
+   The iteration). It has precedent on real serial data with heavy background
+   (emc.md §5). The reflection-driven score that skips photons outside the patches
+   (Risks, "Photons per frame") is a packet 5 option, not the reference.
 6. **The whole GPU** (2026-12-07): plan for the GH200's full 96 GB HBM. The 8 GiB free
    during packet 0 was other users' temporary load.
-7. **Candidate orientations from spots** (open, raised by [Lan18]): whether the global
-   stage searches only each frame's spot-matched candidate orientations (Design,
-   Rotation sampling), as [Lan18] did. It is ~10³–10⁴× cheaper per frame, but it drops
-   frames with < 3 detectable spots and needs a good r_p. The alternative is the full
-   search on a frame subset (Budgets). They can be combined: candidates where a frame
-   has them, the full search otherwise.
+7. **Candidate orientations** (2026-12-07): both. Frames with spot-matched candidate
+   orientations ([Lan18]) search only those in the global stage. Frames without any are
+   kept, not dropped, and get the full search once the model has converged, on a frame
+   subset if the collection is large (Design, Rotation sampling; Schedule).
