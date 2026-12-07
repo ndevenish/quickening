@@ -15,6 +15,12 @@ radius = None
 sigma = None
   .type = float(value_min=0)
   .help = "Seed peak width in inverse angstroms, defaults to half the patch radius."
+voxel = None
+  .type = float(value_min=0)
+  .help = "Model voxel in inverse angstroms, defaults to a quarter of the shortest reciprocal-lattice spacing."
+storage = *dense patches
+  .type = choice
+  .help = "Hold the whole resolution sphere, or only boxes around the lattice points, which needs patches well inside half the lattice spacing and makes a fine voxel affordable."
 schedule = None
   .type = path
   .help = "JSON reconstruction schedule, including resolution and orientation orders."

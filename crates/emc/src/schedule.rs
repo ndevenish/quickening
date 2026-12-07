@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path};
 use quicken_h5io::hdf5::File;
 use serde::{Deserialize, Serialize};
 
-use crate::model::Model;
+use crate::model::{Model, Storage};
 use crate::prior::{PriorMode, Priors};
 use crate::quaternion::Quat;
 use crate::reference::{self, Diagnostics, FrameFit, Options, Update};
@@ -606,6 +606,8 @@ impl Reconstruction {
             d_min: self.model.d_min,
             radius: self.model.radius,
             sigma: self.model.sigma,
+            step: Some(self.model.step()),
+            storage: self.model.storage(),
             group: self.model.group.clone(),
             progress: &self.progress,
         };
@@ -643,14 +645,15 @@ impl Reconstruction {
         if meta.version != 1 {
             return Err("unsupported EMC checkpoint version".into());
         }
-        let mut model = Model::gaussian(
+        let mut model = Model::gaussian_with(
             meta.cell,
             meta.d_min,
             meta.radius,
             meta.sigma,
+            meta.step.unwrap_or_else(|| Model::default_step(meta.cell)),
+            meta.storage,
             &meta.group,
-            0,
-            &BTreeMap::new(),
+            |_| 0.,
         )?;
         let values: Vec<f32> = read_1d(&root, "model")?;
         if values.len() != model.values.len() || values.iter().any(|x| !x.is_finite() || *x < 0.) {
@@ -687,6 +690,11 @@ struct Checkpoint<P> {
     d_min: f64,
     radius: f64,
     sigma: f64,
+    /// The voxel, absent from checkpoints before patch storage (the default voxel).
+    #[serde(default)]
+    step: Option<f64>,
+    #[serde(default)]
+    storage: Storage,
     group: Vec<Quat>,
     progress: P,
 }

@@ -8,7 +8,8 @@ use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 /// How the model's voxels are stored.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Storage {
     /// One cube over the whole resolution sphere.
     #[default]

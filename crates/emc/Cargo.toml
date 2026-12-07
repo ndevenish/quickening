@@ -21,6 +21,7 @@ crossbeam-channel.workspace = true
 libm.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 quicken-screen.workspace = true

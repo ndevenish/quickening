@@ -305,6 +305,63 @@ mod tests {
         iteration_matches_scalar(crate::model::Storage::Patches, false);
     }
 
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn fixed_volumes_match_scalar() {
+        let cuda = Cuda::new(0).unwrap();
+        for storage in [crate::model::Storage::Dense, crate::model::Storage::Patches] {
+            let (model, mut store) = fixture_with([160, 128], 3, storage).unwrap();
+            store.frames[1].masked = (0..store.table.len() as u32).step_by(7).collect();
+            let sampling = Sampling::full(1);
+            let mut fits = vec![
+                FrameFit {
+                    scale: 1.,
+                    posterior: vec![]
+                };
+                store.frames.len()
+            ];
+            let options = Options {
+                d_min: 4.,
+                beta: 0.1,
+                epsilon: 1e-6,
+                fit_scale: false,
+                update: Update::ExpectedSplit,
+            };
+            let searches = vec![Some((0..sampling.len() as u32).collect()); fits.len()];
+            let mut fitted = model.clone();
+            reference::iterate(
+                &mut fitted,
+                &store,
+                &sampling,
+                &mut fits,
+                &searches,
+                options,
+            )
+            .unwrap();
+            let problem = reference::Problem::fixed(&model, &store, &sampling, 4.).unwrap();
+            let halves: [&(dyn Fn(usize) -> bool + Sync); 2] = [&|_| true, &|i| i != 1];
+            for include in halves {
+                let expected = problem.fixed_volumes(&fits, include, None).unwrap();
+                let actual = problem
+                    .fixed_volumes(&fits, include, Some((&cuda, &sampling)))
+                    .unwrap();
+                for (expected, actual) in [(&expected.0, &actual.0), (&expected.1, &actual.1)] {
+                    let peak = expected.iter().copied().fold(0., f32::max);
+                    assert!(peak > 0.);
+                    let error = expected
+                        .iter()
+                        .zip(actual)
+                        .map(|(a, b)| (a - b).abs() / peak)
+                        .fold(0., f32::max);
+                    assert!(
+                        error <= 1e-5,
+                        "{storage:?}: max relative volume error {error}"
+                    );
+                }
+            }
+        }
+    }
+
     fn iteration_matches_scalar(storage: crate::model::Storage, fit_scale: bool) {
         let (model, mut store) = fixture_with([160, 128], 3, storage).unwrap();
         // Exercise the frame masks in the score, the scale fit and the denominator.

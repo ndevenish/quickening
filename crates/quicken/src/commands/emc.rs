@@ -5,6 +5,7 @@ use std::{io::BufWriter, path::PathBuf};
 use quicken_emc::{
     candidates::{CandidateParams, Matcher},
     extract::{self, ExtractParams},
+    model::Storage,
     oriented,
     output::{self, MapOptions, Window},
     prior::{PriorMode, Priors, indexed_orientations_for},
@@ -129,6 +130,9 @@ fn reconstruct(
                 "a resume uses the prior, seed and schedule saved in the checkpoint".into(),
             );
         }
+        if params.voxel.is_some() || params.storage != "dense" {
+            return Err("a resume uses the voxel and storage saved in the checkpoint".into());
+        }
         let run = Reconstruction::load(path, &store)?;
         if run.model.cell() != cell || run.model.rotations() != rotations {
             return Err("cell or Laue group differs from the checkpoint".into());
@@ -137,12 +141,19 @@ fn reconstruct(
     } else {
         let radius = params.radius.unwrap_or(0.35 / longest);
         let sigma = params.sigma.unwrap_or(radius / 2.);
-        let model = seed::from_cell(
+        let storage = if params.storage == "patches" {
+            Storage::Patches
+        } else {
+            Storage::Dense
+        };
+        let model = seed::from_cell_with_step(
             cell,
             group,
             params.d_min,
             radius,
             sigma,
+            params.voxel,
+            storage,
             params.seed.random,
             params
                 .seed
@@ -195,6 +206,7 @@ fn reconstruct(
         run
     };
     loop {
+        let started = std::time::Instant::now();
         #[cfg(feature = "cuda")]
         let advanced = if let Some(cuda) = &cuda {
             run.step_cuda(&store, cuda)?
@@ -206,9 +218,15 @@ fn reconstruct(
         if !advanced {
             break;
         }
+        let stepped = started.elapsed().as_secs_f64();
         if let Some(path) = &params.output.state {
             run.save(path)?;
         }
+        tracing::debug!(
+            step = stepped,
+            save = started.elapsed().as_secs_f64() - stepped,
+            "EMC iteration seconds"
+        );
         let last = run.history().last().unwrap();
         tracing::info!(
             stage = last.stage + 1,
@@ -222,7 +240,18 @@ fn reconstruct(
     if let Some(path) = &params.output.state {
         run.save(path)?;
     }
-    write_outputs(params, &run, &source, &store, group)
+    let started = std::time::Instant::now();
+    let result = write_outputs(
+        params,
+        &run,
+        &source,
+        &store,
+        group,
+        #[cfg(feature = "cuda")]
+        cuda.as_ref(),
+    );
+    tracing::debug!(seconds = started.elapsed().as_secs_f64(), "EMC outputs");
+    result
 }
 
 fn default_schedule(d_min: f64, longest: f64) -> Schedule {
@@ -259,6 +288,7 @@ fn write_outputs(
     source: &dx2rs::ExperimentList,
     store: &FrameStore,
     group: &SpaceGroup,
+    #[cfg(feature = "cuda")] cuda: Option<&quicken_emc::cuda::Cuda>,
 ) -> CommandResult {
     if params.output.mtz.is_none()
         && params.output.expt.is_none()
@@ -305,17 +335,24 @@ fn write_outputs(
                 fit.posterior.clear();
             }
         }
+        let options = MapOptions {
+            d_min,
+            window,
+            shells: params.output.shells,
+        };
+        #[cfg(feature = "cuda")]
+        if let Some(cuda) = cuda {
+            Some(output::integrate_fixed_cuda(
+                &run.model, store, &sampling, &fits, group, options, cuda,
+            )?)
+        } else {
+            Some(output::integrate_fixed(
+                &run.model, store, &sampling, &fits, group, options,
+            )?)
+        }
+        #[cfg(not(feature = "cuda"))]
         Some(output::integrate_fixed(
-            &run.model,
-            store,
-            &sampling,
-            &fits,
-            group,
-            MapOptions {
-                d_min,
-                window,
-                shells: params.output.shells,
-            },
+            &run.model, store, &sampling, &fits, group, options,
         )?)
     } else {
         None

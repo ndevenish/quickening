@@ -147,10 +147,13 @@ impl<'a> Problem<'a> {
         })
     }
 
+    /// The expected-split volumes of the included frames under their fixed posteriors and
+    /// scales; with `cuda` (and the problem's sampling), from the CUDA compress pass.
     pub(crate) fn fixed_volumes(
         &self,
         fits: &[FrameFit],
         include: impl Fn(usize) -> bool + Sync,
+        #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, &Sampling)>,
     ) -> Result<(Vec<f32>, Vec<f32>), String> {
         if fits.len() != self.store.frames.len()
             || fits.iter().any(|fit| {
@@ -164,6 +167,53 @@ impl<'a> Problem<'a> {
             })
         {
             return Err("invalid fixed EMC fits".into());
+        }
+        #[cfg(feature = "cuda")]
+        if let Some((cuda, sampling)) = cuda {
+            let fits: Vec<FrameFit> = fits
+                .iter()
+                .enumerate()
+                .map(|(i, fit)| {
+                    let mut fit = fit.clone();
+                    if !include(i) || fit.scale <= 0. {
+                        fit.posterior.clear();
+                    }
+                    fit
+                })
+                .collect();
+            let searches: Vec<Option<Vec<u32>>> = fits
+                .iter()
+                .map(|fit| {
+                    (!fit.posterior.is_empty()).then(|| {
+                        let mut row: Vec<u32> =
+                            fit.posterior.iter().map(|p| p.orientation).collect();
+                        row.sort_unstable();
+                        row
+                    })
+                })
+                .collect();
+            if searches.iter().all(Option::is_none) {
+                let n = self.model.values.len();
+                return Ok((vec![0.; n], vec![0.; n]));
+            }
+            let problem = Problem {
+                model: self.model,
+                store: self.store,
+                rotations: self.rotations.clone(),
+                pixels: self.pixels,
+                signal_sum: Vec::new(),
+                options: self.options,
+            };
+            // The compress pass scores nothing, so no orientation is needed.
+            let (volumes, _) = crate::cuda::StreamFrames::new(cuda).run(
+                problem,
+                sampling,
+                &fits,
+                &searches,
+                &vec![false; sampling.len()],
+                &Execution::new(Pass::Compress, None),
+            )?;
+            return volumes.ok_or_else(|| "the CUDA compress pass returned no volumes".into());
         }
         let scored: Vec<_> = fits
             .iter()

@@ -31,7 +31,10 @@ const THREADS: u32 = 128;
 const PIXELS_PER_BLOCK: u32 = THREADS * 8;
 const PHOTONS_PER_BLOCK: u32 = THREADS * 8;
 const TILE_FRAMES: usize = 16;
-const TILE_ENTRIES: usize = 2 * 1024 * 1024;
+/// Photon, mask and pair entries per tile: room for 16 near-dense frames (galileo has
+/// ~1.2·10⁶ photon entries per frame to 4 Å), so the patch score shares each
+/// orientation's walk across a full tile.
+const TILE_ENTRIES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScoreMode {
@@ -809,6 +812,14 @@ impl StreamFrames<'_> {
         let weights = &sampling.weights;
         let cuda = self.cuda;
         let stream = &cuda.stream;
+        let started = std::time::Instant::now();
+        let mut clock = started;
+        let mut lap = || {
+            let now = std::time::Instant::now();
+            let seconds = (now - clock).as_secs_f64();
+            clock = now;
+            seconds
+        };
         let grid = Grid::upload(
             stream,
             problem.model,
@@ -822,6 +833,7 @@ impl StreamFrames<'_> {
             &problem.store.table,
             problem.pixels,
         )?;
+        tracing::debug!(seconds = lap(), "EMC CUDA grid and patch index");
         let global: Vec<u32> = (0..execution.global_len.unwrap_or(weights.len()) as u32).collect();
         let needed: Vec<_> = needed
             .iter()
@@ -845,6 +857,7 @@ impl StreamFrames<'_> {
                 .clone_dtoh(&score.as_ref().unwrap().signal)
                 .map_err(cuda_error)?;
         }
+        tracing::debug!(seconds = lap(), "EMC CUDA score preparation");
         let mut volumes = (pass != Pass::Evaluate)
             .then(|| UpdateVolumes::new(cuda, problem.model.values.len(), weights.len()))
             .transpose()
@@ -857,6 +870,22 @@ impl StreamFrames<'_> {
             .peekable();
         let mut next_tile = || {
             let mut tile = Tile::default();
+            // Unpack the frames the tile can take in parallel; the tile then takes them in
+            // order under the entry limits, and drops any it has no room for.
+            let mut built = active
+                .clone()
+                .take(TILE_FRAMES)
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .map(|(k, _)| {
+                    let frame = &problem.store.frames[k];
+                    self.packed.map_or_else(
+                        || problem.frame(frame),
+                        |photons| photons[k].frame(&problem, frame),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_iter();
             for _ in 0..TILE_FRAMES {
                 let Some(&(k, search)) = active.peek() else {
                     break;
@@ -879,8 +908,7 @@ impl StreamFrames<'_> {
                     break;
                 }
                 active.next();
-                let data =
-                    packed.map_or_else(|| problem.frame(frame), |p| p.frame(&problem, frame));
+                let data = built.next().unwrap();
                 let begin = tile.pairs.len();
                 tile.push(k, data, search, fits[k].scale);
                 if let Some(priors) = execution.priors.filter(|_| pass != Pass::Compress) {
@@ -903,7 +931,19 @@ impl StreamFrames<'_> {
         let mut spare = DeviceTile::new(transfer).map_err(cuda_error)?;
         let mut tile = next_tile().unwrap();
         current.upload(transfer, &tile).map_err(cuda_error)?;
+        let mut times = [0f64; 4];
+        let mut tiles = 0;
         loop {
+            tiles += 1;
+            let mut lap = {
+                let mut clock = std::time::Instant::now();
+                move || {
+                    let now = std::time::Instant::now();
+                    let seconds = (now - clock).as_secs_f64();
+                    clock = now;
+                    seconds
+                }
+            };
             let dense = patches
                 .as_ref()
                 .map(|_| patch::DenseTile::build(cuda, &current, tile.rows.len(), grid.pixels))
@@ -935,6 +975,7 @@ impl StreamFrames<'_> {
             if let Some(next) = &next {
                 spare.upload(transfer, next).map_err(cuda_error)?;
             }
+            times[0] += lap();
             let (posterior, likelihood) = if let Some(pending) = pending {
                 pending.download(stream).map_err(cuda_error)?
             } else {
@@ -946,6 +987,7 @@ impl StreamFrames<'_> {
                     vec![0.; tile.rows.len()],
                 )
             };
+            times[1] += lap();
             let scales: Vec<_> = if let (true, Some(patches), Some(dense)) =
                 (problem.options.fit_scale, &patches, &dense)
             {
@@ -960,6 +1002,7 @@ impl StreamFrames<'_> {
             } else {
                 tile.rows.iter().map(|row| row.scale).collect()
             };
+            times[2] += lap();
             let mut updated = Vec::with_capacity(tile.rows.len());
             for (((p, likelihood), scale), ((k, data), row)) in posterior
                 .into_iter()
@@ -1005,6 +1048,7 @@ impl StreamFrames<'_> {
                     .splat(cuda, &grid, patch, &mut tile, &mut current, &updated)
                     .map_err(cuda_error)?;
             }
+            times[3] += lap();
             let Some(next) = next else { break };
             tile = next;
             std::mem::swap(&mut current, &mut spare);
@@ -1013,6 +1057,18 @@ impl StreamFrames<'_> {
             .map(|v| v.finish(cuda, &grid, patches.as_ref()))
             .transpose()
             .map_err(cuda_error)?;
+        // Launches are asynchronous: each phase's time includes the kernels the
+        // following download waited for.
+        tracing::debug!(
+            tiles,
+            queue_and_next_tile = times[0],
+            score_download = times[1],
+            scales = times[2],
+            splat = times[3],
+            finish = lap(),
+            total = started.elapsed().as_secs_f64(),
+            "EMC CUDA pass"
+        );
         Ok((volumes, scored))
     }
 }

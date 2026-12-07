@@ -12,9 +12,10 @@ use crate::{
     reference::{FrameFit, Problem},
     rng::Rng,
     sampling::Sampling,
-    store::FrameStore,
+    store::{FrameStore, SparseFrame},
     symmetry::b_matrix,
 };
+use rayon::prelude::*;
 
 /// Integration semi-axes in the model's Cartesian frame, in Å⁻¹.
 /// The background shell uses these same axes, scaled by the two factors.
@@ -203,8 +204,14 @@ impl<'a> FixedMap<'a> {
         problem: &Problem<'a>,
         fits: &[FrameFit],
         include: impl Fn(usize) -> bool + Sync,
+        #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, &Sampling)>,
     ) -> Result<Self, String> {
-        let (numerator, denominator) = problem.fixed_volumes(fits, include)?;
+        let (numerator, denominator) = problem.fixed_volumes(
+            fits,
+            include,
+            #[cfg(feature = "cuda")]
+            cuda,
+        )?;
         Ok(Self {
             model: problem.model,
             numerator,
@@ -294,43 +301,71 @@ fn photon_variances(
     adjoint: &HashMap<usize, Vec<(usize, f64)>>,
     rows: usize,
 ) -> Vec<f64> {
+    // Each frame's sparse contributions in parallel, summed in frame order so the
+    // result does not depend on the thread count.
+    let per_frame: Vec<Vec<(usize, f64)>> = problem
+        .store
+        .frames
+        .par_iter()
+        .zip(fits)
+        .map(|(frame, fit)| frame_variances(problem, frame, fit, adjoint, rows))
+        .collect();
+    let mut variances = vec![0.; rows];
+    for contributions in per_frame {
+        for (row, variance) in contributions {
+            variances[row] += variance;
+        }
+    }
+    variances
+}
+
+/// One frame's variance contributions, by reflection row.
+fn frame_variances(
+    problem: &Problem<'_>,
+    frame: &SparseFrame,
+    fit: &FrameFit,
+    adjoint: &HashMap<usize, Vec<(usize, f64)>>,
+    rows: usize,
+) -> Vec<(usize, f64)> {
+    if fit.scale == 0. || fit.posterior.is_empty() {
+        return Vec::new();
+    }
     let mut variances = vec![0.; rows];
     let mut derivatives = vec![0.; rows];
     let mut touched = Vec::new();
     let mut seen = vec![false; rows];
-    for (frame, fit) in problem.store.frames.iter().zip(fits) {
-        if fit.scale == 0. || fit.posterior.is_empty() {
-            continue;
-        }
-        for (i, count, background) in problem.frame(frame).photons {
-            for p in &fit.posterior {
-                let rotation = &problem.rotations[p.orientation as usize];
-                let stencil = problem
-                    .model
-                    .stencil(mat_vec(rotation, problem.store.table.q[i]));
-                let signal = fit.scale * gather(&problem.model.values, &stencil);
-                let derivative =
-                    f64::from(p.probability) * f64::from(fit.scale / (background + signal));
-                for (j, w) in stencil.into_iter().filter(|&(_, w)| w > 0.) {
-                    if let Some(entries) = adjoint.get(&j) {
-                        for &(row, coefficient) in entries {
-                            if !seen[row] {
-                                seen[row] = true;
-                                touched.push(row);
-                            }
-                            derivatives[row] += derivative * f64::from(w) * coefficient;
+    for (i, count, background) in problem.frame(frame).photons {
+        for p in &fit.posterior {
+            let rotation = &problem.rotations[p.orientation as usize];
+            let stencil = problem
+                .model
+                .stencil(mat_vec(rotation, problem.store.table.q[i]));
+            let signal = fit.scale * gather(&problem.model.values, &stencil);
+            let derivative =
+                f64::from(p.probability) * f64::from(fit.scale / (background + signal));
+            for (j, w) in stencil.into_iter().filter(|&(_, w)| w > 0.) {
+                if let Some(entries) = adjoint.get(&j) {
+                    for &(row, coefficient) in entries {
+                        if !seen[row] {
+                            seen[row] = true;
+                            touched.push(row);
                         }
+                        derivatives[row] += derivative * f64::from(w) * coefficient;
                     }
                 }
             }
-            for row in touched.drain(..) {
-                variances[row] += f64::from(count) * derivatives[row].powi(2);
-                derivatives[row] = 0.;
-                seen[row] = false;
-            }
+        }
+        for row in touched.drain(..) {
+            variances[row] += f64::from(count) * derivatives[row].powi(2);
+            derivatives[row] = 0.;
+            seen[row] = false;
         }
     }
     variances
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, v)| v != 0.)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -350,6 +385,43 @@ pub fn integrate_fixed(
     group: &SpaceGroup,
     options: MapOptions,
 ) -> Result<MapOutput, String> {
+    integrate_fixed_with(
+        model,
+        store,
+        sampling,
+        fits,
+        group,
+        options,
+        #[cfg(feature = "cuda")]
+        None,
+    )
+}
+
+/// [`integrate_fixed`] with the full and half-map volumes from the CUDA compress pass.
+#[cfg(feature = "cuda")]
+pub fn integrate_fixed_cuda(
+    model: &Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &[FrameFit],
+    group: &SpaceGroup,
+    options: MapOptions,
+    cuda: &crate::cuda::Cuda,
+) -> Result<MapOutput, String> {
+    integrate_fixed_with(model, store, sampling, fits, group, options, Some(cuda))
+}
+
+fn integrate_fixed_with(
+    model: &Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &[FrameFit],
+    group: &SpaceGroup,
+    options: MapOptions,
+    #[cfg(feature = "cuda")] cuda: Option<&crate::cuda::Cuda>,
+) -> Result<MapOutput, String> {
+    #[cfg(feature = "cuda")]
+    let cuda = cuda.map(|cuda| (cuda, sampling));
     let MapOptions {
         d_min,
         window,
@@ -358,12 +430,27 @@ pub fn integrate_fixed(
     if shells == 0 {
         return Err("use at least one resolution shell".into());
     }
+    let mut clock = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        let now = std::time::Instant::now();
+        tracing::debug!(seconds = (now - clock).as_secs_f64(), "EMC map {what}");
+        clock = now;
+    };
     let problem = Problem::fixed(model, store, sampling, d_min)?;
     let reflections = {
-        let full = FixedMap::new(&problem, fits, |_| true)?;
+        let full = FixedMap::new(
+            &problem,
+            fits,
+            |_| true,
+            #[cfg(feature = "cuda")]
+            cuda,
+        )?;
+        lap("full volumes");
         let apertures = apertures(model, group, d_min, window, |i| full.covers(i))?;
+        lap("full apertures");
         full.integrate(&apertures, Some((&problem, fits)))
     };
+    lap("full integration");
     let mut assignment = vec![false; fits.len()];
     let mut frame_ids: Vec<_> = fits
         .iter()
@@ -379,13 +466,28 @@ pub fn integrate_fixed(
     for &i in frame_ids.iter().step_by(2) {
         assignment[i] = true;
     }
-    let half_a = FixedMap::new(&problem, fits, |i| assignment[i])?;
-    let half_b = FixedMap::new(&problem, fits, |i| !assignment[i])?;
+    let half_a = FixedMap::new(
+        &problem,
+        fits,
+        |i| assignment[i],
+        #[cfg(feature = "cuda")]
+        cuda,
+    )?;
+    let half_b = FixedMap::new(
+        &problem,
+        fits,
+        |i| !assignment[i],
+        #[cfg(feature = "cuda")]
+        cuda,
+    )?;
+    lap("half volumes");
     let common = apertures(model, group, d_min, window, |i| {
         half_a.covers(i) && half_b.covers(i)
     })?;
+    lap("half apertures");
     let half_a = half_a.integrate(&common, None);
     let half_b = half_b.integrate(&common, None);
+    lap("half integration");
     let max = d_min.recip().powi(2);
     let width = max / shells as f64;
     let mut pairs = vec![Vec::new(); shells];
