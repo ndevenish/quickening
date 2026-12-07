@@ -757,9 +757,8 @@ significance, Rsplit, and the completeness (packet 4's complete-set ties, ruled 
 ## Packet 8: full-size acceptance (2026-12-06)
 
 **Status**: the synthetic 400k- and 2M-crystal runs are done (this machine: 72-core
-aarch64, 573 GB). The full Helsinki and CcP merges against DIALS' standalone and xia2's
-merges need the PAL data and are **not yet run**: `tools/parity/merge_full.sh` is the
-command (below).
+aarch64, 573 GB), and so is full Helsinki on PAL against DIALS' standalone and xia2's
+merges ("Results: full Helsinki"). Full CcP is pending.
 
 ### What changed in quicken
 
@@ -884,11 +883,116 @@ flags and the outputs 0.4 s.
 - **The `.expt` parse** is 0.8 s at 400k and 4.2 s at 2M (0.85 GB/s): a sixth of the
   merge, not more.
 
+### Results: full Helsinki (PAL, 2026-12-07)
+
+Job `Helsinki-fbb0cc06` (72,856 crystals, 118,840,990 rows, 116,355,822 merged
+observations; the scale parity doc's packet 7). PAL UI node `pal-ui-el7` (Xeon E5-2697 v4,
+AVX2, 72 logical cores, 377 GB), quicken `scaling` at ceeaf3f plus the fixes below,
+release, static HDF5 2.2.0, `NPROC=20` (xia2's nproc). DIALS 3.dev.1589-gd5815ff (PAL
+experimental), the version xia2's merges also ran. Inputs: DIALS' `scaled.{expt,refl}` from
+the job, and quicken scale's from the scale packet 7 run. Outputs in
+`scratch/nickd/merge-packet8-full/` (`helsinki-dials/`, `helsinki-quicken/`, logs and
+`*.cmp`); the standalone `dials.merge` runs in
+`scratch/nickd/quicken-scale-packet7-helsinki/merge-{dials,quicken}/`.
+
+```bash
+export PY=$DIALS/conda_base/bin/python NPROC=20      # DIALS=software/dials/experimental
+J=proc/reduce/nproc20-experimental-v1/Helsinki-fbb0cc06/all/data_reduction
+H=scratch/nickd/quicken-scale-packet7-helsinki
+tools/parity/merge_full.sh $F/helsinki-dials $J/scale/scaled.{expt,refl} $H/merge-dials $J/merge/all 1.75
+tools/parity/merge_full.sh $F/helsinki-quicken $H/scaled.{expt,refl} $H/merge-quicken
+```
+
+xia2 cut at 1.75 Å (table 1's "Suggested"; the full range is 57.78–1.43 Å), so its merge
+directory holds the cut (`merged.mtz`, `dials.merge.json`) and the full range
+(`merged_full.mtz`, `dials.merge_full.json`). `merge_full.sh` compares quicken with xia2's
+settings (`output.additional_stats=True`, R-free flags generated, xia2's
+`best_unit_cell` from its log) against both, and quicken with the standalone runs'
+settings (`r_free_flags.generate=False`, no additional statistics) against those.
+
+| Merge of | Program | Wall | Peak RSS | Comparison | Result |
+|---|---|---:|---:|---|---|
+| DIALS' scale | `dials.merge` (standalone) | 9 h 43 min | 125.6 GiB | | |
+| | xia2, in process (full, then cut) | 42.0 + 26.0 min | (job: 255 GB) | | |
+| | quicken | 14.9 s | 2.6 GiB | vs `dials.merge` | 108 checks pass (11 informational) |
+| | quicken, xia2's settings | 13.1 s | 2.5 GiB | vs xia2 `merged_full` | 119 pass (22 informational) |
+| | quicken, xia2's settings, `d_min=1.75` | 11.8 s | 2.5 GiB | vs xia2 `merged` (cut) | 119 pass (17 informational) |
+| quicken's scale | `dials.merge` (standalone) | 9 h 41 min | 125.6 GiB | | |
+| | quicken | 13.0 s | 2.6 GiB | vs `dials.merge` | 108 pass (11 informational) |
+
+quicken times are warm (page cache) and include the `.expt` parse; cold runs are below.
+`dials.merge` held both 24–29 GB inputs whole; xia2's merges reused tables in memory.
+
+- **Merged intensities and amplitudes are identical.** IMEAN, SIGIMEAN, N, I(±), SIGI(±),
+  N(±), F, SIGF, F(±), SIGF(±), DANO, SIGDANO: zero difference in the MTZ (float32) on all
+  five comparisons, full range and cut, 263,185 reflections (147,475 at the cut). Every
+  split-independent statistic passes, every shell, normal and anomalous.
+- **The informational items are the expected ones.** The split's CC½, CCano, their
+  significance flags, Rsplit, IHALF/NHALF (a different split from DIALS', merge plan,
+  Design), FreeR_flag (an unseeded random draw in DIALS), and the overall completeness:
+  quicken's overall complete set has 269,138 reflections against iotbx's 269,136
+  (538,276 against 538,272 anomalous), 7.3e-4 percentage points, with every shell's
+  completeness identical. This is packet 4's complete-set tie at the overall limit
+  (iotbx counts in a cell re-averaged a few ulps away), here two reflections rather
+  than one; not traced reflection by reflection.
+- **The suggested limit agrees.** quicken suggests 1.7476 Å, which prints as 1.75, as do
+  DIALS and xia2 (DIALS' unrounded limit is not in its outputs). The overall column of
+  table 1 matches xia2's except the split-dependent rows. The Suggested, Low and High
+  columns are the cut statistics at the unrounded limit, so they differ slightly:
+  quicken's limit lies a little further out (148,087 reflections at the cut against
+  xia2's 147,863; the Low shell's edge 4.74 against 4.75 Å; the High shell's Rmerge
+  −24.7 against −25.8, from a near-zero mean intensity).
+- **The retained and re-read second passes** give byte-identical `merged.json` on both
+  inputs.
+- **Wilson B** is 5.900 Å² in both table 1s.
+
+Stage times (`Time:` lines, warm, DIALS' scale with the standalone settings): `.expt`
+parse 3.2 s on its first read (175 MB; 0.4–0.6 s once cached), first pass 4.2 s (summed
+over 20 threads: reading 36 s, mapping 18 s, adding 25 s), second pass 0.2 s from the
+1,396 MB retained buffer (3.0 s re-reading), statistics 2.0 s, French–Wilson 0.25 s,
+Wilson B and outputs 3–5 s (8.4 s in one cold run: the outputs are written to Lustre).
+
+**Read floor and cold reads.** `examples/merge_read_floor` on the same files, 20 threads.
+The merge columns are 3.49 GB compressed in DIALS' `scaled.refl` (24.2 GB) and 3.55 GB in
+quicken's (29.3 GB), 6.66 GB decoded. "Cold": the first read of the file in ~16 h, 0% in
+the page cache (measured with `mincore`), or after evicting it with
+`posix_fadvise(DONTNEED)` (which reproduces a first read: 12.4 s against 10.6 s, so the
+Lustre servers' cache does not hold it). Both files are on Lustre with stripe count 1,
+each on one OST (0 and 4).
+
+| File | Floor, cold | Floor, warm | quicken merge, cold: first pass / total | warm: first pass / total |
+|---|---:|---:|---:|---:|
+| DIALS' `scaled.refl` | 10.6 s (330 MB/s, 11.2M rows/s); 12.4 s evicted | 1.6 s (74M rows/s) | 16.0 s / 24.7 s | 4.2 s / 14.8 s |
+| quicken's `scaled.refl` | 20.9 s (170 MB/s, 5.7M rows/s) | 1.2–1.3 s (93–96M rows/s) | 16.7 s / 33.4 s | 4.1 s / 12.8 s |
+
+Cold, the first pass is within 1.0–1.5× the cold floor: the merge is I/O-bound on
+production storage, and the CPU work (2.6–3.3× a warm floor) hides behind the read. The
+two files' cold rates differ by 2× for the same bytes, and quicken's merge read its file
+faster than the floor did, so the rate is set by the OST and its load at the time, not by
+the file layout (DIALS chunks rows by 14,507, quicken by 131,072). Merge plan packet 10
+records what this means for the budget.
+
 ### Not yet done
 
-- **Full Helsinki and CcP** (PAL): run `tools/parity/merge_full.sh` on each job's
-  DIALS and quicken `scaled.{expt,refl}`, with the `dials.merge` directories of the
-  scale parity doc's packet 7 report (`merge-dials/`, `merge-quicken/`, where those runs
-  finished) and xia2's own merge output and cut, and record the comparisons here.
+- **Full CcP** (PAL): the same, on job `CcP_Fe4_Compound_1-a728feb4`, once quicken has
+  scaled it (scale parity doc, packet 7).
 - **The wall-time budget**: merge plan packet 10 (lower bounds first, then the
-  optimisations they justify, or a revised budget).
+  optimisations they justify, or a revised budget). Two things the full run adds: on
+  production storage the merge is I/O-bound, and at 263k unique reflections and 73k
+  crystals the fixed costs (`.expt` parse, statistics, outputs: 5–10 s) exceed the
+  first pass's CPU time.
+
+### Fixes
+
+`tools/parity/merge_full.sh` had not been run before. Run as written it compared a quicken
+merge without R-free flags or half datasets against xia2's MTZ, which has both, so the
+column-label check would fail, and it never compared xia2's full-range merge. It now runs
+quicken with xia2's settings and xia2's `best_unit_cell` for the xia2 comparisons, compares
+the full range with `merged_full.mtz`/`dials.merge_full.json` and the cut with
+`merged.mtz`/`dials.merge.json`, keeps the standalone settings for the `dials.merge`
+comparison, and prints quicken's CC½ limit and table 1 limits. The checks are unchanged.
+
+The x86-64 expectations of `merging::cell::tests::d_star_sq_bit_for_bit` had never been
+run on x86-64 and were wrong for three of the four indices (`cargo test` failed on PAL).
+They are now PAL's cctbx 2026.10 x86-64 values, which `Cell::d_star_sq`'s plain sum
+already gave: the code was right, the test was not.

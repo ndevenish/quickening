@@ -722,8 +722,17 @@ Run on 2026-12-06 at `43aed0f` (release, static HDF5 2.2.0, AVX2, PAL UI node
 - **Output size.** quicken's `scaled.refl` is 29.3 GB against DIALS' 24.2 GB, with the same
   columns. quicken chunks vector columns `(n, 3)` and DIALS `(n, 1)`, and the interleaved
   components compress worse.
-- **Merge.** Pending. Standalone `dials.merge` on either output was still loading after
-  50 min (xia2's in-process merges took 42 and 26 min). Results will go in the report.
+- **Merge: pass.** `dials.merge` (3.dev.1589, `partiality_threshold=0.25
+  combine_partials=False r_free_flags.generate=False`) of DIALS' and of quicken's output
+  (`merge-dials/`, `merge-quicken/`), compared by `compare_scale_merge.py merge-dials
+  merge-quicken --informational F,SIGF,F(+),SIGF(+),F(-),SIGF(-),DANO,SIGDANO,completeness`:
+  all 108 checks pass, and none of the informational items differs. Unlike the Helsinki
+  fixtures (packet 6), no reflection changes shell, so F/SIGF/DANO and completeness match
+  too. Largest MTZ differences: IMEAN 1.4e-4 relative (9.8e-4 absolute, float32 rounding),
+  SIGIMEAN, F and SIGF 1.2e-7, DANO 9.5e-7 absolute. Both suggest 1.75 Å. Each merge took
+  ~9.7 h and 125.6 GiB. `quicken merge` of the two outputs agrees the same way (108
+  checks, the split-dependent statistics informational) in 13–15 s each: merge parity
+  doc, packet 8.
 
 ## Remaining work
 
