@@ -403,6 +403,12 @@ Packets 1 and 2 can run in parallel. Packet 3 needs both. Packets 4 and 5 need 3
 Packets 6 and 7 need 4. Packet 9 uses the single-GPU kernels and outputs from
 packets 5–7. Packet 0 comes first and can change the plan's sizes.
 
+For the conventional integration check in packet 9, count weak frames with a
+sharp EMC MAP orientation, frames with enough assigned strong spots for profile
+refinement, and frames successfully integrated. Record the causes of attrition.
+Use the result to judge whether [fixed profiles for EMC-oriented stills](#fixed-profiles-for-emc-oriented-stills)
+would improve the handoff.
+
 ## Future improvements
 
 | Packet | Deliverable | Completion check |
@@ -410,6 +416,18 @@ packets 5–7. Packet 0 comes first and can change the plan's sizes.
 | **8. Multi-rank** | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
 
 Multi-rank support builds on packet 5.
+
+### Fixed profiles for EMC-oriented stills
+
+If packet 9 finds that per-crystal profile refinement limits conventional
+integration of weak EMC-oriented stills, add an integration mode that loads an
+ellipsoid profile learned from indexed hits and holds it fixed on weak frames.
+`quicken integrate` writes fitted profiles to its output `.expt` files. Reusing a
+profile in a separate integration run requires a new input mode. Keep the usual
+background estimation and pixel masks. On the same sharp-MAP frames, compare
+integration success, agreement on shared intensities, completeness and CC½ by
+resolution shell against per-crystal profile refinement. The direct EMC
+map-to-MTZ path already uses these photons independently of still integration.
 
 ## Risks
 
