@@ -112,10 +112,25 @@ impl Cuda {
         prior: &CudaSlice<f32>,
         dense: &DenseTile,
         tile: &DeviceTile,
-        count: usize,
+        pairs: &[Pair],
     ) -> Result<CudaSlice<f64>, String> {
         let stream = &self.stream;
-        let mut scores = unsafe { stream.alloc(count) }.map_err(cuda_error)?;
+        // Group the pairs by orientation, at most one per row (the kernel's group_max).
+        let mut order: Vec<u32> = (0..pairs.len() as u32).collect();
+        order.sort_by_key(|&k| (pairs[k as usize].orientation, pairs[k as usize].row));
+        let mut starts = vec![0u32];
+        for (n, w) in order.windows(2).enumerate() {
+            let (a, b) = (&pairs[w[0] as usize], &pairs[w[1] as usize]);
+            let size = n as u32 + 1 - starts.last().unwrap();
+            if a.orientation != b.orientation || size == TILE_FRAMES as u32 {
+                starts.push(n as u32 + 1);
+            }
+        }
+        starts.push(order.len() as u32);
+        let groups = starts.len() - 1;
+        let starts = stream.clone_htod(&starts).map_err(cuda_error)?;
+        let order = stream.clone_htod(&order).map_err(cuda_error)?;
+        let mut scores = unsafe { stream.alloc(pairs.len()) }.map_err(cuda_error)?;
         let mut launch = stream.launch_builder(&self.patch_score);
         grid_args!(launch, grid);
         patch_args!(launch, patches);
@@ -126,9 +141,11 @@ impl Cuda {
             .arg(&dense.masked)
             .arg(&tile.rows.device)
             .arg(&tile.pairs.device)
+            .arg(&starts)
+            .arg(&order)
             .arg(&mut scores);
-        // Each block writes exactly one score for its pair.
-        unsafe { launch.launch(blocks(count as u32, 1)) }.map_err(cuda_error)?;
+        // Each block writes its group's scores, and every pair is in one group.
+        unsafe { launch.launch(blocks(groups as u32, 1)) }.map_err(cuda_error)?;
         Ok(scores)
     }
 
@@ -192,7 +209,8 @@ impl Cuda {
             let count = tile.pairs.len();
             let started = Instant::now();
             let dense = DenseTile::build(self, &device, tile.rows.len(), grid.pixels)?;
-            let patch = self.patch_scores(&grid, &patches, &full.prior, &dense, &device, count)?;
+            let patch =
+                self.patch_scores(&grid, &patches, &full.prior, &dense, &device, &tile.pairs)?;
             self.stream.synchronize().map_err(cuda_error)?;
             patch_seconds += started.elapsed().as_secs_f64();
             let started = Instant::now();

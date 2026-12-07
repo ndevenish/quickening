@@ -338,30 +338,55 @@ extern "C" __global__ void densify(const Photon *photons, const uint32_t *masks,
 }
 
 // The background-free score over the orientation's patch pixels only (packet 12):
-// prior + Σ K log(1 + φW/b) − φ Σ c W over the unmasked patch pixels.
+// prior + Σ K log(1 + φW/b) − φ Σ c W over the unmasked patch pixels. One block per
+// group of pairs sharing an orientation (at most 16, one per tile row), so the patch
+// walk and the model gathers serve every frame of the tile that searches it.
+constexpr unsigned group_max = 16;
+
 extern "C" __global__ void patch_score(GRID_ARGS, PATCH_ARGS, const float *prior,
                                        const float *counts, const float *backgrounds,
                                        const uint8_t *masked, const Row *rows, const Pair *pairs,
+                                       const uint32_t *group_starts, const uint32_t *group_pairs,
                                        double *scores) {
     GRID;
     PATCHES;
-    Pair pair = pairs[blockIdx.x];
-    uint32_t j = pair.orientation;
-    Row row = rows[pair.row];
-    uint64_t base = uint64_t(pair.row) * grid.pixels;
-    double log_ratio = 0, integral = 0;
+    uint32_t first = group_starts[blockIdx.x];
+    uint32_t members = min(group_starts[blockIdx.x + 1] - first, group_max);
+    __shared__ uint64_t base[group_max];
+    __shared__ float scale[group_max];
+    if (threadIdx.x < members) {
+        Pair pair = pairs[group_pairs[first + threadIdx.x]];
+        base[threadIdx.x] = uint64_t(pair.row) * grid.pixels;
+        scale[threadIdx.x] = rows[pair.row].scale;
+    }
+    __syncthreads();
+    uint32_t j = pairs[group_pairs[first]].orientation;
+    double log_ratio[group_max], integral[group_max];
+    #pragma unroll
+    for (unsigned u = 0; u < group_max; ++u) log_ratio[u] = integral[u] = 0;
     for_patch_pixels(grid, patches, j, [&](uint32_t i, const Stencil &s) {
         float w = gather(grid, s);
-        if (!(w > 0) || masked[base + i]) return;
-        integral += double(grid.correction[i] * w);
-        float k = counts[base + i];
-        if (k > 0) log_ratio += double(k * log1p_signal(row.scale * w / backgrounds[base + i]));
+        if (!(w > 0)) return;
+        float cw = grid.correction[i] * w;
+        #pragma unroll
+        for (unsigned u = 0; u < group_max; ++u) {
+            if (u >= members || masked[base[u] + i]) continue;
+            integral[u] += double(cw);
+            float k = counts[base[u] + i];
+            if (k > 0) log_ratio[u] += double(k * log1p_signal(scale[u] * w / backgrounds[base[u] + i]));
+        }
     });
-    double photons_total = sum(log_ratio);
-    double integral_total = sum(integral);
-    if (threadIdx.x == 0)
-        scores[blockIdx.x] = double(prior[j] + pair.prior_offset) + photons_total
-            - double(row.scale * float(integral_total));
+    #pragma unroll
+    for (unsigned u = 0; u < group_max; ++u) {
+        if (u >= members) break;
+        double photons_total = sum(log_ratio[u]);
+        double integral_total = sum(integral[u]);
+        if (threadIdx.x == 0) {
+            uint32_t k = group_pairs[first + u];
+            scores[k] = double(prior[j] + pairs[k].prior_offset) + photons_total
+                - double(scale[u] * float(integral_total));
+        }
+    }
 }
 
 struct Probability {
