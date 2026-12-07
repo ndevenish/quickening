@@ -117,6 +117,14 @@ the tolerances in Design §Numerics.
   (the C matrix of [Lan]). Orientation blocks are ordered along a space-filling curve on
   S³ so that consecutive orientations in a GPU block are close, which keeps model reads in
   cache.
+- **Candidate orientations per frame** (optional, Decision 7; [Lan18], emc.md §5.2).
+  Match the frame's spots within ~4 Å against the lattice at every sample of a moderate
+  order (n = 70 in [Lan18]), and record each orientation where ≥ 3 spots fall within r_p
+  of predicted reflections. The global search for that frame is then limited to these,
+  hundreds to thousands instead of M_rot. Frames with none are dropped (60 % in
+  [Lan18]). Cost per frame is ~(spots) × M_rot, about 10⁴× less than scoring every
+  photon. The price: frames with fewer than 3 detectable spots are lost, and those are
+  the sparsest frames EMC exists for.
 
 ### Model
 
@@ -176,8 +184,11 @@ What packet 3 implements, with its departures from the papers marked:
    coarse-to-fine tree as in cryo-EM's adaptive and branch-and-bound searches).
    Periodically do a global coarse rescan so frames can escape wrong orientations.
 
-Each stage stops on ΔW below a threshold and an I(K,Ω|W) plateau. The schedule is data
-in the state file, so a run can resume or extend it.
+Each stage stops on ΔW below a threshold and an I(K,Ω|W) plateau. Within a stage, n
+rises when the log-likelihood gain falls to ≤ 1 % of |L| per iteration ([EEL]'s
+criterion, ~2× faster than a fixed n). The scale φ is held fixed for the first iterations
+and then alternated with W ([Lan18]). The schedule is data in the state file, so a run
+can resume or extend it.
 
 ### GPU kernels
 
@@ -256,7 +267,13 @@ two NVLinked GH200s, or many PCIe GPU nodes over InfiniBand.
 rate is **10¹² p·o/s per GH200**, until packet 5 measures it. Published rates
 ([emc.md §2.4, §4.2](emc.md#42-timing)): [L&E] 3–5·10⁷ p·o/s on "a 3 GHz machine"
 (2009), and Dragonfly 1.0·10¹⁰ p·o/s on 90 Xeon cores, 1.1·10⁸ per core (2016).
-The GH200 assumption is ~100 of those 90-core machines. On 72 Grace cores, the CPU path
+The GH200 assumption is ~100 of those 90-core machines. The only published GPU rate
+([EEL], emc.md §6) is 1.5·10⁹ dense pixel-orientation evaluations per second per GTX 680,
+at ~1.4 % of that card's peak. Scaled by peak flops alone, that style of kernel would give
+~3·10¹⁰ on an H100. So the 10¹² assumption needs a kernel ~30× more efficient than any
+published one: compute-bound, with model reads from cache. Packet 5 is where this is
+won or lost. [Lan18], closest to our data, took 41 h + 25 h (plus 68 h for half-data
+reconstructions) on 64 vCPUs for 1.2·10⁵ frames. On 72 Grace cores, the CPU path
 (packet 3) at Dragonfly's 2016 per-core rate would do ~8·10⁹ p·o/s. That is ~13 min per
 global iteration on albion as it is (6.2·10¹² p·o) and ~5.5 h on lysozyme (1.6·10¹⁴),
 less if Grace's cores are faster per p·o. So the CPU path can run albion-sized data,
@@ -322,7 +339,7 @@ it on a frame subset at a lower resolution, then the local stage on every frame.
 | **4. Schedule and local updates** | Resolution, n and β ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. High-signal synthetic frames from a random seed, with and without a β schedule: whether frames collapse onto too few orientations. |
 | **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
-| **7. Outputs** | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
+| **7. Outputs** | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
 | **8. Multi-rank** (later milestone) | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
 | **9. Real-data acceptance** | Full runs on albion and the larger collection: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). |
 | **10. Model extensions** (follow-on, by need) | Explicit background term c_i(φ_k W + b_k B_i), with B_i from `screen`'s blank frames; a "no crystal" class in the posterior to soft-reject blanks; the lattice-sparse model with S_j from the reflections; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
@@ -409,6 +426,17 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
    packet 3's model and packet 5's kernel, rather than a packet 10 extension. The
    datasets in hand don't need it. At 10⁶ frames the subset schedule alone gives roughly
    1 h per global iteration on lysozyme-like data, so this is a speed choice, not a
-   feasibility one.
+   feasibility one. [Lan18] used both halves of the model on real serial data with
+   heavy LCP background: a per-frame radial background b_ik = p_i b_qk (no blank frames
+   needed), and W non-zero only within r_p of Bragg positions. It scored every pixel,
+   not reflection footprints, so only the model has precedent, not the reflection-driven
+   score. Recommendation: make [Lan18]'s model packet 3's model, and leave the
+   reflection-driven score as a packet 5 option.
 6. **The whole GPU** (2026-12-07): plan for the GH200's full 96 GB HBM. The 8 GiB free
    during packet 0 was other users' temporary load.
+7. **Candidate orientations from spots** (open, raised by [Lan18]): whether the global
+   stage searches only each frame's spot-matched candidate orientations (Design,
+   Rotation sampling), as [Lan18] did. It is ~10³–10⁴× cheaper per frame, but it drops
+   frames with < 3 detectable spots and needs a good r_p. The alternative is the full
+   search on a frame subset (Budgets). They can be combined: candidates where a frame
+   has them, the full search otherwise.

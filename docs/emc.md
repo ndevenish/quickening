@@ -16,6 +16,14 @@ Sources (PDFs in `papers/`, not committed; read them with poppler, `pdftotext -l
 - **[Dfly]** K. Ayyer, T.-Y. Lan, V. Elser & N. D. Loh, *Dragonfly: an implementation of
   the expand–maximize–compress algorithm for single-particle imaging*, J. Appl. Cryst.
   **49**, 1320–1335 (2016). The reference implementation (§4).
+- **[Lan18]** T.-Y. Lan, J. L. Wierman, M. W. Tate, H. T. Philipp, J. M. Martin-Garcia,
+  L. Zhu, D. Kissick, P. Fromme, R. F. Fischetti, W. Liu, V. Elser & S. M. Gruner,
+  *Solving protein structure from sparse serial microcrystal diffraction data at a
+  storage-ring synchrotron source*, IUCrJ **5**, 548–558 (2018). EMC on real serial
+  data (§5).
+- **[EEL]** T. Ekeberg, S. Engblom & J. Liu, *Machine learning for ultrafast X-ray
+  diffraction patterns on large-scale GPU clusters*, arXiv:1409.4256v2 (2014). EMC on
+  up to 100 GPUs (§6).
 
 Related work they cite and that we will need: Wierman et al. (2016), IUCrJ **3**, 43 (single-axis crystal EMC, the step
 before [Lan]); Loh et al. (2010), PRL **104**, 225501 (per-frame fluence as an extra
@@ -308,4 +316,101 @@ iterations in < 6 h on 90 Intel Xeon X7542 cores (2.67 GHz), the slowest at 15 m
 
 Tables 3 and 4 give memory against dimensionless resolution R̃: P_dr is the largest
 term, scaling as R̃⁵. At S = 50 it reaches 468 GB for R̃ = 10 and 3.9 PB for R̃ = 45.
+
+## 5. Lan et al. (2018): EMC on real serial data
+
+### 5.1 Data
+
+HEWL microcrystals (5–10 µm, room temperature) in an LCP injector at APS GM/CA 23-ID-D,
+on a PILATUS3 6M (2527 × 2463 pixels, to 1.75 Å in the corners): 304 643 frames, a
+representative subset of Martin-Garcia et al. (2017), PDB 5uvj. Frames with > 20
+candidate Bragg peaks were excluded, leaving only what conventional indexing had
+rejected. LCP scatters "tens to thousands of times" more photons per frame than the
+crystal, mostly within 3 Å (Fig. 10). That makes this the closest published case to
+quicken's.
+
+### 5.2 Method
+
+1. **Background, per frame and radial** (§2.1). b_ik = p_i b_qk, with p_i the
+   polarisation × solid-angle factor and b_qk the frame's annular mean at |q|. It is
+   estimated iteratively: annular averages, then outlier pixels (count ≥ K_ε with
+   Σ_{K<K_ε} Poisson_b(K) > 1 − ε, ε = 10⁻⁵) are excluded, until b_qk converges. A
+   Poisson-quantile threshold rather than a fixed SNR, because b ranges from a fraction
+   to 20 photons.
+2. **Candidate peaks**: clusters of 2–10 contiguous outlier pixels. Larger clusters are
+   masked as non-Bragg.
+3. **Cell** from a pseudo-powder pattern of *inter-peak* distances within frames
+   (beam-centre independent): a = 79.1, c = 38.4 Å, assuming primitive tetragonal.
+4. **Hit finding and candidate orientations.** Each frame's candidate peaks within 4 Å
+   are rotated over every 600-cell sample at n = 70 (13.5 mrad). A frame is a hit if
+   some orientation matches ≥ 3 peaks to predicted Bragg positions within radius r_p.
+   **Every such orientation is recorded, and the EMC search for that frame is then
+   limited to them**: hundreds to thousands per frame (Fig. 3b). This kept 120 574
+   frames (60 % fewer), each with ≤ 20 peaks.
+5. **Model** (§2.2.1): expected count W̃_ijk = b_ik + p_i φ_k W_ij. φ_k is the crystal's
+   scale (illuminated volume × fluence × transit time). W is non-zero only within r_p
+   of Bragg positions, throughout: a lattice-sparse model. The seed is Gaussians of
+   random height at each Bragg position. Tetragonal and Friedel symmetry are imposed
+   after each update.
+6. **Updates** (eqs. 5–9): W and φ alternate, each found by a 1D line search on a convex
+   function: W′_ij (eq. 7), and φ′_k ≥ 0 (eq. 8). W′_ij may go negative from noise. The
+   C-step merges the tomograms weighted by Σ_k P_jk φ_k (eq. 9), the data-weighted form.
+   φ is initialised from each frame's mean peak value and held fixed for the first few
+   iterations, then alternated.
+7. **Rejection** using the converged P: a frame with P > 0.05 at two orientations not
+   related by the point group is a multi-crystal frame (528 rejected; 1.02 independent
+   orientations per frame on average). Frames with φ_k = 0 were also rejected (2142).
+   That left 117 904 frames, and W was refined further with φ fixed.
+8. **High resolution** (§3.2.2): data to 2 Å. The seed is reinitialised with the 4 Å
+   model inside 4 Å. Local updates ([Lan] §2.4.3) at n = 140 (6.7 mrad), W only, with φ
+   fixed.
+9. **Uncertainties** (Appendix A): error propagation from Poisson K_ik through the
+   implicit eq. 7 gives σ²(W′_ij), then σ²(W′(p)) (eq. 15) and σ²(I_hkl) as the sum over
+   the voxels within r_p (eq. 16). This assumes independent tomogram values, justified
+   by sharp posteriors.
+
+### 5.3 Results
+
+- CC½ from two independent half-data reconstructions; CC* = 0.5 at 2.1 Å. CC against
+  the indexed data's Monte Carlo intensities stays well above zero to 2.1 Å.
+- MR (MOLREP from 4zix), REFMAC5: 2.1 Å, R_work/R_free 22.2/28.2 % (5uvj: 22.8/26.8 % at
+  2.05 Å). Cα r.m.s.d. 0.131 Å from 5uvj. B 39.8 against 34.9 Å², consistent with
+  weaker, less ordered crystals.
+- A crystal-volume distribution from φ_k (73 % below 100 µm³ after scaling the largest
+  to 10 µm).
+- Background, not the method, limited quality. They suggest lower-background carriers
+  (fixed targets, NaCMC, PEO, tape).
+
+### 5.4 Computing (Appendix B)
+
+One AWS r4.16xlarge (64 vCPU, 488 GB RAM). Data size 570 GB for the 120 574 frames at
+4 Å, 2.3 TB for 117 904 frames at 2 Å; the paper doesn't give the storage format. Time:
+41 h for the low-resolution reconstruction, 25 h for the high-resolution one and 68 h
+for CC* (two half reconstructions). The paper gives no N or orientation counts per
+frame, so its p·o rate can't be derived. Code: `github.com/tl578/EMC-for-SMX`, GPL-3,
+with a wiki tutorial.
+
+## 6. Ekeberg, Engblom & Liu (2014): EMC on GPU clusters
+
+- **Model**: Gaussian, not Poisson (eq. 2.2: (K/φ_jk − W_ij)²/2σ²), as used for the
+  Mimivirus data. φ is per (j, k) (eq. 2.6), and the M and C steps are fused with
+  normalisation deferred (eqs. 2.11–2.12).
+- **Dense pixels**: frames binned from 1024² to 64² or 128² (M_pix = 4096 or 16 384).
+  Tomograms are materialised for a chunk of orientations. The cost is
+  M_rot·M_data·M_pix·27 flops per iteration; no sparse photons.
+- **Kernels** (CUDA): expansion, probability (M_data × |chunk| blocks), slice update,
+  slice insertion, and a final division. P_jk is kept per orientation chunk and
+  normalised across GPUs by MPI all-reduces of the max and the sum.
+- **Distribution**: orientations split across GPUs. For large data a 2D grid also
+  splits frames ("fully distributed"). Efficiency is near-linear to 100 GPUs (Amdahl
+  serial fraction 0.1–1 %).
+- **Profile** on one GPU: E-step 55 %, φ update 25 %, compression 15 %, the rest small.
+- **Adaptive sampling**: raise the 600-cell order d by 1 when
+  L_n − L_{n−1} ≤ 0.01 |L_n|. From d = 5 to 12, 7342 s against 14 524 s for 60
+  iterations, ~2×.
+- **Speed**: 35–43 GFLOPS per GeForce GTX 680 (2012, 4 GB), about 1.4 % of its
+  single-precision peak, on up to 100 GPUs (32 nodes, QDR InfiniBand). The largest run
+  was 10⁴ frames × 16 384 pixels × 86 520 orientations at 91.6 s per iteration on 100
+  GPUs. That is 1.5·10¹¹ pixel-orientation evaluations per second, ~1.5·10⁹ per GPU.
+  Each evaluation covers a dense pixel, not a sparse photon.
 
