@@ -155,7 +155,108 @@ n_c = 0.4 n_f, N_p = 100.
   65 min per iteration, and the local stage on all 10⁶ takes 3.7 or 21 min. That
   schedule is feasible on one GH200, with lysozyme-like runs taking hours to a day.
   Taking the background out of the score (plan Decision 5) is a further speed-up, not a
-  requirement.
+  requirement. **Superseded for the normal case by the galileo census below.**
+
+### galileo: the normal case (2026-12-07)
+
+galileo (Decision 4 of the plan) is a 25 600-frame I24 collection, the size of a usual
+synchrotron SSX dataset: Eiger2 9M, λ = 0.7085 Å, P2₁2₁2₁, 54 × 94 × 100 Å, data in
+`~/galileo` (`~/data/galileo` links to it), cell and space group in its `galileo.yaml`.
+
+```bash
+quicken import ~/galileo/galileo_193.nxs        # in ~/data/emc_packet9/galileo/hits
+quicken screen ~/galileo/galileo_193.nxs output.table=galileo_screen.parquet
+target/release/examples/emc_census --nproc 64 --screen galileo_screen.parquet \
+    imported.expt galileo.csv galileo.json
+python tools/emc/census_budget.py galileo.csv galileo.json indexed.expt \
+    --a-max 100 --laue-order 4 --d-min 2.0 --d-global 4.0 --frames 25600
+```
+
+The census takes 23 s and `screen` 58 s. `indexed.expt` is `quicken index` on the
+5849 frames with ≥ 30 spots: 3343 index.
+
+| Class | Frames | Entries ≤ 4 Å, median | Entries ≤ 2 Å, median | Photons ≤ 2 Å, median | Multi-count entries |
+|---|---|---|---|---|---|
+| indexed | 3343 | 1 181 212 | 4 464 976 | 10 364 803 | 66.1 % |
+| hit, not indexed | 4860 | 1 180 378 | 4 452 650 | 10 280 156 | 65.7 % |
+| weak (1–29 spots) | 17 397 | 1 176 521 | 4 427 897 | 10 098 431 | 64.6 % |
+| blank (0 spots) | 0 | | | | |
+
+| d (Å) | ∞–10 | 10–6 | 6–4 | 4–3 | 3–2.5 | 2.5–2 | 2–1.75 | 1.75–1.5 | 1.5–1.25 |
+|---|---|---|---|---|---|---|---|---|---|
+| M_pix | 199 725 | 380 286 | 698 288 | 1 057 653 | 1 112 051 | 2 113 321 | 1 863 730 | 1 561 342 | 467 737 |
+| entries, mean | 183 380 | 349 573 | 643 010 | 950 428 | 880 994 | 1 394 947 | 953 068 | 682 796 | 193 044 |
+| entries / M_pix | 0.918 | 0.919 | 0.921 | 0.899 | 0.792 | 0.660 | 0.511 | 0.437 | 0.413 |
+
+- **The frames are dense, not sparse.** 90 % of the pixels to 3 Å are non-zero, and the
+  mean background is 1.36 counts per usable pixel (`screen`). There are 32× albion's
+  entries per hit and 5.5× lysozyme's. Every frame has at least one spot.
+- **The Bragg signal is a few per cent of the photons.** Indexed frames carry 2.6 %
+  more photons to 2 Å than weak ones.
+- **Spot widths** (`screen`, hits): median FWHM 2.0 px (radial 1.8, tangential 2.0),
+  7.6·10⁻⁴ Å⁻¹ at 3.8·10⁻⁴ Å⁻¹ per pixel. The plan's default patch radius,
+  r_p = 0.35/a_max = 0.0035 Å⁻¹, is 4.6× that FWHM.
+
+Budgets for all 25 600 frames at the packet 5 rates, today's score (every entry,
+every orientation searched), n_g = 38 at 4 Å, (n_c, n_f) = (76, 190) at 2 Å, |G| = 4:
+
+| Stage, per iteration | M_rot | Pairs | Time |
+|---|---|---|---|
+| global, n_g | 6.9·10⁵ | 2.1·10¹⁶ | 10 d |
+| local (n_c, n_f), N_p = 100 | 1.6·10³ per frame | 1.8·10¹⁴ | 2.1 h |
+| full-detector S_j at n_f | 8.6·10⁷ | 4.8·10¹⁴ | 2.9 h |
+| full-detector denominator at n_f | 8.6·10⁷ | 4.8·10¹⁴ | 2.2 h |
+
+Memory: photons 556 GiB in the sparse layout, model 401³ = 0.24 GiB per volume. The
+full-detector rows depend on the cell and d_min, not on the photons.
+
+**Extraction.** `emc_extract` keeps every frame in memory until it writes the store.
+On galileo to 2 Å it reached 303 GB resident in 3 min with 226 GB free, and was
+stopped. A 200-frame extract took 6.4 s, peaked at 11.6 GB and wrote 6.1 GB: 30 MB
+per frame on disk, against 5.6 MB for one byte per pixel.
+
+**Pixels inside the lattice patches** (`tools/emc/patch_footprint.py`, 6 random
+orientations, no mask):
+
+| d_min (Å) | r_p (Å⁻¹) | Pixels to d_min | In patches | Fraction | Reflections | Pixels per reflection |
+|---|---|---|---|---|---|---|
+| 4 | 0.0035 | 1 406 726 | 127 825 | 0.0909 | 714 | 179 |
+| 4 | 0.00175 | 1 406 726 | 16 096 | 0.0114 | 347 | 46 |
+| 4 | 0.001 | 1 406 726 | 3048 | 0.0022 | 199 | 15 |
+| 2 | 0.0035 | 6 059 042 | 548 410 | 0.0905 | 2806 | 195 |
+| 2 | 0.00175 | 6 059 042 | 68 019 | 0.0112 | 1380 | 49 |
+| 2 | 0.001 | 6 059 042 | 12 593 | 0.0021 | 780 | 16 |
+
+The fraction grows as r_p³: reflections ∝ r_p, pixels per reflection ∝ r_p². These
+are pixels whose own q lies within r_p. The model interpolates trilinearly, so W is
+non-zero wherever any of a pixel's 8 stencil voxels is free, and the voxel adds a
+margin. `--step` counts that way (3 orientations; 0.0025 Å⁻¹ is today's 0.25/a_max):
+
+| Voxel (Å⁻¹) | r_p (Å⁻¹) | Fraction to 4 Å | Fraction to 2 Å | Pixels per reflection, 2 Å |
+|---|---|---|---|---|
+| 0.0025 | 0.0035 | 0.322 | 0.322 | 384 |
+| 0.0025 | 0.00175 | 0.080 | 0.080 | 150 |
+| 0.0025 | 0.001 | 0.029 | 0.031 | 128 |
+| 0.001 | 0.00175 | 0.031 | 0.031 | 82 |
+| 0.001 | 0.001 | 0.0080 | 0.0080 | 33 |
+| 0.0005 | 0.00175 | 0.020 | 0.020 | 67 |
+| 0.0005 | 0.001 | 0.0049 | 0.0048 | 25 |
+
+On today's grid a patch-only pass saves 3–35×. With a voxel of about r_p/2 the saving
+approaches the r_p³ rate: 50× at r_p = 0.00175 Å⁻¹ (2.3× the spot FWHM) and 200× at
+0.001 Å⁻¹. A dense grid at 0.0005 Å⁻¹ would be ~2000³ voxels (32 GB per f32 volume);
+patch storage holds ~30 voxels per reflection at r_p = 0.001 Å⁻¹. At a 0.0005 Å⁻¹
+voxel and r_p = 0.00175 Å⁻¹, the per-iteration times above become about 4.8 h global
+over every frame, 2.5 min local, and 3.5 and 2.6 min for S_j and the denominator. At
+r_p = 0.001 Å⁻¹: 1.2 h, 37 s, 51 s and 39 s. Both assume a pixel in a patch costs what
+a scored entry costs today. The radial width of the patches (Ewald offset, mosaicity,
+cell spread × |q|) is not visible on the detector and is not yet measured.
+
+**Go/no-go: no-go for today's design on the normal case.** The sparse store does not
+fit, and a global iteration takes days. A background-free score and patch-only
+detector passes on a patch-stored model with voxels finer than the spots, with a dense
+compressed store, bring every stage to minutes or about an hour. The plan now makes
+them the core design.
 
 ## Packet 1: sparse frames and detector table (2026-12-07)
 

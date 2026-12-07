@@ -22,6 +22,13 @@ photons without orienting any single frame, so the data can include crystals sma
 indexing allows, or, at fixed crystal size, fewer frames and lower dose. [Lan] showed
 2.27 Å from frames that mostly had < 20 peaks.
 
+The design target is the normal synchrotron SSX collection, measured on galileo
+(Decision 4): ~25 000 frames, a 100 Å cell, and ~10⁷ photons per frame, nearly all
+background, with 90 % of pixels non-zero to 3 Å
+([census](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)). Such frames are
+dense, not sparse. The Bragg photons sit in a small part of each frame, so the design
+only does per-orientation work inside the lattice patches (Decision 8).
+
 ## Command and scope
 
 ```bash
@@ -88,15 +95,23 @@ the tolerances in Design §Numerics.
 
 ## Design
 
-### Inputs: sparse frames and the detector table
+### Inputs: frames and the detector table
 
 - Read frames through the existing ingest pipeline ([ingest](ingest.md)). For each frame,
-  keep non-zero pixels inside the mask and the resolution limits as (pixel index, count):
-  a `u32` list for single photons and a (`u32`, `u32`) list for multiple counts (the
-  layout of [L&E] §VIII A and Dragonfly; the store is
-  [formats §8](formats.md#8-emc-frame-store-quicken-emc)). Eiger data are already photon counts. A
-  thresholded, gain-quantised path as in [Lan] can be added for integrating detectors
-  later.
+  keep the counts of the usable pixels inside the mask and the resolution limits.
+  Eiger data are already photon counts. A thresholded, gain-quantised path as in [Lan]
+  can be added for integrating detectors later.
+- **Two layouts.** *Sparse*: non-zero pixels as (pixel index, count), a `u32` list for
+  single photons and a (`u32`, `u32`) list for multiple counts (the layout of [L&E]
+  §VIII A and Dragonfly; [formats §8](formats.md#8-emc-frame-store-quicken-emc)). It
+  suits frames with a few per cent of pixels non-zero (albion). *Dense* (packet 11):
+  one count per usable pixel in detector-table order, compressed per frame and shell.
+  It suits the normal case, where most pixels are non-zero: galileo takes 30 MB per
+  frame sparse and 5.6 MB at one byte per pixel before compression. The background-free
+  score reads a frame's count at any pixel, which the dense layout gives directly.
+- **Extraction streams.** Frames are written to the store as they are processed, with
+  bounded memory and progress logging. Today's extractor holds every frame until the
+  end, which does not fit for galileo ([parity](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)).
 - **Detector table**: one entry per usable pixel. q_i = s1_i − s0 at the pixel centre
   from the `dx2rs` detector and beam models, in the crystal-frame grid units of the
   model. Multi-panel detectors give a table of the same form; packet 1 builds it for
@@ -111,7 +126,7 @@ the tolerances in Design §Numerics.
   iterated with outlier pixels excluded, an outlier being a count ≥ the Poisson quantile
   K_ε of the current b (ε = 10⁻⁵), until b_k converges. It is stored per frame as a short
   profile (one value per |q| bin), not per pixel, and computed in the same pass as the
-  sparse store. No blank frames are needed.
+  frame store. No blank frames are needed.
 - **Candidate peaks**: the same pass groups each frame's outlier pixels into clusters
   (8-connected). Clusters of 2–200 pixels are candidate peaks (their centroids are
   kept); larger ones are masked for that frame. [Lan18] used 2–10 on 172 µm pixels;
@@ -182,17 +197,25 @@ the tolerances in Design §Numerics.
 - **Lattice-restricted W** ([Lan18]): voxels within r_p of a predicted reciprocal-lattice
   point (from the required cell) are free; all others are held at zero throughout.
   Diffuse scatter off the lattice is left to b_ik or lost. r_p is a parameter set from
-  the peak width, and packet 3 measures its effect.
-- Storage: a dense f32 grid in the crystal frame with the restriction as a mask. Voxel
-  ≈ 1/(4·a_max), half-width q_max/voxel (emc.md §3.4): 317³ for HEWL at 2 Å, 801³ for a
-  200 Å cell. Friedel and Laue symmetry are imposed in C.
+  the peak width, and packet 3 measures its effect. The per-orientation cost of the
+  score and of the detector passes grows as r_p³ (Budgets), so r_p comes from the
+  measured spot size, not from the cell: galileo's spots have a 7.6·10⁻⁴ Å⁻¹ FWHM
+  against a 0.0035 Å⁻¹ default of 0.35/a_max. Packet 12 sets it from the indexed hits,
+  growing with |q| for cell spread as the candidate radius does. Trilinear
+  interpolation adds a voxel's margin to every patch, so the voxel must be finer than
+  r_p (about r_p/2) for the saving to follow r_p³. Today's 0.25/a_max voxel
+  (0.0025 Å⁻¹ on galileo) is larger than the spots and leaves 8–32 % of the pixels
+  in patches ([parity](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)).
+- Storage (packets 3–7): a dense f32 grid in the crystal frame with the restriction as
+  a mask. Voxel ≈ 1/(4·a_max), half-width q_max/voxel (emc.md §3.4): 317³ for HEWL at
+  2 Å, 801³ for a 200 Å cell. Friedel and Laue symmetry are imposed in C. Packet 12
+  replaces it with patch storage at a finer voxel (below).
 - **Seed** ([Lan] §2.4.2): Gaussian peaks of random height at every predicted hkl. With
   a seed MTZ, use its intensities as the heights instead. A stage at higher resolution
   reseeds outside the previous stage's limit and keeps its map inside it ([Lan18] §3.2.2).
-- **Patch storage** (packet 10): store only the patches around each hkl instead of the
-  masked dense grid. This cuts memory for large cells. With the restriction, S_j can also
-  be computed from the reflections near the Ewald sphere instead of every pixel (Risks,
-  "Full-detector passes").
+- **Patch storage** (packet 12): store only the voxels within r_p of each hkl instead
+  of the masked dense grid. A dense grid at galileo's 0.0005 Å⁻¹ voxel would be ~2000³
+  (32 GB per volume); its patches hold ~30 voxels per reflection at r_p = 0.001 Å⁻¹.
 
 ### The iteration
 
@@ -203,15 +226,31 @@ What packet 3 implements, with its departures from the papers marked:
    where S_j = Σ_i c_i W(R_j q_i) runs over all usable pixels; Σ_i b_ik is the same for
    every j and is dropped. S_j is frame-independent: one full-detector pass per
    orientation per iteration. A photon whose R_j q_i misses every lattice patch adds
-   K_ik log b_ik, again the same for every j. The reflection-driven score that skips
-   those photons (Risks, "Photons per frame") is a packet 5 option, not the reference.
+   K_ik log b_ik, again the same for every j.
+   - **Background-free form** (Decision 8, packet 12). Subtracting the j-independent
+     Σ_i K_ik log b_ik gives the same posterior from
+     L_jk = log w_j + Σ_{i∈patches(j)} K_ik log(1 + c_i φ_k W(R_j q_i)/b_ik) − φ_k S_j,
+     a sum over the pixels inside orientation j's patches only. A pixel counts as
+     inside when its interpolation stencil touches a free voxel: within r_p plus one
+     voxel diagonal of a lattice point. This is exact algebra on the lattice-restricted
+     model: no new background model, no orientation prior,
+     and the same orientations are searched. Blank and weak frames are scored as every
+     other frame, since the patches come from the model's lattice rotated by R_j, not
+     from the frame. Pixels in a patch with zero counts add nothing, and S_j sums over
+     the same patch pixels. The kernel walks the reflections predicted for orientation
+     j and reads the frame's counts at their pixels. Its cost is the patch fraction of
+     the detector (0.5–32 % on galileo, set by r_p and the voxel), not the photon
+     count. The full sum stays the scalar reference.
 2. **Scale.** A per-frame scale φ_k ≥ 0 models illuminated crystal volume and flux;
    [L&E] has none. With a background term it has no closed form. As in [Lan18] (eq. 8),
    it is updated in alternation with W, by a line search on a convex 1D function of each
    frame. It starts from the frame's mean candidate-peak excess over b, and is held
    fixed for the first iterations of a stage. The profiled φ = N_k/S_j of the earlier
    plan assumed no background and is dropped. Frames converging to φ_k = 0 are
-   crystal-free ([Lan18] rejected 2142 such frames).
+   crystal-free ([Lan18] rejected 2142 such frames). Each step of the line search sums
+   over (retained orientations) × (photons with W > 0). That sum runs on the host
+   today, and on albion a single iteration of it took minutes on a few cores while
+   the GPU idled. Packet 12 restricts it to patch pixels and moves it to the GPU.
 3. **Posterior.** Per frame, keep a running maximum and normalise with log-sum-exp.
    Keep only entries with L_jk − max_j L ≥ log ε_p ([Lan] Appendix A, eq. 9). The
    result is a sparse P with N_p entries per frame. A temperature β ≤ 1 multiplies
@@ -248,7 +287,7 @@ What packet 3 implements, with its departures from the papers marked:
    search only those. The model is built from them first. Frames without candidates join
    once it has converged, with a full search at the stage's n, against a model that is
    now good. On a large collection, a frame subset can do that first full search
-   (Budgets). Our frames carry 10⁵–10⁶ photons, far above
+   (Budgets). Our frames carry 10⁵–10⁷ photons, far above
    Dragonfly's 2.8·10⁴ high-fluence case, so a β schedule is expected to be needed:
    frames collapsing onto too few orientations is the failure it prevents. The lattice
    seed may make it unnecessary, and packet 4 tests both.
@@ -287,8 +326,14 @@ is the scalar reference and runs small problems, including on the Mac.
   frame tile at a time and overlaps page-locked LPDDR transfers with scoring on a
   separate CUDA stream. The numerator splat uses the same device tile. The model,
   detector table, numerator, denominator and S_j stay in HBM through the iteration.
-  The implementation reads the HDF5 store before packing. Direct streaming from
-  an on-disk packed store is future work for collections beyond LPDDR capacity.
+  The implementation reads the HDF5 store before packing. Packet 11 replaces this with
+  the dense compressed store streamed from disk: galileo's 25 600 frames to 2 Å are
+  ~140 GB at one byte per pixel, less once entropy-coded (~2 bits per count at a mean
+  of 1.4).
+- **Patch kernels** (packet 12). The background-free score, S_j and the denominator
+  over patch pixels only, and the scale line search on the device. For each
+  orientation, the predicted reflections near the Ewald sphere and their pixel
+  footprints are computed on the fly and shared by every frame in the tile.
 
 ### Numerics
 
@@ -354,6 +399,8 @@ uses the following work estimates. [Census tables](quicken-emc-parity.md#packet-
 | albion-like frames, 10⁶ of them | as albion | 5.5·10¹⁵ ≈ 2.8 d | 2.2·10¹⁴ ≈ 2.7 h | 2.6·10¹³ ≈ 9.6 min | photons 527 GiB, P 12 GiB |
 | lysozyme-like frames, 10⁶ of them | as lysozyme | 1.6·10¹⁷ ≈ 81 d | 1.3·10¹⁵ ≈ 16 h | 1.3·10¹⁴ ≈ 48 min | photons 3.1 TiB, P 12 GiB |
 | 200 Å cell, 2 Å, order 4, 10⁶ frames | — | global only at low n | ≈ HEWL's if n_c and n_f scale together | 6.9·10¹⁵ ≈ 43 h | model 2 GB/volume |
+| **galileo, the normal case**: 25 600 frames, 100 Å, 222, global at 4 Å (n_g = 38), (n_c, n_f) = (76, 190) | 1.2·10⁶ to 4 Å / 4.4·10⁶ | 2.1·10¹⁶ ≈ 10 d | 1.8·10¹⁴ ≈ 2.1 h | 4.8·10¹⁴ ≈ 2.9 h | photons 556 GiB sparse, ~140 GB dense |
+| galileo, patch-only (r_p = 0.00175 Å⁻¹, voxel 0.0005 Å⁻¹, 2.0 % of pixels) | — | ≈ 4.8 h | ≈ 2.5 min | ≈ 3.5 min | as above; model patches |
 
 The full-detector column assumes every orientation is scored. The denominator adds
 about 74% of the S_j time if every orientation has exposure. Restricted searches
@@ -366,13 +413,24 @@ global subset at 4 Å projects to about 1.8 h for albion-like frames or 47 h for
 lysozyme-like frames, using the census's reduced-resolution work. Candidate-restricted
 searches and periodic rescans determine the actual cost.
 
+The galileo rows set the design. With every entry scored, its global stage takes
+days, and the detector passes at n_f take hours because the cell is large, whatever
+the photon count. Patch-only work divides all four columns by the fraction of pixels
+inside the lattice patches. With a voxel finer than the patch, that fraction grows as
+r_p³: 12 % at the 0.0035 Å⁻¹ default, 2.0 % at 0.00175 Å⁻¹ and 0.5 % at 0.001 Å⁻¹
+for a 0.0005 Å⁻¹ voxel. At r_p = 0.001 Å⁻¹ the global iteration takes about 1.2 h
+([parity](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)). The patch rows
+assume a pixel in a patch costs what a scored entry costs today. Packet 12 measures
+the real rate.
+
 ## Machine: one GH200, two or many
 
 - **Start on one GH200** (this machine), planning for its whole GPU: 96 GB HBM
   (Decision 6; the 8 GiB free during packet 0 was other users' temporary load). The
-  detector and dense grids for the datasets in hand fit in HBM. Photon tiles stream
-  from LPDDR5X. Collections beyond LPDDR capacity need sharding or an on-disk reader.
-  Packet 10's lattice-sparse model is intended to reduce the expensive fine-grid sweeps.
+  detector and dense grids for the datasets in hand fit in HBM. Frame tiles stream
+  from LPDDR5X or, for a galileo-sized collection, from the on-disk dense store
+  (packet 11). Patch-only detector passes (packet 12) remove the expensive
+  fine-grid sweeps.
 - **A second GH200 helps only with wall time.** Frame sharding gives close to 2×, and
   NVLink is not needed (one model-sized all-reduce per iteration). The goal is "as fast
   as possible, and scales when needed" (decided 2026-12-07). Multi-rank support is
@@ -388,7 +446,7 @@ searches and periodic rescans determine the actual cost.
 
 | Packet | Deliverable | Completion check |
 |---|---|---|
-| **0. Feasibility census** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)) | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
+| **0. Feasibility census** (done 2026-12-07 for albion and lysozyme, [parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07); galileo the same day, [record](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)) | CPU only, existing readers. For albion and galileo (Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
 | **1. Sparse frames and detector table** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-1-sparse-frames-and-detector-table-2026-12-07)) | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout). Detector table with q_i, c_i, mask and per-shell ordering. Per-frame radial background b_k by [Lan18]'s iterated outlier rejection, and candidate peaks, in the same pass. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. On synthetic frames with a known radial background, b_k recovered within its Poisson error. On albion, DIALS' indexed spots are among the candidate peaks (recall recorded). |
 | **2. Rotation sampling** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-2-rotation-sampling-2026-12-07); exact zones for groups without 4- or 6-fold axes only) | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. Candidate orientations per frame: candidate peaks matched against the lattice, with a calibrated local-refinement pass (needs packet 1's peaks). | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. On albion's DIALS-indexed frames, the fraction whose DIALS orientation (modulo the Laue group) lies within δθ of a candidate, and the candidates per frame, recorded against r_p. |
 | **3. Scalar reference EMC + synthetic generator** ([parity record](quicken-emc-parity.md#packet-3-scalar-reference-and-synthetic-generator)) | CPU (rayon over frames), f32 with the shared software log/exp: score with the background term, per-frame scale by line search (alternating with W), sparse posterior with temperature β, lattice-restricted fused update with the expected photon split, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Expected-split update vs [Lan18]'s per-tomogram line search: map CC and weak-intensity bias recorded. Synthetic frames carry a radial background 10–100× the Bragg photons (as albion and [Lan18]). On a synthetic P4₃2₁2 crystal (an inexact zone), orientation recovery and map CC for frames whose true orientation lies within δθ of the zone boundary against the rest: if they differ, boundary weights get a Monte Carlo correction, then a sampling exact for 4-fold groups (cubochoric) is considered ([parity, packet 2](quicken-emc-parity.md#zone-weights-monte-carlo)). |
@@ -396,12 +454,15 @@ searches and periodic rescans determine the actual cost.
 | **5. GPU kernels** ([parity record](quicken-emc-parity.md#packet-5-gpu-kernels)) | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** ([parity record](quicken-emc-parity.md#packet-6-seeding-cell-and-priors)) | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
 | **7. Outputs** ([parity record](quicken-emc-parity.md#packet-7-map-integration-and-conventional-integration)) | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
-| **9. Real-data acceptance** | Full runs on albion and the larger collection: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). |
-| **10. Model extensions** (follow-on, by need) | A fixed per-pixel background term B_i (detector-frame structure the radial b_k misses), from `screen`'s blank frames; a "no crystal" class in the posterior to soft-reject blanks; patch storage of W with S_j from the reflections; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
+| **11. Dense frame store** | Streaming extraction with bounded memory and progress: frames go to disk as they are done. A dense layout, one count per usable pixel in detector-table order, compressed per frame and resolution shell, chosen per store when most pixels are non-zero. The CUDA path streams compressed tiles from disk or LPDDR. Format in `docs/formats.md`. | Round trip: counts equal the image over the mask, frame by frame. On galileo, all 25 600 frames to 2 Å extracted with peak memory independent of the frame count, store size and extraction time recorded. One iteration on albion within the §Numerics tolerances of the sparse store. |
+| **12. Patch-only work** | r_p from the indexed hits' spot size, growing with \|q\|. Patch storage of W with a voxel of about r_p/2. The background-free score (The iteration, 1) over the pixels in each orientation's lattice patches, S_j and the denominator over the same pixels, and the scale line search on the GPU over patch pixels. The full sum stays the scalar reference. | One iteration within the §Numerics tolerances of the full score on packet 3's fixtures and on albion. Patch fraction and measured pixel rate recorded on galileo, and the Budgets rows updated. A galileo global iteration on a frame subset, timed. |
+| **9. Real-data acceptance** | Full runs on galileo (the normal case) and albion: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). On galileo, whether the 17 397 weak frames add completeness or CC½ beyond the 3343 indexed hits. |
+| **10. Model extensions** (follow-on, by need) | A fixed per-pixel background term B_i (detector-frame structure the radial b_k misses); a "no crystal" class in the posterior to soft-reject blanks; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
 
 Packets 1 and 2 can run in parallel. Packet 3 needs both. Packets 4 and 5 need 3.
-Packets 6 and 7 need 4. Packet 9 uses the single-GPU kernels and outputs from
-packets 5–7. Packet 0 comes first and can change the plan's sizes.
+Packets 6 and 7 need 4. Packets 11 and 12 can run in parallel after 5. Packet 9 uses
+the outputs of packets 5–7, 11 and 12. Packet 0 comes first and can change the plan's
+sizes; its galileo census (2026-12-07) added packets 11 and 12.
 
 For the conventional integration check in packet 9, count weak frames with a
 sharp EMC MAP orientation, frames with enough assigned strong spots for profile
@@ -432,51 +493,23 @@ map-to-MTZ path already uses these photons independently of still integration.
 ## Risks
 
 - **Photons per frame** (measured by packet 0). [Lan] had 3000 per frame, with 90 %
-  background. albion has 1.4·10⁵ non-zero pixels per frame to 2 Å, of which blank
-  frames alone give 5.8·10⁴; lysozyme_ssx_25keV has 8·10⁵. The score's cost is linear
-  in N. At 10⁶ frames the unrestricted global score alone projects to 2.8 d for
-  albion-like frames or 81 d for lysozyme-like frames on one GH200 (Budgets).
-  Mitigations, in order:
-  - a global stage on a frame subset at lower resolution, then the local stage on every
-    frame ([L&E]'s coarse-to-fine; Budgets);
-  - resolution and shell cuts for the global stages (albion at 4 Å instead of 3 Å:
-    about 2.8 d → 18 h per global iteration at 10⁶ frames);
-  - excluding the water-ring band from the global search;
-  - **background out of the score.** Model the expected count as
-    c_i(φ_k W(R_j q_i) + b_k B_i), with B_i the per-pixel background in the detector
-    frame (from `screen`'s blank frames, packet 10). Then
-    log(φW + bB) = log(bB) + log(1 + φW/(bB)). The first term is the same for every
-    orientation and drops out of P_jk. With a lattice-sparse W (zero away from the
-    peaks), the second term is non-zero only for photons inside a predicted spot's
-    footprint in orientation j. So the score can run over the reflections predicted for
-    each orientation, looking up the frame's photons in their footprints, instead of over
-    every photon. Its cost then scales with the photons near spots, not with N.
-    It needs no orientation prior. The factorisation is exact algebra, applied to every
-    orientation the stage samples, the same set as now. The spots come from the
-    model's lattice rotated by R_j, not from the frame, so blank and weak frames are
-    scored as every other frame is. It does need three things. B_i comes from blank
-    frames, or, without any (lysozyme), from the per-pixel median over all frames, since
-    Bragg photons rarely land on the same pixel twice. b_k comes from the frame's total
-    counts. And W must be lattice-sparse, which the required cell makes possible. The
-    likelihood is unchanged when W is exactly zero off the patches; diffuse scatter off
-    the lattice is then either in B or lost. A bonus: a blank frame fits φ_k ≈ 0, which
-    is packet 10's "no crystal" class almost free. It reduces compute, not storage:
-    every photon can fall in some orientation's footprint, so all are kept. The cost
-    per (j, k) is (spots predicted) × (footprint pixels) × (occupancy, 2–17 %). The
-    number of spots predicted per orientation depends on the peak width and is not yet
-    measured. The lookup of a frame's photons by pixel is the kernel's hard part. One
-    layout keeps a tile of frames as dense per-pixel bitmaps (1.2 MB per frame), so
-    that a spot's footprint is a coalesced gather across the tile.
-    Decision 5 adopted [Lan18]'s model (background term, lattice-restricted W) as the
-    core design. This reflection-driven score built on it remains a packet 5 option.
-- **Full-detector passes.** S_j and the denominator cost M_rot × M_pix per iteration.
-  On a 16M detector they, not the data term, dominate the local stage (Budgets).
-  Options:
-  - binned pixels for these two terms only (exact if peaks span several bins);
-  - reusing S_j between late iterations, when W hardly changes;
-  - the lattice-sparse model, where S_j is a sum over reflections near the Ewald sphere.
-  Packet 5 measured the direct detector passes. Binning, reuse and reflection-driven
-  traversal remain candidates for reducing that cost.
+  background. albion has 1.4·10⁵ non-zero pixels per frame to 2 Å, lysozyme_ssx_25keV
+  8·10⁵, and galileo, the normal case, 4.4·10⁶ (10⁷ photons). A score over every
+  photon costs days per global iteration on galileo (Budgets). The patch-only score
+  (Decision 8) makes the cost independent of the photons. What remains:
+  - **r_p and the voxel.** The cost grows as r_p³ once the voxel is finer than r_p.
+    Too small a radius cuts off the peaks' radial
+    extent (Ewald offset, mosaicity, cell spread × |q|), which the detector does not
+    show. Packet 12 sets it from the indexed hits and checks completeness of the map's
+    peaks against a larger radius.
+  - **A global stage on every frame** still takes hours. A frame subset at lower
+    resolution, then the local stage on every frame ([L&E]'s coarse-to-fine), and
+    spot-matched candidates for frames with ≥ 3 peaks, cut it further.
+  - **The water-ring band** can be excluded from the global search.
+- **Full-detector passes.** S_j and the denominator cost M_rot × M_pix per iteration,
+  whatever the photon count. For galileo's 100 Å cell at 2 Å (M_rot = 8.6·10⁷ at n_f)
+  they take hours. Over patch pixels only (packet 12) they take minutes. Reusing S_j
+  between late iterations, when W hardly changes, is a further option.
 - **Non-isomorphism and partiality.** Per-frame cell variation smears high-resolution
   peaks in one model. Ewald-sphere point sampling of a voxel model approximates
   partiality. Watch it in packet 9's high-resolution CC½. A per-frame cell is out of
@@ -501,20 +534,26 @@ map-to-MTZ path already uses these photons independently of still integration.
    (`.expt`) for the normal integrate/scale/merge pipeline.
 3. **Speed** (2026-12-07): no fixed wall-time budget: as fast as possible, scaling to
    more GPUs when needed. See [Future improvements](#future-improvements) for multi-rank support.
-4. **The second dataset** (open, to choose later): a larger, sparse (low-dose or
-   small-crystal) Diamond SSX collection with a known structure, beyond albion's 1600
-   frames. Until then, packets 0 and 9 use albion only. Packet 0 also measured the
-   public `lysozyme_ssx_25keV` (HEWL, I24, 1000 frames, 41 indexed): small, but a
-   known structure with mostly unindexable hits.
+4. **The second dataset** (2026-12-07): galileo, a 25 600-frame I24 collection
+   (P2₁2₁2₁, 54 × 94 × 100 Å). It is the normal synchrotron SSX case, and the
+   minimum useful size, not a large or extreme one. Its frames are dense (Inputs).
+   Packet 0 also measured the public `lysozyme_ssx_25keV` (HEWL, I24, 1000 frames,
+   41 indexed): small, but a known structure with mostly unindexable hits.
 5. **Background in the model** (2026-12-07): [Lan18]'s model is the core design from
    packet 3: a per-frame radial background b_ik in the expected count, and W restricted
    to patches of radius r_p around the reciprocal-lattice points (Design, Model and
    The iteration). It has precedent on real serial data with heavy background
-   (emc.md §5). The reflection-driven score that skips photons outside the patches
-   (Risks, "Photons per frame") is a packet 5 option, not the reference.
+   (emc.md §5). Decision 8 builds the production score on it.
 6. **The whole GPU** (2026-12-07): plan for the GH200's full 96 GB HBM. The 8 GiB free
    during packet 0 was other users' temporary load.
 7. **Candidate orientations** (2026-12-07): both. Frames with spot-matched candidate
    orientations ([Lan18]) search only those in the global stage. Frames without any are
    kept, not dropped, and get the full search once the model has converged, on a frame
    subset if the collection is large (Design, Rotation sampling; Schedule).
+8. **Patch-only work** (2026-12-07, after the galileo census): the production score,
+   S_j, the denominator and the scale fit run over the pixels inside each orientation's
+   lattice patches only, on a patch-stored model with voxels finer than the spots
+   (The iteration; Model; packet 12), and frames are kept in a dense
+   compressed store when most pixels are non-zero (packet 11). The full sums remain
+   the scalar reference. This replaces "a packet 5 option": without it the normal case
+   takes days per global iteration.
