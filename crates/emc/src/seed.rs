@@ -21,6 +21,23 @@ pub fn from_cell(
     seed: u64,
     mtz: Option<(&Path, &str)>,
 ) -> Result<Model, String> {
+    from_cell_with_step(cell, group, d_min, radius, sigma, None, seed, mtz)
+}
+
+/// [`from_cell`] on a grid with the given voxel (Å⁻¹), or
+/// [`Model::default_step`].
+#[allow(clippy::too_many_arguments)]
+pub fn from_cell_with_step(
+    cell: [f64; 6],
+    group: &SpaceGroup,
+    d_min: f64,
+    radius: f64,
+    sigma: f64,
+    step: Option<f64>,
+    seed: u64,
+    mtz: Option<(&Path, &str)>,
+) -> Result<Model, String> {
+    let step = step.unwrap_or_else(|| Model::default_step(cell));
     let rotations = laue_rotations(group, &b_matrix(cell)?)?;
     let mut expanded = BTreeMap::<_, (f64, usize)>::new();
     if let Some((path, label)) = mtz {
@@ -49,7 +66,7 @@ pub fn from_cell(
         quicken_index::scale_asu::entry(&group.hall).ok_or("space group has no reciprocal ASU")?;
     let mut rng = Rng::new(seed);
     let mut random = BTreeMap::new();
-    Model::gaussian_with(cell, d_min, radius, sigma, &rotations, |h| {
+    Model::gaussian_with(cell, d_min, radius, sigma, step, &rotations, |h| {
         if group.is_absent(h) {
             return 0.;
         }

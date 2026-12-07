@@ -33,7 +33,8 @@ impl Model {
         heights: &BTreeMap<[i32; 3], f32>,
     ) -> Result<Self, String> {
         let mut rng = Rng::new(seed);
-        Self::gaussian_with(cell, d_min, radius, sigma, group, |hkl| {
+        let step = Self::default_step(cell);
+        Self::gaussian_with(cell, d_min, radius, sigma, step, group, |hkl| {
             heights
                 .get(&hkl)
                 .copied()
@@ -41,16 +42,24 @@ impl Model {
         })
     }
 
+    /// The default voxel, a quarter of the shortest reciprocal-lattice spacing
+    /// (emc.md §3.4).
+    pub fn default_step(cell: [f64; 6]) -> f64 {
+        0.25 / cell[0].max(cell[1]).max(cell[2])
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn gaussian_with(
         cell: [f64; 6],
         d_min: f64,
         radius: f64,
         sigma: f64,
+        step: f64,
         group: &[Quat],
         mut height: impl FnMut([i32; 3]) -> f32,
     ) -> Result<Self, String> {
         if cell.iter().any(|x| !x.is_finite())
-            || [d_min, radius, sigma]
+            || [d_min, radius, sigma, step]
                 .iter()
                 .any(|x| !x.is_finite() || *x <= 0.0)
             || group.is_empty()
@@ -59,7 +68,6 @@ impl Model {
         }
         let b = b_matrix(cell)?;
         let inverse = inverse(&b).ok_or("singular reciprocal cell")?;
-        let step = 0.25 / cell[0].max(cell[1]).max(cell[2]);
         let half = ((1.0 / d_min + radius) / step).ceil() as usize;
         let side = half
             .checked_mul(2)
