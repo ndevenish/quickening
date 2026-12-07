@@ -372,8 +372,14 @@ fn cuda_schedule_check(
         },
         None,
     )?;
+    let packed = quicken_emc::cuda::PackedFrameStore::new(data.store.clone())?;
+    let entries = data.store.frames.iter().map(|f| f.entries()).sum::<usize>();
+    println!(
+        "Packed host photons: {:.2} bytes per entry",
+        packed.photon_bytes() as f64 / entries as f64
+    );
     let start = Instant::now();
-    while run.step_cuda(&data.store, &cuda)? {}
+    while run.step_cuda_packed(&packed, &cuda)? {}
     println!("CUDA schedule: {:.3} s", start.elapsed().as_secs_f64());
     report("CUDA schedule", &run, truth, data)?;
     Ok(())

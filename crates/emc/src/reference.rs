@@ -120,16 +120,23 @@ impl Problem<'_> {
         let end = self.pixels as u32;
         let ones = &f.ones[..f.ones.partition_point(|&i| i < end)];
         let multi = f.multi.partition_point(|&i| i < end);
+        let counts = ones.iter().map(|&i| (i, 1)).chain(
+            f.multi[..multi]
+                .iter()
+                .copied()
+                .zip(f.multi_count.iter().copied()),
+        );
+        self.frame_from_counts(f, counts)
+    }
+
+    pub(crate) fn frame_from_counts(
+        &self,
+        f: &SparseFrame,
+        counts: impl Iterator<Item = (u32, u32)>,
+    ) -> FrameData {
+        let end = self.pixels as u32;
         let masked = &f.masked[..f.masked.partition_point(|&i| i < end)];
-        let photons = ones
-            .iter()
-            .map(|&i| (i, 1))
-            .chain(
-                f.multi[..multi]
-                    .iter()
-                    .copied()
-                    .zip(f.multi_count.iter().copied()),
-            )
+        let photons = counts
             .filter(|&(i, _)| masked.binary_search(&i).is_err())
             .map(|(i, count)| {
                 (
@@ -425,7 +432,7 @@ pub(crate) enum Pass {
 pub(crate) struct Execution<'a> {
     pub pass: Pass,
     #[cfg(feature = "cuda")]
-    pub cuda: Option<&'a crate::cuda::Cuda>,
+    pub cuda: Option<crate::cuda::StreamFrames<'a>>,
     #[cfg(not(feature = "cuda"))]
     lifetime: std::marker::PhantomData<&'a ()>,
 }
@@ -433,7 +440,7 @@ pub(crate) struct Execution<'a> {
 impl<'a> Execution<'a> {
     pub(crate) fn new(
         pass: Pass,
-        #[cfg(feature = "cuda")] cuda: Option<&'a crate::cuda::Cuda>,
+        #[cfg(feature = "cuda")] cuda: Option<crate::cuda::StreamFrames<'a>>,
     ) -> Self {
         Self {
             pass,
@@ -503,7 +510,7 @@ pub(crate) fn run(
         }
     }
     #[cfg(feature = "cuda")]
-    if let Some(cuda) = execution.cuda {
+    if let Some(stream) = execution.cuda {
         let problem = Problem {
             model,
             store,
@@ -513,7 +520,7 @@ pub(crate) fn run(
             options,
         };
         let (volumes, scored) =
-            cuda.run(problem, &sampling.weights, fits, searches, &needed, pass)?;
+            stream.run(problem, &sampling.weights, fits, searches, &needed, pass)?;
         return Ok(finish(
             model,
             options,
@@ -742,7 +749,7 @@ pub(crate) fn compress_with(
     sampling: &Sampling,
     fits: &[FrameFit],
     d_min: f64,
-    #[cfg(feature = "cuda")] cuda: Option<&crate::cuda::Cuda>,
+    #[cfg(feature = "cuda")] cuda: Option<crate::cuda::StreamFrames<'_>>,
 ) -> Result<f64, String> {
     let mut fits = fits.to_vec();
     let searches: Vec<_> = fits
@@ -804,11 +811,11 @@ mod tests {
             crate::cuda::ScoreMode::Materialized,
         ] {
             let cuda = crate::cuda::Cuda::new(0).unwrap().with_score_mode(mode);
-            fixed_point(Some(&cuda));
+            fixed_point(Some(crate::cuda::StreamFrames::new(&cuda)));
         }
     }
 
-    fn fixed_point(#[cfg(feature = "cuda")] cuda: Option<&crate::cuda::Cuda>) {
+    fn fixed_point(#[cfg(feature = "cuda")] cuda: Option<crate::cuda::StreamFrames<'_>>) {
         let model = Model::gaussian(
             [10., 10., 10., 90., 90., 90.],
             4.,

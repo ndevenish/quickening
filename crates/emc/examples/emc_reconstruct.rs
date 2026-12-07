@@ -44,7 +44,7 @@ fn run() -> Result<(), String> {
         _ => return Err("usage: emc_reconstruct [--cuda] FRAMES.h5 STATE.h5 [CONFIG.json]".into()),
     };
     let store = FrameStore::read(store_path)?;
-    let mut reconstruction = if let Some(config) = args.get(2) {
+    let reconstruction = if let Some(config) = args.get(2) {
         let json = std::fs::read(config).map_err(|e| e.to_string())?;
         let config: Config = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
         let group = SpaceGroup::from_name(&config.space_group)?;
@@ -88,13 +88,21 @@ fn run() -> Result<(), String> {
     } else {
         Reconstruction::load(state_path, &store)?
     };
-    let step = |run: &mut Reconstruction| {
-        #[cfg(feature = "cuda")]
-        if let Some(cuda) = &cuda {
-            return run.step_cuda(&store, cuda);
-        }
-        run.step(&store)
-    };
+    #[cfg(feature = "cuda")]
+    if let Some(cuda) = cuda {
+        let store = quicken_emc::cuda::PackedFrameStore::new(store)?;
+        return run_steps(reconstruction, state_path, |run| {
+            run.step_cuda_packed(&store, &cuda)
+        });
+    }
+    run_steps(reconstruction, state_path, |run| run.step(&store))
+}
+
+fn run_steps(
+    mut reconstruction: Reconstruction,
+    state_path: &Path,
+    mut step: impl FnMut(&mut Reconstruction) -> Result<bool, String>,
+) -> Result<(), String> {
     while step(&mut reconstruction)? {
         reconstruction.save(state_path)?;
         let record = reconstruction.history().last().unwrap();

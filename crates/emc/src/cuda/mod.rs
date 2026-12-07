@@ -2,7 +2,10 @@
 
 mod bench;
 mod check;
+mod packed;
 pub use bench::{Benchmark, Rate};
+pub use packed::PackedFrameStore;
+use packed::PackedPhotons;
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -630,6 +633,18 @@ impl UpdateVolumes {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct StreamFrames<'a> {
+    pub(crate) cuda: &'a Cuda,
+    pub(crate) packed: Option<&'a [PackedPhotons]>,
+}
+
+impl<'a> StreamFrames<'a> {
+    pub(crate) fn new(cuda: &'a Cuda) -> Self {
+        Self { cuda, packed: None }
+    }
+}
+
 type Volumes = (Vec<f32>, Vec<f32>);
 type Scores = Vec<Option<(Scored, usize)>>;
 
@@ -651,10 +666,12 @@ impl Cuda {
             fits,
             searches,
             options,
-            Execution::new(Pass::Iterate, Some(self)),
+            Execution::new(Pass::Iterate, Some(StreamFrames::new(self))),
         )
     }
+}
 
+impl StreamFrames<'_> {
     pub(crate) fn run(
         &self,
         mut problem: Problem<'_>,
@@ -667,7 +684,8 @@ impl Cuda {
         if problem.options.update != Update::ExpectedSplit {
             return Err("EMC CUDA requires the expected-split update".into());
         }
-        let stream = &self.stream;
+        let cuda = self.cuda;
+        let stream = &cuda.stream;
         let grid = Grid::upload(
             stream,
             problem.model,
@@ -685,7 +703,7 @@ impl Cuda {
             None
         } else {
             Some(DeviceScore::prepare(
-                self, &grid, &needed, weights, self.mode,
+                cuda, &grid, &needed, weights, cuda.mode,
             )?)
         };
         if problem.options.fit_scale {
@@ -694,7 +712,7 @@ impl Cuda {
                 .map_err(cuda_error)?;
         }
         let mut volumes = (pass != Pass::Evaluate)
-            .then(|| UpdateVolumes::new(self, problem.model.values.len(), weights.len()))
+            .then(|| UpdateVolumes::new(cuda, problem.model.values.len(), weights.len()))
             .transpose()
             .map_err(cuda_error)?;
         let mut scored: Scores = (0..fits.len()).map(|_| None).collect();
@@ -717,19 +735,23 @@ impl Cuda {
                     search
                 };
                 let frame = &problem.store.frames[k];
+                let packed = self.packed.map(|photons| &photons[k]);
+                let entries = packed.map_or_else(|| frame.entries(), |p| p.entries);
                 if !tile.rows.is_empty()
-                    && (tile.photons.len() + frame.entries() > TILE_ENTRIES
+                    && (tile.photons.len() + entries > TILE_ENTRIES
                         || tile.masks.len() + frame.masked.len() > TILE_ENTRIES
                         || tile.pairs.len() + search.len() > TILE_ENTRIES)
                 {
                     break;
                 }
                 active.next();
-                tile.push(k, problem.frame(frame), search, fits[k].scale);
+                let data =
+                    packed.map_or_else(|| problem.frame(frame), |p| p.frame(&problem, frame));
+                tile.push(k, data, search, fits[k].scale);
             }
             (!tile.rows.is_empty()).then_some(tile)
         };
-        let transfer = &self.transfer;
+        let transfer = &cuda.transfer;
         let mut current = DeviceTile::new(transfer).map_err(cuda_error)?;
         let mut spare = DeviceTile::new(transfer).map_err(cuda_error)?;
         let mut tile = next_tile().unwrap();
@@ -737,7 +759,7 @@ impl Cuda {
         loop {
             let pending = score
                 .as_ref()
-                .map(|score| self.posteriors(&grid, score, &tile, &current, problem.options))
+                .map(|score| cuda.posteriors(&grid, score, &tile, &current, problem.options))
                 .transpose()
                 .map_err(cuda_error)?;
             // Score runs on the compute stream while the next tile crosses C2C.
@@ -795,7 +817,7 @@ impl Cuda {
             }
             if let Some(volumes) = &mut volumes {
                 volumes
-                    .splat(self, &grid, &mut tile, &mut current, &updated)
+                    .splat(cuda, &grid, &mut tile, &mut current, &updated)
                     .map_err(cuda_error)?;
             }
             let Some(next) = next else { break };
@@ -803,12 +825,14 @@ impl Cuda {
             std::mem::swap(&mut current, &mut spare);
         }
         let volumes = volumes
-            .map(|v| v.finish(self, &grid))
+            .map(|v| v.finish(cuda, &grid))
             .transpose()
             .map_err(cuda_error)?;
         Ok((volumes, scored))
     }
+}
 
+impl Cuda {
     fn posteriors(
         &self,
         grid: &Grid,

@@ -255,13 +255,29 @@ impl Reconstruction {
         store: &FrameStore,
         cuda: &crate::cuda::Cuda,
     ) -> Result<bool, String> {
-        self.step_with(store, Some(cuda))
+        self.step_with(store, Some(crate::cuda::StreamFrames::new(cuda)))
+    }
+
+    /// Execute a CUDA step using delta-coded photon lists held in host memory.
+    #[cfg(feature = "cuda")]
+    pub fn step_cuda_packed(
+        &mut self,
+        store: &crate::cuda::PackedFrameStore,
+        cuda: &crate::cuda::Cuda,
+    ) -> Result<bool, String> {
+        self.step_with(
+            &store.store,
+            Some(crate::cuda::StreamFrames {
+                cuda,
+                packed: Some(&store.photons),
+            }),
+        )
     }
 
     fn step_with(
         &mut self,
         store: &FrameStore,
-        #[cfg(feature = "cuda")] cuda: Option<&crate::cuda::Cuda>,
+        #[cfg(feature = "cuda")] cuda: Option<crate::cuda::StreamFrames<'_>>,
     ) -> Result<bool, String> {
         let p = &mut self.progress;
         let Some(stage) = p.schedule.stages.get(p.stage) else {
