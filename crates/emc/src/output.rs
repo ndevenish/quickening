@@ -1,13 +1,16 @@
 //! Integration of the EMC intensity model into the crystallographic ASU.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 
 use quicken_index::{scale_asu, symmetry::SpaceGroup};
 use quicken_reflection::mtz::{Mtz, MtzColumn, MtzDataset, MtzSymmetry};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    model::{Model, norm},
+    model::{Model, gather, norm},
     quaternion::{M3, inverse, mat_vec, matrix},
     reference::{FrameFit, Problem},
     rng::Rng,
@@ -228,26 +231,31 @@ impl<'a> FixedMap<'a> {
         group: &SpaceGroup,
         d_min: f64,
         window: Window,
+        uncertainty: Option<(&Problem<'_>, &[FrameFit])>,
     ) -> Result<Vec<Reflection>, String> {
         let covered = |i: usize| !self.model.mask[i] || !self.symmetry_weights(i).is_empty();
         let apertures = apertures(self.model, group, d_min, window, covered)?;
-        Ok(apertures
+        let mut adjoint = HashMap::<usize, Vec<(usize, f64)>>::new();
+        let mut reflections: Vec<_> = apertures
             .into_iter()
-            .map(|a| {
-                let intensity = a
-                    .weights
-                    .into_iter()
-                    .filter(|&(i, _)| self.model.mask[i])
-                    .flat_map(|(i, aperture)| {
-                        self.symmetry_weights(i)
-                            .into_iter()
-                            .map(move |(j, w)| (j, aperture * w))
-                    })
-                    .map(|(i, weight)| {
-                        weight * f64::from(self.model.values[i]) * f64::from(self.numerator[i])
-                            / f64::from(self.denominator[i])
-                    })
-                    .sum();
+            .enumerate()
+            .map(|(row, a)| {
+                let mut intensity = 0.;
+                for (i, aperture) in a.weights.into_iter().filter(|&(i, _)| self.model.mask[i]) {
+                    for (j, w) in self.symmetry_weights(i) {
+                        let coefficient = aperture * w * f64::from(self.model.values[j])
+                            / f64::from(self.denominator[j]);
+                        intensity += coefficient * f64::from(self.numerator[j]);
+                        if uncertainty.is_some() && coefficient != 0. {
+                            let entries = adjoint.entry(j).or_default();
+                            if let Some(last) = entries.last_mut().filter(|(i, _)| *i == row) {
+                                last.1 += coefficient;
+                            } else {
+                                entries.push((row, coefficient));
+                            }
+                        }
+                    }
+                }
                 Reflection {
                     hkl: a.hkl,
                     d: a.d,
@@ -255,8 +263,62 @@ impl<'a> FixedMap<'a> {
                     sigma: None,
                 }
             })
-            .collect())
+            .collect();
+        if let Some((problem, fits)) = uncertainty {
+            let variances = photon_variances(problem, fits, &adjoint, reflections.len());
+            for (row, variance) in reflections.iter_mut().zip(variances) {
+                row.sigma = Some(variance.sqrt());
+            }
+        }
+        Ok(reflections)
     }
+}
+
+/// Propagate Poisson counts through the frozen voxel-split update. Combine all
+/// coefficients of the same detector count before squaring, including when
+/// posterior assignments or symmetrization reuse that count.
+fn photon_variances(
+    problem: &Problem<'_>,
+    fits: &[FrameFit],
+    adjoint: &HashMap<usize, Vec<(usize, f64)>>,
+    rows: usize,
+) -> Vec<f64> {
+    let mut variances = vec![0.; rows];
+    let mut derivatives = vec![0.; rows];
+    let mut touched = Vec::new();
+    let mut seen = vec![false; rows];
+    for (frame, fit) in problem.store.frames.iter().zip(fits) {
+        if fit.scale == 0. || fit.posterior.is_empty() {
+            continue;
+        }
+        for (i, count, background) in problem.frame(frame).photons {
+            for p in &fit.posterior {
+                let rotation = &problem.rotations[p.orientation as usize];
+                let stencil = problem
+                    .model
+                    .stencil(mat_vec(rotation, problem.store.table.q[i]));
+                let signal = fit.scale * gather(&problem.model.values, &stencil);
+                let derivative = f64::from(p.probability * (fit.scale / (background + signal)));
+                for (j, w) in stencil.into_iter().filter(|&(_, w)| w > 0.) {
+                    if let Some(entries) = adjoint.get(&j) {
+                        for &(row, coefficient) in entries {
+                            if !seen[row] {
+                                seen[row] = true;
+                                touched.push(row);
+                            }
+                            derivatives[row] += derivative * f64::from(w) * coefficient;
+                        }
+                    }
+                }
+            }
+            for row in touched.drain(..) {
+                variances[row] += f64::from(count) * derivatives[row].powi(2);
+                derivatives[row] = 0.;
+                seen[row] = false;
+            }
+        }
+    }
+    variances
 }
 
 /// Reconstruct the full map and two half maps from the same starting model,
@@ -275,7 +337,12 @@ pub fn integrate_fixed(
         return Err("use at least one resolution shell".into());
     }
     let problem = Problem::fixed(model, store, sampling, d_min)?;
-    let reflections = FixedMap::new(&problem, fits, |_| true)?.integrate(group, d_min, window)?;
+    let reflections = FixedMap::new(&problem, fits, |_| true)?.integrate(
+        group,
+        d_min,
+        window,
+        Some((&problem, fits)),
+    )?;
     let mut assignment = vec![false; fits.len()];
     let mut frame_ids: Vec<_> = fits
         .iter()
@@ -292,9 +359,9 @@ pub fn integrate_fixed(
         assignment[i] = true;
     }
     let half_a =
-        FixedMap::new(&problem, fits, |i| assignment[i])?.integrate(group, d_min, window)?;
+        FixedMap::new(&problem, fits, |i| assignment[i])?.integrate(group, d_min, window, None)?;
     let half_b =
-        FixedMap::new(&problem, fits, |i| !assignment[i])?.integrate(group, d_min, window)?;
+        FixedMap::new(&problem, fits, |i| !assignment[i])?.integrate(group, d_min, window, None)?;
     let half_b: BTreeMap<_, _> = half_b.into_iter().map(|r| (r.hkl, r.intensity)).collect();
     let max = d_min.recip().powi(2);
     let width = max / shells as f64;
