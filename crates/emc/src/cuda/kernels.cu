@@ -227,6 +227,143 @@ extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double
     }
 }
 
+// Lattice patches of an orientation (patches.rs, PatchIndex): reflections, and a dense
+// grid of cells over the table's q, each listing its entries.
+struct Patches {
+    const double *centers;
+    uint32_t centers_len;
+    const uint32_t *starts;
+    const uint32_t *entries;
+    double low[3];
+    uint32_t dims[3];
+    double cell;
+    double reach;
+    double s0[3];
+};
+
+#define PATCH_ARGS const double *centers, uint32_t centers_len, const uint32_t *starts, \
+    const uint32_t *entries, double low0, double low1, double low2, uint32_t dims0, \
+    uint32_t dims1, uint32_t dims2, double cell, double reach, double s00, double s01, \
+    double s02
+#define PATCHES Patches patches{centers, centers_len, starts, entries, {low0, low1, low2}, \
+    {dims0, dims1, dims2}, cell, reach, {s00, s01, s02}}
+
+// Call f(i, stencil) in some thread for each table entry within reach of a reflection
+// at orientation j; every thread of the block must call this. The reflections near the
+// Ewald sphere are compacted into shared memory, then the whole block sweeps each one's
+// cells (at most 3 per axis, since a cell is one reach wide). Under patch storage the
+// reaches of different reflections are disjoint, so every patch pixel is visited once.
+template <class F>
+__device__ void for_patch_pixels(Grid grid, const Patches &p, uint32_t j, F f) {
+    __shared__ double lab[threads][3];
+    __shared__ uint32_t hit_count;
+    __shared__ uint32_t cell_start[27];
+    __shared__ uint32_t prefix[28];
+    const double *r = grid.rotations + 9ull * j;
+    double ewald = sqrt(p.s0[0] * p.s0[0] + p.s0[1] * p.s0[1] + p.s0[2] * p.s0[2]);
+    double reach2 = p.reach * p.reach;
+    for (uint32_t first = 0; first < p.centers_len; first += threads) {
+        if (threadIdx.x == 0) hit_count = 0;
+        __syncthreads();
+        uint32_t center = first + threadIdx.x;
+        if (center < p.centers_len) {
+            const double *h = p.centers + 3ull * center;
+            double c[3];
+            for (int a = 0; a < 3; ++a) c[a] = r[a] * h[0] + r[3 + a] * h[1] + r[6 + a] * h[2];
+            double s1[3] = {c[0] + p.s0[0], c[1] + p.s0[1], c[2] + p.s0[2]};
+            double length = sqrt(s1[0] * s1[0] + s1[1] * s1[1] + s1[2] * s1[2]);
+            if (fabs(length - ewald) <= p.reach) {
+                uint32_t slot = atomicAdd(&hit_count, 1u);
+                for (int a = 0; a < 3; ++a) lab[slot][a] = c[a];
+            }
+        }
+        __syncthreads();
+        uint32_t hits = hit_count;
+        for (uint32_t hit = 0; hit < hits; ++hit) {
+            const double *c = lab[hit];
+            if (threadIdx.x < 27) {
+                uint32_t t = threadIdx.x;
+                int64_t cell[3];
+                bool valid = true;
+                for (int a = 0; a < 3; ++a) {
+                    int64_t lo = int64_t(floor((c[a] - p.reach - p.low[a]) / p.cell));
+                    int64_t hi = int64_t(floor((c[a] + p.reach - p.low[a]) / p.cell));
+                    cell[a] = lo + int64_t(a == 0 ? t % 3 : a == 1 ? t / 3 % 3 : t / 9);
+                    valid &= cell[a] <= hi && cell[a] >= 0 && cell[a] < int64_t(p.dims[a]);
+                }
+                uint32_t begin = 0, len = 0;
+                if (valid) {
+                    uint64_t index = (uint64_t(cell[2]) * p.dims[1] + cell[1]) * p.dims[0] + cell[0];
+                    begin = p.starts[index];
+                    len = p.starts[index + 1] - begin;
+                }
+                cell_start[t] = begin;
+                prefix[t + 1] = len;
+            }
+            __syncthreads();
+            if (threadIdx.x == 0) {
+                prefix[0] = 0;
+                for (int t = 0; t < 27; ++t) prefix[t + 1] += prefix[t];
+            }
+            __syncthreads();
+            uint32_t total = prefix[27];
+            for (uint32_t k = threadIdx.x; k < total; k += threads) {
+                int t = 0;
+                while (prefix[t + 1] <= k) ++t;
+                uint32_t i = p.entries[cell_start[t] + k - prefix[t]];
+                const double *q = grid.q + 3ull * i;
+                double d0 = q[0] - c[0], d1 = q[1] - c[1], d2 = q[2] - c[2];
+                if (d0 * d0 + d1 * d1 + d2 * d2 > reach2) continue;
+                Stencil s;
+                if (stencil(grid, j, i, s)) f(i, s);
+            }
+            __syncthreads();
+        }
+    }
+}
+
+// Scatter a tile's sparse rows into dense per-row arrays (zeroed by the caller).
+extern "C" __global__ void densify(const Photon *photons, const uint32_t *masks, const Row *rows,
+                                   uint32_t pixels, float *counts, float *backgrounds,
+                                   uint8_t *masked) {
+    Row row = rows[blockIdx.x];
+    uint64_t base = uint64_t(blockIdx.x) * pixels;
+    for (uint32_t k = row.photon_begin + threadIdx.x; k < row.photon_end; k += threads) {
+        Photon p = photons[k];
+        counts[base + p.pixel] = p.count;
+        backgrounds[base + p.pixel] = p.background;
+    }
+    for (uint32_t k = row.mask_begin + threadIdx.x; k < row.mask_end; k += threads)
+        masked[base + masks[k]] = 1;
+}
+
+// The background-free score over the orientation's patch pixels only (packet 12):
+// prior + Σ K log(1 + φW/b) − φ Σ c W over the unmasked patch pixels.
+extern "C" __global__ void patch_score(GRID_ARGS, PATCH_ARGS, const float *prior,
+                                       const float *counts, const float *backgrounds,
+                                       const uint8_t *masked, const Row *rows, const Pair *pairs,
+                                       double *scores) {
+    GRID;
+    PATCHES;
+    Pair pair = pairs[blockIdx.x];
+    uint32_t j = pair.orientation;
+    Row row = rows[pair.row];
+    uint64_t base = uint64_t(pair.row) * grid.pixels;
+    double log_ratio = 0, integral = 0;
+    for_patch_pixels(grid, patches, j, [&](uint32_t i, const Stencil &s) {
+        float w = gather(grid, s);
+        if (!(w > 0) || masked[base + i]) return;
+        integral += double(grid.correction[i] * w);
+        float k = counts[base + i];
+        if (k > 0) log_ratio += double(k * log1p_signal(row.scale * w / backgrounds[base + i]));
+    });
+    double photons_total = sum(log_ratio);
+    double integral_total = sum(integral);
+    if (threadIdx.x == 0)
+        scores[blockIdx.x] = double(prior[j] + pair.prior_offset) + photons_total
+            - double(row.scale * float(integral_total));
+}
+
 struct Probability {
     uint32_t orientation;
     float probability;

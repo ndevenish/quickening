@@ -14,24 +14,21 @@ use crate::detector::DetectorTable;
 use crate::model::{Model, norm, splat};
 use crate::quaternion::{M3, mat_vec, transpose};
 
-/// A uniform grid over the table's q, for finding the entries near a point.
+/// A uniform grid of cells over the bounding box of the table's q, each listing its
+/// entries (CSR): the lookup the GPU patch kernels use too. Table q lie on a thin cap
+/// of the Ewald sphere, so the box is flat and the table small.
 #[derive(Debug)]
 pub struct PatchIndex {
-    centers: Vec<[f64; 3]>,
-    reach: f64,
-    cell: f64,
-    s0: [f64; 3],
-    keys: Vec<u64>,
-    entries: Vec<u32>,
-}
-
-const BIAS: i64 = 1 << 20;
-
-fn key(cell: [i64; 3]) -> Option<u64> {
-    cell.iter().all(|&c| (-BIAS..BIAS).contains(&c)).then(|| {
-        cell.iter()
-            .fold(0u64, |k, &c| (k << 21) | (c + BIAS) as u64)
-    })
+    pub(crate) centers: Vec<[f64; 3]>,
+    pub(crate) reach: f64,
+    pub(crate) cell: f64,
+    pub(crate) s0: [f64; 3],
+    /// The box's lowest corner and its cells along each axis.
+    pub(crate) low: [f64; 3],
+    pub(crate) dims: [usize; 3],
+    /// Entries of cell c are `entries[starts[c]..starts[c + 1]]`, ascending.
+    pub(crate) starts: Vec<u32>,
+    pub(crate) entries: Vec<u32>,
 }
 
 impl PatchIndex {
@@ -40,14 +37,44 @@ impl PatchIndex {
         let reach = model.radius() + 3f64.sqrt() * model.step();
         // A ball of radius `reach` spans at most three cells per axis.
         let cell = reach;
-        let q_max = table.q_len[..pixels].last().copied().unwrap_or(0.);
-        let mut keyed: Vec<(u64, u32)> = Vec::with_capacity(pixels);
-        for (i, q) in table.q[..pixels].iter().enumerate() {
-            let k = key(q.map(|x| (x / cell).floor() as i64))
-                .ok_or("detector table q too large for the patch index")?;
-            keyed.push((k, i as u32));
+        let q = &table.q[..pixels];
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for v in q {
+            for a in 0..3 {
+                low[a] = low[a].min(v[a]);
+                high[a] = high[a].max(v[a]);
+            }
         }
-        keyed.sort_unstable();
+        if pixels == 0 {
+            (low, high) = ([0.; 3], [0.; 3]);
+        }
+        let dims: [usize; 3] = std::array::from_fn(|a| ((high[a] - low[a]) / cell) as usize + 1);
+        let cells = dims
+            .iter()
+            .try_fold(1usize, |n, &d| n.checked_mul(d))
+            .filter(|&n| n < u32::MAX as usize)
+            .ok_or("patch index has too many cells")?;
+        let cell_of = |v: &[f64; 3]| -> usize {
+            let c: [usize; 3] =
+                std::array::from_fn(|a| (((v[a] - low[a]) / cell) as usize).min(dims[a] - 1));
+            (c[2] * dims[1] + c[1]) * dims[0] + c[0]
+        };
+        let mut starts = vec![0u32; cells + 1];
+        for v in q {
+            starts[cell_of(v) + 1] += 1;
+        }
+        for c in 0..cells {
+            starts[c + 1] += starts[c];
+        }
+        let mut fill = starts.clone();
+        let mut entries = vec![0u32; pixels];
+        for (i, v) in q.iter().enumerate() {
+            let c = cell_of(v);
+            entries[fill[c] as usize] = i as u32;
+            fill[c] += 1;
+        }
+        let q_max = table.q_len[..pixels].last().copied().unwrap_or(0.);
         let centers = model
             .lattice_points()
             .into_iter()
@@ -58,8 +85,10 @@ impl PatchIndex {
             reach,
             cell,
             s0: table.s0,
-            keys: keyed.iter().map(|k| k.0).collect(),
-            entries: keyed.iter().map(|k| k.1).collect(),
+            low,
+            dims,
+            starts,
+            entries,
         })
     }
 
@@ -81,15 +110,23 @@ impl PatchIndex {
             if (norm(s1) - ewald).abs() > self.reach {
                 continue;
             }
-            let low = c.map(|x| ((x - self.reach) / self.cell).floor() as i64);
-            let high = c.map(|x| ((x + self.reach) / self.cell).floor() as i64);
-            for z in low[2]..=high[2] {
-                for y in low[1]..=high[1] {
-                    for x in low[0]..=high[0] {
-                        let Some(k) = key([x, y, z]) else { continue };
-                        let start = self.keys.partition_point(|&v| v < k);
-                        let end = start + self.keys[start..].partition_point(|&v| v == k);
-                        for &i in &self.entries[start..end] {
+            // Cells overlapping the ball, clipped to the box.
+            let range = |a: usize| {
+                let lo = ((c[a] - self.reach - self.low[a]) / self.cell).floor();
+                let hi = ((c[a] + self.reach - self.low[a]) / self.cell).floor();
+                let top = self.dims[a] as f64 - 1.;
+                (lo.max(0.) as usize, hi.min(top))
+            };
+            let ((x0, x1), (y0, y1), (z0, z1)) = (range(0), range(1), range(2));
+            if x1 < 0. || y1 < 0. || z1 < 0. {
+                continue;
+            }
+            for z in z0..=z1 as usize {
+                for y in y0..=y1 as usize {
+                    for x in x0..=x1 as usize {
+                        let cell = (z * self.dims[1] + y) * self.dims[0] + x;
+                        let span = self.starts[cell] as usize..self.starts[cell + 1] as usize;
+                        for &i in &self.entries[span] {
                             let q = table.q[i as usize];
                             let d = norm(std::array::from_fn(|a| q[a] - c[a]));
                             if d <= self.reach {

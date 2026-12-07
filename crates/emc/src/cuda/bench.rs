@@ -40,7 +40,7 @@ fn fixture(shape: [usize; 2], frames: usize) -> Result<(Model, FrameStore), Stri
 
 /// [`fixture`] with the model in `storage`; patch storage needs a finer voxel than the
 /// default one, 0.002 Å⁻¹.
-fn fixture_with(
+pub(crate) fn fixture_with(
     shape: [usize; 2],
     frames: usize,
     storage: crate::model::Storage,

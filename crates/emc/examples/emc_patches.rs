@@ -3,13 +3,14 @@
 //!
 //!   emc_patches --cell a,b,c,al,be,ga --space-group SG [--d-min 4] [--radius R1,R2]
 //!               [--step S] [--patch-storage] [--orientations 50] [--frames 8] [--seed 1]
-//!               <frames.h5>
+//!               [--gpu-order N] <frames.h5>
 //!
 //! For each patch radius: a model seeded from the cell on a `--step` voxel (default:
 //! the quarter-spacing one), then for random orientations the table entries in the
 //! lattice patches (`PatchIndex`), the time to find them, and the background-free
 //! score of the store's first frames over the patch against over every pixel, which
-//! must agree.
+//! must agree. With `--gpu-order` (and `--patch-storage`, a `cuda` build), also the GPU
+//! patch score against the full on-the-fly score over the zone at that order.
 
 use quicken_emc::{
     model::Storage,
@@ -44,6 +45,7 @@ fn run() -> Result<(), String> {
     let mut frames = 8usize;
     let mut seed = 1u64;
     let mut storage = Storage::Dense;
+    let mut gpu_order = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--cell" => cell = <[f64; 6]>::try_from(floats(args.next())).ok(),
@@ -55,6 +57,7 @@ fn run() -> Result<(), String> {
             "--frames" => frames = floats(args.next())[0] as usize,
             "--seed" => seed = floats(args.next())[0] as u64,
             "--patch-storage" => storage = Storage::Patches,
+            "--gpu-order" => gpu_order = Some(floats(args.next())[0] as u32),
             _ if !arg.starts_with("--") => input = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -110,6 +113,7 @@ fn run() -> Result<(), String> {
     );
     println!("|---|---|---|---|---|---|---|---|---|");
     let all: Vec<u32> = (0..pixels as u32).collect();
+    let mut gpu_rows = Vec::new();
     for &radius in &radii {
         let model = from_cell_with_step(
             cell,
@@ -176,8 +180,75 @@ fn run() -> Result<(), String> {
             patch_pixels as f64 / patch_time / cores,
             full_pixels as f64 / full_time / cores,
         );
+        if let Some(order) = gpu_order {
+            gpu_rows.push(gpu_rate(
+                &model, &store, &group, cell, order, frames, d_min, radius,
+            )?);
+        }
+    }
+    if !gpu_rows.is_empty() {
+        println!();
+        println!(
+            "| radius (Å⁻¹) | zone samples × frames | patch fraction | patch score (s) | full score with S_j (s) | speed-up | patch pixels/s | full pixels/s | max relative difference |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|");
+        for row in gpu_rows {
+            println!("{row}");
+        }
     }
     Ok(())
+}
+
+#[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
+fn gpu_rate(
+    model: &quicken_emc::model::Model,
+    store: &FrameStore,
+    group: &SpaceGroup,
+    cell: [f64; 6],
+    order: u32,
+    frames: usize,
+    d_min: f64,
+    radius: f64,
+) -> Result<String, String> {
+    let store = FrameStore {
+        table: store.table.clone(),
+        bins: store.bins.clone(),
+        info: store.info.clone(),
+        frames: store.frames[..frames].to_vec(),
+    };
+    let rotations = laue_rotations(group, &b_matrix(cell)?)?;
+    let sampling = quicken_emc::sampling::Sampling::zone(order, &rotations);
+    let cuda = quicken_emc::cuda::Cuda::new(0)?;
+    let rate = cuda.patch_rate(model, &store, &sampling, &vec![1.; frames], d_min)?;
+    let pixels = store.table.prefix_for(d_min) as f64;
+    let full = rate.pairs as f64 * pixels;
+    Ok(format!(
+        "| {radius} | {} × {frames} | {:.4} | {:.2} | {:.2} | {:.1} | {:.2e} | {:.2e} | {:.1e} |",
+        sampling.len(),
+        rate.patch_fraction,
+        rate.patch_seconds,
+        rate.full_seconds,
+        rate.full_seconds / rate.patch_seconds,
+        full * rate.patch_fraction / rate.patch_seconds,
+        full / rate.full_seconds,
+        rate.max_relative_difference
+    ))
+}
+
+#[cfg(not(feature = "cuda"))]
+#[allow(clippy::too_many_arguments)]
+fn gpu_rate(
+    _: &quicken_emc::model::Model,
+    _: &FrameStore,
+    _: &SpaceGroup,
+    _: [f64; 6],
+    _: u32,
+    _: usize,
+    _: f64,
+    _: f64,
+) -> Result<String, String> {
+    Err("--gpu-order needs a cuda build".into())
 }
 
 fn main() {

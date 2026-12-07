@@ -51,6 +51,8 @@ pub struct Cuda {
     compact: CudaFunction,
     numerator: CudaFunction,
     denominator: CudaFunction,
+    densify: CudaFunction,
+    patch_score: CudaFunction,
 }
 
 impl Cuda {
@@ -70,6 +72,8 @@ impl Cuda {
                 compact: module.load_function("compact")?,
                 numerator: module.load_function("numerator")?,
                 denominator: module.load_function("denominator")?,
+                densify: module.load_function("densify")?,
+                patch_score: module.load_function("patch_score")?,
             })
         };
         load().map_err(cuda_error)
@@ -158,6 +162,10 @@ macro_rules! grid_args {
             .arg(&$grid.pixels)
     };
 }
+
+// After grid_args!, which it uses.
+mod patch;
+pub use patch::PatchRate;
 
 fn blocks(x: u32, y: u32) -> LaunchConfig {
     LaunchConfig {
