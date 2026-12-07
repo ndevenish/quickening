@@ -757,8 +757,9 @@ significance, Rsplit, and the completeness (packet 4's complete-set ties, ruled 
 ## Packet 8: full-size acceptance (2026-12-06)
 
 **Status**: the synthetic 400k- and 2M-crystal runs are done (this machine: 72-core
-aarch64, 573 GB), and so is full Helsinki on PAL against DIALS' standalone and xia2's
-merges ("Results: full Helsinki"). Full CcP is pending.
+aarch64, 573 GB), and so are full Helsinki and CcP on PAL against DIALS' standalone and
+xia2's merges ("Results: full Helsinki", "Results: full CcP"). The wall-time budget moves
+to packet 10.
 
 ### What changed in quicken
 
@@ -965,22 +966,79 @@ each on one OST (0 and 4).
 | DIALS' `scaled.refl` | 10.6 s (330 MB/s, 11.2M rows/s); 12.4 s evicted | 1.6 s (74M rows/s) | 16.0 s / 24.7 s | 4.2 s / 14.8 s |
 | quicken's `scaled.refl` | 20.9 s (170 MB/s, 5.7M rows/s) | 1.2–1.3 s (93–96M rows/s) | 16.7 s / 33.4 s | 4.1 s / 12.8 s |
 
-Cold, the first pass is within 1.0–1.5× the cold floor: the merge is I/O-bound on
-production storage, and the CPU work (2.6–3.3× a warm floor) hides behind the read. The
-two files' cold rates differ by 2× for the same bytes, and quicken's merge read its file
-faster than the floor did, so the rate is set by the OST and its load at the time, not by
-the file layout (DIALS chunks rows by 14,507, quicken by 131,072). Merge plan packet 10
-records what this means for the budget.
+Cold, the first pass is within about 1.5× the cold floor: the merge is I/O-bound on
+production storage, and the CPU work (2.6–3.3× a warm floor) hides behind the read.
+Repeated cold reads of one file vary by up to 2× (the OST's load, and the Lustre servers'
+cache for a file read or written minutes before: quicken's merge read its file faster
+than the floor had).
+
+**quicken scale's output layout halves the cold read rate.** DIALS (h5py) writes each
+column in one contiguous run; quicken's `TableWriter` streams one input pair at a time,
+so each column lies in one run per pair (74 runs on Helsinki, 144–190 on CcP), spread
+across the file. Copies of the two CcP `scaled.refl` files on the same OST (OST 5),
+evicted before each read, three rounds: DIALS' layout 1.3–1.9 s, quicken's 2.8–3.3 s at 20
+threads, and 5.9 s against 6.3 s on one thread. The page cache afterwards holds only the
+merge columns' bytes in both, so the cost is the access pattern, not extra data. This is
+a scale-writer item (scale plan, item 12).
+
+### Results: full CcP (PAL, 2026-12-07)
+
+Job `CcP_Fe4_Compound_1-a728feb4` (21,160 crystals, 19,920,354 rows, 19,230,402 merged
+observations, 77,422 unique), DIALS' `scaled.{expt,refl}` and quicken scale's from the scale
+parity doc's packet 7 (full CcP). Same machine and settings as Helsinki. xia2's merges are
+DIALS 3.dev.1587. No standalone `dials.merge` was run.
+
+```bash
+J=proc/reduce/nproc20-experimental-v1/CcP_Fe4_Compound_1-a728feb4/all/data_reduction
+tools/parity/merge_full.sh $F/ccp-dials $J/scale/scaled.{expt,refl} "" $J/merge/all 1.59
+tools/parity/merge_full.sh $F/ccp-quicken scratch/nickd/quicken-scale-packet7-ccp/scaled.{expt,refl}
+```
+
+| Merge of | Program | Wall | Peak RSS | Comparison | Result |
+|---|---|---:|---:|---|---|
+| DIALS' scale | xia2, in process (full, then cut) | 9.5 + 6.4 min | (job: 57.6 GB) | | |
+| | quicken | 3.5 s | 0.9 GiB | | |
+| | quicken, xia2's settings | 5.2 s | 0.9 GiB | vs xia2 `merged_full` | 119 pass (20 informational) |
+| | quicken, xia2's settings, `d_min=1.59` | 2.7 s | 0.9 GiB | vs xia2 `merged` (cut) | 119 pass (19 informational) |
+| quicken's scale | quicken | 2.8 s | 0.9 GiB | vs quicken of DIALS' scale | 17 of 108 fail (below) |
+
+- **Against xia2: identical.** Every intensity and amplitude column of both MTZs (77,422
+  and 58,558 reflections) has zero difference; every split-independent statistic passes;
+  completeness is exact (no complete-set tie on CcP). Informational: only the split's
+  items and FreeR_flag.
+- **The suggested limit: quicken 1.596 Å ("1.60"), xia2 1.59.** Over 20 reseeded quicken
+  splits (`merging.split_seed` 0–19, `ccp-dials/seeds/`) the limit is 1.5943 ± 0.0010 Å
+  (1.5922–1.5967), across the 1.595 rounding boundary: 13 of 20 give "1.59". DIALS' limit,
+  in [1.585, 1.595), lies inside that spread, so the difference is the split.
+- **quicken's scale against DIALS' scale (both merged by quicken): 17 of 108 checks fail at
+  rtol 1e-5.** IMEAN, I(±) and their σ, and per-shell ⟨I⟩, ⟨I/σ⟩, Rmerge, Rmeas and Rpim
+  differ by ~1e-5 relative (⟨I⟩ in shell 0: 6287.071 against 6286.988; IMEAN up to 0.98
+  absolute on near-zero intensities); the HKL set and N are identical. Cause: the full
+  cold CcP scale is fixed by rounding at ~1e-6 (scale parity doc, "Packet 7: full CcP"),
+  mostly through error-model b (3.2e-5), which reweights strong observations. Merging
+  quicken's nproc=8 and nproc=7 scales (a summation-order change only) fails the same 17
+  checks by the same amounts (IMEAN up to 1.09; ⟨I⟩ shell 0 6287.071 against 6286.986).
+  Not a merge difference.
+- **Retained and re-read second passes** byte-identical on both inputs.
+
+Read floor and cold merges (merge columns 0.585 GB compressed in DIALS' file, 0.597 GB
+in quicken's, 1.12 GB decoded; 20 threads; files on OSTs 8 and 7):
+
+| File | Floor, cold | Floor, warm | quicken merge, cold: first pass / total | warm: first pass / total |
+|---|---:|---:|---:|---:|
+| DIALS' `scaled.refl` (4.1 GB) | 3.3 s (179 MB/s, 6.1M rows/s) | 0.28 s (71M rows/s) | 3.7 s / 7.4 s | 0.81 s / 3.4 s |
+| quicken's `scaled.refl` (4.9 GB) | 6.8 s (88 MB/s, 2.9M rows/s) | 0.29 s (69M rows/s) | 3.1 s / 7.4 s | 0.80 s / 2.7 s |
+
+Here the fixed costs dominate the warm merge: `.expt` parse 0.15 s, statistics 0.5 s,
+Wilson B and outputs 1.1–3.3 s, against a 0.8 s first pass.
 
 ### Not yet done
 
-- **Full CcP** (PAL): the same, on job `CcP_Fe4_Compound_1-a728feb4`, once quicken has
-  scaled it (scale parity doc, packet 7).
 - **The wall-time budget**: merge plan packet 10 (lower bounds first, then the
-  optimisations they justify, or a revised budget). Two things the full run adds: on
-  production storage the merge is I/O-bound, and at 263k unique reflections and 73k
-  crystals the fixed costs (`.expt` parse, statistics, outputs: 5–10 s) exceed the
-  first pass's CPU time.
+  optimisations they justify, or a revised budget). The full runs add: on production
+  storage the merge is I/O-bound (cold first pass ~1.1–1.5× the cold floor), and at full
+  size the fixed costs (`.expt` parse, statistics, Wilson B, outputs: 2–10 s) are as large
+  as or larger than the first pass's warm CPU time.
 
 ### Fixes
 

@@ -79,9 +79,14 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
    comes from the full replays. Before packet 7, only rename `scaling_options.nproc`'s role
    as the DIALS block count so it isn't mistaken for a thread count.
 
-Packet 7, Helsinki: done 2026-12-06. The full 72,856-crystal scale matches DIALS with no
-hard failure (25.7 min, 28.5 GiB, one core; DIALS 88.7 h), and its merge matches DIALS'
-(2026-12-07). The full CcP replay remains (parity doc, "Packet 7: full Helsinki (PAL)").
+Packet 7: done. Helsinki (2026-12-06): the full 72,856-crystal scale matches DIALS with
+no hard failure (25.7 min, 28.5 GiB, one core; DIALS 88.7 h), and its merge matches DIALS'
+(2026-12-07). CcP (2026-12-07): the full 21,160-crystal cold scale matches DIALS' rows and
+flags exactly (4.2 min, 5.0 GiB; DIALS 5.9 h). Its fitted values differ by ~5e-7 (k) and
+3.2e-5 (error-model b), beyond the fixture budget for some, but quicken with only the
+block count changed differs from itself by the same amount: the 1e-5 budget (item 3) holds
+on the fixtures and on warm Helsinki, not on a full cold scale, where rounding sets the
+result at that level. The merges inherit it (parity doc, "Packet 7: full CcP (PAL)").
 
 **Cleanups (any time)**
 
@@ -105,6 +110,12 @@ hard failure (25.7 min, 28.5 GiB, one core; DIALS 88.7 h), and its merge matches
     ("(re-run needed)", TEMP debug prints, `/tmp/cap5b-*` paths) and repeated facts.
     Reduce it to the contract, commands and current results, and move history to git.
     (`CLAUDE.md` now lists the scaling docs.)
+12. **Output column layout.** quicken's `scaled.refl` holds each column in one run per
+    input pair, interleaved with the other columns, and chunks vector columns `(n, 3)`;
+    DIALS writes each column contiguously, `(n, 1)`. quicken's file is 20% larger, and a
+    cold 20-thread read of the merge columns from Lustre is 2× slower on the same OST
+    (merge parity doc, packet 8). Write each column contiguously (for example, reserve
+    each column's extent, or write columns in turn from a spooled copy).
 
 ## Next: `quicken merge`
 

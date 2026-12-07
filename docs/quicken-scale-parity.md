@@ -70,7 +70,7 @@ done
 
 For the error-model fit fixtures, repeat each `prepare` command with a separate output directory and `--crystals-per-pair 96`, then run scale and merge once on each. Use the 64-crystal fixtures to check the insufficient-observation path.
 
-`integrated.json` records the ordered job input pairs. `scaling-inputs.json` records the ordered full scale-boundary source pairs and retained identifiers. For CcP materialize one slice at a time with the same row prefilter as the subset capture. `subset.json` records the exact subset source paths, retained identifiers, and row counts. Bulk data and run products live outside Git.
+`integrated.json` records the ordered job input pairs. `scaling-inputs.json` records the ordered full scale-boundary source pairs and retained identifiers. For the full CcP input, `scale_pal.py materialise <prepare-dir> <out>` writes every slice as xia2's `scale_on_batches` loads it (identifier selection, then the integrated-sum and partiality prefilter), as `input-N.{expt,refl}` in order. `subset.json` records the exact subset source paths, retained identifiers, and row counts. Bulk data and run products live outside Git.
 
 ## Compare in checkpoint order
 
@@ -721,7 +721,9 @@ Run on 2026-12-06 at `43aed0f` (release, static HDF5 2.2.0, AVX2, PAL UI node
   pairs. LBFGS, outlier rejection and per-crystal setup grow linearly.
 - **Output size.** quicken's `scaled.refl` is 29.3 GB against DIALS' 24.2 GB, with the same
   columns. quicken chunks vector columns `(n, 3)` and DIALS `(n, 1)`, and the interleaved
-  components compress worse.
+  components compress worse. Each column is also stored in one run per input pair rather than
+  contiguously, which halves cold parallel reads of the merge columns (merge parity doc,
+  packet 8; scale plan, item 12).
 - **Merge: pass.** `dials.merge` (3.dev.1589, `partiality_threshold=0.25
   combine_partials=False r_free_flags.generate=False`) of DIALS' and of quicken's output
   (`merge-dials/`, `merge-quicken/`), compared by `compare_scale_merge.py merge-dials
@@ -733,6 +735,47 @@ Run on 2026-12-06 at `43aed0f` (release, static HDF5 2.2.0, AVX2, PAL UI node
   ~9.7 h and 125.6 GiB. `quicken merge` of the two outputs agrees the same way (108
   checks, the split-dependent statistics informational) in 13–15 s each: merge parity
   doc, packet 8.
+
+## Packet 7: full CcP (PAL)
+
+Run on 2026-12-07 at `ecb3bc0` (release, static HDF5 2.2.0, AVX2, PAL UI node
+`pal-ui-el7`). The full report, every command and the outputs are in
+`scratch/nickd/quicken-scale-packet7-ccp/` (`REPORT.md`).
+
+- **Job.** `CcP_Fe4_Compound_1-a728feb4` (table at the top), DIALS 3.dev.1587-g9d87d99.
+  The inputs DIALS scaled are not on disk. `scale_pal.py prepare` reconstructs the 305
+  slices (21,160 crystals) and `scale_pal.py materialise` writes them (19,920,354 rows).
+  Their identifiers are DIALS' `scaled.expt` identifiers in the same order.
+- **Settings.** The regenerated PHIL diff is identical to the one in `dials.scale.log`,
+  and equals quicken's defaults. No command-line parameter is needed.
+- **Result.** `compare_scale_full.py` finds no hard failure. Identifiers, row keys and
+  every flag match (outlier_in_scaling 1,028, excluded_for_scaling 688,924, scaled
+  19,230,402), `intensity.scale.value` is identical, and 1,193 rows are excluded below
+  inverse scale 0.001 in both. The fitted values differ more than on Helsinki: k by a
+  median 5.1e-7 relative (max 3.5e-4, k near 0), B by ≤ 3.8e-6 Å² absolute, error-model
+  a by 3.75e-6 and b by 3.2e-5, the output variance by 7e-6 to 5.6e-5. Beyond the fixture
+  budget: k for 35 crystals, B for 296 (|B| median 0.018 Å², where rtol 1e-5 is
+  meaningless), b, and the variance on 1.7M rows.
+- **The differences are rounding.** quicken with `scaling_options.nproc=7` (a different
+  block split of the Ih table, so a different summation order and nothing else) differs
+  from quicken's default run by the same amounts: k median 6.0e-7 (max 4.1e-4, 38 beyond
+  budget), a 3.8e-6, b 3.2e-5, variance on 1.7M rows; flags identical. Its final error
+  model is closer to DIALS' than the default run's. The first error fit agrees between
+  the two runs to 2.5e-10, so the spread grows in pass 3 (DIALS: 27 LBFGS steps, against 22
+  and 13) and the second error fit, where b (0.073) is weakly determined. A full cold
+  scale is therefore fixed by rounding at ~1e-6; the 192-crystal cold fixture agrees to
+  1.1e-12 and warm Helsinki to 1e-10.
+- **Time and memory.** quicken took **4 min 11 s wall and 5.0 GiB peak RSS** on one core
+  (~265 B per observation). DIALS' step took **353.5 min** on a 20-CPU worker (`run()`
+  13,373 s, of which refinement 2,464 s), with ~34 GB sampled RSS. quicken stages:
+  prepare 10 s, grouping 23 s, passes 34/19/38 s, outlier rounds 6–7 s, error fits 25/22
+  s, writing outputs 58 s.
+- **Merge.** quicken merge of DIALS' scale matches xia2's full and cut merges in every
+  intensity and amplitude column (merge parity doc, packet 8). Merges of quicken's and
+  DIALS' scales differ in IMEAN, I(±), their σ and the split-independent ⟨I⟩, ⟨I/σ⟩ and R
+  factors by ~1e-5 relative (17 of 108 checks at rtol 1e-5). Merges of quicken's
+  nproc=8 and nproc=7 scales fail the same 17 checks by the same amounts, so this too is
+  the scale's rounding spread. No standalone `dials.merge` was run for CcP.
 
 ## Remaining work
 

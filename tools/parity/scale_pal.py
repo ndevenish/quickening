@@ -115,6 +115,57 @@ def prepare(job, output, reindexed, crystals_per_pair):
     save_json(output / "subset.json", subset)
 
 
+def _materialise_one(task):
+    """One slice of `scaling-inputs.json`, loaded as xia2's `scale_on_batches`
+    loads it (identifier selection only when it drops crystals, then the
+    integrated-sum and partiality > threshold prefilter), written as a pair."""
+    i, expt, refl, ids, threshold, output = task
+    table = flex.reflection_table.from_file(refl)
+    expts = load.experiment_list(expt, check_format=False)
+    if len(ids) < len(expts):
+        expts.select_on_experiment_identifiers(list(ids))
+        table = table.select_on_experiment_identifiers(list(ids))
+        table.reset_ids()
+    sel = table.get_flags(table.flags.integrated_sum)
+    if "partiality" in table:
+        sel &= table["partiality"] > threshold
+    table = table.select(sel)
+    if len(set(table["id"])) != len(ids):
+        table.clean_experiment_identifiers_map()
+        table.reset_ids()
+        expts.select_on_experiment_identifiers(
+            list(table.experiment_identifiers().values())
+        )
+    expts.as_file(Path(output) / f"input-{i}.expt")
+    table.as_file(Path(output) / f"input-{i}.refl")
+    return list(expts.identifiers()), len(table)
+
+
+def materialise(fixture, output, nproc):
+    """Write every slice of a `prepare`d manifest as the pair DIALS' final scale
+    received, in order: the full-size input for `quicken scale`. Only for
+    unreindexed jobs (CcP); reindexed jobs (Helsinki) use their processed_N pairs
+    directly. `materialised.json` lists each pair's identifiers and row count."""
+    from multiprocessing import Pool
+
+    manifest = json.loads((fixture / "scaling-inputs.json").read_text())
+    threshold = ReductionParams.from_phil(reduce_phil.extract()).partiality_threshold
+    output.mkdir(parents=True, exist_ok=True)
+    tasks = [(i, e, r, ids, threshold, str(output)) for i, (e, r, ids) in enumerate(manifest)]
+    with Pool(nproc) as pool:
+        results = pool.map(_materialise_one, tasks, chunksize=1)
+    save_json(
+        output / "materialised.json",
+        [
+            {"expt": f"input-{i}.expt", "refl": f"input-{i}.refl", "rows": n, "identifiers": ids}
+            for i, (ids, n) in enumerate(results)
+        ],
+    )
+    crystals = sum(len(ids) for ids, _ in results)
+    rows = sum(n for _, n in results)
+    print(f"{len(results)} pairs, {crystals} crystals, {rows} rows")
+
+
 def row_keys(table):
     return np.column_stack(
         [flumpy.to_numpy(table[name]) for name in ("parity_pair", "parity_source_row")]
@@ -1266,6 +1317,10 @@ def main():
         "--reindexed", type=int, default=0, help="Number of final batch-cosym pairs"
     )
     make.add_argument("--crystals-per-pair", type=int, default=32)
+    full = commands.add_parser("materialise")
+    full.add_argument("fixture", type=Path, help="a prepare output (scaling-inputs.json)")
+    full.add_argument("output", type=Path)
+    full.add_argument("--nproc", type=int, default=8)
     replay = commands.add_parser("run")
     replay.add_argument("fixture", type=Path)
     replay.add_argument("output", type=Path)
@@ -1291,6 +1346,8 @@ def main():
         prepare(
             args.job.resolve(), args.output.resolve(), args.reindexed, args.crystals_per_pair
         )
+    elif args.command == "materialise":
+        materialise(args.fixture.resolve(), args.output.resolve(), args.nproc)
     elif args.command == "run":
         run(args.fixture.resolve(), args.output.resolve())
     elif args.command == "capture4":
