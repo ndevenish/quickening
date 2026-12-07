@@ -569,7 +569,9 @@ Each item: what it does, its size in DIALS, and an assessment.
    DIALS cosym first) and dtpb (no cosym), and by merging both scalings with
    `quicken merge`.
 3. The xia2 back end (`reduction.backend=quicken`): both call sites, plus the d_min
-   summary.
+   summary. Both call sites done 2026-12-07, as `scaling.backend` and `merging.backend`
+   ([validation](validation.md), "Reduction backends"). The CC½ d_min summary
+   from scaling, and scaling against a reference, are not done.
 4. A streaming `cosym_reindex` (item 9, second part): xia2-side or as a quicken step. It
    addresses the memory failures, which matter more than its time.
 5. Then by demand: ΔCC½ (7), the reference path from a data file (10), clustering (3),
