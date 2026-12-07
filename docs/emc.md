@@ -4,7 +4,7 @@ What the EMC (expand–maximize–compress) algorithm is, what data it applies t
 serial-crystallography paper builds on the original. The implementation plan is
 [quicken-emc-plan.md](quicken-emc-plan.md).
 
-Sources (PDFs in `papers/`, not committed):
+Sources (PDFs in `papers/`, not committed; read them with poppler, `pdftotext -layout`, which on the GH200 comes from `pixi global install poppler`):
 
 - **[L&E]** N.-T. D. Loh & V. Elser, *Reconstruction algorithm for single-particle
   diffraction imaging experiments*, Phys. Rev. E **80**, 026705 (2009). The algorithm.
@@ -200,7 +200,10 @@ diffuse scatter.
      local W′(q). An all-reduce of W′(q) ends the iteration.
 
    Memory drops from M_rot × M_data + M_pix × M_rot to N_p·M_data + M_pix·M_step, which
-   is independent of q_max. Without this, a moderate-resolution reconstruction needs
+   is independent of q_max. The paper's aim is "only tens of gigabytes" even at very fine sampling. It
+   reports no hardware, wall time or processor count. Its only cost figure is the
+   local scheme's speed-up, so [Lan]'s run time can't be compared with quicken's
+   budgets directly. Without this, a moderate-resolution reconstruction needs
    hundreds of TB (Ayyer et al. 2016).
 8. **Crystallographic output and validation.** The map is integrated over ellipsoidal
    windows aligned to the reciprocal lattice, with background from surrounding voxels.

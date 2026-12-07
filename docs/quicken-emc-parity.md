@@ -109,7 +109,17 @@ What this says:
 ### Free HBM
 
 `nvidia-smi` on 2026-12-07: 97 871 MiB total, 89 084 MiB used by other processes (two
-vLLM engines and a Python process), **8 196 MiB free**.
+vLLM engines and a Python process), 8 196 MiB free. That load is temporary: the plan
+assumes the whole 96 GB (Decision 6).
+
+### Photon store size
+
+Sorted non-zero pixel indices, delta-coded as LEB128 varints, plus 2 B per entry with
+counts ≥ 2: **1.15 B per entry** on albion frames 0, 283, 500, 1000, 1599 and
+lysozyme frames 0, 98, 300, 600, 900 (from `get_raw_data` over `get_mask`), against
+4 B for `u32`. At 10⁶ frames that is ~160 GiB albion-like (fits the 480 GB LPDDR5X) and
+~0.9 TiB lysozyme-like (NVMe). `/scratch-nvme` (a Samsung PM9A3, 894 GB) is not writable
+by this user, so its read rate was not measured.
 
 ### Budgets with the measured numbers
 
@@ -132,12 +142,17 @@ n_c = 0.4 n_f, N_p = 100.
 
 ### Go/no-go for one GH200
 
-- **Go for the datasets in hand.** At 10³ frames everything fits in the 8 GiB of HBM free
-  today: photons 0.6–3 GiB, posteriors and three model volumes < 0.5 GiB. An iteration
+- **Go for the datasets in hand.** At 10³ frames everything fits in HBM, even in the
+  8 GiB free that day: photons 0.6–3 GiB, posteriors and three model volumes < 0.5 GiB. An iteration
   costs seconds to minutes at the assumed rate, and the full-detector S_j and
   denominator terms, not the data term, set the local stage's time.
-- **No-go at 10⁶ frames with the planned score.** The photon store (0.5–3 TiB) exceeds
-  the 480 GB LPDDR5X. A global iteration takes 1.5 h (albion) to 46 h (lysozyme).
-  The cost is background photons, which the score handles one by one. Scale needs the
-  background out of the score's cost, not only out of the model (plan
-  [Risks](quicken-emc-plan.md#risks), "Photons per frame").
+- **At 10⁶ frames: go for albion-like frames, conditional for lysozyme-like ones.**
+  First recorded as a no-go for storage; revised the same day. Streaming a compressed
+  store frames-outer, one read per iteration, removes the storage limit (plan
+  [GPU kernels](quicken-emc-plan.md#gpu-kernels)). What remains is compute. A global
+  iteration over every frame takes 1.5 h (albion-like) or 46 h (lysozyme-like); [Lan]'s
+  was 2.6·10¹⁵ p·o, on CPUs. A global stage on 10⁵ frames at 4 Å takes 2.5 min or
+  65 min per iteration, and the local stage on all 10⁶ takes 3.7 or 21 min. That
+  schedule is feasible on one GH200, with lysozyme-like runs taking hours to a day.
+  Taking the background out of the score (plan Decision 5) is a further speed-up, not a
+  requirement.

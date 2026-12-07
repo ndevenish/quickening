@@ -192,9 +192,19 @@ is the scalar reference and runs small problems, including on the Mac.
 - **Full-detector kernels**: S_j (gather) and the denominator splat (scatter). These
   are M_rot × M_pix work and dominate the local stage on large detectors.
 - **Update splat**: the sparse numerator, with atomics.
-- **Storage**: photons and the sparse P live in the Grace LPDDR5X when they exceed HBM.
-  Each frame tile is streamed once per orientation sweep over NVLink-C2C. The model
-  grids live in HBM.
+- **Storage and streaming.** Only the model, the W′ numerator and denominator, and S_j
+  must be resident in HBM (≤ 0.5 GB for HEWL, ~6 GB for a 200 Å cell). Photons and the
+  sparse P need not be. The loop runs **frames outer**, as [Lan]'s ranks do (Appendix
+  A): a tile of frames is copied to the GPU and scored against every orientation of the
+  stage, its posteriors are normalised, and its numerator splat is done before the next
+  tile. That works because a frame's P is complete once its tile has seen all
+  orientations. Each iteration then reads the photon store once, sequentially. Tiles
+  are double-buffered so the copy overlaps compute. The store is held as sorted pixel
+  indices, delta-coded as varints, plus an exception list for counts ≥ 2: 1.15 B per
+  entry on albion and lysozyme frames, against 4 B for raw `u32` (packet 0). It lives in
+  HBM, then the LPDDR5X (over C2C), then NVMe, whichever first holds it. Even from NVMe
+  the read takes minutes per iteration, against hours of compute, so storage does not
+  limit a run's size. Compute does (Budgets).
 
 ### Numerics
 
@@ -257,17 +267,23 @@ which also has the full tables. The model, as `tools/emc/census_budget.py` evalu
 
 The datasets in hand take seconds to minutes per iteration and fit one GH200 easily. At
 10⁶ frames the measured N is 14–80× the 10⁴ assumed before the census, almost all
-background. With the score as designed, the photon store outgrows the 480 GB LPDDR5X and
-a global iteration takes hours to days (Risks, "Photons per frame").
+background. Storage is handled by streaming the compressed store
+([GPU kernels](#gpu-kernels), "Storage and streaming"): 160 GiB (albion-like) to
+0.9 TiB (lysozyme-like). Compute is the limit. For scale, [Lan]'s global stage was
+2.6·10¹⁵ p·o per iteration and ran on CPUs. albion-like frames at 10⁶ need 5.5·10¹⁵
+(1.5 h per iteration on one GH200), lysozyme-like 1.6·10¹⁷ (46 h). [L&E]'s
+coarse-to-fine schedule cuts the global stage without any orientation information. Run
+it on a frame subset at a lower resolution, then the local stage on every frame. With
+10⁵ frames at 4 Å, a global iteration takes 2.5 min (albion-like) or 65 min
+(lysozyme-like). The local stage on all 10⁶ frames takes 3.7 or 21 min per iteration.
 
 ## Machine: one GH200, two or many
 
-- **Start on one GH200** (this machine). It holds everything for the datasets in hand:
-  photons spill to the 480 GB LPDDR5X at C2C bandwidth, and the model and posteriors fit
-  in HBM. At 10⁶ background-dominated frames the photon store does not fit (Budgets),
-  and neither does a very large cell's dense model; packet 10 handles both.
-  The GPU here is shared: on 2026-12-07 only 8 GiB of the 96 GB HBM were free (packet 0),
-  which is enough for the datasets in hand (photons ≤ 3 GiB) but not for large runs.
+- **Start on one GH200** (this machine), planning for its whole GPU: 96 GB HBM
+  (Decision 6; the 8 GiB free during packet 0 was other users' temporary load). The
+  datasets in hand fit in HBM outright. Larger photon stores stream from the LPDDR5X or
+  NVMe ([GPU kernels](#gpu-kernels)). Only a very large cell's dense model outgrows one
+  GPU, which packet 10's lattice-sparse model handles.
 - **A second GH200 helps only with wall time.** Frame sharding gives close to 2×, and
   NVLink is not needed (one model-sized all-reduce per iteration). The goal is "as fast
   as possible, and scales when needed" (decided 2026-12-07), so multi-rank (packet 8) is
@@ -303,8 +319,11 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
 - **Photons per frame** (measured by packet 0). [Lan] had 3000 per frame, with 90 %
   background. albion has 1.4·10⁵ non-zero pixels per frame to 2 Å, of which blank
   frames alone give 5.8·10⁴; lysozyme_ssx_25keV has 8·10⁵. The score's cost is linear
-  in N, so at 10⁶ frames the planned score is a no-go on one GH200 (Budgets).
-  Mitigations, in order:
+  in N, so at 10⁶ frames a global iteration over every frame takes 1.5 h (albion-like)
+  to 46 h (lysozyme-like) on one GH200 (Budgets). Storage is streamed and does not
+  limit this. Mitigations, in order:
+  - a global stage on a frame subset at lower resolution, then the local stage on every
+    frame ([L&E]'s coarse-to-fine; Budgets);
   - resolution and shell cuts for the global stages (albion at 4 Å instead of 3 Å:
     1.5 h → 25 min per global iteration);
   - excluding the water-ring band from the global search;
@@ -317,6 +336,22 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
     footprint in orientation j. So the score can run over the reflections predicted for
     each orientation, looking up the frame's photons in their footprints, instead of over
     every photon. Its cost then scales with the photons near spots, not with N.
+    It needs no orientation prior. The factorisation is exact algebra, applied to every
+    orientation the stage samples, the same set as now. The spots come from the
+    model's lattice rotated by R_j, not from the frame, so blank and weak frames are
+    scored as every other frame is. It does need three things. B_i comes from blank
+    frames, or, without any (lysozyme), from the per-pixel median over all frames, since
+    Bragg photons rarely land on the same pixel twice. b_k comes from the frame's total
+    counts. And W must be lattice-sparse, which the required cell makes possible. The
+    likelihood is unchanged when W is exactly zero off the patches; diffuse scatter off
+    the lattice is then either in B or lost. A bonus: a blank frame fits φ_k ≈ 0, which
+    is packet 10's "no crystal" class almost free. It reduces compute, not storage:
+    every photon can fall in some orientation's footprint, so all are kept. The cost
+    per (j, k) is (spots predicted) × (footprint pixels) × (occupancy, 2–17 %). The
+    number of spots predicted per orientation depends on the peak width and is not yet
+    measured. The lookup of a frame's photons by pixel is the kernel's hard part. One
+    layout keeps a tile of frames as dense per-pixel bitmaps (1.2 MB per frame), so
+    that a spot's footprint is a coalesced gather across the tile.
     This moves packet 10's background term and lattice-sparse model into the core design
     (Decision 5).
 - **Full-detector passes.** S_j and the denominator cost M_rot × M_pix per iteration.
@@ -356,4 +391,8 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
 5. **Background in the score** (open, raised by packet 0): whether the
    background-factorised, reflection-driven score (Risks, "Photons per frame") becomes
    packet 3's model and packet 5's kernel, rather than a packet 10 extension. The
-   datasets in hand don't need it; 10⁶ frames do.
+   datasets in hand don't need it. At 10⁶ frames the subset schedule alone gives roughly
+   1 h per global iteration on lysozyme-like data, so this is a speed choice, not a
+   feasibility one.
+6. **The whole GPU** (2026-12-07): plan for the GH200's full 96 GB HBM. The 8 GiB free
+   during packet 0 was other users' temporary load.
