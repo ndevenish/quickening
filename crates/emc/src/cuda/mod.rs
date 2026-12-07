@@ -128,8 +128,14 @@ struct Grid {
     q: CudaSlice<f64>,
     rotations: CudaSlice<f64>,
     correction: CudaSlice<f32>,
+    bricks: CudaSlice<u32>,
+    origins: CudaSlice<i32>,
+    fractional: CudaSlice<f64>,
+    bounds: CudaSlice<i32>,
     step: f64,
     side: u32,
+    half: u32,
+    n: u32,
     pixels: u32,
 }
 
@@ -141,8 +147,14 @@ macro_rules! grid_args {
             .arg(&$grid.q)
             .arg(&$grid.rotations)
             .arg(&$grid.correction)
+            .arg(&$grid.bricks)
+            .arg(&$grid.origins)
+            .arg(&$grid.fractional)
+            .arg(&$grid.bounds)
             .arg(&$grid.step)
             .arg(&$grid.side)
+            .arg(&$grid.half)
+            .arg(&$grid.n)
             .arg(&$grid.pixels)
     };
 }
@@ -163,10 +175,32 @@ impl Grid {
         rotations: &[M3],
         pixels: usize,
     ) -> Result<Self, String> {
-        let crate::model::Layout::Dense { side } = model.layout else {
-            return Err(
-                "EMC CUDA kernels need dense model storage (packet 12 adds patches)".into(),
-            );
+        // Dense storage uploads one-element placeholders for the brick arrays.
+        let (side, n, bricks, origins, fractional, bounds) = match &model.layout {
+            crate::model::Layout::Dense { side } => (
+                *side as u32,
+                0,
+                vec![u32::MAX],
+                vec![0i32; 3],
+                vec![0.; 9],
+                vec![0i32; 3],
+            ),
+            crate::model::Layout::Bricks(b) => {
+                let origins = b
+                    .origin
+                    .iter()
+                    .flatten()
+                    .map(|&o| i32::try_from(o).map_err(|_| "brick origin exceeds i32"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                (
+                    0,
+                    u32::try_from(b.n).map_err(|_| "brick edge exceeds u32")?,
+                    b.table.clone(),
+                    origins,
+                    b.to_fractional.as_flattened().to_vec(),
+                    b.bounds.to_vec(),
+                )
+            }
         };
         if model.values.len() > u32::MAX as usize || pixels > i32::MAX as usize {
             return Err("EMC CUDA grid or detector exceeds kernel index range".into());
@@ -185,8 +219,14 @@ impl Grid {
                 .clone_htod(rotations.as_flattened().as_flattened())
                 .map_err(cuda_error)?,
             correction: stream.clone_htod(&correction).map_err(cuda_error)?,
+            bricks: stream.clone_htod(&bricks).map_err(cuda_error)?,
+            origins: stream.clone_htod(&origins).map_err(cuda_error)?,
+            fractional: stream.clone_htod(&fractional).map_err(cuda_error)?,
+            bounds: stream.clone_htod(&bounds).map_err(cuda_error)?,
             step: model.step,
-            side: side as u32,
+            side,
+            half: u32::try_from(model.half).map_err(|_| "model grid exceeds u32")?,
+            n,
             pixels: pixels as u32,
         })
     }

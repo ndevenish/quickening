@@ -3,29 +3,89 @@
 
 constexpr unsigned int threads = 128;
 
+// Dense storage (n == 0): a side³ cube. Patch storage (n > 0): one n³ box per lattice
+// point, found by rounding fractional hkl; `bricks` maps hkl to a box, `origins` holds
+// each box's lowest global voxel (model.rs, Layout).
 struct Grid {
     const float *values;
     const uint8_t *mask;
     const double *q;
     const double *rotations;
     const float *correction;
+    const uint32_t *bricks;
+    const int32_t *origins;
+    const double *fractional;
+    const int32_t *bounds;
     double step;
     uint32_t side;
+    uint32_t half;
+    uint32_t n;
     uint32_t pixels;
 };
 
 #define GRID_ARGS const float *values, const uint8_t *mask, const double *q, \
-    const double *rotations, const float *correction, double step, uint32_t side, uint32_t pixels
-#define GRID Grid grid{values, mask, q, rotations, correction, step, side, pixels}
+    const double *rotations, const float *correction, const uint32_t *bricks, \
+    const int32_t *origins, const double *fractional, const int32_t *bounds, double step, \
+    uint32_t side, uint32_t half, uint32_t n, uint32_t pixels
+#define GRID Grid grid{values, mask, q, rotations, correction, bricks, origins, fractional, \
+    bounds, step, side, half, n, pixels}
 
 struct Stencil {
     uint32_t index[8];
     float weight[8];
 };
 
+__device__ float corner_weight(unsigned x, unsigned y, unsigned z, const float f[3]) {
+    return (x ? f[0] : 1 - f[0]) * (y ? f[1] : 1 - f[1]) * (z ? f[2] : 1 - f[2]);
+}
+
+__device__ bool brick_stencil(Grid grid, const double rq[3], Stencil &s) {
+    uint32_t slot = 0;
+    for (int a = 0; a < 3; ++a) {
+        const double *f = grid.fractional + 3 * a;
+        double h = round(f[0] * rq[0] + f[1] * rq[1] + f[2] * rq[2]);
+        int32_t bound = grid.bounds[a];
+        if (!(fabs(h) <= bound)) return false;
+        slot = slot * uint32_t(2 * bound + 1) + uint32_t(int32_t(h) + bound);
+    }
+    uint32_t brick = grid.bricks[slot];
+    if (brick == 0xffffffffu) return false;
+    int64_t local[3];
+    float f[3];
+    for (int a = 0; a < 3; ++a) {
+        double position = rq[a] / grid.step + grid.half;
+        if (position < 0) return false;
+        double base = floor(position);
+        local[a] = int64_t(base) - int64_t(grid.half) - grid.origins[3 * brick + a];
+        f[a] = float(position - base);
+    }
+    int64_t n = grid.n;
+    uint64_t first = uint64_t(brick) * uint64_t(n * n * n);
+    #pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        unsigned x = k & 1, y = (k >> 1) & 1, z = k >> 2;
+        int64_t lx = local[0] + x, ly = local[1] + y, lz = local[2] + z;
+        if (lx < 0 || ly < 0 || lz < 0 || lx >= n || ly >= n || lz >= n) {
+            s.index[k] = 0;
+            s.weight[k] = 0;
+            continue;
+        }
+        uint32_t index = uint32_t(first + uint64_t((lz * n + ly) * n + lx));
+        s.index[k] = index;
+        s.weight[k] = grid.mask[index] ? corner_weight(x, y, z, f) : 0;
+    }
+    return true;
+}
+
 __device__ bool stencil(Grid grid, uint32_t j, uint32_t i, Stencil &s) {
     const double *r = grid.rotations + 9ull * j;
     const double *q = grid.q + 3ull * i;
+    if (grid.n) {
+        double rq[3];
+        for (int axis = 0; axis < 3; ++axis, r += 3)
+            rq[axis] = r[0] * q[0] + r[1] * q[1] + r[2] * q[2];
+        return brick_stencil(grid, rq, s);
+    }
     uint32_t base[3];
     float f[3];
     for (int axis = 0; axis < 3; ++axis) {

@@ -35,6 +35,16 @@ pub struct Benchmark {
 }
 
 fn fixture(shape: [usize; 2], frames: usize) -> Result<(Model, FrameStore), String> {
+    fixture_with(shape, frames, crate::model::Storage::Dense)
+}
+
+/// [`fixture`] with the model in `storage`; patch storage needs a finer voxel than the
+/// default one, 0.002 Å⁻¹.
+fn fixture_with(
+    shape: [usize; 2],
+    frames: usize,
+    storage: crate::model::Storage,
+) -> Result<(Model, FrameStore), String> {
     let [width, height] = shape;
     let len = width
         .checked_mul(height)
@@ -45,15 +55,30 @@ fn fixture(shape: [usize; 2], frames: usize) -> Result<(Model, FrameStore), Stri
             "EMC benchmark requires 1 to {TILE_FRAMES} frames and a nonempty detector"
         ));
     }
-    let model = Model::gaussian(
-        [51., 51., 51., 90., 90., 90.],
-        4.,
-        0.0045,
-        0.0025,
-        &[IDENTITY],
-        7,
-        &Default::default(),
-    )?;
+    let model = match storage {
+        crate::model::Storage::Dense => Model::gaussian(
+            [51., 51., 51., 90., 90., 90.],
+            4.,
+            0.0045,
+            0.0025,
+            &[IDENTITY],
+            7,
+            &Default::default(),
+        )?,
+        crate::model::Storage::Patches => {
+            let mut rng = crate::rng::Rng::new(7);
+            Model::gaussian_with(
+                [51., 51., 51., 90., 90., 90.],
+                4.,
+                0.0045,
+                0.0025,
+                0.002,
+                storage,
+                &[IDENTITY],
+                |_| (0.1 + rng.uniform()) as f32,
+            )?
+        }
+    };
     let mut entries = Vec::with_capacity(len);
     for y in 0..height {
         for x in 0..width {
@@ -262,7 +287,17 @@ mod tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn multi_block_splat_matches_scalar() {
-        let (model, store) = fixture([160, 128], 3).unwrap();
+        iteration_matches_scalar(crate::model::Storage::Dense);
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn patch_storage_iteration_matches_scalar() {
+        iteration_matches_scalar(crate::model::Storage::Patches);
+    }
+
+    fn iteration_matches_scalar(storage: crate::model::Storage) {
+        let (model, store) = fixture_with([160, 128], 3, storage).unwrap();
         assert!(
             store
                 .frames
