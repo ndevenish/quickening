@@ -716,3 +716,83 @@ well the prior constrains the search. The held-out unassisted recovery was
 31% on this coarse grid across the measured photon counts. At 20,000 photons,
 the likelihood often moved the MAP outside the recovery radius with the
 weaker of the two priors.
+
+## Packet 7: map integration and conventional integration
+
+The final posteriors and fitted scales are frozen for one full-map M-step and
+two M-steps on a seeded, balanced frame split. Zero-scale frames and frames
+with posterior mass above 0.05 on at least two Laue-inequivalent orientations
+are excluded from the exported maps. The half-map integration uses the same
+windows and shell voxels in both halves. The diagnostics JSON reports Pearson
+CC½ in equal-width (1/d^2) shells, the number of common reflections per shell,
+the iteration history, and each frame's MAP probability, rotation, scale and
+multi-crystal flag.
+
+The MTZ uses the standard merged `IMEAN` and `SIGIMEAN` columns in the
+non-anomalous ASU. Integration uses an ellipsoid in the crystal Cartesian
+frame, by default a sphere of radius 0.8 times the lattice patch radius, and
+subtracts the mean in an enclosing shell. The peak must fit inside the
+resolution cutoff and have full voxel coverage after symmetrization.
+`SIGIMEAN` propagates observed Poisson counts through the voxel update,
+symmetrization and integration weights with posteriors, scales, background
+and the previous map held fixed. Contributions from the same count are
+summed before squaring. The reported variance represents count noise
+conditional on the fitted model.
+
+### Synthetic intensities
+
+```bash
+cargo run --release -p quicken-emc --example emc_reference -- --output-check synthetic.mtz
+```
+
+The 96-frame P1 local-schedule fixture integrates 62/62 truth reflections.
+A global least-squares intensity scale gives (R = 0.0415) and Pearson
+CC = 0.9981 against the same apertures on the truth map. All 62 `SIGIMEAN`
+values are positive. The five half-map shells have 8, 14, 15, 21 and 3 common
+reflections, with CC½ above 0.9999 in each.
+
+### Conventional integration of EMC-oriented albion stills
+
+Use the albion imported and indexed experiment lists from packet 0. Sort the
+image numbers with one indexed experiment per image, then select indices
+`floor(i × count / 96)` for `i = 0..95`. Keep these experiments from the
+imported list in `source.expt` and put the corresponding 1-based image
+numbers in `frames.txt`. Keep the input identifiers, scans and imageset.
+The reconstruction uses the existing albion sparse store, the I23 cell
+51.07 Å, and one stage at 5 Å, order 4, β = 1, six iterations, hold scale
+for one iteration, no rescans, epsilon 0.001, and zero plateau tolerances.
+
+```bash
+quicken find_spots source.expt output.shoeboxes=True -o strong.refl
+quicken emc source.expt frames=frames.txt \
+  unit_cell=51.07,51.07,51.07,90,90,90 space_group=I23 d_min=5 \
+  schedule=schedule.json backend=cuda input.store=~/data/emc_frames/albion.h5 \
+  prior.expt=~/data/quicken_ref/albion_ssx/indexed.expt prior.fixed=True \
+  input.strong=strong.refl output.refl=oriented.refl
+quicken integrate emc_oriented.expt oriented.refl output.batch_size=100 \
+  prediction.d_min=5 profile.ellipsoid.prediction.d_min=5
+quicken scale integrated_1.expt integrated_1.refl \
+  output.experiments=scaled.expt output.reflections=scaled.refl
+quicken merge scaled.expt scaled.refl d_min=5 truncate=False anomalous=False \
+  output.mtz=conventional.mtz output.json=conventional.json
+```
+
+`input.strong` is optional. When supplied with `output.refl`, EMC assigns
+Miller indices to the existing strong spots using each exported MAP crystal
+and preserves the shoeboxes required by `quicken integrate`. This comparison
+checks the integration handoff and intensity agreement with fixed DIALS
+orientations. Packet 9 covers unindexed frames.
+
+
+The final EMC map contains 81 reflections to 5 Å. Conventional integration
+processed 90 of the 96 exported crystals and produced 1,840 observations.
+The other six crystals had fewer than the ten reflections required for
+profile refinement. Scaling and merging retained 591 observations of 25
+reflections, all shared with the EMC map. On those reflections the intensity
+CC is 0.909 and R is 0.391 after fitting a global least-squares scale.
+The ten EMC half-map shells contain 5–11 paired reflections, with CC½
+ranging from 0.137 to 1.000. Reloading the completed HDF5 checkpoint and
+exporting through the CPU command reproduced the MTZ and diagnostics JSON
+byte for byte. A separate three-frame smoke run imported the original Nexus
+file, accepted an MTZ seed and fixed DIALS priors, and wrote a sparse store,
+checkpoint and oriented experiments.

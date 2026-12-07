@@ -42,12 +42,18 @@ quicken emc imported.expt frames=selected.txt \
   - an MTZ of intensities integrated from the 3D map, written with the merge plan's
     writer (EMC packet 7);
   - per-frame MAP orientations as a `.expt`, for frames whose posterior is sharp
-    enough to integrate conventionally (`quicken integrate`, then scale and merge as
-    usual);
+    enough to integrate conventionally. Supply `input.strong` (source strong spots with
+    shoeboxes) and `output.refl` to assign HKLs using the MAP orientations, then run
+    `quicken integrate`, scale and merge;
   - a state file (model grid, sparse posteriors, schedule position) to resume or
     refine;
   - a diagnostics JSON (ΔW, I(K,Ω|W) and log-likelihood per iteration, half-map CC½
-    per shell).
+    per shell, and per-frame MAP and multi-crystal diagnostics).
+
+Use `backend=cuda` with a CUDA-enabled build, `input.store` to reuse sparse
+frames, and `input.state` to resume with the same source and frame order.
+Use `schedule` to supply a schedule JSON in place of the default resolution
+and annealing stages. `quicken emc --help` lists all parameters.
 - **Out of scope for now**: phasing and the difference map (crystallography phases
   downstream), single-particle data, multiple crystal forms in one run, and per-frame
   unit-cell variation (a risk; see Risks).
@@ -389,7 +395,7 @@ searches and periodic rescans determine the actual cost.
 | **4. Schedule and local updates** ([parity record](quicken-emc-parity.md#packet-4-schedule-and-local-updates)) | Resolution, n and β ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. High-signal synthetic frames from a random seed, with and without a β schedule: whether frames collapse onto too few orientations. |
 | **5. GPU kernels** ([parity record](quicken-emc-parity.md#packet-5-gpu-kernels)) | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** ([parity record](quicken-emc-parity.md#packet-6-seeding-cell-and-priors)) | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
-| **7. Outputs** | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
+| **7. Outputs** ([parity record](quicken-emc-parity.md#packet-7-map-integration-and-conventional-integration)) | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
 | **8. Multi-rank** (later milestone) | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
 | **9. Real-data acceptance** | Full runs on albion and the larger collection: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). |
 | **10. Model extensions** (follow-on, by need) | A fixed per-pixel background term B_i (detector-frame structure the radial b_k misses), from `screen`'s blank frames; a "no crystal" class in the posterior to soft-reject blanks; patch storage of W with S_j from the reflections; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
