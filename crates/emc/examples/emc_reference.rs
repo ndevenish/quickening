@@ -259,6 +259,126 @@ fn near_boundary(q: Quat, group: &[Quat], n: u32) -> bool {
     })
 }
 
+#[cfg(feature = "cuda")]
+fn cuda_check(
+    model: &Model,
+    data: &synthetic::Synthetic,
+    sampling: &Sampling,
+    searches: &[Option<Vec<u32>>],
+) -> Result<(), String> {
+    use quicken_emc::cuda::{Cuda, ScoreMode};
+
+    let fits: Vec<_> = data
+        .scales
+        .iter()
+        .map(|&scale| FrameFit {
+            scale,
+            posterior: vec![],
+        })
+        .collect();
+    let mut backends = Vec::new();
+    for mode in [ScoreMode::OnTheFly, ScoreMode::Materialized] {
+        let cuda = Cuda::new(0)?.with_score_mode(mode);
+        let score = cuda.max_score_error(model, &data.store, sampling, &data.scales, 4., mode)?;
+        backends.push((mode, cuda, score));
+    }
+    for beta in [0.0001, 1.] {
+        let options = Options {
+            d_min: 4.,
+            beta,
+            epsilon: 1e-6,
+            fit_scale: true,
+            update: Update::ExpectedSplit,
+        };
+        let mut expected_map = model.clone();
+        let mut expected_fits = fits.clone();
+        reference::iterate(
+            &mut expected_map,
+            &data.store,
+            sampling,
+            &mut expected_fits,
+            searches,
+            options,
+        )?;
+        for (mode, cuda, score) in &backends {
+            let mut actual_map = model.clone();
+            let mut actual_fits = fits.clone();
+            cuda.iterate(
+                &mut actual_map,
+                &data.store,
+                sampling,
+                &mut actual_fits,
+                searches,
+                options,
+            )?;
+            let mut probability = 0f32;
+            let mut differing = 0;
+            for (a, b) in actual_fits.iter().zip(&expected_fits) {
+                if !a
+                    .posterior
+                    .iter()
+                    .map(|p| p.orientation)
+                    .eq(b.posterior.iter().map(|p| p.orientation))
+                {
+                    differing += 1;
+                    continue;
+                }
+                for (a, b) in a.posterior.iter().zip(&b.posterior) {
+                    probability = probability.max((a.probability - b.probability).abs());
+                }
+            }
+            let peak = expected_map.values().iter().copied().fold(0., f32::max);
+            let voxel = actual_map
+                .values()
+                .iter()
+                .zip(expected_map.values())
+                .map(|(a, b)| (a - b).abs() / peak)
+                .fold(0., f32::max);
+            println!(
+                "{mode:?}, β={beta}: max score error {score:.6e}, max posterior error {probability:.6e}, differing rows {differing}, max voxel error / peak {voxel:.6e}"
+            );
+            if *score > 1e-3 || probability > 1e-4 || differing != 0 || voxel > 1e-5 {
+                return Err(format!("{mode:?} exceeds the one-iteration tolerance"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
+fn cuda_schedule_check(
+    seed: &Model,
+    truth: &Model,
+    data: &synthetic::Synthetic,
+    order: u32,
+    mc_draws: usize,
+) -> Result<(), String> {
+    let stages = vec![
+        stage(4.6, vec![order], vec![0.0001, 0.01], 2, mc_draws),
+        Stage {
+            fixed_posterior_step: true,
+            ..stage(4., vec![1, order], vec![1.], 12, mc_draws)
+        },
+    ];
+    let scalar = schedule_run(seed, data, stages.clone(), "scalar schedule")?;
+    report("scalar schedule", &scalar, truth, data)?;
+    let cuda = quicken_emc::cuda::Cuda::new(0)?;
+    let mut run = Reconstruction::new(
+        seed.clone(),
+        &data.store,
+        Schedule {
+            epsilon: 0.001,
+            stages,
+        },
+        None,
+    )?;
+    let start = Instant::now();
+    while run.step_cuda(&data.store, &cuda)? {}
+    println!("CUDA schedule: {:.3} s", start.elapsed().as_secs_f64());
+    report("CUDA schedule", &run, truth, data)?;
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut expt = None;
@@ -271,6 +391,8 @@ fn run() -> Result<(), String> {
     let mut specified_group = None;
     let mut mc_draws = 0;
     let mut radius_check = false;
+    #[cfg(feature = "cuda")]
+    let mut check_cuda = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--expt" => expt = Some(args.next().ok_or("missing experiment list")?),
@@ -282,6 +404,8 @@ fn run() -> Result<(), String> {
             "--tetragonal" => tetragonal = true,
             "--continuous" => continuous = true,
             "--radius-check" => radius_check = true,
+            #[cfg(feature = "cuda")]
+            "--check-cuda" => check_cuda = true,
             "--mc-weights" => {
                 mc_draws = args
                     .next()
@@ -418,6 +542,12 @@ fn run() -> Result<(), String> {
         data.background_photons / f64::from(settings.frames)
     );
     let dense = vec![Some(Vec::new()); data.store.frames.len()];
+    #[cfg(feature = "cuda")]
+    if check_cuda {
+        cuda_check(&truth, &fixed, &sampling, &searches)?;
+        cuda_check(&seed, &data, &sampling, &dense)?;
+        return cuda_schedule_check(&seed, &truth, &data, order, mc_draws);
+    }
     let mut comparison = Vec::new();
     for update in [Update::InterpolatedSplit, Update::UniformTomograms] {
         let mut model = seed.clone();

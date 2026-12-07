@@ -163,6 +163,21 @@ impl Problem<'_> {
         (self.signal_sum[j] - masked).max(0.) as f32
     }
 
+    pub(crate) fn log_score(
+        &self,
+        data: &FrameData,
+        scale: f32,
+        index: usize,
+        log_prior: f32,
+    ) -> f64 {
+        let photons: f64 = data
+            .photons
+            .iter()
+            .map(|&(i, count, bg)| f64::from(count * log_ratio(scale * self.w(index, i), bg)))
+            .sum();
+        f64::from(log_prior) + photons - f64::from(scale * self.integral(index, data))
+    }
+
     fn score(&self, data: &FrameData, scale: f32, search: &[u32], weights: &[f64]) -> Scored {
         let cutoff = libm::logf(self.options.epsilon);
         let relative = |score: f64, max: f64| self.options.beta * (score - max) as f32;
@@ -172,13 +187,7 @@ impl Problem<'_> {
         for &j in search {
             let index = j as usize;
             let log_prior = libm::logf(weights[index] as f32);
-            let photons: f64 = data
-                .photons
-                .iter()
-                .map(|&(i, count, bg)| f64::from(count * log_ratio(scale * self.w(index, i), bg)))
-                .sum();
-            let score =
-                f64::from(log_prior) + photons - f64::from(scale * self.integral(index, data));
+            let score = self.log_score(data, scale, index, log_prior);
             if score > max {
                 marginal *= f64::from(libm::expf((max - score) as f32));
                 max = score;
@@ -413,6 +422,37 @@ pub(crate) enum Pass {
     Compress,
 }
 
+pub(crate) struct Execution<'a> {
+    pub pass: Pass,
+    #[cfg(feature = "cuda")]
+    pub cuda: Option<&'a crate::cuda::Cuda>,
+    #[cfg(not(feature = "cuda"))]
+    lifetime: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> Execution<'a> {
+    pub(crate) fn new(
+        pass: Pass,
+        #[cfg(feature = "cuda")] cuda: Option<&'a crate::cuda::Cuda>,
+    ) -> Self {
+        Self {
+            pass,
+            #[cfg(feature = "cuda")]
+            cuda,
+            #[cfg(not(feature = "cuda"))]
+            lifetime: std::marker::PhantomData,
+        }
+    }
+
+    pub(crate) fn scalar(pass: Pass) -> Self {
+        Self::new(
+            pass,
+            #[cfg(feature = "cuda")]
+            None,
+        )
+    }
+}
+
 pub(crate) fn run(
     model: &mut Model,
     store: &FrameStore,
@@ -420,9 +460,9 @@ pub(crate) fn run(
     fits: &mut [FrameFit],
     searches: &[Option<Vec<u32>>],
     options: Options,
-    pass: Pass,
-    #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
+    execution: Execution<'_>,
 ) -> Result<Diagnostics, String> {
+    let pass = execution.pass;
     if model.values.iter().any(|v| !v.is_finite() || *v < 0.)
         || fits.len() != store.frames.len()
         || searches.len() != fits.len()
@@ -463,7 +503,7 @@ pub(crate) fn run(
         }
     }
     #[cfg(feature = "cuda")]
-    if let Some((cuda, mode)) = cuda {
+    if let Some(cuda) = execution.cuda {
         let problem = Problem {
             model,
             store,
@@ -472,9 +512,8 @@ pub(crate) fn run(
             signal_sum: Vec::new(),
             options,
         };
-        let (volumes, scored) = cuda.run(
-            problem, sampling, fits, searches, &global, &needed, pass, mode,
-        )?;
+        let (volumes, scored) =
+            cuda.run(problem, &sampling.weights, fits, searches, &needed, pass)?;
         return Ok(finish(
             model,
             options,
@@ -652,9 +691,7 @@ pub fn iterate(
         fits,
         searches,
         options,
-        Pass::Iterate,
-        #[cfg(feature = "cuda")]
-        None,
+        Execution::scalar(Pass::Iterate),
     )
 }
 
@@ -675,9 +712,7 @@ pub fn evaluate(
         fits,
         searches,
         options,
-        Pass::Evaluate,
-        #[cfg(feature = "cuda")]
-        None,
+        Execution::scalar(Pass::Evaluate),
     )
 }
 
@@ -707,7 +742,7 @@ pub(crate) fn compress_with(
     sampling: &Sampling,
     fits: &[FrameFit],
     d_min: f64,
-    #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
+    #[cfg(feature = "cuda")] cuda: Option<&crate::cuda::Cuda>,
 ) -> Result<f64, String> {
     let mut fits = fits.to_vec();
     let searches: Vec<_> = fits
@@ -735,9 +770,11 @@ pub(crate) fn compress_with(
         &mut fits,
         &searches,
         options,
-        Pass::Compress,
-        #[cfg(feature = "cuda")]
-        cuda,
+        Execution::new(
+            Pass::Compress,
+            #[cfg(feature = "cuda")]
+            cuda,
+        ),
     )
     .map(|d| d.relative_change)
 }
@@ -762,18 +799,16 @@ mod tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn cuda_expected_counts_fixed_point() {
-        let cuda = crate::cuda::Cuda::new(0).unwrap();
         for mode in [
             crate::cuda::ScoreMode::OnTheFly,
             crate::cuda::ScoreMode::Materialized,
         ] {
-            fixed_point(Some((&cuda, mode)));
+            let cuda = crate::cuda::Cuda::new(0).unwrap().with_score_mode(mode);
+            fixed_point(Some(&cuda));
         }
     }
 
-    fn fixed_point(
-        #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
-    ) {
+    fn fixed_point(#[cfg(feature = "cuda")] cuda: Option<&crate::cuda::Cuda>) {
         let model = Model::gaussian(
             [10., 10., 10., 90., 90., 90.],
             4.,
@@ -838,9 +873,11 @@ mod tests {
                 fit_scale: true,
                 update: Update::ExpectedSplit,
             },
-            Pass::Iterate,
-            #[cfg(feature = "cuda")]
-            cuda,
+            Execution::new(
+                Pass::Iterate,
+                #[cfg(feature = "cuda")]
+                cuda,
+            ),
         )
         .unwrap();
         assert!((fit[0].scale - scale).abs() < 1e-3);

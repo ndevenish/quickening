@@ -1,6 +1,7 @@
 //! CUDA kernels for the expected-split EMC iteration.
 
 mod bench;
+mod check;
 pub use bench::{Benchmark, Rate};
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -14,7 +15,8 @@ use crate::{
     model::Model,
     quaternion::M3,
     reference::{
-        self, Diagnostics, FrameData, FrameFit, Options, Pass, Posterior, Problem, Scored, Update,
+        self, Diagnostics, Execution, FrameData, FrameFit, Options, Pass, Posterior, Problem,
+        Scored, Update,
     },
     sampling::Sampling,
     store::FrameStore,
@@ -34,6 +36,7 @@ pub enum ScoreMode {
 
 #[derive(Debug)]
 pub struct Cuda {
+    mode: ScoreMode,
     stream: Arc<CudaStream>,
     transfer: Arc<CudaStream>,
     integrate: CudaFunction,
@@ -52,6 +55,7 @@ impl Cuda {
         )?;
         let load = || -> Result<Self, DriverError> {
             Ok(Self {
+                mode: ScoreMode::default(),
                 stream: ctx.new_stream()?,
                 transfer: ctx.new_stream()?,
                 integrate: module.load_function("integrate")?,
@@ -63,6 +67,12 @@ impl Cuda {
             })
         };
         load().map_err(cuda_error)
+    }
+
+    /// Select the score variant used by iterations and scheduled reconstruction.
+    pub fn with_score_mode(mut self, mode: ScoreMode) -> Self {
+        self.mode = mode;
+        self
     }
 }
 
@@ -231,10 +241,7 @@ impl DeviceScore {
         &self,
         cuda: &Cuda,
         grid: &Grid,
-        photons: &CudaSlice<Photon>,
-        masks: &CudaSlice<u32>,
-        rows: &CudaSlice<Row>,
-        pairs: &CudaSlice<Pair>,
+        tile: &DeviceTile,
         count: usize,
     ) -> Result<CudaSlice<f64>, DriverError> {
         let stream = &cuda.stream;
@@ -250,10 +257,10 @@ impl DeviceScore {
         launch
             .arg(&self.signal)
             .arg(&self.prior)
-            .arg(photons)
-            .arg(masks)
-            .arg(rows)
-            .arg(pairs)
+            .arg(&tile.photons.device)
+            .arg(&tile.masks.device)
+            .arg(&tile.rows.device)
+            .arg(&tile.pairs.device)
             .arg(&mut scores);
         // Each block writes exactly one score for its pair.
         unsafe { launch.launch(blocks(count as u32, 1)) }?;
@@ -309,40 +316,25 @@ mod tests {
         };
         let grid = Grid::upload(&cuda.stream, &model, &store, &[matrix(IDENTITY)], 2).unwrap();
         let stream = &cuda.stream;
-        let photons = stream
-            .clone_htod(&[Photon {
-                pixel: 0,
-                count: 100.,
-                background: 1.,
-            }])
-            .unwrap();
-        let masks = stream.clone_htod(&[1u32]).unwrap();
-        let rows = stream
-            .clone_htod(&[Row {
-                photon_begin: 0,
-                photon_end: 1,
-                mask_begin: 0,
-                mask_end: 1,
-                pair_begin: 0,
-                pair_end: 1,
-                scale: 20.,
-            }])
-            .unwrap();
-        let pairs = stream
-            .clone_htod(&[Pair {
-                row: 0,
-                orientation: 0,
-            }])
-            .unwrap();
+        let mut tile = Tile::default();
+        tile.push(
+            0,
+            FrameData {
+                photons: vec![(0, 100., 1.)],
+                masked: vec![1],
+            },
+            &[0],
+            20.,
+        );
+        let mut device_tile = DeviceTile::new(&cuda.transfer).unwrap();
+        device_tile.upload(&cuda.transfer, &tile).unwrap();
         let w = model.sample(store.table.q[0]);
         let expected_signal = f64::from(w * 0.8) + f64::from(model.sample(store.table.q[1]) * 0.6);
         let expected_score = f64::from(100. * libm::log1pf(20. * w) - 20. * (0.8 * w));
         for mode in [ScoreMode::OnTheFly, ScoreMode::Materialized] {
             let device = DeviceScore::prepare(&cuda, &grid, &[0], &[1.], mode).unwrap();
             let signal = stream.clone_dtoh(&device.signal).unwrap()[0];
-            let scores = device
-                .score(&cuda, &grid, &photons, &masks, &rows, &pairs, 1)
-                .unwrap();
+            let scores = device.score(&cuda, &grid, &device_tile, 1).unwrap();
             let score = stream.clone_dtoh(&scores).unwrap()[0];
             assert!((signal - expected_signal).abs() < 1e-7);
             assert!((score - expected_score).abs() < 1e-3);
@@ -539,7 +531,9 @@ impl UpdateVolumes {
         fits: &[FrameFit],
     ) -> Result<(), DriverError> {
         let mut assigned = Vec::new();
+        let mut changed = false;
         for (r, (fit, row)) in fits.iter().zip(&mut tile.rows).enumerate() {
+            changed |= row.scale != fit.scale;
             row.scale = fit.scale;
             if fit.scale == 0. {
                 continue;
@@ -561,7 +555,9 @@ impl UpdateVolumes {
             return Ok(());
         }
         let stream = &cuda.stream;
-        stream.memcpy_htod(&tile.rows, &mut device.rows.device)?;
+        if changed {
+            stream.memcpy_htod(&tile.rows, &mut device.rows.device)?;
+        }
         let count = assigned.len() as u32;
         let assigned = stream.clone_htod(&assigned)?;
         let mut launch = stream.launch_builder(&cuda.numerator);
@@ -647,7 +643,6 @@ impl Cuda {
         fits: &mut [FrameFit],
         searches: &[Option<Vec<u32>>],
         options: Options,
-        mode: ScoreMode,
     ) -> Result<Diagnostics, String> {
         reference::run(
             model,
@@ -656,21 +651,18 @@ impl Cuda {
             fits,
             searches,
             options,
-            Pass::Iterate,
-            Some((self, mode)),
+            Execution::new(Pass::Iterate, Some(self)),
         )
     }
 
     pub(crate) fn run(
         &self,
         mut problem: Problem<'_>,
-        sampling: &Sampling,
+        weights: &[f64],
         fits: &[FrameFit],
         searches: &[Option<Vec<u32>>],
-        global: &[u32],
         needed: &[bool],
         pass: Pass,
-        mode: ScoreMode,
     ) -> Result<(Option<Volumes>, Scores), String> {
         if problem.options.update != Update::ExpectedSplit {
             return Err("EMC CUDA requires the expected-split update".into());
@@ -683,6 +675,7 @@ impl Cuda {
             &problem.rotations,
             problem.pixels,
         )?;
+        let global: Vec<u32> = (0..weights.len() as u32).collect();
         let needed: Vec<_> = global
             .iter()
             .zip(needed)
@@ -692,11 +685,7 @@ impl Cuda {
             None
         } else {
             Some(DeviceScore::prepare(
-                self,
-                &grid,
-                &needed,
-                &sampling.weights,
-                mode,
+                self, &grid, &needed, weights, self.mode,
             )?)
         };
         if problem.options.fit_scale {
@@ -705,7 +694,7 @@ impl Cuda {
                 .map_err(cuda_error)?;
         }
         let mut volumes = (pass != Pass::Evaluate)
-            .then(|| UpdateVolumes::new(self, problem.model.values.len(), sampling.len()))
+            .then(|| UpdateVolumes::new(self, problem.model.values.len(), weights.len()))
             .transpose()
             .map_err(cuda_error)?;
         let mut scored: Scores = (0..fits.len()).map(|_| None).collect();
@@ -723,7 +712,7 @@ impl Cuda {
                 let search = if pass == Pass::Compress {
                     &[][..]
                 } else if search.is_empty() {
-                    global
+                    global.as_slice()
                 } else {
                     search
                 };
@@ -787,7 +776,7 @@ impl Cuda {
                 if pass != Pass::Compress {
                     for p in &fit.posterior {
                         let log_p = libm::logf(p.probability);
-                        let log_prior = libm::logf(sampling.weights[p.orientation as usize] as f32);
+                        let log_prior = libm::logf(weights[p.orientation as usize] as f32);
                         entropy -= p.probability * log_p;
                         information += f64::from(p.probability * (log_p - log_prior));
                     }
@@ -828,16 +817,18 @@ impl Cuda {
         device: &DeviceTile,
         options: Options,
     ) -> Result<PendingPosterior, DriverError> {
+        let scores = score.score(self, grid, device, tile.pairs.len())?;
+        self.prune(tile, device, options, &scores)
+    }
+
+    fn prune(
+        &self,
+        tile: &Tile,
+        device: &DeviceTile,
+        options: Options,
+        scores: &CudaSlice<f64>,
+    ) -> Result<PendingPosterior, DriverError> {
         let stream = &self.stream;
-        let scores = score.score(
-            self,
-            grid,
-            &device.photons.device,
-            &device.masks.device,
-            &device.rows.device,
-            &device.pairs.device,
-            tile.pairs.len(),
-        )?;
         let mut result = unsafe { stream.alloc::<Probability>(tile.pairs.len()) }?;
         let mut packed = unsafe { stream.alloc::<Probability>(tile.pairs.len()) }?;
         let mut lengths = unsafe { stream.alloc::<u32>(tile.rows.len()) }?;
@@ -847,7 +838,7 @@ impl Cuda {
         launch
             .arg(&device.rows.device)
             .arg(&device.pairs.device)
-            .arg(&scores)
+            .arg(scores)
             .arg(&options.beta)
             .arg(&cutoff)
             .arg(&mut result)

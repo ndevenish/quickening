@@ -254,15 +254,14 @@ impl Reconstruction {
         &mut self,
         store: &FrameStore,
         cuda: &crate::cuda::Cuda,
-        mode: crate::cuda::ScoreMode,
     ) -> Result<bool, String> {
-        self.step_with(store, Some((cuda, mode)))
+        self.step_with(store, Some(cuda))
     }
 
     fn step_with(
         &mut self,
         store: &FrameStore,
-        #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
+        #[cfg(feature = "cuda")] cuda: Option<&crate::cuda::Cuda>,
     ) -> Result<bool, String> {
         let p = &mut self.progress;
         let Some(stage) = p.schedule.stages.get(p.stage) else {
@@ -384,9 +383,11 @@ impl Reconstruction {
                     fit_scale: false,
                     ..options
                 },
-                reference::Pass::Evaluate,
-                #[cfg(feature = "cuda")]
-                cuda,
+                reference::Execution::new(
+                    reference::Pass::Evaluate,
+                    #[cfg(feature = "cuda")]
+                    cuda,
+                ),
             )?;
             scored_pairs += d.scored_pairs;
             photon_orientation_pairs += d.photon_orientation_pairs;
@@ -414,9 +415,11 @@ impl Reconstruction {
             &mut fit,
             &searches,
             options,
-            reference::Pass::Iterate,
-            #[cfg(feature = "cuda")]
-            cuda,
+            reference::Execution::new(
+                reference::Pass::Iterate,
+                #[cfg(feature = "cuda")]
+                cuda,
+            ),
         )?;
         diagnostics.scored_pairs += scored_pairs;
         diagnostics.photon_orientation_pairs += photon_orientation_pairs;

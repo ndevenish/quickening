@@ -28,6 +28,8 @@ pub struct Benchmark {
     pub score_on_the_fly: Rate,
     pub score_materialized: Option<Rate>,
     pub materialize_and_integrate: Option<Rate>,
+    pub posterior: Rate,
+    pub photon_numerator: Rate,
     pub detector_integral: Rate,
     pub detector_denominator: Rate,
 }
@@ -192,15 +194,7 @@ impl Cuda {
         let measure_score = |score: &DeviceScore| {
             self.measure(score_work, || {
                 score
-                    .score(
-                        self,
-                        &grid,
-                        &device.photons.device,
-                        &device.masks.device,
-                        &device.rows.device,
-                        &device.pairs.device,
-                        tile.pairs.len(),
-                    )
+                    .score(self, &grid, &device, tile.pairs.len())
                     .map_err(cuda_error)
             })
             .map(|(rate, _)| rate)
@@ -213,6 +207,30 @@ impl Cuda {
         } else {
             (None, None)
         };
+        let scores = score
+            .score(self, &grid, &device, tile.pairs.len())
+            .map_err(cuda_error)?;
+        let (posterior, _) = self.measure(tile.pairs.len() as u64, || {
+            self.prune(&tile, &device, problem.options, &scores)
+                .map_err(cuda_error)
+        })?;
+        let fits = (0..frames)
+            .map(|k| FrameFit {
+                scale: 1.,
+                posterior: vec![Posterior {
+                    orientation: k as u32,
+                    probability: 1.,
+                }],
+            })
+            .collect::<Vec<_>>();
+        let (photon_numerator, _) = self.measure(tile.photons.len() as u64, || {
+            let mut update =
+                UpdateVolumes::new(self, model.values.len(), sampling.len()).map_err(cuda_error)?;
+            update
+                .splat(self, &grid, &mut tile, &mut device, &fits)
+                .map_err(cuda_error)?;
+            Ok(update)
+        })?;
         let (detector_denominator, _) = self.measure(full_work, || {
             let mut update =
                 UpdateVolumes::new(self, model.values.len(), sampling.len()).map_err(cuda_error)?;
@@ -229,6 +247,8 @@ impl Cuda {
             score_on_the_fly,
             score_materialized,
             materialize_and_integrate,
+            posterior,
+            photon_numerator,
             detector_integral,
             detector_denominator,
         })

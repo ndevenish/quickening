@@ -110,6 +110,36 @@ __device__ float lookup(Grid grid, const float *tomograms, uint32_t j, uint32_t 
     return tomograms ? tomograms[j * uint64_t(grid.pixels) + i] : sample(grid, j, i);
 }
 
+// Nonnegative branch of libm's log1pf (FreeBSD msun).
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this software is freely
+// granted, provided that this notice is preserved.
+__device__ float log1p_signal(float x) {
+    uint32_t bits = __float_as_uint(x);
+    if (bits < 0x33800000 || bits >= 0x7f800000) return x;
+    int exponent = 0;
+    float f = x, correction = 0;
+    if (bits >= 0x3ed413d0) {
+        float u = 1.f + x;
+        uint32_t reduced = __float_as_uint(u) + (0x3f800000 - 0x3f3504f3);
+        exponent = int(reduced >> 23) - 127;
+        if (exponent < 25) {
+            correction = (exponent >= 2 ? 1.f - (u - x) : x - (u - 1.f)) / u;
+        }
+        f = __uint_as_float((reduced & 0x007fffff) + 0x3f3504f3) - 1.f;
+    }
+    float s = f / (2.f + f);
+    float z = s * s;
+    float w = z * z;
+    float r = z * (0.66666662693f + w * 0.28498786688f)
+        + w * (0.40000972152f + w * 0.24279078841f);
+    float half_square = 0.5f * f * f;
+    float k = float(exponent);
+    return s * (half_square + r) + (k * 9.0580006145e-06f + correction)
+        - half_square + f + k * 6.9313812256e-01f;
+}
+
 extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double *signal,
                                  const float *prior, const Photon *photons, const uint32_t *masks,
                                  const Row *rows, const Pair *pairs, double *scores) {
@@ -121,7 +151,7 @@ extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double
     for (uint32_t k = row.photon_begin + threadIdx.x; k < row.photon_end; k += threads) {
         Photon p = photons[k];
         float w = lookup(grid, tomograms, j, p.pixel);
-        log_ratio += double(p.count * log1pf(row.scale * w / p.background));
+        if (w > 0) log_ratio += double(p.count * log1p_signal(row.scale * w / p.background));
     }
     double masked = 0;
     for (uint32_t k = row.mask_begin + threadIdx.x; k < row.mask_end; k += threads) {

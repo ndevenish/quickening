@@ -1,4 +1,4 @@
-//! CPU reference entry point for a packet-1 sparse frame store.
+//! EMC reconstruction from a sparse frame store and optional checkpoint.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -26,10 +26,22 @@ struct Config {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let use_cuda = args.first().is_some_and(|arg| arg == "--cuda");
+    if use_cuda {
+        args.remove(0);
+    }
+    #[cfg(feature = "cuda")]
+    let cuda = use_cuda
+        .then(|| quicken_emc::cuda::Cuda::new(0))
+        .transpose()?;
+    #[cfg(not(feature = "cuda"))]
+    if use_cuda {
+        return Err("--cuda requires building with --features cuda".into());
+    }
     let (store_path, state_path) = match args.as_slice() {
         [store, state] | [store, state, _] => (Path::new(store), Path::new(state)),
-        _ => return Err("usage: emc_reconstruct FRAMES.h5 STATE.h5 [CONFIG.json]".into()),
+        _ => return Err("usage: emc_reconstruct [--cuda] FRAMES.h5 STATE.h5 [CONFIG.json]".into()),
     };
     let store = FrameStore::read(store_path)?;
     let mut reconstruction = if let Some(config) = args.get(2) {
@@ -76,7 +88,14 @@ fn run() -> Result<(), String> {
     } else {
         Reconstruction::load(state_path, &store)?
     };
-    while reconstruction.step(&store)? {
+    let step = |run: &mut Reconstruction| {
+        #[cfg(feature = "cuda")]
+        if let Some(cuda) = &cuda {
+            return run.step_cuda(&store, cuda);
+        }
+        run.step(&store)
+    };
+    while step(&mut reconstruction)? {
         reconstruction.save(state_path)?;
         let record = reconstruction.history().last().unwrap();
         println!(
