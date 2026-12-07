@@ -241,6 +241,16 @@ What packet 3 implements, with its departures from the papers marked:
      j and reads the frame's counts at their pixels. Its cost is the patch fraction of
      the detector (0.5–32 % on galileo, set by r_p and the voxel), not the photon
      count. The full sum stays the scalar reference.
+   - **Matrix screen** (Decision 9, packet 13) for the global stage. With
+     log(1 + x) ≈ x − x²/2, L_jk ≈ log w_j + φ_k A_jk − ½φ_k² B_jk − φ_k S_jk, with
+     A_jk = Σ_i K_ik W(R_j q_i)/b_ik, B_jk = Σ_i K_ik W(R_j q_i)²/b_ik² and S_jk the
+     frame's unmasked S_j. A and B are matrix products, orientations × pixels times
+     pixels × frames, so each interpolated W serves every frame of a tile and the GPU's
+     tensor cores do the sums; φ_k has the closed-form optimum (A − S)/B. The screen
+     keeps each frame's top N orientations (N ≈ 1000), which the exact score then
+     rescores. On galileo-background synthetic frames at 6 Å, that picks the exact
+     search's MAP on every frame, with bf16 inputs too
+     ([parity](quicken-emc-parity.md#orientability-and-the-matrix-screen-galileo)).
 2. **Scale.** A per-frame scale φ_k ≥ 0 models illuminated crystal volume and flux;
    [L&E] has none. With a background term it has no closed form. As in [Lan18] (eq. 8),
    it is updated in alternation with W, by a line search on a convex 1D function of each
@@ -282,8 +292,10 @@ What packet 3 implements, with its departures from the papers marked:
 
 [Lan]'s workflow, extended:
 
-1. A low-resolution global stage (d ≥ 4–5 Å, small n), started from the seed, at a low
-   β, raised as I(K,Ω|W) saturates. Frames with candidate orientations (Decision 7)
+1. A low-resolution global stage (d ≥ 4–6 Å, small n; 6 Å orients faint frames best,
+   Risks), started from the seed, at a low
+   β, raised as I(K,Ω|W) saturates. Its full searches run through the matrix screen
+   (The iteration, 1) and score only the screen's top N exactly. Frames with candidate orientations (Decision 7)
    search only those. The model is built from them first. Frames without candidates join
    once it has converged, with a full search at the stage's n, against a model that is
    now good. On a large collection, a frame subset can do that first full search
@@ -330,6 +342,11 @@ is the scalar reference and runs small problems, including on the Mac.
   the dense compressed store streamed from disk: galileo's 25 600 frames to 2 Å are
   ~140 GB at one byte per pixel, less once entropy-coded (~2 bits per count at a mean
   of 1.4).
+- **Screen kernel** (packet 13). For a tile of orientations, interpolate W and W² at
+  every pixel into bf16 matrices in HBM, then multiply them with the frame tile's
+  K/b and K/b² matrices (bf16, f32 accumulation) on the tensor cores; S_jk comes from
+  the same tile with the frame masks. Keep the top N per frame on the device. At
+  coarse orders, pixels can be binned to the sampling blur first.
 - **Patch kernels** (packet 12). The background-free score, S_j and the denominator
   over patch pixels only, and the scale line search on the device. For each
   orientation, the predicted reflections near the Ewald sphere and their pixel
@@ -401,6 +418,7 @@ uses the following work estimates. [Census tables](quicken-emc-parity.md#packet-
 | 200 Å cell, 2 Å, order 4, 10⁶ frames | — | global only at low n | ≈ HEWL's if n_c and n_f scale together | 6.9·10¹⁵ ≈ 43 h | model 2 GB/volume |
 | **galileo, the normal case**: 25 600 frames, 100 Å, 222, global at 4 Å (n_g = 38), (n_c, n_f) = (76, 190) | 1.2·10⁶ to 4 Å / 4.4·10⁶ | 2.1·10¹⁶ ≈ 10 d | 1.8·10¹⁴ ≈ 2.1 h | 4.8·10¹⁴ ≈ 2.9 h | photons 556 GiB sparse, ~140 GB dense |
 | galileo, patch-only (r_p = 0.001 Å⁻¹ + κ·δθ·\|q\|, voxel 0.0005 Å⁻¹, κ = 0.5–1) | — | ≈ 1–4 d | ≈ 3–8 min | ≈ 4–12 min | as above; model patches |
+| galileo, global stage by matrix screen (bf16 tensor cores) + exact rescoring of the top 1000 | — | ≈ 0.5–1 h (projected) | as above | as above | frame tiles of K/b, K/b² in bf16 |
 
 The full-detector column assumes every orientation is scored. The denominator adds
 about 74% of the S_j time if every orientation has exposure. Restricted searches
@@ -421,10 +439,22 @@ r_p³. The patch must also cover the orientation-sampling error, δθ·|q| for a
 with δθ ≈ 0.944/n, so the fraction is 2–7 % at n_f = 190 and 10–38 % at n_g = 38
 ([parity](quicken-emc-parity.md#galileo-the-normal-case-2026-12-07)). Patch-only work
 therefore brings the local stage and the detector passes to minutes but leaves a
-global iteration over every frame at a day or more. The global stage has to search
-fewer orientations per frame (Risks, "Photons per frame"). The patch rows assume a
-pixel in a patch costs what a scored entry costs today. Packet 12 measures the real
-rate.
+global iteration over every frame at a day or more. The patch rows assume a pixel in
+a patch costs what a scored entry costs today; packet 12's first GPU patch score costs
+about 4× that per pixel (6.6·10⁹ patch pixels/s against 2.8·10¹⁰ on galileo), so they
+are optimistic by up to that factor until the kernel improves
+([parity](quicken-emc-parity.md#packet-12-patch-only-work)).
+
+The matrix screen (Decision 9) takes the global stage instead. A galileo global
+iteration at 4 Å, n_g = 38, is 6.9·10⁵ orientations × 1.3·10⁶ pixels × 25 600
+frames = 2.2·10¹⁶ multiply-adds for each of A and B: about 45 s at the GH200's
+dense bf16 peak (~10¹⁵ flop/s), so minutes at a realistic fraction of it. W is
+interpolated once per orientation, pixel and frame tile (8.8·10¹¹ per tile, ~20 s at
+packet 5's S_j rate). Exact rescoring of the top 1000 per frame is 3.3·10¹³ p·o,
+about 25 min at today's score rate and less over patch pixels. Measured on the CPU
+alone, the screen ran at 5.5·10¹⁰ pairs per second, 5× the exact GPU search
+([parity](quicken-emc-parity.md#orientability-and-the-matrix-screen-galileo)). Packet
+13 measures the GPU rate.
 
 ## Machine: one GH200, two or many
 
@@ -458,14 +488,16 @@ rate.
 | **6. Seeding, cell and priors** ([parity record](quicken-emc-parity.md#packet-6-seeding-cell-and-priors)) | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
 | **7. Outputs** ([parity record](quicken-emc-parity.md#packet-7-map-integration-and-conventional-integration)) | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
 | **11. Dense frame store** | Streaming extraction with bounded memory and progress: frames go to disk as they are done. A dense layout, one count per usable pixel in detector-table order, compressed per frame and resolution shell, chosen per store when most pixels are non-zero. The CUDA path streams compressed tiles from disk or LPDDR. Format in `docs/formats.md`. | Round trip: counts equal the image over the mask, frame by frame. On galileo, all 25 600 frames to 2 Å extracted with peak memory independent of the frame count, store size and extraction time recorded. One iteration on albion within the §Numerics tolerances of the sparse store. |
-| **12. Patch-only work** | r_p from the indexed hits' spot size, growing with \|q\|. Patch storage of W with a voxel of about r_p/2. The background-free score (The iteration, 1) over the pixels in each orientation's lattice patches, S_j and the denominator over the same pixels, and the scale line search on the GPU over patch pixels. The full sum stays the scalar reference. | One iteration within the §Numerics tolerances of the full score on packet 3's fixtures and on albion. Patch fraction and measured pixel rate recorded on galileo, and the Budgets rows updated. A galileo global iteration on a frame subset, timed. |
+| **12. Patch-only work** (in progress: patch pixels, patch storage on CPU and GPU, the patch score on the GPU, [parity record](quicken-emc-parity.md#packet-12-patch-only-work)) | r_p from the indexed hits' spot size, growing with \|q\|. Patch storage of W with a voxel of about r_p/2. The background-free score (The iteration, 1) over the pixels in each orientation's lattice patches, S_j and the denominator over the same pixels, and the scale line search on the GPU over patch pixels. The full sum stays the scalar reference. | One iteration within the §Numerics tolerances of the full score on packet 3's fixtures and on albion. Patch fraction and measured pixel rate recorded on galileo, and the Budgets rows updated. A galileo global iteration on a frame subset, timed. |
+| **13. Matrix screen** | The global stage's full searches through the screen (The iteration, 1): CPU reference, then the tensor-core kernel (GPU kernels) with bf16 inputs and f32 accumulation, top N per frame, exact rescoring of those (over patch pixels once packet 12 lands). Optional pixel binning to the sampling blur. | Top-N recall of the exact MAP on packet 3's fixtures and on galileo-background synthetic frames, including hit-bright frames (≈ 10⁴ Bragg photons to 4 Å) and a learned model with fitted scales; the kernel within §Numerics of the CPU screen. A galileo global iteration over all frames timed, and the Budgets row updated. |
 | **9. Real-data acceptance** | Full runs on galileo (the normal case) and albion: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). On galileo, whether the 17 397 weak frames add completeness or CC½ beyond the 3343 indexed hits. |
 | **10. Model extensions** (follow-on, by need) | A fixed per-pixel background term B_i (detector-frame structure the radial b_k misses); a "no crystal" class in the posterior to soft-reject blanks; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
 
 Packets 1 and 2 can run in parallel. Packet 3 needs both. Packets 4 and 5 need 3.
-Packets 6 and 7 need 4. Packets 11 and 12 can run in parallel after 5. Packet 9 uses
-the outputs of packets 5–7, 11 and 12. Packet 0 comes first and can change the plan's
-sizes; its galileo census (2026-12-07) added packets 11 and 12.
+Packets 6 and 7 need 4. Packets 11, 12 and 13 can run in parallel after 5. Packet 9
+uses the outputs of packets 5–7 and 11–13. Packet 0 comes first and can change the
+plan's sizes; its galileo census (2026-12-07) added packets 11 and 12, and the
+orientability test the same day added packet 13.
 
 For the conventional integration check in packet 9, count weak frames with a
 sharp EMC MAP orientation, frames with enough assigned strong spots for profile
@@ -505,13 +537,20 @@ map-to-MTZ path already uses these photons independently of still integration.
     extent (Ewald offset, mosaicity, cell spread × |q|), which the detector does not
     show. Packet 12 sets it from the indexed hits and checks completeness of the map's
     peaks against a larger radius.
-  - **The global stage** still takes a day or more per iteration over every frame,
-    because coarse sampling needs wide patches. Searching fewer orientations per frame
-    is the remedy: spot-matched candidates for frames with ≥ 3 peaks (Decision 7),
-    priors for the indexed frames (packet 6), a frame subset followed by the local stage
-    on every frame ([L&E]'s coarse-to-fine), and binned pixels at lower resolution,
-    where the sampling blur already exceeds a pixel. How many galileo frames get
-    candidates is not yet measured.
+  - **The global stage** takes a day or more per iteration over every frame with the
+    exact score, even patch-only, because coarse sampling needs wide patches. The
+    matrix screen (Decision 9) is the remedy, with spot-matched candidates (Decision 7)
+    and priors for the indexed frames (packet 6) still cutting the search where they
+    exist. The screen's second-order expansion is least accurate on the brightest
+    frames; packet 13 checks recall there.
+  - **Weak frames may not be orientable.** With galileo's background (1.5·10⁶ photons
+    per frame to 6 Å), synthetic frames need about 1000 Bragg photons to 6 Å before a
+    third of them orient, even with the true model and scale; a typical weak frame has
+    about 300 ([parity](quicken-emc-parity.md#orientability-and-the-matrix-screen-galileo)).
+    So most of galileo's 17 397 weak frames are expected to end with diffuse
+    posteriors. Packet 9 measures what the brighter ones add. Their best chance is a
+    6 Å global search: at 4 Å the extra background outweighs the extra Bragg photons
+    (0/16 recovered at 1000 photons to 4 Å, against 12/32 at 1000 to 6 Å).
   - **The water-ring band** can be excluded from the global search.
 - **Full-detector passes.** S_j and the denominator cost M_rot × M_pix per iteration,
   whatever the photon count. For galileo's 100 Å cell at 2 Å (M_rot = 8.6·10⁷ at n_f)
@@ -564,4 +603,10 @@ map-to-MTZ path already uses these photons independently of still integration.
    compressed store when most pixels are non-zero (packet 11). The full sums remain
    the scalar reference. This replaces "a packet 5 option": without it the local
    stage and detector passes take hours per iteration on the normal case. It does not
-   make the global stage cheap (Risks, "Photons per frame").
+   make the global stage cheap; Decision 9 does.
+9. **Matrix screen for the global stage** (2026-12-07, after the orientability test):
+   full searches use the second-order score as matrix products on the tensor cores,
+   and only the top N orientations per frame are scored exactly (The iteration, 1;
+   packet 13). On galileo-background synthetic frames it recovered the exact search's
+   MAP on every frame, at bf16, and a CPU loop of it already outran the exact GPU
+   search 5×.

@@ -298,8 +298,91 @@ emc_candidates --cell 54,94,100,90,90,90 --space-group P212121 --n 70 --r-p 0.00
 Candidate peaks to 4 Å per frame: median 1, p90 21. On the whole collection, weak
 frames without candidates are about 60 % of the frames (8.8 % of 17 397 weak frames
 get candidates), and they need the full global search: about 15 h per iteration at
-κ = 0.5. Whether such frames can be oriented at all, at galileo's background, is not
-yet measured.
+κ = 0.5. Most of them cannot be oriented at all at galileo's background, and the
+matrix screen makes the global search over the rest cheap
+([below](#orientability-and-the-matrix-screen-galileo)).
+
+### Orientability and the matrix screen (galileo)
+
+Can a global search orient galileo's frames at all, and can it be made cheap? Synthetic
+frames on galileo's own detector table and background: each frame takes a real frame's
+radial background profile and mask (frames 1–1000, extracted to 4 Å) and adds Poisson
+Bragg photons from a sharp truth model (Gaussian peaks, σ = 3.2·10⁻⁴ Å⁻¹ on a
+5·10⁻⁴ Å⁻¹ grid, heights from the hits' merged MTZ) at a random orientation. It is
+scored against the whole P2₁2₁2₁ zone with the model `quicken emc` seeds from the same
+MTZ (radius 0.35/a_max, default voxel), one iteration at β = 1, the scale held at the
+true value. Ideal conditions: the right intensities, the right scale.
+
+```bash
+emc_orientability --cell 54,94,100,90,90,90 --space-group P212121 --mtz ../hits/merged.mtz \
+    --order 25 --d-min 6 --frames 32 --targets 300,1000,3000 --rescore 1000 sub1000_4A.h5
+```
+
+**How bright are real frames?** Summed intensities of the integrated indexed frames
+(`integrated_1.refl`, summation) give the Bragg photons per indexed frame: p10/p50/p90 =
+1439/4477/14 731 to 6 Å, 3368/9412/28 641 to 4 Å, 5104/14 629/43 583 to 2 Å. The
+screen's spot photon totals put weak frames (1–29 spots) at a median of 630 against
+9758 for hits (p90 2335): 6.5 % of a hit's at the median and 24 % at p90. A typical weak
+frame therefore carries about 300 Bragg photons to 6 Å, and the brightest tenth about
+1000.
+
+**Exact search.** MAP within δθ of the truth (modulo the Laue group), and the median
+posterior mass within 2δθ:
+
+| d_min, order (samples) | background photons per frame | Bragg photons | MAP within δθ | mass within 2δθ |
+|---|---|---|---|---|
+| 6 Å, 25 (195 375) | 1.47·10⁶ | 30 / 100 / 300 | 0/32 each | 0 |
+| | | 1000 | 12/32 | 0.024 |
+| | | 3000 | 30/32 | 1.000 |
+| 4 Å, 38 (685 995) | 3.35·10⁶ | 30 / 100 / 300 / 1000 | 0/16 each | 0 |
+| | | 3000 | 14/16 | 1.000 |
+
+Below about 1000 Bragg photons to 6 Å, or 1000–3000 to 4 Å, a frame cannot be oriented
+against galileo's background even with the true model and scale. A typical weak frame
+has about 300 to 6 Å (600 to 4 Å), the brightest tenth about 1000 (2300): most weak
+frames are below the limit. It is an information limit, which no speed-up of the search
+changes. 6 Å is the better global resolution for faint frames: a frame with 1000 Bragg
+photons to 6 Å has about 2100 to 4 Å (the indexed frames' ratio), but the 4 Å search
+also takes 2.3× the background, and fails where the 6 Å one recovers a third.
+
+**Matrix screen.** With log(1 + x) ≈ x − x²/2 the score is
+log w_j + φ·A_jk − ½φ²·B_jk − φ·S_jk, with A = Σ K·W/b, B = Σ K·W²/b² and S = Σ c·W
+over the frame's unmasked pixels. A and B are products of an orientation × pixel matrix
+of W with a pixel × frame matrix, so each W value serves every frame, and φ has the
+closed-form optimum (A − S)/B. The screen ranks every sample; its top 1000 are rescored
+with the exact score at the true scale. CPU, f32 accumulated in 1024-pixel blocks, same
+frames as the exact search above:
+
+| Bragg photons (6 Å) | φ | truth ranked 1 | ≤ 10 | ≤ 100 | ≤ 1000 | exact MAP in top 1000 | rescored MAP within δθ | rescored MAP = exact MAP |
+|---|---|---|---|---|---|---|---|---|
+| 300 | true / fitted | 0/32 | 0/32 | 2/32 | 4/32 | 32/32 | 0/32 | 32/32 |
+| 1000 | true | 12/32 | 22/32 | 24/32 | 27/32 | 32/32 | 12/32 | 32/32 |
+| 1000 | fitted | 13/32 | 22/32 | 24/32 | 27/32 | 32/32 | 12/32 | 32/32 |
+| 3000 | true | 31/32 | 32/32 | 32/32 | 32/32 | 32/32 | 30/32 | 32/32 |
+| 3000 | fitted | 30/32 | 32/32 | 32/32 | 32/32 | 32/32 | 30/32 | 32/32 |
+
+The screen followed by exact rescoring of its top 1000 picks the exact search's MAP on
+every frame (96/96), and the screen's own rank 1 recovers as many frames as the exact
+search. With `--bf16` (W, W², K/b and K/b² rounded to bf16, as tensor cores take them)
+the ranks are identical. The fitted φ does as well as the true one.
+
+Cost: 3.6·10¹² pairs (orientation × pixel × frame) in 66 s on the CPU's 72 cores,
+5.5·10¹⁰ per second, shared with a GPU job, plus 8 s for the exact rescoring. The exact
+GPU search of the same frames took 270–600 s per row (sharing the GPU), at
+1.15·10¹⁰ pairs per second for score, scale fit and update together. A plain CPU
+loop beats it because W is interpolated once per orientation and pixel instead of once
+per frame.
+
+At 4 Å (the same 16 frames as the exact search there, order 38, `--screen-only`, so
+recovery is compared by count rather than frame by frame), the screen ranks the truth
+first on 0/16 frames at ≤ 1000 Bragg photons and 14/16 at 3000, and rescoring its top
+1000 recovers 14/16, as the exact search did; at 1000 photons the truth is in the top
+1000 on 5/16 frames. 1.4·10¹³ pairs per photon level took 435 s on the CPU,
+3.2·10¹⁰ per second, against about 20 min for the exact GPU search of the faint levels.
+
+Not yet tested: a learned model and a fitted scale through the exact rescoring, frames
+as bright as the hits (about 9400 Bragg photons to 4 Å, where x − x²/2 is least
+accurate), and binned pixels.
 
 ## Packet 1: sparse frames and detector table (2026-12-07)
 
@@ -940,3 +1023,89 @@ exporting through the CPU command reproduced the MTZ and diagnostics JSON
 byte for byte. A separate three-frame smoke run imported the original Nexus
 file, accepted an MTZ seed and fixed DIALS priors, and wrote a sparse store,
 checkpoint and oriented experiments.
+
+## Packet 12: patch-only work
+
+**Patch pixels** (`patches.rs`). A pixel's stencil can see a free voxel only when R·q
+lies within radius + √3·step of a lattice point, so `PatchIndex` returns the table
+entries within that reach of each reflection near the Ewald sphere (a uniform grid over
+the table's q). Tests on a synthetic flat detector: every pixel whose stencil has a free
+voxel is returned, and the background-free score and the exposure splat over the patch
+pixels equal the full sums (dense and patch storage).
+
+**Patch storage** (`Storage::Patches`, model.rs). One n³ box per lattice point on the
+dense grid's voxel lattice, found by rounding B⁻¹q; exact while radius + √3·step is
+below half the lattice spacing (0.005 Å⁻¹ on galileo). It keeps the dense layout's
+interpolation arithmetic, so values, masks, stencil weights and samples are bit-equal to
+the dense model's inside the resolution sphere (the dense cube clips patches beyond it),
+and map integration gives the same intensities. The CUDA stencil follows the same
+layout; a full GPU iteration on a patch-stored fixture matches the scalar reference
+within 10⁻⁵ of the peak.
+
+**r_p from the hits.** DIALS' ellipsoid profiles (`simple6`) of the 2854 integrated
+galileo crystals give the reciprocal-lattice-point σ along its principal axes:
+
+| Axis | σ, p10 / p50 / p90 (10⁻⁴ Å⁻¹) |
+|---|---|
+| largest | 6.1 / 7.3 / 8.5 |
+| middle | 4.9 / 6.0 / 7.2 |
+| smallest | 1.0 / 1.7 / 4.1 |
+
+A 3σ sphere is r_p ≈ 0.0022 Å⁻¹, twice the 0.001 the budgets assumed from the detector
+spot width (which hides the radial extent). The profiles are flattened: an ellipsoidal
+patch would hold about a third of the sphere's voxels.
+
+**galileo, 4 Å** (frames 1–8 of `sub1000_4A.h5`, 1.28·10⁶ entries, 1.19·10⁶ photon
+entries per frame, 50 random orientations, P2₁2₁2₁ model seeded from the cell):
+
+```bash
+emc_patches --cell 54,94,100,90,90,90 --space-group P212121 --d-min 4 \
+    --radius 0.001,0.002,0.0035 --step 0.0005 --patch-storage sub1000_4A.h5
+```
+
+| r_p (Å⁻¹) | voxel (Å⁻¹) | reach (Å⁻¹) | patch fraction | model voxels, patch storage | find (ms per orientation, one core) |
+|---|---|---|---|---|---|
+| 0.001 | 0.0005 | 0.0019 | 0.014 | 2.5·10⁷ | 2.7 |
+| 0.002 | 0.0005 | 0.0029 | 0.050 | 7.5·10⁷ | 5.5 |
+| 0.0035 | 0.0005 | 0.0044 | 0.177 | 2.4·10⁸ | 12.5 |
+| 0.001 | 0.0025 (default) | 0.0053 | 0.32 | dense 8.4·10⁶ | 19 |
+| 0.0035 | 0.0025 (default) | 0.0078 | 0.70 | dense 8.6·10⁶ | 57 |
+
+At 2 Å with r_p = 0.002 Å⁻¹ and a 0.0005 Å⁻¹ voxel the patch-stored model is 5.9·10⁸
+voxels (2.4 GB of f32) against 8.1·10⁹ (32 GB) dense, so the model, numerator and
+denominator fit in HBM together. The score over patch pixels equalled the full score on
+every frame and orientation. CPU per-pixel rates (1–7·10⁶ pixels per second per core,
+shared with a GPU job) are not the measure; the patch kernels' GPU rate is.
+
+**Patch score on the GPU.** `PatchIndex` is a dense grid of cells (one reach wide) over
+the bounding box of the table's q, each listing its entries; the device uses the same
+table. `patch_score` takes the pairs of a tile grouped by orientation: one block compacts
+the reflections near the Ewald sphere into shared memory, sweeps each one's cells with
+all its threads, gathers W once per pixel, and sums the background-free score and S over
+the unmasked patch pixels for every frame of the group, read from dense per-row copies of
+the tile (`densify`). Against the full on-the-fly score with S_j (packet 5's kernels), on
+the same galileo frames and the P2₁2₁2₁ zone at order 12 (21 630 samples × 8 frames,
+4 Å, patch storage at a 0.0005 Å⁻¹ voxel, scale 1):
+
+```bash
+emc_patches --cell 54,94,100,90,90,90 --space-group P212121 --d-min 4 --frames 8 \
+    --step 0.0005 --patch-storage --radius 0.002,0.0035 --gpu-order 12 sub1000_4A.h5
+```
+
+| r_p (Å⁻¹) | patch fraction | patch score (s) | full score + S_j (s) | speed-up | patch pixels/s | full pixels/s | max relative difference |
+|---|---|---|---|---|---|---|---|
+| 0.002 | 0.050 | 1.66 | 7.95 | 4.8 | 6.6·10⁹ | 2.8·10¹⁰ | 4·10⁻¹³ |
+| 0.0035 | 0.177 | 5.19 | 14.1 | 2.7 | 7.5·10⁹ | 1.6·10¹⁰ | 1·10⁻¹⁴ |
+
+A first version with one block per pair and one thread per reflection ran at
+6·10⁸ patch pixels/s (most threads idle: about 1 % of reflections are near the sphere);
+compacting the hits gave 5·10⁹, and sharing the walk across a tile's frames 6.6·10⁹. A
+patch pixel still costs about 4× a full-kernel pixel: per-frame reads of the dense row
+copies, visited entries outside the reach (about two thirds of a 3 × 3 × 3 cell block),
+and per-reflection synchronisation. GPU performance counters are not readable on this
+machine (`ERR_NVGPUCTRPERM`), so the split is not measured.
+
+Still to do: S_j, the denominator and the numerator over patch pixels; the scale fit on
+the device; the patch kernels inside the iteration (local stage); r_p growing with |q|;
+a galileo iteration timed.
+
