@@ -1,10 +1,11 @@
-//! Reproduce the packet 3 and 4 measurements on a small synthetic fixture.
+//! Reproduce EMC measurements on the small synthetic fixture.
 
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
 use quicken_emc::{
     detector::DetectorTable,
     model::Model,
+    output::{self, MapOptions, Window},
     quaternion::{Quat, angle, mul},
     reference::{self, FrameFit, Options, Update},
     rng::Rng,
@@ -14,6 +15,67 @@ use quicken_emc::{
     synthetic::{self, Settings},
 };
 use quicken_index::symmetry::SpaceGroup;
+
+fn check_outputs(
+    run: &Reconstruction,
+    truth: &Model,
+    data: &synthetic::Synthetic,
+    group: &SpaceGroup,
+    path: &Path,
+) -> Result<(), String> {
+    let sampling = run.posterior_sampling().ok_or("no final sampling")?;
+    let d_min = run.posterior_resolution().ok_or("no final resolution")?;
+    let window = Window::for_model(&run.model);
+    let map = output::integrate_fixed(
+        &run.model,
+        &data.store,
+        &sampling,
+        run.fits(),
+        group,
+        MapOptions {
+            d_min,
+            window,
+            shells: 5,
+        },
+    )?;
+    let expected: BTreeMap<_, _> = output::integrate_model(truth, group, d_min, window)?
+        .into_iter()
+        .map(|r| (r.hkl, r.intensity))
+        .collect();
+    let pairs: Vec<_> = map
+        .reflections
+        .iter()
+        .map(|row| [row.intensity, expected[&row.hkl]])
+        .collect();
+    let scale = pairs.iter().map(|[x, y]| x * y).sum::<f64>()
+        / pairs.iter().map(|[x, _]| x * x).sum::<f64>();
+    let r = pairs
+        .iter()
+        .map(|[x, y]| (scale * x - y).abs())
+        .sum::<f64>()
+        / pairs.iter().map(|[_, y]| y.abs()).sum::<f64>();
+    let cc = output::correlation(&pairs).ok_or("insufficient integrated reflections")?;
+    let positive_sigmas = map
+        .reflections
+        .iter()
+        .filter(|r| r.sigma.is_some_and(|s| s > 0. && s.is_finite()))
+        .count();
+    println!(
+        "Synthetic output: {} / {} reflections, R {:.5}, CC {:.5}, {} positive sigmas",
+        pairs.len(),
+        expected.len(),
+        r,
+        cc,
+        positive_sigmas
+    );
+    for shell in map.half_shells {
+        println!(
+            "half-map shell {:?}, {} pairs, CC {:?}",
+            shell.d_star_sq, shell.pairs, shell.cc_half
+        );
+    }
+    output::write_mtz(path, &run.model, group, 1., &map.reflections)
+}
 
 fn detector() -> Result<DetectorTable, String> {
     let width = 28;
@@ -397,6 +459,7 @@ fn run() -> Result<(), String> {
     let mut specified_group = None;
     let mut mc_draws = 0;
     let mut radius_check = false;
+    let mut output_check = None;
     #[cfg(feature = "cuda")]
     let mut check_cuda = false;
     while let Some(arg) = args.next() {
@@ -410,6 +473,7 @@ fn run() -> Result<(), String> {
             "--tetragonal" => tetragonal = true,
             "--continuous" => continuous = true,
             "--radius-check" => radius_check = true,
+            "--output-check" => output_check = Some(args.next().ok_or("missing output MTZ path")?),
             #[cfg(feature = "cuda")]
             "--check-cuda" => check_cuda = true,
             "--mc-weights" => {
@@ -620,6 +684,9 @@ fn run() -> Result<(), String> {
         "local",
     )?;
     let local_l = report("local", &local, &truth, &data)?;
+    if let Some(path) = output_check {
+        return check_outputs(&local, &truth, &data, &space_group, Path::new(&path));
+    }
     let work = |run: &Reconstruction| {
         run.history()
             .iter()
