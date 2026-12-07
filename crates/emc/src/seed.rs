@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path};
 use quicken_index::symmetry::SpaceGroup;
 
 use crate::{
-    model::Model,
+    model::{Model, Storage},
     rng::Rng,
     symmetry::{b_matrix, laue_rotations},
 };
@@ -21,11 +21,21 @@ pub fn from_cell(
     seed: u64,
     mtz: Option<(&Path, &str)>,
 ) -> Result<Model, String> {
-    from_cell_with_step(cell, group, d_min, radius, sigma, None, seed, mtz)
+    from_cell_with_step(
+        cell,
+        group,
+        d_min,
+        radius,
+        sigma,
+        None,
+        Storage::Dense,
+        seed,
+        mtz,
+    )
 }
 
 /// [`from_cell`] on a grid with the given voxel (Å⁻¹), or
-/// [`Model::default_step`].
+/// [`Model::default_step`], stored as `storage`.
 #[allow(clippy::too_many_arguments)]
 pub fn from_cell_with_step(
     cell: [f64; 6],
@@ -34,6 +44,7 @@ pub fn from_cell_with_step(
     radius: f64,
     sigma: f64,
     step: Option<f64>,
+    storage: Storage,
     seed: u64,
     mtz: Option<(&Path, &str)>,
 ) -> Result<Model, String> {
@@ -66,7 +77,7 @@ pub fn from_cell_with_step(
         quicken_index::scale_asu::entry(&group.hall).ok_or("space group has no reciprocal ASU")?;
     let mut rng = Rng::new(seed);
     let mut random = BTreeMap::new();
-    Model::gaussian_with(cell, d_min, radius, sigma, step, &rotations, |h| {
+    Model::gaussian_with(cell, d_min, radius, sigma, step, storage, &rotations, |h| {
         if group.is_absent(h) {
             return 0.;
         }

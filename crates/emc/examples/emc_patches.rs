@@ -2,7 +2,8 @@
 //! packet 12).
 //!
 //!   emc_patches --cell a,b,c,al,be,ga --space-group SG [--d-min 4] [--radius R1,R2]
-//!               [--step S] [--orientations 50] [--frames 8] [--seed 1] <frames.h5>
+//!               [--step S] [--patch-storage] [--orientations 50] [--frames 8] [--seed 1]
+//!               <frames.h5>
 //!
 //! For each patch radius: a model seeded from the cell on a `--step` voxel (default:
 //! the quarter-spacing one), then for random orientations the table entries in the
@@ -11,6 +12,7 @@
 //! must agree.
 
 use quicken_emc::{
+    model::Storage,
     patches::{PatchIndex, patch_log_likelihood},
     quaternion::matrix,
     rng::Rng,
@@ -41,6 +43,7 @@ fn run() -> Result<(), String> {
     let mut orientations = 50usize;
     let mut frames = 8usize;
     let mut seed = 1u64;
+    let mut storage = Storage::Dense;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--cell" => cell = <[f64; 6]>::try_from(floats(args.next())).ok(),
@@ -51,6 +54,7 @@ fn run() -> Result<(), String> {
             "--orientations" => orientations = floats(args.next())[0] as usize,
             "--frames" => frames = floats(args.next())[0] as usize,
             "--seed" => seed = floats(args.next())[0] as u64,
+            "--patch-storage" => storage = Storage::Patches,
             _ if !arg.starts_with("--") => input = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -102,13 +106,22 @@ fn run() -> Result<(), String> {
     );
     println!();
     println!(
-        "| radius (Å⁻¹) | voxel (Å⁻¹) | reach (Å⁻¹) | patch fraction, mean (max) | find (ms/orientation) | patch score (pixels/s per core) | full score (pixels/s per core) | max relative difference |"
+        "| radius (Å⁻¹) | voxel (Å⁻¹) | model voxels | reach (Å⁻¹) | patch fraction, mean (max) | find (ms/orientation) | patch score (pixels/s per core) | full score (pixels/s per core) | max relative difference |"
     );
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|");
     let all: Vec<u32> = (0..pixels as u32).collect();
     for &radius in &radii {
-        let model =
-            from_cell_with_step(cell, &group, d_min, radius, radius / 2., step, seed, None)?;
+        let model = from_cell_with_step(
+            cell,
+            &group,
+            d_min,
+            radius,
+            radius / 2.,
+            step,
+            storage,
+            seed,
+            None,
+        )?;
         let index = PatchIndex::new(&model, table, pixels)?;
         let mut rng = Rng::new(seed + 1);
         let rotations: Vec<_> = (0..orientations)
@@ -155,8 +168,9 @@ fn run() -> Result<(), String> {
             .map(|(a, b)| (a - b).abs() / b.abs().max(1.))
             .fold(0., f64::max);
         println!(
-            "| {radius} | {} | {:.5} | {mean:.4} ({max:.4}) | {:.1} | {:.2e} | {:.2e} | {difference:.1e} |",
+            "| {radius} | {} | {:.2e} | {:.5} | {mean:.4} ({max:.4}) | {:.1} | {:.2e} | {:.2e} | {difference:.1e} |",
             model.step(),
+            model.values().len() as f64,
             index.reach(),
             find * 1e3,
             patch_pixels as f64 / patch_time / cores,

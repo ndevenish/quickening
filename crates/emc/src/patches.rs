@@ -124,16 +124,12 @@ pub fn patch_log_likelihood(
     let mut integral = 0.;
     for &i in patch {
         let w = model.sample(mat_vec(rotation, table.q[i as usize]));
-        while mask < masked.len() && masked[mask] < i {
-            mask += 1;
-        }
+        mask += masked[mask..].partition_point(|&m| m < i);
         if masked.get(mask) == Some(&i) {
             continue;
         }
         integral += f64::from(table.correction[i as usize] as f32 * w);
-        while photon < photons.len() && photons[photon].0 < i {
-            photon += 1;
-        }
+        photon += photons[photon..].partition_point(|p| p.0 < i);
         if let Some(&(p, count, bg)) = photons.get(photon)
             && p == i
         {
@@ -198,7 +194,7 @@ mod tests {
 
     /// Patches of radius 0.006 Å⁻¹ on a 0.004 Å⁻¹ voxel, finer than the default
     /// quarter-spacing one, as packet 12 uses.
-    fn model() -> Model {
+    fn model(storage: crate::model::Storage) -> Model {
         let mut rng = Rng::new(5);
         Model::gaussian_with(
             [21., 23., 26., 90., 90., 90.],
@@ -206,15 +202,25 @@ mod tests {
             0.006,
             0.003,
             0.004,
+            storage,
             &[IDENTITY],
             |_| (0.1 + rng.uniform()) as f32,
         )
         .unwrap()
     }
 
+    const STORAGES: [crate::model::Storage; 2] =
+        [crate::model::Storage::Dense, crate::model::Storage::Patches];
+
     #[test]
     fn patches_hold_every_pixel_that_sees_a_free_voxel() {
-        let (model, table) = (model(), table());
+        for storage in STORAGES {
+            hold_every_pixel(storage);
+        }
+    }
+
+    fn hold_every_pixel(storage: crate::model::Storage) {
+        let (model, table) = (model(storage), table());
         let pixels = table.prefix_for(2.2);
         let index = PatchIndex::new(&model, &table, pixels).unwrap();
         let mut rng = Rng::new(3);
@@ -242,7 +248,13 @@ mod tests {
 
     #[test]
     fn patch_sums_equal_full_sums() {
-        let (model, table) = (model(), table());
+        for storage in STORAGES {
+            sums_equal(storage);
+        }
+    }
+
+    fn sums_equal(storage: crate::model::Storage) {
+        let (model, table) = (model(storage), table());
         let pixels = table.prefix_for(2.2);
         let index = PatchIndex::new(&model, &table, pixels).unwrap();
         let mut rng = Rng::new(9);

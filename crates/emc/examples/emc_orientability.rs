@@ -29,6 +29,7 @@
 fn run() -> Result<(), String> {
     use quicken_emc::{
         cuda::Cuda,
+        model::Storage,
         peaks::Peak,
         quaternion::{mat_vec, matrix},
         rng::Rng,
@@ -108,11 +109,22 @@ fn run() -> Result<(), String> {
         4. * truth_sigma,
         truth_sigma,
         Some(truth_step),
+        Storage::Patches,
         seed,
         mtz,
     )?;
     let radius = 0.35 / longest;
-    let scoring = from_cell_with_step(cell, &group, d_min, radius, radius / 2., None, seed, mtz)?;
+    let scoring = from_cell_with_step(
+        cell,
+        &group,
+        d_min,
+        radius,
+        radius / 2.,
+        None,
+        Storage::Dense,
+        seed,
+        mtz,
+    )?;
     eprintln!(
         "models built in {:.1} s; {} pixels to {d_min} Å",
         started.elapsed().as_secs_f64(),

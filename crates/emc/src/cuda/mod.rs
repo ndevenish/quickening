@@ -163,6 +163,11 @@ impl Grid {
         rotations: &[M3],
         pixels: usize,
     ) -> Result<Self, String> {
+        let crate::model::Layout::Dense { side } = model.layout else {
+            return Err(
+                "EMC CUDA kernels need dense model storage (packet 12 adds patches)".into(),
+            );
+        };
         if model.values.len() > u32::MAX as usize || pixels > i32::MAX as usize {
             return Err("EMC CUDA grid or detector exceeds kernel index range".into());
         }
@@ -181,7 +186,7 @@ impl Grid {
                 .map_err(cuda_error)?,
             correction: stream.clone_htod(&correction).map_err(cuda_error)?,
             step: model.step,
-            side: model.side as u32,
+            side: side as u32,
             pixels: pixels as u32,
         })
     }

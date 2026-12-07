@@ -7,7 +7,7 @@ use quicken_reflection::mtz::{Mtz, MtzColumn, MtzDataset, MtzSymmetry};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    model::{Model, gather, norm},
+    model::{Model, Storage, gather, norm},
     quaternion::{M3, inverse, mat_vec, matrix},
     reference::{FrameFit, Problem},
     rng::Rng,
@@ -71,7 +71,6 @@ fn apertures(
     let inv = inverse(&b).ok_or("singular reciprocal cell")?;
     let q_max = 1. / d_min;
     let limit = inv.map(|row| (norm(row) * q_max).ceil() as i32);
-    let half = (model.side / 2) as f64;
     let reach = window.axes.map(|a| a * outer);
     let mut out = Vec::new();
     for h in -limit[0]..=limit[0] {
@@ -87,43 +86,58 @@ fn apertures(
                     continue;
                 }
                 let lower = std::array::from_fn::<_, 3, _>(|i| {
-                    ((q[i] - reach[i]) / model.step + half).ceil() as isize
+                    ((q[i] - reach[i]) / model.step).ceil() as i64
                 });
                 let upper = std::array::from_fn::<_, 3, _>(|i| {
-                    ((q[i] + reach[i]) / model.step + half).floor() as isize
+                    ((q[i] + reach[i]) / model.step).floor() as i64
                 });
-                if (0..3).any(|i| lower[i] < 0 || upper[i] >= model.side as isize) {
-                    continue;
-                }
+                let dense = model.storage() == Storage::Dense;
                 let mut peak = Vec::new();
                 let mut shell = Vec::new();
+                // Shell voxels patch storage does not hold: off-lattice, fixed zero.
+                let mut unstored = 0usize;
                 let mut partial = false;
                 for z in lower[2]..=upper[2] {
                     for y in lower[1]..=upper[1] {
                         for x in lower[0]..=upper[0] {
-                            let index = model.index(x as usize, y as usize, z as usize);
-                            let pos = model.coordinate(index);
+                            let g = [x, y, z];
+                            let pos = g.map(|v| v as f64 * model.step);
                             let offset = std::array::from_fn(|i| pos[i] - q[i]);
                             let r = norm(std::array::from_fn(|i| offset[i] / window.axes[i]));
+                            let index = model.voxel(g);
+                            if index.is_none() && (dense || r <= 1.) {
+                                // Outside the dense cube, or a peak voxel outside its
+                                // brick: the window does not fit the model.
+                                partial = true;
+                                continue;
+                            }
                             if r <= 1. {
+                                let index = index.expect("checked above");
                                 partial |= norm(pos) > q_max || !covered(index);
                                 peak.push(index);
-                            } else if (inner..=outer).contains(&r)
-                                && norm(pos) <= q_max
-                                && covered(index)
-                                && (!model.mask[index] || norm(offset) <= model.radius)
-                            {
-                                // Off-lattice voxels are fixed zero. Lattice voxels
-                                // outside this patch may belong to a neighbouring peak.
-                                shell.push(index);
+                            } else if (inner..=outer).contains(&r) && norm(pos) <= q_max {
+                                match index {
+                                    None => unstored += 1,
+                                    Some(index)
+                                        if covered(index)
+                                            && (!model.mask[index]
+                                                || norm(offset) <= model.radius) =>
+                                    {
+                                        // Off-lattice voxels are fixed zero. Lattice voxels
+                                        // outside this patch may belong to a neighbouring
+                                        // peak.
+                                        shell.push(index);
+                                    }
+                                    Some(_) => (),
+                                }
                             }
                         }
                     }
                 }
-                if partial || peak.is_empty() || shell.is_empty() {
+                if partial || peak.is_empty() || shell.len() + unstored == 0 {
                     continue;
                 }
-                let background = -(peak.len() as f64) / shell.len() as f64;
+                let background = -(peak.len() as f64) / (shell.len() + unstored) as f64;
                 let weights = peak
                     .into_iter()
                     .map(|i| (i, 1.))

@@ -1,4 +1,5 @@
-//! Dense Cartesian reciprocal-space model with spherical lattice patches.
+//! Cartesian reciprocal-space model with spherical lattice patches, stored densely or
+//! as one box of voxels per lattice point (packet 12).
 
 use crate::quaternion::{M3, Quat, inverse, mat_vec, matrix};
 use crate::rng::Rng;
@@ -6,9 +7,72 @@ use crate::symmetry::b_matrix;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
+/// How the model's voxels are stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Storage {
+    /// One cube over the whole resolution sphere.
+    #[default]
+    Dense,
+    /// One box of voxels per lattice point, on the dense grid's voxel lattice: the same
+    /// samples for a fraction of the memory when the voxel is much finer than the
+    /// lattice spacing.
+    Patches,
+}
+
+/// Global voxel g sits at q = g·step; storage index i of the dense cube holds
+/// g = (x, y, z) − half.
+#[derive(Clone, Debug)]
+pub(crate) enum Layout {
+    Dense { side: usize },
+    Bricks(Bricks),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Bricks {
+    /// q → fractional hkl (B⁻¹).
+    pub(crate) to_fractional: M3,
+    /// |h|, |k|, |l| limits of `table`.
+    pub(crate) bounds: [i32; 3],
+    /// Brick of each hkl, u32::MAX for none, (h, k, l) row-major from −bounds.
+    pub(crate) table: Vec<u32>,
+    /// Lowest global voxel of each brick.
+    pub(crate) origin: Vec<[i64; 3]>,
+    /// Voxels along each edge of every brick.
+    pub(crate) n: usize,
+}
+
+impl Bricks {
+    fn brick_of(&self, q: [f64; 3]) -> Option<usize> {
+        let f = mat_vec(&self.to_fractional, q);
+        let mut slot = 0usize;
+        for a in 0..3 {
+            let h = f[a].round();
+            let bound = f64::from(self.bounds[a]);
+            if h.is_nan() || h.abs() > bound {
+                return None;
+            }
+            slot = slot * (2 * self.bounds[a] as usize + 1) + (h + bound) as usize;
+        }
+        let brick = self.table[slot];
+        (brick != u32::MAX).then_some(brick as usize)
+    }
+
+    fn local(&self, brick: usize, g: [i64; 3]) -> Option<usize> {
+        let o = self.origin[brick];
+        let n = self.n as i64;
+        let l: [i64; 3] = std::array::from_fn(|a| g[a] - o[a]);
+        l.iter()
+            .all(|&v| (0..n).contains(&v))
+            .then(|| brick * self.n.pow(3) + ((l[2] * n + l[1]) * n + l[0]) as usize)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Model {
-    pub(crate) side: usize,
+    pub(crate) layout: Layout,
+    /// The dense cube's centre voxel, kept by both layouts so their interpolation
+    /// arithmetic is the same.
+    pub(crate) half: usize,
     pub(crate) step: f64,
     pub(crate) d_min: f64,
     pub(crate) cell: [f64; 6],
@@ -34,12 +98,21 @@ impl Model {
     ) -> Result<Self, String> {
         let mut rng = Rng::new(seed);
         let step = Self::default_step(cell);
-        Self::gaussian_with(cell, d_min, radius, sigma, step, group, |hkl| {
-            heights
-                .get(&hkl)
-                .copied()
-                .unwrap_or_else(|| (0.1 + rng.uniform()) as f32)
-        })
+        Self::gaussian_with(
+            cell,
+            d_min,
+            radius,
+            sigma,
+            step,
+            Storage::Dense,
+            group,
+            |hkl| {
+                heights
+                    .get(&hkl)
+                    .copied()
+                    .unwrap_or_else(|| (0.1 + rng.uniform()) as f32)
+            },
+        )
     }
 
     /// The default voxel, a quarter of the shortest reciprocal-lattice spacing
@@ -55,6 +128,7 @@ impl Model {
         radius: f64,
         sigma: f64,
         step: f64,
+        storage: Storage,
         group: &[Quat],
         mut height: impl FnMut([i32; 3]) -> f32,
     ) -> Result<Self, String> {
@@ -73,9 +147,56 @@ impl Model {
             .checked_mul(2)
             .and_then(|v| v.checked_add(1))
             .ok_or("grid too large")?;
-        let len = side.checked_pow(3).ok_or("grid too large")?;
+        let points = lattice_points(&b, &inverse, d_min, radius);
+        let (layout, len) = match storage {
+            Storage::Dense => (
+                Layout::Dense { side },
+                side.checked_pow(3).ok_or("grid too large")?,
+            ),
+            Storage::Patches => {
+                // A sample's brick is its nearest lattice point by rounding hkl; that
+                // is exact while every stencil touching a patch lies within half a
+                // spacing of its lattice point.
+                let lengths = inverse.map(norm);
+                if lengths
+                    .iter()
+                    .any(|&l| (radius + 3f64.sqrt() * step) * l >= 0.5)
+                {
+                    return Err("patch storage needs radius + √3·step below half the \
+                                lattice spacing"
+                        .into());
+                }
+                let edge = radius + 1.5 * step;
+                let n = (2. * edge / step).floor() as usize + 2;
+                let bounds =
+                    std::array::from_fn(|a| points.iter().map(|p| p.0[a].abs()).max().unwrap_or(0));
+                let dims = bounds.map(|b: i32| 2 * b as usize + 1);
+                let mut table = vec![u32::MAX; dims[0] * dims[1] * dims[2]];
+                let mut origin = Vec::with_capacity(points.len());
+                for (brick, (hkl, center)) in points.iter().enumerate() {
+                    let slot = ((hkl[0] + bounds[0]) as usize * dims[1]
+                        + (hkl[1] + bounds[1]) as usize)
+                        * dims[2]
+                        + (hkl[2] + bounds[2]) as usize;
+                    table[slot] = u32::try_from(brick).map_err(|_| "too many bricks")?;
+                    origin.push(center.map(|c| ((c - edge) / step).floor() as i64));
+                }
+                let len = points.len().checked_mul(n.pow(3)).ok_or("grid too large")?;
+                (
+                    Layout::Bricks(Bricks {
+                        to_fractional: inverse,
+                        bounds,
+                        table,
+                        origin,
+                        n,
+                    }),
+                    len,
+                )
+            }
+        };
         let mut model = Self {
-            side,
+            layout,
+            half,
             step,
             d_min,
             cell,
@@ -85,18 +206,23 @@ impl Model {
             values: vec![0.; len],
             mask: vec![false; len],
         };
-        for (hkl, center) in lattice_points(&b, &inverse, d_min, radius) {
+        for (hkl, center) in points {
             let height = height(hkl).max(0.);
-            let lower = center
-                .map(|x| (((x - radius) / step).ceil() as isize + half as isize).max(0) as usize);
-            let upper = center.map(|x| {
-                (((x + radius) / step).floor() as isize + half as isize).min(side as isize - 1)
-                    as usize
-            });
+            let lower = center.map(|x| ((x - radius) / step).ceil() as i64);
+            let upper = center.map(|x| ((x + radius) / step).floor() as i64);
+            let brick = match &model.layout {
+                Layout::Dense { .. } => None,
+                Layout::Bricks(bricks) => bricks.brick_of(center),
+            };
             for z in lower[2]..=upper[2] {
                 for y in lower[1]..=upper[1] {
                     for x in lower[0]..=upper[0] {
-                        let index = model.index(x, y, z);
+                        let g = [x, y, z];
+                        let index = match (&model.layout, brick) {
+                            (Layout::Bricks(bricks), Some(brick)) => bricks.local(brick, g),
+                            _ => model.voxel(g),
+                        };
+                        let Some(index) = index else { continue };
                         let q = model.coordinate(index);
                         let distance = norm(std::array::from_fn(|a| q[a] - center[a]));
                         if distance <= radius {
@@ -145,30 +271,58 @@ impl Model {
         &self.values
     }
 
-    pub fn coordinate(&self, index: usize) -> [f64; 3] {
-        let n = self.side;
-        [index % n, index / n % n, index / (n * n)].map(|x| (x as f64 - (n / 2) as f64) * self.step)
+    pub fn storage(&self) -> Storage {
+        match self.layout {
+            Layout::Dense { .. } => Storage::Dense,
+            Layout::Bricks(_) => Storage::Patches,
+        }
     }
 
-    pub(crate) fn index(&self, x: usize, y: usize, z: usize) -> usize {
-        (z * self.side + y) * self.side + x
+    /// The global voxel (q = g·step) of a storage index.
+    pub(crate) fn global(&self, index: usize) -> [i64; 3] {
+        match &self.layout {
+            Layout::Dense { side } => {
+                let n = *side;
+                [index % n, index / n % n, index / (n * n)].map(|x| x as i64 - self.half as i64)
+            }
+            Layout::Bricks(bricks) => {
+                let n = bricks.n;
+                let (brick, local) = (index / n.pow(3), index % n.pow(3));
+                let o = bricks.origin[brick];
+                let l = [local % n, local / n % n, local / (n * n)];
+                std::array::from_fn(|a| o[a] + l[a] as i64)
+            }
+        }
+    }
+
+    pub fn coordinate(&self, index: usize) -> [f64; 3] {
+        self.global(index).map(|g| g as f64 * self.step)
+    }
+
+    /// The storage index of global voxel `g`, if it is stored. Patch storage holds the
+    /// voxels around lattice points only; every other voxel is off-lattice, fixed zero.
+    pub(crate) fn voxel(&self, g: [i64; 3]) -> Option<usize> {
+        match &self.layout {
+            Layout::Dense { side } => {
+                let x: [i64; 3] = g.map(|v| v + self.half as i64);
+                x.iter()
+                    .all(|&v| (0..*side as i64).contains(&v))
+                    .then(|| ((x[2] as usize * side + x[1] as usize) * side) + x[0] as usize)
+            }
+            Layout::Bricks(bricks) => {
+                let q = g.map(|v| v as f64 * self.step);
+                bricks.brick_of(q).and_then(|brick| bricks.local(brick, g))
+            }
+        }
     }
 
     pub(crate) fn stencil(&self, q: [f64; 3]) -> Stencil {
-        let p = q.map(|q| q / self.step + (self.side / 2) as f64);
-        if p.iter().any(|&x| x < 0. || x > (self.side - 1) as f64) {
-            return [(0, 0.); 8];
-        }
-        let base = p.map(|x| (x.floor() as usize).min(self.side - 2));
-        let fraction = std::array::from_fn::<_, 3, _>(|a| (p[a] - base[a] as f64) as f32);
-        std::array::from_fn(|corner| {
-            let offset = std::array::from_fn::<_, 3, _>(|a| (corner >> a) & 1);
-            let index = self.index(
-                base[0] + offset[0],
-                base[1] + offset[1],
-                base[2] + offset[2],
-            );
-            let weight = (0..3)
+        let p = q.map(|q| q / self.step + self.half as f64);
+        let fraction_of = |base: [usize; 3]| -> [f32; 3] {
+            std::array::from_fn(|a| (p[a] - base[a] as f64) as f32)
+        };
+        let weight = |offset: [usize; 3], fraction: [f32; 3]| -> f32 {
+            (0..3)
                 .map(|a| {
                     if offset[a] == 0 {
                         1. - fraction[a]
@@ -176,9 +330,48 @@ impl Model {
                         fraction[a]
                     }
                 })
-                .product();
-            (index, if self.mask[index] { weight } else { 0. })
-        })
+                .product()
+        };
+        match &self.layout {
+            Layout::Dense { side } => {
+                let side = *side;
+                if p.iter().any(|&x| x < 0. || x > (side - 1) as f64) {
+                    return [(0, 0.); 8];
+                }
+                let base = p.map(|x| (x.floor() as usize).min(side - 2));
+                let fraction = fraction_of(base);
+                std::array::from_fn(|corner| {
+                    let offset = std::array::from_fn::<_, 3, _>(|a| (corner >> a) & 1);
+                    let index = ((base[2] + offset[2]) * side + base[1] + offset[1]) * side
+                        + base[0]
+                        + offset[0];
+                    let w = weight(offset, fraction);
+                    (index, if self.mask[index] { w } else { 0. })
+                })
+            }
+            Layout::Bricks(bricks) => {
+                let Some(brick) = bricks.brick_of(q) else {
+                    return [(0, 0.); 8];
+                };
+                if p.iter().any(|&x| x < 0.) {
+                    return [(0, 0.); 8];
+                }
+                let base = p.map(|x| x.floor() as usize);
+                let fraction = fraction_of(base);
+                std::array::from_fn(|corner| {
+                    let offset = std::array::from_fn::<_, 3, _>(|a| (corner >> a) & 1);
+                    let g =
+                        std::array::from_fn(|a| (base[a] + offset[a]) as i64 - self.half as i64);
+                    match bricks.local(brick, g) {
+                        Some(index) => {
+                            let w = weight(offset, fraction);
+                            (index, if self.mask[index] { w } else { 0. })
+                        }
+                        None => (0, 0.),
+                    }
+                })
+            }
+        }
     }
 
     pub fn sample(&self, q: [f64; 3]) -> f32 {
@@ -244,5 +437,91 @@ pub(crate) fn gather(values: &[f32], stencil: &Stencil) -> f32 {
 pub(crate) fn splat(values: &mut [f32], stencil: &Stencil, value: f32) {
     for &(i, w) in stencil {
         values[i] += w * value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quaternion::IDENTITY;
+
+    fn build(storage: Storage) -> Model {
+        let mut rng = Rng::new(11);
+        // P222's rotations, so symmetrisation reads across bricks.
+        let group = [
+            IDENTITY,
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ];
+        Model::gaussian_with(
+            [21., 23., 26., 90., 90., 90.],
+            3.,
+            0.006,
+            0.003,
+            0.003,
+            storage,
+            &group,
+            |_| (0.1 + rng.uniform()) as f32,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn patch_storage_samples_as_dense() {
+        let (dense, patches) = (build(Storage::Dense), build(Storage::Patches));
+        assert!(patches.values.len() * 4 < dense.values.len());
+        // Every stored voxel holds the dense value of the same global voxel. The dense
+        // cube clips patches beyond the resolution limit, which bricks keep whole.
+        let mut shared = 0;
+        for i in 0..patches.values.len() {
+            let Some(j) = dense.voxel(patches.global(i)) else {
+                continue;
+            };
+            shared += usize::from(patches.mask[i]);
+            assert_eq!(patches.mask[i], dense.mask[j]);
+            if patches.mask[i] {
+                assert_eq!(patches.values[i], dense.values[j], "voxel {i}");
+            }
+        }
+        assert_eq!(shared, dense.mask.iter().filter(|&&m| m).count());
+        // Samples inside the resolution sphere, many of them on peaks.
+        let points = patches.lattice_points();
+        let mut rng = Rng::new(4);
+        let limit = 1. / 3. - 2. * patches.step;
+        let mut nonzero = 0;
+        for n in 0..20_000 {
+            let q: [f64; 3] = if n % 2 == 0 {
+                let c = points[(rng.uniform() * points.len() as f64) as usize];
+                c.map(|x| x + (rng.uniform() - 0.5) * 0.02)
+            } else {
+                std::array::from_fn(|_| (rng.uniform() - 0.5) * 2. * limit)
+            };
+            if norm(q) > limit {
+                continue;
+            }
+            let (a, b) = (dense.sample(q), patches.sample(q));
+            assert_eq!(a, b, "sample at {q:?}");
+            let weights = |m: &Model| m.stencil(q).map(|(_, w)| w);
+            assert_eq!(weights(&dense), weights(&patches));
+            nonzero += usize::from(a > 0.);
+        }
+        assert!(nonzero > 1000, "{nonzero}");
+    }
+
+    #[test]
+    fn patch_storage_needs_separated_patches() {
+        let mut rng = Rng::new(1);
+        let built = Model::gaussian_with(
+            [21., 23., 26., 90., 90., 90.],
+            3.,
+            0.015,
+            0.007,
+            0.003,
+            Storage::Patches,
+            &[IDENTITY],
+            |_| (0.1 + rng.uniform()) as f32,
+        );
+        assert!(built.is_err());
     }
 }
