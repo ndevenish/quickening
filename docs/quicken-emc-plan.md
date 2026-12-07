@@ -234,28 +234,40 @@ two NVLinked GH200s, or many PCIe GPU nodes over InfiniBand.
 
 ## Budgets
 
-Estimates to be replaced by packet 0's census and packet 5's measured kernel rate.
-"p·o" is one photon scored against one orientation. The assumed rate is **10¹² p·o/s per
-GH200**, to be measured. The Diamond row assumes N = 10⁴ photons per frame (3000 within
-3 Å), mostly background: the largest unknown.
+"p·o" is one sparse entry (a non-zero pixel) scored against one orientation. The assumed
+rate is **10¹² p·o/s per GH200**, until packet 5 measures it. N, the entries per frame, is
+measured by packet 0's census ([parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)),
+which also has the full tables. The model, as `tools/emc/census_budget.py` evaluates it:
 
-| Case | Global stage (per iteration) | Local (60, 150) (per iteration) | Full-detector S_j at n_f (per iteration) | Memory |
-|---|---|---|---|---|
-| [Lan] reproduction: 2.7·10⁵ frames, N = 3000, M_pix ≈ 10⁵, no symmetry, n = 40 | 2.6·10¹⁵ p·o ≈ 45 min (less with the 3 Å cut) | 1.3·10¹² p·o ≈ 1 s | 1.7·10¹³ ≈ 20 s | < 10 GB |
-| Diamond SSX, HEWL-like, 422, 16M Eiger (M_pix ≈ 10⁷ to 2 Å), 10⁶ frames | n = 40: 1.2·10¹⁵ ≈ 20 min; at n = 10: 1.9·10¹³ ≈ 20 s | 1.6·10¹³ ≈ 16 s | 2.1·10¹⁴ ≈ 3–4 min, the dominant term | photons ~45 GB (LPDDR), P ~12 GB, model < 1 GB |
-| 200 Å cell, 2 Å, order 4, 10⁶ frames | global only at low n | ≈ HEWL's if n_c and n_f scale together (cost ∝ N_p·M_fine/M_coarse) | 6.9·10¹⁵ ≈ 2 h: needs packet 10 | model 2 GB/volume |
+- n_f = ⌈3.8 a_max/d_min⌉, n_c = 0.4 n_f, global n_g = ⌈1.5 a_max/d_global⌉ ([Lan]'s 150,
+  60 and 40 for HEWL at 2 and 3 Å); M_rot(n) = 10(5n³ + n)/|G|.
+- Global: M_data·N(d_global)·M_rot(n_g). Local: M_data·N(d_min)·N_p·M_rot(n_f)/M_rot(n_c),
+  N_p = 100. Full-detector S_j: M_pix(d)·M_rot(n), and the denominator splat the same again.
+- Memory: 4 B per entry plus 2 B per multi-count entry, 8 B per sparse-P entry, and a
+  (8 a_max/d_min + 1)³ f32 grid per model volume.
 
-For the Diamond HEWL case, a schedule of ~10 global iterations at n ≤ 20, two or three
-global rescans at n = 40 and 10–20 local iterations takes 1–2 h on one GH200. Of that,
-~1 h is the full-detector term, so cutting it (Risks) brings the run under an hour.
+| Case | N to 3 Å / 2 Å | Global (per iteration) | Local (per iteration) | Full-detector S_j at n_f | Memory |
+|---|---|---|---|---|---|
+| [Lan] reproduction: 2.7·10⁵ frames, M_pix ≈ 10⁵, no symmetry, n = 40 | 3000 (assumed) | 2.6·10¹⁵ p·o ≈ 45 min | 1.3·10¹² ≈ 1 s | 1.7·10¹³ ≈ 20 s | < 10 GB |
+| albion as is: 1137 non-blank frames, 51 Å, I23, (n_c, n_f) = (39, 98) | 7.5·10⁴ / 1.4·10⁵ | 6.2·10¹² ≈ 6 s | 2.5·10¹¹ ≈ 0.25 s | 2.6·10¹³ ≈ 26 s | photons 0.6 GiB |
+| lysozyme_ssx_25keV as is: 1000 frames, HEWL, 422, (60, 151) | 4.1·10⁵ / 8.0·10⁵ | 1.6·10¹⁴ ≈ 2.7 min | 1.3·10¹² ≈ 1.3 s | 1.3·10¹⁴ ≈ 2.1 min | photons 3.1 GiB |
+| albion-like frames, 10⁶ of them | as albion | 5.5·10¹⁵ ≈ 1.5 h | 2.2·10¹⁴ ≈ 3.7 min | 2.6·10¹³ ≈ 26 s | photons 527 GiB, P 12 GiB |
+| lysozyme-like frames, 10⁶ of them | as lysozyme | 1.6·10¹⁷ ≈ 46 h | 1.3·10¹⁵ ≈ 21 min | 1.3·10¹⁴ ≈ 2.1 min | photons 3.1 TiB, P 12 GiB |
+| 200 Å cell, 2 Å, order 4, 10⁶ frames | — | global only at low n | ≈ HEWL's if n_c and n_f scale together | 6.9·10¹⁵ ≈ 2 h: needs packet 10 | model 2 GB/volume |
+
+The datasets in hand take seconds to minutes per iteration and fit one GH200 easily. At
+10⁶ frames the measured N is 14–80× the 10⁴ assumed before the census, almost all
+background. With the score as designed, the photon store outgrows the 480 GB LPDDR5X and
+a global iteration takes hours to days (Risks, "Photons per frame").
 
 ## Machine: one GH200, two or many
 
-- **Start on one GH200** (this machine). It holds everything: photons spill to the
-  480 GB LPDDR5X at C2C bandwidth, and the model and posteriors fit in HBM. No case above
-  needs more memory, except very large cells with a dense model, which packet 10 handles.
-  The GPU here is shared: 89 of 96 GB HBM were in use on 2026-12-07, so packet 0
-  confirms what is free.
+- **Start on one GH200** (this machine). It holds everything for the datasets in hand:
+  photons spill to the 480 GB LPDDR5X at C2C bandwidth, and the model and posteriors fit
+  in HBM. At 10⁶ background-dominated frames the photon store does not fit (Budgets),
+  and neither does a very large cell's dense model; packet 10 handles both.
+  The GPU here is shared: on 2026-12-07 only 8 GiB of the 96 GB HBM were free (packet 0),
+  which is enough for the datasets in hand (photons ≤ 3 GiB) but not for large runs.
 - **A second GH200 helps only with wall time.** Frame sharding gives close to 2×, and
   NVLink is not needed (one model-sized all-reduce per iteration). The goal is "as fast
   as possible, and scales when needed" (decided 2026-12-07), so multi-rank (packet 8) is
@@ -271,7 +283,7 @@ global rescans at n = 40 and 10–20 local iterations takes 1–2 h on one GH200
 
 | Packet | Deliverable | Completion check |
 |---|---|---|
-| **0. Feasibility census** | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
+| **0. Feasibility census** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)) | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
 | **1. Sparse frames and detector table** | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout; optional Dragonfly-format writer for the cross-check). Detector table with q_i, c_i, mask and per-shell ordering. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. |
 | **2. Rotation sampling** | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. |
 | **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score, scale (profiled and alternating), sparse posterior, fused update, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Optional: one iteration matches Dragonfly. |
@@ -288,13 +300,25 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
 
 ## Risks
 
-- **Photons per frame.** [Lan] had 3000 per frame, with 90 % background. Diamond frames
-  on a 16M Eiger probably carry more background photons, and cost is linear in N.
-  Packet 0 measures it. Mitigations, in order:
-  - resolution and shell cuts for the global stages;
+- **Photons per frame** (measured by packet 0). [Lan] had 3000 per frame, with 90 %
+  background. albion has 1.4·10⁵ non-zero pixels per frame to 2 Å, of which blank
+  frames alone give 5.8·10⁴; lysozyme_ssx_25keV has 8·10⁵. The score's cost is linear
+  in N, so at 10⁶ frames the planned score is a no-go on one GH200 (Budgets).
+  Mitigations, in order:
+  - resolution and shell cuts for the global stages (albion at 4 Å instead of 3 Å:
+    1.5 h → 25 min per global iteration);
   - excluding the water-ring band from the global search;
-  - an explicit background model (packet 10), which keeps background photons out of the
-    model but not out of the scoring cost.
+  - **background out of the score.** Model the expected count as
+    c_i(φ_k W(R_j q_i) + b_k B_i), with B_i the per-pixel background in the detector
+    frame (from `screen`'s blank frames, packet 10). Then
+    log(φW + bB) = log(bB) + log(1 + φW/(bB)). The first term is the same for every
+    orientation and drops out of P_jk. With a lattice-sparse W (zero away from the
+    peaks), the second term is non-zero only for photons inside a predicted spot's
+    footprint in orientation j. So the score can run over the reflections predicted for
+    each orientation, looking up the frame's photons in their footprints, instead of over
+    every photon. Its cost then scales with the photons near spots, not with N.
+    This moves packet 10's background term and lattice-sparse model into the core design
+    (Decision 5).
 - **Full-detector passes.** S_j and the denominator cost M_rot × M_pix per iteration.
   On a 16M detector they, not the data term, dominate the local stage (Budgets).
   Options:
@@ -326,4 +350,10 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
    more GPUs when needed. Multi-rank (packet 8) is a later milestone.
 4. **The second dataset** (open, to choose later): a larger, sparse (low-dose or
    small-crystal) Diamond SSX collection with a known structure, beyond albion's 1600
-   frames. Until then, packets 0 and 9 use albion only.
+   frames. Until then, packets 0 and 9 use albion only. Packet 0 also measured the
+   public `lysozyme_ssx_25keV` (HEWL, I24, 1000 frames, 41 indexed): small, but a
+   known structure with mostly unindexable hits.
+5. **Background in the score** (open, raised by packet 0): whether the
+   background-factorised, reflection-driven score (Risks, "Photons per frame") becomes
+   packet 3's model and packet 5's kernel, rather than a packet 10 extension. The
+   datasets in hand don't need it; 10⁶ frames do.
