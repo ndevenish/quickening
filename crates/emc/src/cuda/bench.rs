@@ -1,0 +1,232 @@
+//! CUDA event timings on a reproducible flat detector with sparse frame counts.
+
+use serde::Serialize;
+
+use super::*;
+use crate::{
+    background::RadialBins,
+    detector::DetectorTable,
+    quaternion::{IDENTITY, matrix},
+    rng::Rng,
+    store::{SparseFrame, StoreInfo},
+};
+
+#[derive(Debug, Serialize)]
+pub struct Rate {
+    pub seconds: f64,
+    pub entries: u64,
+    pub entries_per_second: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Benchmark {
+    pub device: String,
+    pub shape: [usize; 2],
+    pub detector_pixels: usize,
+    pub frames: usize,
+    pub orientations: usize,
+    pub score_on_the_fly: Rate,
+    pub score_materialized: Option<Rate>,
+    pub materialize_and_integrate: Option<Rate>,
+    pub detector_integral: Rate,
+    pub detector_denominator: Rate,
+}
+
+fn fixture(shape: [usize; 2], frames: usize) -> Result<(Model, FrameStore), String> {
+    let [width, height] = shape;
+    let len = width
+        .checked_mul(height)
+        .filter(|&n| n <= 20_000_000)
+        .ok_or("EMC benchmark detector must have at most 20 million pixels")?;
+    if !(1..=TILE_FRAMES).contains(&frames) || width == 0 || height == 0 {
+        return Err(format!(
+            "EMC benchmark requires 1 to {TILE_FRAMES} frames and a nonempty detector"
+        ));
+    }
+    let model = Model::gaussian(
+        [51., 51., 51., 90., 90., 90.],
+        4.,
+        0.0045,
+        0.0025,
+        &[IDENTITY],
+        7,
+        &Default::default(),
+    )?;
+    let mut entries = Vec::with_capacity(len);
+    for y in 0..height {
+        for x in 0..width {
+            let u = (2. * (x as f64 + 0.5) / width as f64 - 1.) * 0.26;
+            let v = (2. * (y as f64 + 0.5) / height as f64 - 1.) * 0.26;
+            let r = (1. + u * u + v * v).sqrt();
+            let q = [u / r, v / r, 1. / r - 1.];
+            let norm = crate::model::norm(q);
+            if (0.025..=0.25).contains(&norm) {
+                entries.push((norm, (y * width + x) as u32, q, r.powi(-3)));
+            }
+        }
+    }
+    entries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let table = DetectorTable::from_parts(
+        [0., 0., 1.],
+        shape,
+        entries.iter().map(|e| e.1).collect(),
+        entries.iter().map(|e| e.2).collect(),
+        entries.iter().map(|e| e.3).collect(),
+    )?;
+    let bins = RadialBins::uniform(&table, 16);
+    let mut rng = Rng::new(51);
+    let frames = (0..frames)
+        .map(|k| {
+            let mut frame = SparseFrame {
+                image: k as u32,
+                background: vec![0.15; bins.len()],
+                ..SparseFrame::default()
+            };
+            for i in 0..table.len() as u32 {
+                if rng.uniform() < 0.12 {
+                    if rng.uniform() < 0.075 {
+                        frame.multi.push(i);
+                        frame.multi_count.push(2);
+                    } else {
+                        frame.ones.push(i);
+                    }
+                }
+            }
+            frame
+        })
+        .collect();
+    let store = FrameStore {
+        info: StoreInfo {
+            source: "synthetic CUDA benchmark".into(),
+            data: String::new(),
+            d_min: Some(4.),
+            d_max: None,
+            epsilon: 1e-5,
+            peak_min_pixels: 2,
+            peak_max_pixels: 200,
+        },
+        table,
+        bins,
+        frames,
+    };
+    Ok((model, store))
+}
+
+impl Cuda {
+    fn measure<T>(
+        &self,
+        entries: u64,
+        mut run: impl FnMut() -> Result<T, String>,
+    ) -> Result<(Rate, T), String> {
+        let stream = &self.stream;
+        run()?;
+        stream.synchronize().map_err(cuda_error)?;
+        let mut samples = Vec::new();
+        let mut last = None;
+        for _ in 0..5 {
+            let start = stream
+                .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
+                .map_err(cuda_error)?;
+            last = Some(run()?);
+            let end = stream
+                .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
+                .map_err(cuda_error)?;
+            samples.push(f64::from(start.elapsed_ms(&end).map_err(cuda_error)?) / 1000.);
+        }
+        samples.sort_by(f64::total_cmp);
+        let seconds = samples[samples.len() / 2];
+        Ok((
+            Rate {
+                seconds,
+                entries,
+                entries_per_second: entries as f64 / seconds,
+            },
+            last.unwrap(),
+        ))
+    }
+
+    /// Measure score pairs and full-detector interpolation rates on synthetic data.
+    pub fn benchmark(&self, shape: [usize; 2], frames: usize) -> Result<Benchmark, String> {
+        let (model, store) = fixture(shape, frames)?;
+        let sampling = Sampling::full(1);
+        let orientations: Vec<_> = (0..sampling.len() as u32).collect();
+        let problem = Problem {
+            model: &model,
+            store: &store,
+            rotations: sampling.quats.iter().copied().map(matrix).collect(),
+            pixels: store.table.len(),
+            signal_sum: vec![],
+            options: Options {
+                d_min: 4.,
+                beta: 1.,
+                epsilon: 1e-6,
+                fit_scale: false,
+                update: Update::ExpectedSplit,
+            },
+        };
+        let grid = Grid::upload(
+            &self.stream,
+            &model,
+            &store,
+            &problem.rotations,
+            problem.pixels,
+        )?;
+        let mut tile = Tile::default();
+        for (k, frame) in store.frames.iter().enumerate() {
+            tile.push(k, problem.frame(frame), &orientations, 1.);
+        }
+        let mut device = DeviceTile::new(&self.transfer).map_err(cuda_error)?;
+        device.upload(&self.transfer, &tile).map_err(cuda_error)?;
+        self.transfer.synchronize().map_err(cuda_error)?;
+        let full_work = problem.pixels as u64 * orientations.len() as u64;
+        let score_work = tile.photons.len() as u64 * orientations.len() as u64;
+        let measure_integral = |mode| {
+            self.measure(full_work, || {
+                DeviceScore::prepare(self, &grid, &orientations, &sampling.weights, mode)
+            })
+        };
+        let measure_score = |score: &DeviceScore| {
+            self.measure(score_work, || {
+                score
+                    .score(
+                        self,
+                        &grid,
+                        &device.photons.device,
+                        &device.masks.device,
+                        &device.rows.device,
+                        &device.pairs.device,
+                        tile.pairs.len(),
+                    )
+                    .map_err(cuda_error)
+            })
+            .map(|(rate, _)| rate)
+        };
+        let (detector_integral, score) = measure_integral(ScoreMode::OnTheFly)?;
+        let score_on_the_fly = measure_score(&score)?;
+        let (materialize_and_integrate, score_materialized) = if full_work <= 128 * 1024 * 1024 {
+            let (rate, score) = measure_integral(ScoreMode::Materialized)?;
+            (Some(rate), Some(measure_score(&score)?))
+        } else {
+            (None, None)
+        };
+        let (detector_denominator, _) = self.measure(full_work, || {
+            let mut update =
+                UpdateVolumes::new(self, model.values.len(), sampling.len()).map_err(cuda_error)?;
+            update.exposure.fill(1.);
+            update.splat_exposure(self, &grid).map_err(cuda_error)?;
+            Ok(update)
+        })?;
+        Ok(Benchmark {
+            device: self.stream.context().name().map_err(cuda_error)?,
+            shape,
+            detector_pixels: problem.pixels,
+            frames,
+            orientations: orientations.len(),
+            score_on_the_fly,
+            score_materialized,
+            materialize_and_integrate,
+            detector_integral,
+            detector_denominator,
+        })
+    }
+}

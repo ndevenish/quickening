@@ -1,5 +1,8 @@
 //! CUDA kernels for the expected-split EMC iteration.
 
+mod bench;
+pub use bench::{Benchmark, Rate};
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use cudarc::driver::{
@@ -571,15 +574,16 @@ impl UpdateVolumes {
         Ok(())
     }
 
-    fn finish(mut self, cuda: &Cuda, grid: &Grid) -> Result<Volumes, DriverError> {
+    fn splat_exposure(&mut self, cuda: &Cuda, grid: &Grid) -> Result<(), DriverError> {
         let stream = &cuda.stream;
         let mut exposed = Vec::new();
         let mut pixels = Vec::new();
         let mut values = Vec::new();
-        let mut masks = self.masked.into_iter().peekable();
+        let mut masks = std::mem::take(&mut self.masked).into_iter().peekable();
         for (j, total) in self
             .exposure
-            .into_iter()
+            .iter()
+            .copied()
             .enumerate()
             .filter(|&(_, w)| w > 0.)
         {
@@ -616,6 +620,12 @@ impl UpdateVolumes {
                 ))
             }?;
         }
+        Ok(())
+    }
+
+    fn finish(mut self, cuda: &Cuda, grid: &Grid) -> Result<Volumes, DriverError> {
+        self.splat_exposure(cuda, grid)?;
+        let stream = &cuda.stream;
         Ok((
             stream.clone_dtoh(&self.numerator)?,
             stream.clone_dtoh(&self.denominator)?,

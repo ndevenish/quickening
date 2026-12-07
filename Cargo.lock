@@ -1413,6 +1413,7 @@ dependencies = [
  "phil-rs",
  "quicken-accel",
  "quicken-codecs",
+ "quicken-emc",
  "quicken-h5io",
  "quicken-index",
  "quicken-integrate",

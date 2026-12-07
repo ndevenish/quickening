@@ -27,6 +27,9 @@ use super::screen::{Job, PipelineStats, Progress, run_pipeline};
 use crate::params::bench::{self as bp, Params};
 
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
+    if params.emc {
+        return bench_emc(params, inputs);
+    }
     let json_inputs: Vec<&PathBuf> = inputs
         .iter()
         .filter(|p| {
@@ -99,6 +102,36 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .map_err(|e| format!("{path}: {e}"))?;
     info!("Wrote {path}");
     Ok(())
+}
+
+#[cfg(feature = "cuda")]
+fn bench_emc(params: &Params, inputs: &[PathBuf]) -> CommandResult {
+    if !inputs.is_empty() {
+        return Err("EMC CUDA benchmarks use synthetic geometry; set synthetic.size".into());
+    }
+    let cuda = quicken_emc::cuda::Cuda::new(0)?;
+    let results = cuda.benchmark(params.synthetic.size, params.frames)?;
+    let output = serde_json::json!({
+        "schema_id": "quicken.bench.emc",
+        "schema": 1,
+        "machine": machine(),
+        "build": build(),
+        "results": results,
+    });
+    let path = params
+        .output
+        .json
+        .as_deref()
+        .unwrap_or("quicken-bench-emc.json");
+    std::fs::write(path, serde_json::to_string_pretty(&output).unwrap() + "\n")
+        .map_err(|e| format!("{path}: {e}"))?;
+    info!("Wrote {path}");
+    Ok(())
+}
+
+#[cfg(not(feature = "cuda"))]
+fn bench_emc(_: &Params, _: &[PathBuf]) -> CommandResult {
+    Err("EMC benchmarks require a quicken build with --features cuda".into())
 }
 
 /// Per-stage timings over frames.

@@ -14,6 +14,7 @@ pub const MASTER: Master = Master {
 pub struct Params {
     pub output: Output,
     pub kernels: bool,
+    pub emc: bool,
     pub reference: bool,
     pub pipeline: bool,
     pub frames: usize,

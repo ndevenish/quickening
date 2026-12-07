@@ -7,7 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+cuda = ["dep:quicken-emc", "quicken-emc/cuda"]
+
 [dependencies]
+quicken-emc = { workspace = true, optional = true }
 quicken-accel.workspace = true
 quicken-codecs.workspace = true
 quicken-h5io.workspace = true

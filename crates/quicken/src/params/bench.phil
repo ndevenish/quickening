@@ -4,6 +4,9 @@ output {
     .help = "Write the results here (default: quicken-bench-<host>-<UTC time>.json)."
     .type = str
 }
+emc = False
+  .help = "Benchmark EMC CUDA kernels instead of spotfinding (requires the cuda build feature)."
+  .type = bool
 kernels = True
   .help = "Time each kernel on single frames, on one thread."
   .type = bool
