@@ -1032,6 +1032,17 @@ in quicken's, 1.12 GB decoded; 20 threads; files on OSTs 8 and 7):
 Here the fixed costs dominate the warm merge: `.expt` parse 0.15 s, statistics 0.5 s,
 Wilson B and outputs 1.1–3.3 s, against a 0.8 s first pass.
 
+### xia2's group tables at full size (2026-12-07)
+
+xia2 merges its own minimal table, `data_reduction/merge/all/group_0_0.{expt,refl}`, not
+`scaled.refl`. `quicken merge` of those tables (xia2's settings and `best_unit_cell`, full
+range and at the cut) against xia2's merges: all 119 checks pass on all four (Helsinki and
+CcP, full and cut). Their `merged.json` is byte-identical to the merge of `scaled.refl`
+with the same settings, half split included: the group tables hold the same filtered
+observations in the same order. Helsinki's group table (2.7 GB) merges in 18.9 s (full)
+and 9.0 s (cut), CcP's (0.45 GB) in 7.3 s and 2.4 s. Outputs in
+`<job>-dials/group-{full,cut}/`.
+
 ### Not yet done
 
 - **The wall-time budget**: merge plan packet 10 (lower bounds first, then the
