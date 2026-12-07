@@ -84,13 +84,16 @@ pub fn experiments(
         return Err("MAP sharpness must be a probability".into());
     }
     let b = b_matrix(cell)?;
+    let [imageset] = source.imagesets.as_slice() else {
+        return Err("MAP exports require one source imageset".into());
+    };
     let mut by_image = BTreeMap::new();
     for e in &source.experiments {
         let scan = source
             .scan(e)
             .filter(|s| s.is_still())
             .ok_or("need the imported still experiments")?;
-        let image = u32::try_from(
+        let image = usize::try_from(
             scan.image_range[0]
                 .checked_sub(1)
                 .ok_or("invalid still image number")?,
@@ -109,8 +112,14 @@ pub fn experiments(
         !f.multi_crystal && f.scale > 0. && f.map_probability.is_some_and(|p| p >= min_probability)
     }) {
         let q = f.map_rotation.ok_or("MAP probability without a rotation")?;
+        let image = match &imageset.single_file_indices {
+            Some(indices) => *indices
+                .get(f.image as usize)
+                .ok_or("MAP frame is outside the source imageset")?,
+            None => f.image as usize,
+        };
         let mut e = (*by_image
-            .get(&f.image)
+            .get(&image)
             .ok_or_else(|| format!("missing source experiment for frame {}", f.image))?)
         .clone();
         let a = mat_mul(&transpose(&matrix(q)), &b);

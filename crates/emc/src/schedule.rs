@@ -429,7 +429,7 @@ impl Reconstruction {
             .collect();
         let include_prior_modes = |sampling: &Sampling, searches: &mut [Option<Vec<u32>>]| {
             let Some(priors) = p.priors.as_ref().filter(|p| {
-                !p.orientations.is_empty() && matches!(p.mode, PriorMode::VonMisesFisher { .. })
+                !p.orientations.is_empty() && matches!(p.mode, PriorMode::VonMisesFisher { concentration } if concentration > 0.)
             }) else {
                 return;
             };

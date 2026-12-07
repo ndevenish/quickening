@@ -7,7 +7,7 @@ use quicken_emc::{
     extract::{self, ExtractParams},
     oriented,
     output::{self, MapOptions, Window},
-    prior::{PriorMode, Priors, indexed_orientations},
+    prior::{PriorMode, Priors, indexed_orientations_for},
     sampling::Sampling,
     schedule::{Candidates, Reconstruction, Schedule, Stage},
     seed,
@@ -182,7 +182,7 @@ fn reconstruct(
                     concentration: params.prior.concentration,
                 }
             };
-            let orientations = indexed_orientations(path)?;
+            let orientations = indexed_orientations_for(path, &source)?;
             if !store
                 .frames
                 .iter()

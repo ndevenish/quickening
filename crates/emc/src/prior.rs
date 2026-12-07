@@ -24,9 +24,46 @@ pub struct Priors {
 /// are ambiguous and are left to the EMC search.
 pub fn indexed_orientations(path: &Path) -> Result<BTreeMap<u32, Quat>, String> {
     let list = dx2rs::serialize::read(path).map_err(|e| e.to_string())?;
+    orientation_rows(&list, |_| true)
+}
+
+/// Read indexed orientations from the same image file as the source, mapping
+/// file image numbers to positions in the source imageset.
+pub fn indexed_orientations_for(
+    path: &Path,
+    source: &dx2rs::ExperimentList,
+) -> Result<BTreeMap<u32, Quat>, String> {
+    let list = dx2rs::serialize::read(path).map_err(|e| e.to_string())?;
+    let [imageset] = source.imagesets.as_slice() else {
+        return Err("orientation priors require one source imageset".into());
+    };
+    let data = std::fs::canonicalize(&imageset.template).map_err(|e| e.to_string())?;
+    let matching: Vec<_> = list
+        .imagesets
+        .iter()
+        .map(|imageset| std::fs::canonicalize(&imageset.template).is_ok_and(|path| path == data))
+        .collect();
+    let mut rows = orientation_rows(&list, |e| e.imageset.is_some_and(|i| matching[i]))?;
+    if let Some(indices) = &imageset.single_file_indices {
+        rows = indices
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &physical)| {
+                let q = rows.get(&u32::try_from(physical).ok()?)?;
+                Some((u32::try_from(position).ok()?, *q))
+            })
+            .collect();
+    }
+    Ok(rows)
+}
+
+fn orientation_rows(
+    list: &dx2rs::ExperimentList,
+    include: impl Fn(&dx2rs::Experiment) -> bool,
+) -> Result<BTreeMap<u32, Quat>, String> {
     let mut rows = BTreeMap::new();
     let mut ambiguous = std::collections::BTreeSet::new();
-    for expt in &list.experiments {
+    for expt in list.experiments.iter().filter(|e| include(e)) {
         let Some(crystal) = expt.crystal.map(|i| &list.crystals[i]) else {
             continue;
         };
@@ -48,7 +85,10 @@ pub fn indexed_orientations(path: &Path) -> Result<BTreeMap<u32, Quat>, String> 
             vector("real_space_c")?,
         );
         if !crystal.volume().is_finite() || crystal.volume() <= 0. {
-            return Err(format!("invalid indexed crystal on image {}", image + 1));
+            return Err(format!(
+                "invalid indexed crystal on image {}",
+                u64::from(image) + 1
+            ));
         }
         let q = from_matrix(&transpose(&crystal.u_matrix()));
         if rows
@@ -92,17 +132,30 @@ impl Priors {
         let PriorMode::VonMisesFisher { concentration } = self.mode else {
             unreachable!()
         };
+        if concentration == 0. {
+            return Vec::new();
+        }
         let orbit: Vec<_> = group.iter().map(|&g| mul(g, center)).collect();
-        // Use the nearest equivalent mode of the antipodally symmetric
-        // quaternion density. Normalize the prior on the active search grid.
+        // Sum the antipodal modes at all Laue-equivalent orientations in
+        // quaternion space. Normalize against the active quadrature weights.
+        let mut similarities = Vec::with_capacity(orbit.len());
         let mut offsets: Vec<_> = search
             .iter()
             .map(|&j| {
-                let similarity = orbit
+                similarities.clear();
+                similarities.extend(
+                    orbit
+                        .iter()
+                        .map(|&q| dot(q, quats[j as usize]).abs().min(1.)),
+                );
+                let max = similarities.iter().copied().fold(0., f64::max);
+                let mass: f64 = similarities
                     .iter()
-                    .map(|&q| dot(q, quats[j as usize]).abs())
-                    .fold(0., f64::max);
-                concentration * (similarity.min(1.) - 1.)
+                    .map(|&s| {
+                        (concentration * (s - max)).exp() + (concentration * (-s - max)).exp()
+                    })
+                    .sum();
+                concentration * (max - 1.) + mass.ln()
             })
             .collect();
         let max = offsets.iter().copied().fold(f64::NEG_INFINITY, f64::max);
