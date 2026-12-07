@@ -135,3 +135,117 @@ extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double
         scores[blockIdx.x] = double(prior[j]) + photons_total - double(row.scale * integral);
     }
 }
+
+struct Probability {
+    uint32_t orientation;
+    float probability;
+};
+
+extern "C" __global__ void posterior(const Row *rows, const Pair *pairs, const double *scores,
+                                     float beta, float cutoff, Probability *result,
+                                     uint32_t *lengths, double *likelihoods) {
+    Row row = rows[blockIdx.x];
+    __shared__ double scratch[threads];
+    double maximum = -INFINITY;
+    for (uint32_t k = row.pair_begin + threadIdx.x; k < row.pair_end; k += threads)
+        maximum = fmax(maximum, scores[k]);
+    scratch[threadIdx.x] = maximum;
+    __syncthreads();
+    for (unsigned stride = threads / 2; stride; stride /= 2) {
+        if (threadIdx.x < stride)
+            scratch[threadIdx.x] = fmax(scratch[threadIdx.x], scratch[threadIdx.x + stride]);
+        __syncthreads();
+    }
+    maximum = scratch[0];
+    double marginal = 0, total = 0;
+    for (uint32_t k = row.pair_begin + threadIdx.x; k < row.pair_end; k += threads) {
+        float relative = float(scores[k] - maximum);
+        marginal += expf(relative);
+        if (beta * relative >= cutoff) total += expf(beta * relative);
+    }
+    double marginal_sum = sum(marginal);
+    double retained_sum = sum(total);
+    __shared__ double normalization;
+    if (threadIdx.x == 0) {
+        likelihoods[blockIdx.x] = maximum + log(marginal_sum);
+        normalization = retained_sum;
+    }
+    __syncthreads();
+
+    // Compact in search order using warp ballots and a prefix across the warps.
+    unsigned offset = 0;
+    __shared__ unsigned counts[threads / 32];
+    unsigned warp = threadIdx.x / 32;
+    unsigned lane = threadIdx.x % 32;
+    for (uint32_t base = row.pair_begin; base < row.pair_end; base += threads) {
+        uint32_t k = base + threadIdx.x;
+        float relative = k < row.pair_end ? beta * float(scores[k] - maximum) : -INFINITY;
+        bool keep = relative >= cutoff;
+        unsigned ballot = __ballot_sync(0xffffffff, keep);
+        if (lane == 0) counts[warp] = __popc(ballot);
+        __syncthreads();
+        if (keep) {
+            unsigned index = offset + __popc(ballot & ((1u << lane) - 1u));
+            for (unsigned w = 0; w < warp; ++w) index += counts[w];
+            result[row.pair_begin + index] = {pairs[k].orientation, float(expf(relative) / normalization)};
+        }
+        for (unsigned w = 0; w < threads / 32; ++w) offset += counts[w];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) lengths[blockIdx.x] = offset;
+}
+
+__device__ void splat(float *volume, const Stencil &s, float value) {
+    #pragma unroll
+    for (int k = 0; k < 8; ++k)
+        if (s.weight[k] != 0) atomicAdd(volume + s.index[k], value * s.weight[k]);
+}
+
+struct Assignment {
+    uint32_t row;
+    uint32_t orientation;
+    float probability;
+};
+
+extern "C" __global__ void numerator(GRID_ARGS, const Photon *photons, const Row *rows,
+                                     const Assignment *assigned, float *volume) {
+    GRID;
+    Assignment a = assigned[blockIdx.x];
+    Row row = rows[a.row];
+    for (uint32_t k = row.photon_begin + threadIdx.x; k < row.photon_end; k += threads) {
+        Photon p = photons[k];
+        Stencil s;
+        if (!stencil(grid, a.orientation, p.pixel, s)) continue;
+        float fraction = row.scale / (p.background + row.scale * gather(grid, s));
+        splat(volume, s, a.probability * p.count * fraction);
+    }
+}
+
+struct Exposure {
+    double total;
+    uint32_t orientation;
+    uint32_t mask_begin;
+    uint32_t mask_end;
+    uint32_t reserved;
+};
+
+extern "C" __global__ void denominator(GRID_ARGS, const Exposure *exposures,
+                                       const uint32_t *masked_pixels, const double *masked_values,
+                                       float *volume) {
+    GRID;
+    Exposure e = exposures[blockIdx.y];
+    uint32_t begin = blockIdx.x * (threads * 8) + threadIdx.x;
+    for (uint32_t i = begin; i < min((blockIdx.x + 1) * (threads * 8), grid.pixels); i += threads) {
+        uint32_t lo = e.mask_begin, hi = e.mask_end;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (masked_pixels[mid] < i) lo = mid + 1;
+            else hi = mid;
+        }
+        double masked = lo < e.mask_end && masked_pixels[lo] == i ? masked_values[lo] : 0.;
+        float weight = float(fmax(0., e.total - masked));
+        Stencil s;
+        if (weight > 0 && stencil(grid, e.orientation, i, s))
+            splat(volume, s, grid.correction[i] * weight);
+    }
+}

@@ -240,6 +240,30 @@ impl Reconstruction {
 
     /// Execute one iteration. Returns false once the schedule is finished.
     pub fn step(&mut self, store: &FrameStore) -> Result<bool, String> {
+        self.step_with(
+            store,
+            #[cfg(feature = "cuda")]
+            None,
+        )
+    }
+
+    /// Execute one iteration with the CUDA backend. Checkpoints can be resumed
+    /// with either backend.
+    #[cfg(feature = "cuda")]
+    pub fn step_cuda(
+        &mut self,
+        store: &FrameStore,
+        cuda: &crate::cuda::Cuda,
+        mode: crate::cuda::ScoreMode,
+    ) -> Result<bool, String> {
+        self.step_with(store, Some((cuda, mode)))
+    }
+
+    fn step_with(
+        &mut self,
+        store: &FrameStore,
+        #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
+    ) -> Result<bool, String> {
         let p = &mut self.progress;
         let Some(stage) = p.schedule.stages.get(p.stage) else {
             return Ok(false);
@@ -332,7 +356,15 @@ impl Reconstruction {
             previous
                 .as_ref()
                 .map(|sampling| {
-                    reference::compress(&mut self.model, store, sampling, &p.fits, stage.d_min)
+                    reference::compress_with(
+                        &mut self.model,
+                        store,
+                        sampling,
+                        &p.fits,
+                        stage.d_min,
+                        #[cfg(feature = "cuda")]
+                        cuda,
+                    )
                 })
                 .transpose()?
         } else {
@@ -342,13 +374,19 @@ impl Reconstruction {
         let mut scored_pairs = 0;
         let mut photon_orientation_pairs = 0;
         for (level, sampling) in levels.samples.iter().enumerate().take(levels.parents.len()) {
-            let d = reference::evaluate(
+            let d = reference::run(
                 &mut self.model,
                 store,
                 sampling,
                 &mut fit,
                 &searches,
-                options,
+                Options {
+                    fit_scale: false,
+                    ..options
+                },
+                reference::Pass::Evaluate,
+                #[cfg(feature = "cuda")]
+                cuda,
             )?;
             scored_pairs += d.scored_pairs;
             photon_orientation_pairs += d.photon_orientation_pairs;
@@ -369,13 +407,16 @@ impl Reconstruction {
                 }
             }
         }
-        let mut diagnostics = reference::iterate(
+        let mut diagnostics = reference::run(
             &mut self.model,
             store,
             final_level,
             &mut fit,
             &searches,
             options,
+            reference::Pass::Iterate,
+            #[cfg(feature = "cuda")]
+            cuda,
         )?;
         diagnostics.scored_pairs += scored_pairs;
         diagnostics.photon_orientation_pairs += photon_orientation_pairs;

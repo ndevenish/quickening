@@ -68,26 +68,26 @@ pub struct Diagnostics {
     pub photon_orientation_pairs: u64,
 }
 
-struct FrameData {
-    photons: Vec<(usize, f32, f32)>,
-    masked: Vec<usize>,
+pub(crate) struct FrameData {
+    pub(crate) photons: Vec<(usize, f32, f32)>,
+    pub(crate) masked: Vec<usize>,
 }
 
-struct Scored {
-    fit: FrameFit,
-    likelihood: f64,
-    information: f64,
-    entropy: f32,
-    pairs: u64,
+pub(crate) struct Scored {
+    pub(crate) fit: FrameFit,
+    pub(crate) likelihood: f64,
+    pub(crate) information: f64,
+    pub(crate) entropy: f32,
+    pub(crate) pairs: u64,
 }
 
-struct Problem<'a> {
-    model: &'a Model,
-    store: &'a FrameStore,
-    rotations: Vec<M3>,
-    pixels: usize,
-    signal_sum: Vec<f64>,
-    options: Options,
+pub(crate) struct Problem<'a> {
+    pub(crate) model: &'a Model,
+    pub(crate) store: &'a FrameStore,
+    pub(crate) rotations: Vec<M3>,
+    pub(crate) pixels: usize,
+    pub(crate) signal_sum: Vec<f64>,
+    pub(crate) options: Options,
 }
 
 fn background(value: f64) -> f32 {
@@ -116,7 +116,7 @@ fn bisect(mut low: f32, mut high: f32, derivative: impl Fn(f32) -> f64) -> f32 {
 }
 
 impl Problem<'_> {
-    fn frame(&self, f: &SparseFrame) -> FrameData {
+    pub(crate) fn frame(&self, f: &SparseFrame) -> FrameData {
         let end = self.pixels as u32;
         let ones = &f.ones[..f.ones.partition_point(|&i| i < end)];
         let multi = f.multi.partition_point(|&i| i < end);
@@ -223,7 +223,7 @@ impl Problem<'_> {
         }
     }
 
-    fn scale(&self, data: &FrameData, posterior: &[Posterior]) -> f32 {
+    pub(crate) fn scale(&self, data: &FrameData, posterior: &[Posterior]) -> f32 {
         let mut integral = 0.;
         let mut terms = Vec::new();
         for p in posterior {
@@ -407,13 +407,13 @@ impl Problem<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Pass {
+pub(crate) enum Pass {
     Evaluate,
     Iterate,
     Compress,
 }
 
-fn run(
+pub(crate) fn run(
     model: &mut Model,
     store: &FrameStore,
     sampling: &Sampling,
@@ -421,6 +421,7 @@ fn run(
     searches: &[Option<Vec<u32>>],
     options: Options,
     pass: Pass,
+    #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
 ) -> Result<Diagnostics, String> {
     if model.values.iter().any(|v| !v.is_finite() || *v < 0.)
         || fits.len() != store.frames.len()
@@ -460,6 +461,28 @@ fn run(
         for &j in search {
             needed[j as usize] = true;
         }
+    }
+    #[cfg(feature = "cuda")]
+    if let Some((cuda, mode)) = cuda {
+        let problem = Problem {
+            model,
+            store,
+            rotations,
+            pixels,
+            signal_sum: Vec::new(),
+            options,
+        };
+        let (volumes, scored) = cuda.run(
+            problem, sampling, fits, searches, &global, &needed, pass, mode,
+        )?;
+        return Ok(finish(
+            model,
+            options,
+            fits,
+            sampling.len(),
+            volumes,
+            scored,
+        ));
     }
     let signal_sum = rotations
         .par_iter()
@@ -514,14 +537,39 @@ fn run(
             })
         })
         .collect();
-    let mut relative_change = 0.;
-    if pass != Pass::Evaluate {
-        let (numerator, denominator) = match options.update {
+    let volumes = if pass == Pass::Evaluate {
+        None
+    } else {
+        Some(match options.update {
             Update::ExpectedSplit => problem.split(&data, &scored, false, true),
             Update::InterpolatedSplit => problem.split(&data, &scored, false, false),
             Update::UniformTomograms => problem.split(&data, &scored, true, false),
             Update::SignedTomograms => problem.signed(&data, &scored),
-        };
+        })
+    };
+    Ok(finish(
+        model,
+        options,
+        fits,
+        sampling.len(),
+        volumes,
+        scored
+            .into_iter()
+            .zip(data)
+            .map(|(s, d)| s.zip(d).map(|(s, d)| (s, d.photons.len()))),
+    ))
+}
+
+pub(crate) fn finish(
+    model: &mut Model,
+    options: Options,
+    fits: &mut [FrameFit],
+    orientations: usize,
+    volumes: Option<(Vec<f32>, Vec<f32>)>,
+    scored: impl IntoIterator<Item = Option<(Scored, usize)>>,
+) -> Diagnostics {
+    let mut relative_change = 0.;
+    if let Some((numerator, denominator)) = volumes {
         let mut delta = 0.;
         let mut norm = 0.;
         let mut values: Vec<f32> = model
@@ -560,9 +608,9 @@ fn run(
         photon_orientation_pairs: 0,
     };
     let mut active = 0;
-    needed.fill(false);
-    for ((fit, scored), data) in fits.iter_mut().zip(scored).zip(data) {
-        if let (Some(scored), Some(data)) = (scored, data) {
+    let mut needed = vec![false; orientations];
+    for (fit, scored) in fits.iter_mut().zip(scored) {
+        if let Some((scored, photons)) = scored {
             if let Some(map) = scored
                 .fit
                 .posterior
@@ -576,7 +624,7 @@ fn run(
             diagnostics.log_likelihood += scored.likelihood;
             diagnostics.entropy.push(Some(scored.entropy));
             diagnostics.scored_pairs += scored.pairs;
-            diagnostics.photon_orientation_pairs += scored.pairs * data.photons.len() as u64;
+            diagnostics.photon_orientation_pairs += scored.pairs * photons as u64;
             active += 1;
         } else {
             diagnostics.entropy.push(None);
@@ -584,7 +632,7 @@ fn run(
     }
     diagnostics.information /= f64::from(active);
     diagnostics.map_orientations = needed.iter().filter(|&&used| used).count();
-    Ok(diagnostics)
+    diagnostics
 }
 
 /// Run one E/M/C iteration on one frame shard. An empty search requests a
@@ -605,6 +653,8 @@ pub fn iterate(
         searches,
         options,
         Pass::Iterate,
+        #[cfg(feature = "cuda")]
+        None,
     )
 }
 
@@ -626,6 +676,8 @@ pub fn evaluate(
         searches,
         options,
         Pass::Evaluate,
+        #[cfg(feature = "cuda")]
+        None,
     )
 }
 
@@ -637,6 +689,25 @@ pub fn compress(
     sampling: &Sampling,
     fits: &[FrameFit],
     d_min: f64,
+) -> Result<f64, String> {
+    compress_with(
+        model,
+        store,
+        sampling,
+        fits,
+        d_min,
+        #[cfg(feature = "cuda")]
+        None,
+    )
+}
+
+pub(crate) fn compress_with(
+    model: &mut Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &[FrameFit],
+    d_min: f64,
+    #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
 ) -> Result<f64, String> {
     let mut fits = fits.to_vec();
     let searches: Vec<_> = fits
@@ -665,6 +736,8 @@ pub fn compress(
         &searches,
         options,
         Pass::Compress,
+        #[cfg(feature = "cuda")]
+        cuda,
     )
     .map(|d| d.relative_change)
 }
@@ -679,6 +752,28 @@ mod tests {
 
     #[test]
     fn expected_counts_leave_voxels_fixed_and_masked_counts_have_no_effect() {
+        fixed_point(
+            #[cfg(feature = "cuda")]
+            None,
+        );
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn cuda_expected_counts_fixed_point() {
+        let cuda = crate::cuda::Cuda::new(0).unwrap();
+        for mode in [
+            crate::cuda::ScoreMode::OnTheFly,
+            crate::cuda::ScoreMode::Materialized,
+        ] {
+            fixed_point(Some((&cuda, mode)));
+        }
+    }
+
+    fn fixed_point(
+        #[cfg(feature = "cuda")] cuda: Option<(&crate::cuda::Cuda, crate::cuda::ScoreMode)>,
+    ) {
         let model = Model::gaussian(
             [10., 10., 10., 90., 90., 90.],
             4.,
@@ -730,7 +825,7 @@ mod tests {
             scale,
             posterior: Vec::new(),
         }];
-        let diagnostic = iterate(
+        let diagnostic = run(
             &mut after,
             &store,
             &sampling,
@@ -743,6 +838,9 @@ mod tests {
                 fit_scale: true,
                 update: Update::ExpectedSplit,
             },
+            Pass::Iterate,
+            #[cfg(feature = "cuda")]
+            cuda,
         )
         .unwrap();
         assert!((fit[0].scale - scale).abs() < 1e-3);
