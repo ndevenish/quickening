@@ -367,30 +367,34 @@ impl Reconstruction {
             fit_scale: p.iteration >= stage.hold_scale,
             update: Update::ExpectedSplit,
         };
-        let fixed_posterior_change = if stage.fixed_posterior_step {
-            previous
-                .as_ref()
-                .map(|sampling| {
-                    reference::compress_with(
-                        &mut self.model,
-                        store,
-                        sampling,
-                        &p.fits,
-                        stage.d_min,
-                        #[cfg(feature = "cuda")]
-                        cuda,
-                    )
-                })
-                .transpose()?
-        } else {
-            None
-        };
+        let mut transition = previous
+            .as_ref()
+            .filter(|_| stage.fixed_posterior_step)
+            .map(|sampling| (self.model.clone(), sampling));
+        let fixed_posterior_change = transition
+            .as_mut()
+            .map(|(model, sampling)| {
+                reference::compress_with(
+                    model,
+                    store,
+                    sampling,
+                    &p.fits,
+                    stage.d_min,
+                    #[cfg(feature = "cuda")]
+                    cuda,
+                )
+            })
+            .transpose()?;
+        // Commit a stage transition only after its first full iteration succeeds.
+        let model = transition
+            .as_mut()
+            .map_or(&mut self.model, |(model, _)| model);
         let mut fit = p.fits.clone();
         let mut scored_pairs = 0;
         let mut photon_orientation_pairs = 0;
         for (level, sampling) in levels.samples.iter().enumerate().take(levels.parents.len()) {
             let d = reference::run(
-                &mut self.model,
+                model,
                 store,
                 sampling,
                 &mut fit,
@@ -425,7 +429,7 @@ impl Reconstruction {
             }
         }
         let mut diagnostics = reference::run(
-            &mut self.model,
+            model,
             store,
             final_level,
             &mut fit,
@@ -437,6 +441,9 @@ impl Reconstruction {
                 cuda,
             ),
         )?;
+        if let Some((model, _)) = transition {
+            self.model = model;
+        }
         diagnostics.scored_pairs += scored_pairs;
         diagnostics.photon_orientation_pairs += photon_orientation_pairs;
         let previous = p
