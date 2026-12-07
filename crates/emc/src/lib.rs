@@ -5,7 +5,8 @@
 //! ([`store`]) that [`extract`] fills. Packet 2: rotation sampling ([`sampling`]) in a
 //! fundamental zone of the Laue group ([`symmetry`]), and candidate orientations per
 //! frame ([`candidates`]). Packet 3 adds the [`reference`] iteration and
-//! [`synthetic`] data. Packet 4 adds the resumable [`schedule`].
+//! [`synthetic`] data. Packet 4 adds the resumable [`schedule`]. Packet 12 adds the
+//! lattice-patch pixels and sums ([`patches`]).
 
 pub mod background;
 pub mod candidates;
@@ -16,6 +17,7 @@ pub mod extract;
 pub mod model;
 pub mod oriented;
 pub mod output;
+pub mod patches;
 pub mod peaks;
 pub mod prior;
 pub mod quaternion;

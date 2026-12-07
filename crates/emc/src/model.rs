@@ -1,6 +1,6 @@
 //! Dense Cartesian reciprocal-space model with spherical lattice patches.
 
-use crate::quaternion::{Quat, inverse, mat_vec, matrix};
+use crate::quaternion::{M3, Quat, inverse, mat_vec, matrix};
 use crate::rng::Rng;
 use crate::symmetry::b_matrix;
 use rayon::prelude::*;
@@ -85,40 +85,24 @@ impl Model {
             values: vec![0.; len],
             mask: vec![false; len],
         };
-        let bounds = inverse.map(|row| {
-            (row.iter().map(|x| x * x).sum::<f64>().sqrt() * (1.0 / d_min + radius)).ceil() as i32
-        });
-        for h in -bounds[0]..=bounds[0] {
-            for k in -bounds[1]..=bounds[1] {
-                for l in -bounds[2]..=bounds[2] {
-                    let hkl = [h, k, l];
-                    if hkl == [0; 3] {
-                        continue;
-                    }
-                    let center = mat_vec(&b, hkl.map(f64::from));
-                    if norm(center) > 1.0 / d_min + radius {
-                        continue;
-                    }
-                    let height = height(hkl).max(0.);
-                    let lower = center.map(|x| {
-                        (((x - radius) / step).ceil() as isize + half as isize).max(0) as usize
-                    });
-                    let upper = center.map(|x| {
-                        (((x + radius) / step).floor() as isize + half as isize)
-                            .min(side as isize - 1) as usize
-                    });
-                    for z in lower[2]..=upper[2] {
-                        for y in lower[1]..=upper[1] {
-                            for x in lower[0]..=upper[0] {
-                                let index = model.index(x, y, z);
-                                let q = model.coordinate(index);
-                                let distance = norm(std::array::from_fn(|a| q[a] - center[a]));
-                                if distance <= radius {
-                                    model.mask[index] = true;
-                                    model.values[index] += height
-                                        * libm::expf((-0.5 * (distance / sigma).powi(2)) as f32);
-                                }
-                            }
+        for (hkl, center) in lattice_points(&b, &inverse, d_min, radius) {
+            let height = height(hkl).max(0.);
+            let lower = center
+                .map(|x| (((x - radius) / step).ceil() as isize + half as isize).max(0) as usize);
+            let upper = center.map(|x| {
+                (((x + radius) / step).floor() as isize + half as isize).min(side as isize - 1)
+                    as usize
+            });
+            for z in lower[2]..=upper[2] {
+                for y in lower[1]..=upper[1] {
+                    for x in lower[0]..=upper[0] {
+                        let index = model.index(x, y, z);
+                        let q = model.coordinate(index);
+                        let distance = norm(std::array::from_fn(|a| q[a] - center[a]));
+                        if distance <= radius {
+                            model.mask[index] = true;
+                            model.values[index] +=
+                                height * libm::expf((-0.5 * (distance / sigma).powi(2)) as f32);
                         }
                     }
                 }
@@ -126,6 +110,27 @@ impl Model {
         }
         model.values = model.symmetrized(&model.values);
         Ok(model)
+    }
+
+    /// The reciprocal-lattice points whose patches make up the mask, in the crystal
+    /// frame: every hkl ≠ 0 with |B·hkl| ≤ 1/d_min + radius.
+    pub fn lattice_points(&self) -> Vec<[f64; 3]> {
+        let b = b_matrix(self.cell).expect("the model's cell was validated");
+        let inverse = inverse(&b).expect("the model's cell was validated");
+        lattice_points(&b, &inverse, self.d_min, self.radius)
+            .into_iter()
+            .map(|(_, center)| center)
+            .collect()
+    }
+
+    /// The patch radius around each lattice point (Å⁻¹).
+    pub fn radius(&self) -> f64 {
+        self.radius
+    }
+
+    /// The voxel edge (Å⁻¹).
+    pub fn step(&self) -> f64 {
+        self.step
     }
 
     pub fn cell(&self) -> [f64; 6] {
@@ -204,6 +209,28 @@ impl Model {
             })
             .collect()
     }
+}
+
+fn lattice_points(b: &M3, inverse: &M3, d_min: f64, radius: f64) -> Vec<([i32; 3], [f64; 3])> {
+    let reach = 1.0 / d_min + radius;
+    let bounds =
+        inverse.map(|row| (row.iter().map(|x| x * x).sum::<f64>().sqrt() * reach).ceil() as i32);
+    let mut points = Vec::new();
+    for h in -bounds[0]..=bounds[0] {
+        for k in -bounds[1]..=bounds[1] {
+            for l in -bounds[2]..=bounds[2] {
+                let hkl = [h, k, l];
+                if hkl == [0; 3] {
+                    continue;
+                }
+                let center = mat_vec(b, hkl.map(f64::from));
+                if norm(center) <= reach {
+                    points.push((hkl, center));
+                }
+            }
+        }
+    }
+    points
 }
 
 pub(crate) fn norm(v: [f64; 3]) -> f64 {
