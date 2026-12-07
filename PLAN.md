@@ -15,6 +15,7 @@ This file is the top-level plan. Detailed designs live in `docs/`:
 | [docs/ingest.md](docs/ingest.md) | Image ingest: pipeline, streamed decode, supported layouts, pixel type and bit depth |
 | [docs/spotfinding.md](docs/spotfinding.md) | Threshold algorithms, hit-finding outputs, kernel structure, CPU/GPU acceleration, `quicken screen` |
 | [docs/indexing.md](docs/indexing.md) | Candidate-cell choice in `screen` (powder likelihood), `quicken index` |
+| [docs/emc.md](docs/emc.md), [docs/quicken-emc-plan.md](docs/quicken-emc-plan.md) | EMC for sparse serial frames: the papers, and the `quicken emc` plan (GH200) |
 | [docs/validation.md](docs/validation.md) | Reference datasets, parity harness, usefulness metrics, benchmarks |
 | [docs/formats.md](docs/formats.md) | On-disk formats: `.expt`, `.refl`, `.reflex` notes, Eiger chunks |
 | [docs/plan-review-2026-11-26.md](docs/plan-review-2026-11-26.md) | Historical review snapshot, superseded by this plan |
