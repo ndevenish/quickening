@@ -249,3 +249,12 @@ extern "C" __global__ void denominator(GRID_ARGS, const Exposure *exposures,
             splat(volume, s, grid.correction[i] * weight);
     }
 }
+
+// Constrain the device-to-host copy to retained probabilities across the tile.
+extern "C" __global__ void compact(const Row *rows, const uint32_t *lengths,
+                                   const Probability *pruned, Probability *packed) {
+    unsigned offset = 0;
+    for (unsigned r = 0; r < blockIdx.x; ++r) offset += lengths[r];
+    for (unsigned k = threadIdx.x; k < lengths[blockIdx.x]; k += threads)
+        packed[offset + k] = pruned[rows[blockIdx.x].pair_begin + k];
+}

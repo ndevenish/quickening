@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use cudarc::driver::{
     CudaContext, CudaFunction, CudaSlice, CudaStream, DeviceRepr, DriverError, LaunchConfig,
-    PushKernelArg, ValidAsZeroBits,
+    PinnedHostSlice, PushKernelArg, ValidAsZeroBits,
 };
 
 use crate::{
@@ -19,6 +19,8 @@ use crate::{
 
 const THREADS: u32 = 128;
 const PIXELS_PER_BLOCK: u32 = THREADS * 8;
+const TILE_FRAMES: usize = 16;
+const TILE_ENTRIES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScoreMode {
@@ -30,9 +32,11 @@ pub enum ScoreMode {
 #[derive(Debug)]
 pub struct Cuda {
     stream: Arc<CudaStream>,
+    transfer: Arc<CudaStream>,
     integrate: CudaFunction,
     score: CudaFunction,
     posterior: CudaFunction,
+    compact: CudaFunction,
     numerator: CudaFunction,
     denominator: CudaFunction,
 }
@@ -47,9 +51,11 @@ impl Cuda {
         let module = ctx.load_module(include_str!(concat!(env!("OUT_DIR"), "/emc.ptx")).into())?;
         Ok(Self {
             stream: ctx.new_stream()?,
+            transfer: ctx.new_stream()?,
             integrate: module.load_function("integrate")?,
             score: module.load_function("score")?,
             posterior: module.load_function("posterior")?,
+            compact: module.load_function("compact")?,
             numerator: module.load_function("numerator")?,
             denominator: module.load_function("denominator")?,
         })
@@ -91,6 +97,9 @@ struct Pair {
 unsafe impl DeviceRepr for Photon {}
 unsafe impl DeviceRepr for Row {}
 unsafe impl DeviceRepr for Pair {}
+unsafe impl ValidAsZeroBits for Photon {}
+unsafe impl ValidAsZeroBits for Row {}
+unsafe impl ValidAsZeroBits for Pair {}
 
 struct Grid {
     values: CudaSlice<f32>,
@@ -222,9 +231,10 @@ impl DeviceScore {
         masks: &CudaSlice<u32>,
         rows: &CudaSlice<Row>,
         pairs: &CudaSlice<Pair>,
+        count: usize,
     ) -> Result<CudaSlice<f64>, DriverError> {
         let stream = &cuda.stream;
-        let mut scores = unsafe { stream.alloc(pairs.len()) }?;
+        let mut scores = unsafe { stream.alloc(count) }?;
         let null = 0u64;
         let mut launch = stream.launch_builder(&cuda.score);
         grid_args!(launch, grid);
@@ -242,7 +252,7 @@ impl DeviceScore {
             .arg(pairs)
             .arg(&mut scores);
         // Each block writes exactly one score for its pair.
-        unsafe { launch.launch(blocks(pairs.len() as u32, 1)) }?;
+        unsafe { launch.launch(blocks(count as u32, 1)) }?;
         Ok(scores)
     }
 }
@@ -327,7 +337,7 @@ mod tests {
             let device = DeviceScore::prepare(&cuda, &grid, &[0], &[1.], mode).unwrap();
             let signal = stream.clone_dtoh(&device.signal).unwrap()[0];
             let scores = device
-                .score(&cuda, &grid, &photons, &masks, &rows, &pairs)
+                .score(&cuda, &grid, &photons, &masks, &rows, &pairs, 1)
                 .unwrap();
             let score = stream.clone_dtoh(&scores).unwrap()[0];
             assert!((signal - expected_signal).abs() < 1e-7);
@@ -405,23 +415,99 @@ impl Tile {
     }
 }
 
+struct Transfer<T> {
+    host: Option<PinnedHostSlice<T>>,
+    device: CudaSlice<T>,
+}
+
+impl<T: Copy + DeviceRepr + ValidAsZeroBits> Transfer<T> {
+    fn new(stream: &Arc<CudaStream>) -> Result<Self, DriverError> {
+        Ok(Self {
+            host: None,
+            device: stream.null()?,
+        })
+    }
+
+    fn upload(&mut self, stream: &Arc<CudaStream>, source: &[T]) -> Result<(), DriverError> {
+        if source.is_empty() {
+            return Ok(());
+        }
+        if self
+            .host
+            .as_ref()
+            .is_none_or(|host| host.len() < source.len())
+        {
+            let capacity = source.len().next_power_of_two();
+            // The host slice is initialized below before it is passed to CUDA.
+            self.host = Some(unsafe { stream.context().alloc_pinned(capacity) }?);
+            self.device = unsafe { stream.alloc(capacity) }?;
+        }
+        let host = self.host.as_mut().unwrap();
+        let buffer = host.as_mut_slice()?;
+        buffer[..source.len()].copy_from_slice(source);
+        // PinnedHostSlice is uploaded in full. Ensure the unused tail is initialized.
+        // All participating record types permit a zero bit pattern.
+        buffer[source.len()..].fill(unsafe { std::mem::zeroed() });
+        stream.memcpy_htod(host, &mut self.device)
+    }
+}
+
 struct DeviceTile {
-    photons: CudaSlice<Photon>,
-    masks: CudaSlice<u32>,
-    rows: CudaSlice<Row>,
-    pairs: CudaSlice<Pair>,
+    photons: Transfer<Photon>,
+    masks: Transfer<u32>,
+    rows: Transfer<Row>,
+    pairs: Transfer<Pair>,
 }
 
 impl DeviceTile {
-    fn upload(stream: &Arc<CudaStream>, tile: &Tile) -> Result<Self, DriverError> {
+    fn new(stream: &Arc<CudaStream>) -> Result<Self, DriverError> {
         Ok(Self {
-            photons: stream.clone_htod(&tile.photons)?,
-            masks: stream.clone_htod(&tile.masks)?,
-            rows: stream.clone_htod(&tile.rows)?,
-            pairs: stream.clone_htod(&tile.pairs)?,
+            photons: Transfer::new(stream)?,
+            masks: Transfer::new(stream)?,
+            rows: Transfer::new(stream)?,
+            pairs: Transfer::new(stream)?,
         })
     }
+
+    fn upload(&mut self, stream: &Arc<CudaStream>, tile: &Tile) -> Result<(), DriverError> {
+        self.photons.upload(stream, &tile.photons)?;
+        self.masks.upload(stream, &tile.masks)?;
+        self.rows.upload(stream, &tile.rows)?;
+        self.pairs.upload(stream, &tile.pairs)
+    }
 }
+
+struct PendingPosterior {
+    packed: CudaSlice<Probability>,
+    lengths: CudaSlice<u32>,
+    likelihood: CudaSlice<f64>,
+}
+
+impl PendingPosterior {
+    fn download(self, stream: &Arc<CudaStream>) -> Result<PosteriorRows, DriverError> {
+        let lengths = stream.clone_dtoh(&self.lengths)?;
+        let likelihood = stream.clone_dtoh(&self.likelihood)?;
+        let count: usize = lengths.iter().map(|&len| len as usize).sum();
+        let packed = stream.clone_dtoh(&self.packed.slice(..count))?;
+        let mut entries = packed.into_iter();
+        let posterior = lengths
+            .into_iter()
+            .map(|len| {
+                entries
+                    .by_ref()
+                    .take(len as usize)
+                    .map(|entry| Posterior {
+                        orientation: entry.orientation,
+                        probability: entry.probability,
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok((posterior, likelihood))
+    }
+}
+
+type PosteriorRows = (Vec<Vec<Posterior>>, Vec<f64>);
 
 struct UpdateVolumes {
     numerator: CudaSlice<f32>,
@@ -471,13 +557,13 @@ impl UpdateVolumes {
             return Ok(());
         }
         let stream = &cuda.stream;
-        stream.memcpy_htod(&tile.rows, &mut device.rows)?;
+        stream.memcpy_htod(&tile.rows, &mut device.rows.device)?;
         let count = assigned.len() as u32;
         let assigned = stream.clone_htod(&assigned)?;
         let mut launch = stream.launch_builder(&cuda.numerator);
         grid_args!(launch, grid)
-            .arg(&device.photons)
-            .arg(&device.rows)
+            .arg(&device.photons.device)
+            .arg(&device.rows.device)
             .arg(&assigned)
             .arg(&mut self.numerator);
         // Concurrent writes to the volume use atomicAdd.
@@ -617,10 +703,10 @@ impl Cuda {
             .enumerate()
             .filter_map(|(k, search)| search.as_ref().map(|s| (k, s)))
             .peekable();
-        while active.peek().is_some() {
+        let mut next_tile = || {
             let mut tile = Tile::default();
-            for _ in 0..16 {
-                let Some((k, search)) = active.next() else {
+            for _ in 0..TILE_FRAMES {
+                let Some(&(k, search)) = active.peek() else {
                     break;
                 };
                 let search = if pass == Pass::Compress {
@@ -630,17 +716,38 @@ impl Cuda {
                 } else {
                     search
                 };
-                tile.push(
-                    k,
-                    problem.frame(&problem.store.frames[k]),
-                    search,
-                    fits[k].scale,
-                );
+                let frame = &problem.store.frames[k];
+                if !tile.rows.is_empty()
+                    && (tile.photons.len() + frame.entries() > TILE_ENTRIES
+                        || tile.masks.len() + frame.masked.len() > TILE_ENTRIES
+                        || tile.pairs.len() + search.len() > TILE_ENTRIES)
+                {
+                    break;
+                }
+                active.next();
+                tile.push(k, problem.frame(frame), search, fits[k].scale);
             }
-            let mut device = DeviceTile::upload(stream, &tile).map_err(cuda_error)?;
-            let (posterior, likelihood) = if let Some(score) = &score {
-                self.posteriors(&grid, score, &tile, &device, problem.options)
-                    .map_err(cuda_error)?
+            (!tile.rows.is_empty()).then_some(tile)
+        };
+        let transfer = &self.transfer;
+        let mut current = DeviceTile::new(transfer).map_err(cuda_error)?;
+        let mut spare = DeviceTile::new(transfer).map_err(cuda_error)?;
+        let mut tile = next_tile().unwrap();
+        current.upload(transfer, &tile).map_err(cuda_error)?;
+        loop {
+            let pending = score
+                .as_ref()
+                .map(|score| self.posteriors(&grid, score, &tile, &current, problem.options))
+                .transpose()
+                .map_err(cuda_error)?;
+            // Score runs on the compute stream while the next tile crosses C2C.
+            // cudarc tracks the buffer dependencies between both streams.
+            let next = next_tile();
+            if let Some(next) = &next {
+                spare.upload(transfer, next).map_err(cuda_error)?;
+            }
+            let (posterior, likelihood) = if let Some(pending) = pending {
+                pending.download(stream).map_err(cuda_error)?
             } else {
                 (
                     tile.frames
@@ -688,9 +795,12 @@ impl Cuda {
             }
             if let Some(volumes) = &mut volumes {
                 volumes
-                    .splat(self, &grid, &mut tile, &mut device, &updated)
+                    .splat(self, &grid, &mut tile, &mut current, &updated)
                     .map_err(cuda_error)?;
             }
+            let Some(next) = next else { break };
+            tile = next;
+            std::mem::swap(&mut current, &mut spare);
         }
         let volumes = volumes
             .map(|v| v.finish(self, &grid))
@@ -706,24 +816,26 @@ impl Cuda {
         tile: &Tile,
         device: &DeviceTile,
         options: Options,
-    ) -> Result<(Vec<Vec<Posterior>>, Vec<f64>), DriverError> {
+    ) -> Result<PendingPosterior, DriverError> {
         let stream = &self.stream;
         let scores = score.score(
             self,
             grid,
-            &device.photons,
-            &device.masks,
-            &device.rows,
-            &device.pairs,
+            &device.photons.device,
+            &device.masks.device,
+            &device.rows.device,
+            &device.pairs.device,
+            tile.pairs.len(),
         )?;
-        let mut result = stream.alloc_zeros::<Probability>(tile.pairs.len())?;
+        let mut result = unsafe { stream.alloc::<Probability>(tile.pairs.len()) }?;
+        let mut packed = unsafe { stream.alloc::<Probability>(tile.pairs.len()) }?;
         let mut lengths = unsafe { stream.alloc::<u32>(tile.rows.len()) }?;
         let mut likelihood = unsafe { stream.alloc::<f64>(tile.rows.len()) }?;
         let cutoff = libm::logf(options.epsilon);
         let mut launch = stream.launch_builder(&self.posterior);
         launch
-            .arg(&device.rows)
-            .arg(&device.pairs)
+            .arg(&device.rows.device)
+            .arg(&device.pairs.device)
             .arg(&scores)
             .arg(&options.beta)
             .arg(&cutoff)
@@ -732,23 +844,18 @@ impl Cuda {
             .arg(&mut likelihood);
         // Rows own disjoint output slices and write both statistics in every block.
         unsafe { launch.launch(blocks(tile.rows.len() as u32, 1)) }?;
-        let lengths = stream.clone_dtoh(&lengths)?;
-        let likelihood = stream.clone_dtoh(&likelihood)?;
-        let result = stream.clone_dtoh(&result)?;
-        let posterior = tile
-            .rows
-            .iter()
-            .zip(lengths)
-            .map(|(row, len)| {
-                result[row.pair_begin as usize..(row.pair_begin + len) as usize]
-                    .iter()
-                    .map(|p| Posterior {
-                        orientation: p.orientation,
-                        probability: p.probability,
-                    })
-                    .collect()
-            })
-            .collect();
-        Ok((posterior, likelihood))
+        let mut launch = stream.launch_builder(&self.compact);
+        launch
+            .arg(&device.rows.device)
+            .arg(&lengths)
+            .arg(&result)
+            .arg(&mut packed);
+        // Each block copies only the initialized prefix of its row.
+        unsafe { launch.launch(blocks(tile.rows.len() as u32, 1)) }?;
+        Ok(PendingPosterior {
+            packed,
+            lengths,
+            likelihood,
+        })
     }
 }
