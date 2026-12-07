@@ -1437,6 +1437,7 @@ dependencies = [
  "quicken-reflection",
  "quicken-screen",
  "rayon",
+ "serde",
  "serde_json",
 ]
 

@@ -452,3 +452,76 @@ weak frames with candidates. Lysozyme's aggregate recall stayed at 33/41, below
 the projected 85–88%. Refinement is opt-in because calibration adds a full scan.
 A synthetic regression verifies that a sample two matches short can qualify
 after fitting and keeps its grid index.
+
+## Packet 3: scalar reference and synthetic generator
+
+Run the 4 Å fixture on the Neoverse-V2 host with eight Rayon threads.
+
+```sh
+RAYON_NUM_THREADS=8 cargo run --release -p quicken-emc --example emc_reference -- --radius-check
+RAYON_NUM_THREADS=8 cargo run --release -p quicken-emc --example emc_reference -- --tetragonal --continuous
+RAYON_NUM_THREADS=8 cargo run --release -p quicken-emc --example emc_reference -- --tetragonal --continuous --mc-weights 100000
+```
+
+The P1 fixture uses a triclinic cell of 12 × 14 × 16 Å, 96 Poisson frames, a
+28 × 28 synthetic detector and a 20:1 ratio of radial background to Bragg
+counts. Its mean expectation is 84,550 Bragg photons and 1,691,010 background
+photons per frame. The fixed-point and primary convergence checks draw random
+orientations from the scoring grid of order 2. This isolates the iteration
+from the angular discretization error. The generator also draws continuously
+uniform random orientations. The example accepts an `.expt` geometry and an MTZ
+intensity column via `--expt PATH` and `--mtz PATH LABEL`. Use `--cell` and
+`--space-group` to match the crystal and `--write-store PATH` to save the frames.
+
+All map CCs use voxels inside the truth's lattice patches to 4 Å, with the MAP
+orientations compared modulo the proper Laue rotations. The weak-peak bias is
+the mean signed difference from the truth at 31 weak P1 reflection centres.
+
+| P1 compression from truth, one iteration | Map CC | Relative ΔW | Weak peak bias (model units) |
+|---|---:|---:|---:|
+| Voxel expected split | 0.99998 | 0.00343 | +0.00002 |
+| Planned tomogram expected split | 0.97293 | 0.20432 | −0.00893 |
+| Signed per-tomogram line search | 0.97049 | 0.20666 | −0.00737 |
+
+The planned interpolation splat blurs the truth even with noise-free expected
+counts because it distributes each tomogram count in proportion to interpolation
+weight alone. The reference instead includes the old intensity of each
+contributing voxel in that voxel's share of the count. This is the exact
+Poisson partition for a fixed trilinear interpolation stencil and preserves
+the noise-free fixed point before symmetrisation. A masked-pixel regression
+test verifies the fixed point with expected counts. The signed control uses the
+Lan18 line search followed by data-weighted compression.
+
+At β = 10⁻⁶ with dense posteriors, the planned data-weighted and L&E eq. 14
+equal-tomogram updates had inter-map CC 1.000000 to six places and both had
+ΔW = 0.27144. Nearly uniform posteriors make the orientation exposures nearly
+equal in this test. For nonuniform exposures these weights differ.
+
+With a random intensity seed and 40 global iterations at β = 1, the sampled
+fixture recovered 94/96 orientations (97.9%) within δθ and reached map CC
+0.96831. With the same truth and settings, radii of 0.025, 0.035 and 0.045 Å⁻¹
+gave map CCs of 0.84097, 0.96831 and 0.98348, respectively. The tight mask
+truncates the truth's patches. The full-run reference rate on this dense
+synthetic fixture was 1.89 × 10⁸ photon–orientation pairs/s with eight threads,
+including scale fitting, full-detector passes and compression.
+
+### Inexact P4₃2₁2 zone
+
+The tetragonal fixture uses a 13 × 13 × 10 Å cell and continuous orientations
+at order 4, with the same detector and background ratio. It recovers 78/96
+orientations within δθ in the global search, with pooled map CC 0.87475.
+The subgroup comparisons start separate fits from the same seed.
+
+| Zone weights | Truth within δθ of a zone boundary | Pooled orientation recovery | Independent orientation recovery | Independent map CC |
+|---|---|---:|---:|---:|
+| 600-cell quadrature | Yes | 37/46 | 36/46 | 0.80880 |
+| 600-cell quadrature | No | 41/50 | 41/50 | 0.79989 |
+| Monte Carlo, 100,000 draws | Yes | 37/46 | 36/46 | 0.80878 |
+| Monte Carlo, 100,000 draws | No | 41/50 | 41/50 | 0.79990 |
+
+The observed boundary recall difference is smaller than one binomial standard
+error, and the boundary map CC is slightly higher. Correcting the weights
+leaves recovery unchanged. It adjusts prior volumes while the sample positions
+stay fixed. The continuous-orientation results remain below the 95% recovery
+and 0.95 map CC demonstrated by the on-grid P1 fixture. These measurements
+support retaining the 600-cell sampling for the next packet.

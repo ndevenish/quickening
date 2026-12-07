@@ -600,6 +600,62 @@ pub fn parents(fine: &Sampling, coarse: &Sampling) -> Option<Vec<u32>> {
         .collect()
 }
 
+/// Count uniform rotations in the zone's Voronoi cells. Also mark cells hit
+/// through a nonidentity group image after reducing the draw into the zone.
+pub fn voronoi_counts(zone: &Sampling, draws: usize, seed: u64) -> (Vec<u64>, Vec<bool>) {
+    let index = NearestIndex::new(zone);
+    let chunk = 1 << 16;
+    let empty = || (vec![0; zone.len()], vec![false; zone.len()]);
+    (0..draws.div_ceil(chunk))
+        .into_par_iter()
+        .map(|c| {
+            let mut rng =
+                crate::rng::Rng::new(seed ^ (c as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (mut counts, mut boundary) = empty();
+            for _ in 0..chunk.min(draws - c * chunk) {
+                let q = zone.reduce(rng.quaternion());
+                let best = zone
+                    .group
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(g, &op)| {
+                        index
+                            .nearest_plain(mul(conj(op), q))
+                            .map(|(j, distance)| (g, j, distance))
+                    })
+                    .min_by(|a, b| a.2.total_cmp(&b.2));
+                if let Some((g, j, _)) = best {
+                    counts[j as usize] += 1;
+                    boundary[j as usize] |= g != 0;
+                }
+            }
+            (counts, boundary)
+        })
+        .reduce(empty, |mut a, b| {
+            for i in 0..a.0.len() {
+                a.0[i] += b.0[i];
+                a.1[i] |= b.1[i];
+            }
+            a
+        })
+}
+
+impl Sampling {
+    /// Replace approximate weights in an inexact zone with the measured
+    /// Voronoi volumes. Use one draw's worth of the original prior to keep
+    /// all weights positive even when a small cell gets no hits.
+    pub fn calibrate_weights(&mut self, draws: usize, seed: u64) {
+        if draws == 0 || self.exact_order == self.group.len() {
+            return;
+        }
+        let (counts, _) = voronoi_counts(self, draws, seed);
+        let norm = counts.iter().sum::<u64>() as f64 + 1.;
+        for (weight, count) in self.weights.iter_mut().zip(counts) {
+            *weight = (*weight + count as f64) / norm;
+        }
+    }
+}
+
 /// Covering statistics from random rotations: the largest and mean angle (radians)
 /// to the nearest sample modulo the group, the fraction farther than δθ(n), and how
 /// many found none in range.

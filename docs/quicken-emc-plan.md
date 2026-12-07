@@ -40,7 +40,7 @@ quicken emc imported.expt frames=selected.txt \
   - the indexed frames' orientations as priors (`prior.expt`).
 - **Outputs**:
   - an MTZ of intensities integrated from the 3D map, written with the merge plan's
-    writer (packet 3);
+    writer (EMC packet 7);
   - per-frame MAP orientations as a `.expt`, for frames whose posterior is sharp
     enough to integrate conventionally (`quicken integrate`, then scale and merge as
     usual);
@@ -212,25 +212,23 @@ What packet 3 implements, with its departures from the papers marked:
    every L_jk before normalising: Dragonfly's deterministic annealing
    ([emc.md §4.1](emc.md#41-implementation)), raised by the schedule. The ε_p cut applies
    after β, so a low β keeps more entries.
-4. **Update (M and C fused).** With the background, each photon is split in
-   expectation between crystal and background:
-   K̂_ijk = K_ik · c_i φ_k W(R_j q_i) / μ_ijk, evaluated at the current W (the E-step of
-   a two-source Poisson mixture). The grid's update with linear interpolation is then
-   closed form, inside the lattice mask:
-   W′(p) = Σ_jk P_jk Σ_i f(p − R_j q_i) K̂_ijk / Σ_j B̃_j D_j(p), with
-   B̃_j = Σ_k P_jk φ_k and D_j(p) = Σ_i c_i f(p − R_j q_i).
-   - *Departure from [Lan18]*, which solves each tomogram value by a line search
-     (eq. 7), allowing W′_ij < 0 from noise, then merges with the same B̃ weights
-     (eq. 9). The split keeps W ≥ 0. That biases weak reflections upward, and
-     French–Wilson downstream expects unbiased intensities, negative ones included.
-     Packet 3 compares the two on synthetic data, the weak-intensity bias included.
-     If the bias matters, the line search becomes the reference.
-   - *Weights.* The data-weighted denominator (B̃_j) is shared by [Lan18] eq. 9 and
-     Dragonfly eq. 22. [L&E]'s C-step weights every tomogram equally (eq. 14), which is
-     undefined when a pruned posterior leaves B_j = 0. Packet 3 checks the two forms
-     agree on dense posteriors.
-   - *Cost.* The numerator is a sparse splat (N_p orientations × the frame's photons;
-     K̂ = 0 for photons off the patches). The denominator is a full-detector splat per
+4. **Update (M and C fused).** Split the crystal contribution among the
+   trilinearly interpolated voxels as well as separating it from the background.
+   If f_ip is the interpolation weight at voxel p for orientation j, each voxel
+   receives K_ik · c_i φ_k f_ip W(p) / μ_ijk. Sum these counts with posterior
+   weights, then divide by Σ_j B̃_j D_j(p), where B̃_j = Σ_k P_jk φ_k and
+   D_j(p) = Σ_i c_i f_ip. Apply frame masks in the numerator and denominator.
+   Factor W(p) out of the numerator splat and multiply it back during compression.
+   - **Reference choice.** The planned tomogram split splats the expected crystal
+     count with just f_ip. It smooths the map even when the counts equal their
+     expectation at the truth. The voxel split corrects this fixed-point error.
+     The tomogram split and [Lan18]'s signed per-tomogram line search remain
+     available for the comparison in the [packet 3 record](quicken-emc-parity.md#packet-3-scalar-reference-and-synthetic-generator).
+   - **Weights.** The data-weighted denominator (B̃_j) is shared by [Lan18] eq. 9
+     and Dragonfly eq. 22. [L&E]'s eq. 14 weights every tomogram equally. Its
+     comparison path skips orientations with zero exposure.
+   - **Cost.** The numerator is a sparse splat over the frame's photons for
+     retained orientations. The denominator is a full-detector splat for each
      orientation with B̃_j > 0.
 5. **Symmetrise** (Friedel, Laue) and compute the diagnostics: ΔW, I(K,Ω|W),
    log-likelihood, and the posterior entropy per frame.
@@ -405,7 +403,7 @@ it on a frame subset at a lower resolution, then the local stage on every frame.
 | **0. Feasibility census** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)) | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
 | **1. Sparse frames and detector table** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-1-sparse-frames-and-detector-table-2026-12-07)) | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout). Detector table with q_i, c_i, mask and per-shell ordering. Per-frame radial background b_k by [Lan18]'s iterated outlier rejection, and candidate peaks, in the same pass. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. On synthetic frames with a known radial background, b_k recovered within its Poisson error. On albion, DIALS' indexed spots are among the candidate peaks (recall recorded). |
 | **2. Rotation sampling** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-2-rotation-sampling-2026-12-07); exact zones for groups without 4- or 6-fold axes only) | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. Candidate orientations per frame: candidate peaks matched against the lattice, with a calibrated local-refinement pass (needs packet 1's peaks). | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. On albion's DIALS-indexed frames, the fraction whose DIALS orientation (modulo the Laue group) lies within δθ of a candidate, and the candidates per frame, recorded against r_p. |
-| **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score with the background term, per-frame scale by line search (alternating with W), sparse posterior with temperature β, lattice-restricted fused update with the expected photon split, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Expected-split update vs [Lan18]'s per-tomogram line search: map CC and weak-intensity bias recorded. Synthetic frames carry a radial background 10–100× the Bragg photons (as albion and [Lan18]). On a synthetic P4₃2₁2 crystal (an inexact zone), orientation recovery and map CC for frames whose true orientation lies within δθ of the zone boundary against the rest: if they differ, boundary weights get a Monte Carlo correction, then a sampling exact for 4-fold groups (cubochoric) is considered ([parity, packet 2](quicken-emc-parity.md#zone-weights-monte-carlo)). |
+| **3. Scalar reference EMC + synthetic generator** ([parity record](quicken-emc-parity.md#packet-3-scalar-reference-and-synthetic-generator)) | CPU (rayon over frames), f32 with the shared software log/exp: score with the background term, per-frame scale by line search (alternating with W), sparse posterior with temperature β, lattice-restricted fused update with the expected photon split, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Expected-split update vs [Lan18]'s per-tomogram line search: map CC and weak-intensity bias recorded. Synthetic frames carry a radial background 10–100× the Bragg photons (as albion and [Lan18]). On a synthetic P4₃2₁2 crystal (an inexact zone), orientation recovery and map CC for frames whose true orientation lies within δθ of the zone boundary against the rest: if they differ, boundary weights get a Monte Carlo correction, then a sampling exact for 4-fold groups (cubochoric) is considered ([parity, packet 2](quicken-emc-parity.md#zone-weights-monte-carlo)). |
 | **4. Schedule and local updates** | Resolution, n and β ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. High-signal synthetic frames from a random seed, with and without a β schedule: whether frames collapse onto too few orientations. |
 | **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |

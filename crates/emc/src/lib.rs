@@ -4,15 +4,19 @@
 //! ([`background`]), candidate peaks ([`peaks`]), and the sparse frame store
 //! ([`store`]) that [`extract`] fills. Packet 2: rotation sampling ([`sampling`]) in a
 //! fundamental zone of the Laue group ([`symmetry`]), and candidate orientations per
-//! frame ([`candidates`]).
+//! frame ([`candidates`]). Packet 3 adds the [`reference`] iteration and
+//! [`synthetic`] data.
 
 pub mod background;
 pub mod candidates;
 pub mod detector;
 pub mod extract;
+pub mod model;
 pub mod peaks;
 pub mod quaternion;
+pub mod reference;
 pub mod rng;
 pub mod sampling;
 pub mod store;
 pub mod symmetry;
+pub mod synthetic;

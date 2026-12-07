@@ -1,6 +1,6 @@
 //! The sparse frame store: the detector table, and per frame its photons, mask,
 //! radial background and candidate peaks. On disk it is HDF5 in quicken's own layout
-//! (docs/formats.md §6).
+//! (docs/formats.md §8).
 
 use std::path::Path;
 
@@ -91,7 +91,7 @@ fn ctx<T, E: std::fmt::Display>(r: Result<T, E>, what: &str) -> Result<T, String
     r.map_err(|e| format!("{what}: {e}"))
 }
 
-fn write_1d<T: H5Type>(g: &Group, name: &str, data: &[T]) -> Result<(), String> {
+pub(crate) fn write_1d<T: H5Type>(g: &Group, name: &str, data: &[T]) -> Result<(), String> {
     let ds = ctx(g.new_dataset::<T>().shape([data.len()]).create(name), name)?;
     if data.is_empty() {
         return Ok(());
@@ -115,7 +115,7 @@ fn write_2d<T: H5Type + Copy, const W: usize>(
     ctx(ds.write_raw(&flat), name)
 }
 
-fn read_1d<T: H5Type>(g: &Group, name: &str) -> Result<Vec<T>, String> {
+pub(crate) fn read_1d<T: H5Type>(g: &Group, name: &str) -> Result<Vec<T>, String> {
     let ds = ctx(g.dataset(name), name)?;
     ctx(ds.read_raw::<T>(), name)
 }

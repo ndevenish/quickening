@@ -1,0 +1,751 @@
+//! Scalar EMC reference. Frames are scored independently, then accumulated into one
+//! shard's numerator and denominator, ready for a future cross-shard reduction.
+
+use crate::model::{Model, gather, splat};
+use crate::quaternion::{M3, mat_vec, matrix};
+use crate::sampling::Sampling;
+use crate::store::{FrameStore, SparseFrame};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Posterior {
+    pub orientation: u32,
+    pub probability: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameFit {
+    pub scale: f32,
+    pub posterior: Vec<Posterior>,
+}
+
+impl FrameFit {
+    pub fn initial(frame: &SparseFrame) -> Self {
+        let excess = frame.peaks.iter().map(|p| p.excess).sum::<f64>();
+        let scale = if frame.peaks.is_empty() {
+            1.
+        } else {
+            (excess / frame.peaks.len() as f64) as f32
+        };
+        Self {
+            scale: scale.max(1e-6),
+            posterior: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Update {
+    #[default]
+    ExpectedSplit,
+    InterpolatedSplit,
+    UniformTomograms,
+    SignedTomograms,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub d_min: f64,
+    pub beta: f32,
+    pub epsilon: f32,
+    pub fit_scale: bool,
+    pub update: Update,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostics {
+    pub relative_change: f64,
+    pub information: f64,
+    /// The untempered log likelihood relative to background only. For a restricted
+    /// search this is a lower bound on the global marginal log likelihood.
+    pub log_likelihood: f64,
+    /// Per-frame entropy in store order, with absent entries for inactive frames.
+    pub entropy: Vec<Option<f32>>,
+    /// Number of distinct MAP samples used by the active frames.
+    pub map_orientations: usize,
+    pub scored_pairs: u64,
+    pub photon_orientation_pairs: u64,
+}
+
+struct FrameData {
+    photons: Vec<(usize, f32, f32)>,
+    masked: Vec<usize>,
+}
+
+struct Scored {
+    fit: FrameFit,
+    likelihood: f64,
+    information: f64,
+    entropy: f32,
+    pairs: u64,
+}
+
+struct Problem<'a> {
+    model: &'a Model,
+    store: &'a FrameStore,
+    rotations: Vec<M3>,
+    pixels: usize,
+    signal_sum: Vec<f64>,
+    options: Options,
+}
+
+fn background(value: f64) -> f32 {
+    // A zero annular estimate is possible for finite data. Regularize the
+    // background at a negligible positive count so all hypotheses have finite scores.
+    (value as f32).max(1e-12)
+}
+
+fn log_ratio(signal: f32, bg: f32) -> f32 {
+    libm::log1pf(signal / bg)
+}
+
+fn bisect(mut low: f32, mut high: f32, derivative: impl Fn(f32) -> f64) -> f32 {
+    for _ in 0..32 {
+        let mid = low + (high - low) * 0.5;
+        if mid == low || mid == high {
+            break;
+        }
+        if derivative(mid) > 0. {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low + (high - low) * 0.5
+}
+
+impl Problem<'_> {
+    fn frame(&self, f: &SparseFrame) -> FrameData {
+        let end = self.pixels as u32;
+        let ones = &f.ones[..f.ones.partition_point(|&i| i < end)];
+        let multi = f.multi.partition_point(|&i| i < end);
+        let masked = &f.masked[..f.masked.partition_point(|&i| i < end)];
+        let photons = ones
+            .iter()
+            .map(|&i| (i, 1))
+            .chain(
+                f.multi[..multi]
+                    .iter()
+                    .copied()
+                    .zip(f.multi_count.iter().copied()),
+            )
+            .filter(|&(i, _)| masked.binary_search(&i).is_err())
+            .map(|(i, count)| {
+                (
+                    i as usize,
+                    count as f32,
+                    background(f.background[self.store.bins.bin_of(i)]),
+                )
+            })
+            .collect();
+        FrameData {
+            photons,
+            masked: masked.iter().map(|&i| i as usize).collect(),
+        }
+    }
+
+    fn w(&self, j: usize, i: usize) -> f32 {
+        self.model
+            .sample(mat_vec(&self.rotations[j], self.store.table.q[i]))
+    }
+
+    fn correction(&self, i: usize) -> f32 {
+        self.store.table.correction[i] as f32
+    }
+
+    fn integral(&self, j: usize, data: &FrameData) -> f32 {
+        let masked: f64 = data
+            .masked
+            .iter()
+            .map(|&i| f64::from(self.correction(i) * self.w(j, i)))
+            .sum();
+        (self.signal_sum[j] - masked).max(0.) as f32
+    }
+
+    fn score(&self, data: &FrameData, scale: f32, search: &[u32], weights: &[f64]) -> Scored {
+        let cutoff = libm::logf(self.options.epsilon);
+        let relative = |score: f64, max: f64| self.options.beta * (score - max) as f32;
+        let mut max = f64::NEG_INFINITY;
+        let mut marginal = 0.;
+        let mut kept = Vec::new();
+        for &j in search {
+            let index = j as usize;
+            let log_prior = libm::logf(weights[index] as f32);
+            let photons: f64 = data
+                .photons
+                .iter()
+                .map(|&(i, count, bg)| f64::from(count * log_ratio(scale * self.w(index, i), bg)))
+                .sum();
+            let score =
+                f64::from(log_prior) + photons - f64::from(scale * self.integral(index, data));
+            if score > max {
+                marginal *= f64::from(libm::expf((max - score) as f32));
+                max = score;
+                kept.retain(|&(_, score, _)| relative(score, max) >= cutoff);
+            }
+            marginal += f64::from(libm::expf((score - max) as f32));
+            if relative(score, max) >= cutoff {
+                kept.push((j, score, log_prior));
+            }
+        }
+        let mut total = 0.;
+        for (_, score, _) in &mut kept {
+            *score = f64::from(libm::expf(relative(*score, max)));
+            total += *score;
+        }
+        let mut entropy = 0.;
+        let mut information = 0.;
+        let posterior: Vec<_> = kept
+            .into_iter()
+            .map(|(orientation, p, log_prior)| {
+                let probability = (p / total) as f32;
+                let log_p = libm::logf(probability);
+                entropy -= probability * log_p;
+                information += f64::from(probability * (log_p - log_prior));
+                Posterior {
+                    orientation,
+                    probability,
+                }
+            })
+            .collect();
+        let scale = if self.options.fit_scale {
+            self.scale(data, &posterior)
+        } else {
+            scale
+        };
+        Scored {
+            fit: FrameFit { scale, posterior },
+            likelihood: max + marginal.ln(),
+            information,
+            entropy,
+            pairs: search.len() as u64,
+        }
+    }
+
+    fn scale(&self, data: &FrameData, posterior: &[Posterior]) -> f32 {
+        let mut integral = 0.;
+        let mut terms = Vec::new();
+        for p in posterior {
+            let j = p.orientation as usize;
+            integral += f64::from(p.probability * self.integral(j, data));
+            for &(i, k, bg) in &data.photons {
+                let w = self.w(j, i);
+                if w > 0. {
+                    terms.push((p.probability * k, bg / w));
+                }
+            }
+        }
+        let derivative = |scale| {
+            terms
+                .iter()
+                .map(|&(k, ratio)| f64::from(k) / f64::from(scale + ratio))
+                .sum::<f64>()
+                - integral
+        };
+        if integral <= 0. || derivative(0.) <= 0. {
+            return 0.;
+        }
+        // Ignoring background gives an upper bound on the nonnegative optimum.
+        let upper = (terms.iter().map(|&(k, _)| f64::from(k)).sum::<f64>() / integral) as f32;
+        bisect(0., upper, derivative)
+    }
+
+    fn split(
+        &self,
+        data: &[Option<FrameData>],
+        scored: &[Option<Scored>],
+        uniform: bool,
+        voxel_split: bool,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let n = self.model.values.len();
+        let mut numerator = vec![0.; n];
+        let mut denominator = vec![0.; n];
+        let by_orientation = self.assignments(scored);
+        let exposure: Vec<f64> = by_orientation
+            .iter()
+            .map(|assigned| {
+                assigned
+                    .iter()
+                    .map(|&(_, p, scale)| f64::from(p) * f64::from(scale))
+                    .sum()
+            })
+            .collect();
+        for (data, fit) in data.iter().zip(scored) {
+            if let (Some(data), Some(scored)) = (data, fit) {
+                let scale = scored.fit.scale;
+                for p in &scored.fit.posterior {
+                    let j = p.orientation as usize;
+                    let weight = if uniform && exposure[j] > 0. {
+                        p.probability / exposure[j] as f32
+                    } else {
+                        p.probability
+                    };
+                    for &(i, k, bg) in &data.photons {
+                        let stencil = self
+                            .model
+                            .stencil(mat_vec(&self.rotations[j], self.store.table.q[i]));
+                        let signal = scale * gather(&self.model.values, &stencil);
+                        // For the exact voxel E-step, K is partitioned among the
+                        // background and the eight contributing voxels. Factor
+                        // out the individual old voxel values until compression.
+                        let fraction = if voxel_split { scale } else { signal } / (bg + signal);
+                        splat(&mut numerator, &stencil, weight * k * fraction);
+                    }
+                }
+            }
+        }
+        let mut masked_exposure = vec![0.0; self.pixels];
+        for (j, (&exposure, assigned)) in exposure.iter().zip(&by_orientation).enumerate() {
+            if exposure == 0. {
+                continue;
+            }
+            for &(k, p, scale) in assigned {
+                for &i in &data[k].as_ref().unwrap().masked {
+                    masked_exposure[i] += f64::from(p) * f64::from(scale);
+                }
+            }
+            for (i, masked) in masked_exposure.iter_mut().enumerate() {
+                let exposure_here = (exposure - *masked).max(0.);
+                *masked = 0.;
+                if exposure_here == 0. {
+                    continue;
+                }
+                let weight = if uniform {
+                    exposure_here / exposure
+                } else {
+                    exposure_here
+                };
+                let stencil = self
+                    .model
+                    .stencil(mat_vec(&self.rotations[j], self.store.table.q[i]));
+                splat(
+                    &mut denominator,
+                    &stencil,
+                    self.correction(i) * weight as f32,
+                );
+            }
+        }
+        (numerator, denominator)
+    }
+
+    fn assignments(&self, scored: &[Option<Scored>]) -> Vec<Vec<(usize, f32, f32)>> {
+        let mut by_orientation = vec![Vec::new(); self.rotations.len()];
+        for (k, entry) in scored.iter().enumerate() {
+            if let Some(s) = entry {
+                for p in &s.fit.posterior {
+                    if s.fit.scale > 0. {
+                        by_orientation[p.orientation as usize].push((
+                            k,
+                            p.probability,
+                            s.fit.scale,
+                        ));
+                    }
+                }
+            }
+        }
+        by_orientation
+    }
+
+    fn signed(
+        &self,
+        data: &[Option<FrameData>],
+        scored: &[Option<Scored>],
+    ) -> (Vec<f32>, Vec<f32>) {
+        let n = self.model.values.len();
+        let mut numerator = vec![0.; n];
+        let mut denominator = vec![0.; n];
+        let by_orientation = self.assignments(scored);
+        for (j, frames) in by_orientation
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| !f.is_empty())
+        {
+            let mut counts = vec![Vec::new(); self.pixels];
+            for &(k, p, scale) in frames {
+                for &(i, count, bg) in &data[k].as_ref().unwrap().photons {
+                    counts[i].push((p * count, bg / scale));
+                }
+            }
+            for (i, terms) in counts.iter().enumerate() {
+                let stencil = self
+                    .model
+                    .stencil(mat_vec(&self.rotations[j], self.store.table.q[i]));
+                if stencil.iter().all(|&(_, weight)| weight == 0.) {
+                    continue;
+                }
+                let mut lower = f32::NEG_INFINITY;
+                let mut exposure: f32 = 0.;
+                for &(k, p, scale) in frames {
+                    let frame = &self.store.frames[k];
+                    if frame.masked.binary_search(&(i as u32)).is_ok() {
+                        continue;
+                    }
+                    exposure += p * scale;
+                    let bg = background(frame.background[self.store.bins.bin_of(i as u32)]);
+                    lower = lower.max(-bg / scale);
+                }
+                let exposure = exposure * self.correction(i);
+                if exposure <= 0. {
+                    continue;
+                }
+                let derivative = |w| {
+                    terms
+                        .iter()
+                        .map(|&(k, ratio)| f64::from(k) / f64::from(w + ratio))
+                        .sum::<f64>()
+                        - f64::from(exposure)
+                };
+                let upper = terms.iter().map(|&(k, _)| k).sum::<f32>() / exposure;
+                let value = bisect(lower, upper, derivative);
+                splat(&mut numerator, &stencil, value * exposure);
+                splat(&mut denominator, &stencil, exposure);
+            }
+        }
+        (numerator, denominator)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Evaluate,
+    Iterate,
+    Compress,
+}
+
+fn run(
+    model: &mut Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &mut [FrameFit],
+    searches: &[Option<Vec<u32>>],
+    options: Options,
+    pass: Pass,
+) -> Result<Diagnostics, String> {
+    if model.values.iter().any(|v| !v.is_finite() || *v < 0.)
+        || fits.len() != store.frames.len()
+        || searches.len() != fits.len()
+        || !searches.iter().any(Option::is_some)
+        || sampling.is_empty()
+        || sampling.weights.len() != sampling.len()
+        || sampling.weights.iter().any(|w| !w.is_finite() || *w <= 0.)
+        || fits.iter().any(|f| !f.scale.is_finite() || f.scale < 0.)
+        || searches.iter().flatten().any(|s| {
+            s.iter().any(|&j| j as usize >= sampling.len()) || s.windows(2).any(|w| w[0] >= w[1])
+        })
+        || !(0. < options.beta
+            && options.beta <= 1.
+            && 0. < options.epsilon
+            && options.epsilon <= 1.)
+        || !options.d_min.is_finite()
+        || options.d_min < model.d_min
+    {
+        return Err("invalid EMC iteration inputs".into());
+    }
+    if store.info.d_min.is_some_and(|d| options.d_min < d) {
+        return Err("EMC resolution exceeds the frame store cutoff".into());
+    }
+    let pixels = store.table.prefix_for(options.d_min);
+    if pixels == 0 {
+        return Err("no detector pixels in the stage resolution range".into());
+    }
+    let rotations: Vec<_> = sampling.quats.iter().copied().map(matrix).collect();
+    let global: Vec<u32> = (0..sampling.len() as u32).collect();
+    let mut needed = vec![false; sampling.len()];
+    for search in searches.iter().flatten() {
+        if search.is_empty() {
+            needed.fill(true);
+            break;
+        }
+        for &j in search {
+            needed[j as usize] = true;
+        }
+    }
+    let signal_sum = rotations
+        .par_iter()
+        .zip(&needed)
+        .map(|(rotation, &needed)| {
+            if !needed || pass == Pass::Compress {
+                return 0.;
+            }
+            store.table.q[..pixels]
+                .iter()
+                .zip(&store.table.correction)
+                .map(|(&q, &c)| f64::from(model.sample(mat_vec(rotation, q)) * c as f32))
+                .sum::<f64>()
+        })
+        .collect();
+    let problem = Problem {
+        model,
+        store,
+        rotations,
+        pixels,
+        signal_sum,
+        options,
+    };
+    let data: Vec<_> = store
+        .frames
+        .par_iter()
+        .zip(searches)
+        .map(|(f, s)| s.as_ref().map(|_| problem.frame(f)))
+        .collect();
+    let scored: Vec<_> = data
+        .par_iter()
+        .zip(searches)
+        .zip(fits.par_iter())
+        .map(|((data, search), fit)| {
+            data.as_ref().zip(search.as_ref()).map(|(data, search)| {
+                if pass == Pass::Compress {
+                    Scored {
+                        fit: fit.clone(),
+                        likelihood: 0.,
+                        information: 0.,
+                        entropy: 0.,
+                        pairs: 0,
+                    }
+                } else {
+                    problem.score(
+                        data,
+                        fit.scale,
+                        if search.is_empty() { &global } else { search },
+                        &sampling.weights,
+                    )
+                }
+            })
+        })
+        .collect();
+    let mut relative_change = 0.;
+    if pass != Pass::Evaluate {
+        let (numerator, denominator) = match options.update {
+            Update::ExpectedSplit => problem.split(&data, &scored, false, true),
+            Update::InterpolatedSplit => problem.split(&data, &scored, false, false),
+            Update::UniformTomograms => problem.split(&data, &scored, true, false),
+            Update::SignedTomograms => problem.signed(&data, &scored),
+        };
+        let mut delta = 0.;
+        let mut norm = 0.;
+        let mut values: Vec<f32> = model
+            .values
+            .iter()
+            .zip(numerator)
+            .zip(denominator)
+            .map(|((&old, n), d)| {
+                if d <= 0. {
+                    old
+                } else if options.update == Update::ExpectedSplit {
+                    old * (n / d)
+                } else {
+                    n / d
+                }
+            })
+            .collect();
+        values = model.symmetrized(&values);
+        for (i, (value, &old)) in values.iter_mut().zip(&model.values).enumerate() {
+            if crate::model::norm(model.coordinate(i)) > 1. / options.d_min {
+                *value = old;
+            }
+            delta += f64::from(*value - old).powi(2);
+            norm += f64::from(old).powi(2);
+        }
+        model.values = values;
+        relative_change = (delta / norm.max(f64::MIN_POSITIVE)).sqrt();
+    }
+    let mut diagnostics = Diagnostics {
+        relative_change,
+        information: 0.,
+        log_likelihood: 0.,
+        entropy: Vec::new(),
+        map_orientations: 0,
+        scored_pairs: 0,
+        photon_orientation_pairs: 0,
+    };
+    let mut active = 0;
+    needed.fill(false);
+    for ((fit, scored), data) in fits.iter_mut().zip(scored).zip(data) {
+        if let (Some(scored), Some(data)) = (scored, data) {
+            if let Some(map) = scored
+                .fit
+                .posterior
+                .iter()
+                .max_by(|a, b| a.probability.total_cmp(&b.probability))
+            {
+                needed[map.orientation as usize] = true;
+            }
+            *fit = scored.fit;
+            diagnostics.information += scored.information;
+            diagnostics.log_likelihood += scored.likelihood;
+            diagnostics.entropy.push(Some(scored.entropy));
+            diagnostics.scored_pairs += scored.pairs;
+            diagnostics.photon_orientation_pairs += scored.pairs * data.photons.len() as u64;
+            active += 1;
+        } else {
+            diagnostics.entropy.push(None);
+        }
+    }
+    diagnostics.information /= f64::from(active);
+    diagnostics.map_orientations = needed.iter().filter(|&&used| used).count();
+    Ok(diagnostics)
+}
+
+/// Run one E/M/C iteration on one frame shard. An empty search requests a
+/// global search. A missing search excludes the frame and keeps its prior fit.
+pub fn iterate(
+    model: &mut Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &mut [FrameFit],
+    searches: &[Option<Vec<u32>>],
+    options: Options,
+) -> Result<Diagnostics, String> {
+    run(
+        model,
+        store,
+        sampling,
+        fits,
+        searches,
+        options,
+        Pass::Iterate,
+    )
+}
+
+/// Re-score a model and refresh posteriors without compressing tomograms.
+pub fn evaluate(
+    model: &mut Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &mut [FrameFit],
+    searches: &[Option<Vec<u32>>],
+    mut options: Options,
+) -> Result<Diagnostics, String> {
+    options.fit_scale = false;
+    run(
+        model,
+        store,
+        sampling,
+        fits,
+        searches,
+        options,
+        Pass::Evaluate,
+    )
+}
+
+/// Compress at a new resolution using existing scales and posteriors. Returns
+/// the relative grid change and does no orientation scoring.
+pub fn compress(
+    model: &mut Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &[FrameFit],
+    d_min: f64,
+) -> Result<f64, String> {
+    let mut fits = fits.to_vec();
+    let searches: Vec<_> = fits
+        .iter()
+        .map(|fit| {
+            if fit.posterior.is_empty() {
+                return None;
+            }
+            let mut row: Vec<_> = fit.posterior.iter().map(|p| p.orientation).collect();
+            row.sort_unstable();
+            Some(row)
+        })
+        .collect();
+    let options = Options {
+        d_min,
+        beta: 1.,
+        epsilon: 1.,
+        fit_scale: false,
+        update: Update::ExpectedSplit,
+    };
+    run(
+        model,
+        store,
+        sampling,
+        &mut fits,
+        &searches,
+        options,
+        Pass::Compress,
+    )
+    .map(|d| d.relative_change)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::background::RadialBins;
+    use crate::detector::DetectorTable;
+    use crate::quaternion::IDENTITY;
+    use crate::store::StoreInfo;
+
+    #[test]
+    fn expected_counts_leave_voxels_fixed_and_masked_counts_have_no_effect() {
+        let model = Model::gaussian(
+            [10., 10., 10., 90., 90., 90.],
+            4.,
+            0.04,
+            0.02,
+            &[IDENTITY],
+            3,
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        let table = DetectorTable::from_parts(
+            [0., 0., 1.],
+            [2, 1],
+            vec![0, 1],
+            vec![[0.11, 0., 0.], [0.19, 0., 0.]],
+            vec![0.8, 0.6],
+        )
+        .unwrap();
+        let sampling = Sampling::full(1);
+        let (orientation, _) = crate::sampling::NearestIndex::new(&sampling)
+            .nearest(IDENTITY)
+            .unwrap();
+        let scale = 20.;
+        let count = 100;
+        let bg = f64::from(count) / 0.8 - f64::from(scale * model.sample([0.11, 0., 0.]));
+        let frame = SparseFrame {
+            multi: vec![0, 1],
+            multi_count: vec![count, 1_000_000],
+            masked: vec![1],
+            background: vec![bg],
+            ..SparseFrame::default()
+        };
+        let store = FrameStore {
+            bins: RadialBins::uniform(&table, 1),
+            table,
+            info: StoreInfo {
+                source: String::new(),
+                data: String::new(),
+                d_min: Some(4.),
+                d_max: None,
+                epsilon: 1e-5,
+                peak_min_pixels: 2,
+                peak_max_pixels: 200,
+            },
+            frames: vec![frame],
+        };
+        let mut after = model.clone();
+        let mut fit = [FrameFit {
+            scale,
+            posterior: Vec::new(),
+        }];
+        let diagnostic = iterate(
+            &mut after,
+            &store,
+            &sampling,
+            &mut fit,
+            &[Some(vec![orientation])],
+            Options {
+                d_min: 4.,
+                beta: 1.,
+                epsilon: 1e-6,
+                fit_scale: true,
+                update: Update::ExpectedSplit,
+            },
+        )
+        .unwrap();
+        assert!((fit[0].scale - scale).abs() < 1e-3);
+        assert!(diagnostic.relative_change < 1e-5);
+    }
+}

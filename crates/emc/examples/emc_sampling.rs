@@ -190,49 +190,15 @@ fn run() -> Result<(), String> {
 
 /// Monte Carlo Voronoi volumes of the zone samples against their weights.
 fn mc_weights(group: &[Quat], n: u32, randoms: usize) {
-    use quicken_emc::quaternion::conj;
-    use quicken_emc::rng::Rng;
     let t0 = Instant::now();
     let zone = Sampling::zone(n, group);
-    let index = NearestIndex::new(&zone);
-    let chunk = 1 << 16;
-    let (counts, boundary) = (0..randoms.div_ceil(chunk))
-        .into_par_iter()
-        .map(|c| {
-            let mut rng = Rng::new(0xabc ^ (c as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            let mut counts = vec![0u32; zone.len()];
-            let mut boundary = vec![false; zone.len()];
-            for _ in 0..chunk.min(randoms - c * chunk) {
-                // Into the zone first, so g ≠ 1 means "across the zone's boundary".
-                let r = zone.reduce(rng.quaternion());
-                let best = group
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(gi, &g)| index.nearest_plain(mul(conj(g), r)).map(|x| (gi, x)))
-                    .min_by(|a, b| a.1.1.total_cmp(&b.1.1));
-                if let Some((gi, (j, _))) = best {
-                    counts[j as usize] += 1;
-                    boundary[j as usize] |= gi != 0;
-                }
-            }
-            (counts, boundary)
-        })
-        .reduce(
-            || (vec![0u32; zone.len()], vec![false; zone.len()]),
-            |mut a, b| {
-                for i in 0..a.0.len() {
-                    a.0[i] += b.0[i];
-                    a.1[i] |= b.1[i];
-                }
-                a
-            },
-        );
-    let total: f64 = counts.iter().map(|&c| f64::from(c)).sum();
+    let (counts, boundary) = quicken_emc::sampling::voronoi_counts(&zone, randoms, 0xabc);
+    let total: f64 = counts.iter().map(|&c| c as f64).sum();
     let mut stats = [(0usize, 0.0f64, 0.0f64, 0.0f64); 2];
     for j in 0..zone.len() {
         let expect = zone.weights[j] * total;
-        let rel = f64::from(counts[j]) / expect - 1.0;
-        let z = (f64::from(counts[j]) - expect) / expect.sqrt();
+        let rel = counts[j] as f64 / expect - 1.0;
+        let z = (counts[j] as f64 - expect) / expect.sqrt();
         let s = &mut stats[usize::from(boundary[j])];
         s.0 += 1;
         s.1 += rel * rel;
