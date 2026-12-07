@@ -32,6 +32,23 @@ impl Model {
         seed: u64,
         heights: &BTreeMap<[i32; 3], f32>,
     ) -> Result<Self, String> {
+        let mut rng = Rng::new(seed);
+        Self::gaussian_with(cell, d_min, radius, sigma, group, |hkl| {
+            heights
+                .get(&hkl)
+                .copied()
+                .unwrap_or_else(|| (0.1 + rng.uniform()) as f32)
+        })
+    }
+
+    pub(crate) fn gaussian_with(
+        cell: [f64; 6],
+        d_min: f64,
+        radius: f64,
+        sigma: f64,
+        group: &[Quat],
+        mut height: impl FnMut([i32; 3]) -> f32,
+    ) -> Result<Self, String> {
         if cell.iter().any(|x| !x.is_finite())
             || [d_min, radius, sigma]
                 .iter()
@@ -63,7 +80,6 @@ impl Model {
         let bounds = inverse.map(|row| {
             (row.iter().map(|x| x * x).sum::<f64>().sqrt() * (1.0 / d_min + radius)).ceil() as i32
         });
-        let mut rng = Rng::new(seed);
         for h in -bounds[0]..=bounds[0] {
             for k in -bounds[1]..=bounds[1] {
                 for l in -bounds[2]..=bounds[2] {
@@ -75,11 +91,7 @@ impl Model {
                     if norm(center) > 1.0 / d_min + radius {
                         continue;
                     }
-                    let height = heights
-                        .get(&hkl)
-                        .copied()
-                        .unwrap_or_else(|| (0.1 + rng.uniform()) as f32)
-                        .max(0.);
+                    let height = height(hkl).max(0.);
                     let lower = center.map(|x| {
                         (((x - radius) / step).ceil() as isize + half as isize).max(0) as usize
                     });

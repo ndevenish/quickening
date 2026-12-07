@@ -6,6 +6,7 @@ use quicken_index::symmetry::SpaceGroup;
 
 use crate::{
     model::Model,
+    rng::Rng,
     symmetry::{b_matrix, laue_rotations},
 };
 
@@ -44,11 +45,22 @@ pub fn from_cell(
             return Err("seed MTZ contains no usable intensities".into());
         }
     }
-    let heights = expanded
-        .into_iter()
-        .map(|(h, (sum, count))| (h, (sum / count as f64) as f32))
-        .collect();
-    Model::gaussian(cell, d_min, radius, sigma, &rotations, seed, &heights)
+    let asu =
+        quicken_index::scale_asu::entry(&group.hall).ok_or("space group has no reciprocal ASU")?;
+    let mut rng = Rng::new(seed);
+    let mut random = BTreeMap::new();
+    Model::gaussian_with(cell, d_min, radius, sigma, &rotations, |h| {
+        if group.is_absent(h) {
+            return 0.;
+        }
+        if let Some(&(sum, count)) = expanded.get(&h) {
+            return (sum / count as f64) as f32;
+        }
+        let h = asu.map(h, false);
+        *random
+            .entry(h)
+            .or_insert_with(|| (0.1 + rng.uniform()) as f32)
+    })
 }
 
 /// Read a merged MTZ intensity column (type J), keyed by Miller index.
