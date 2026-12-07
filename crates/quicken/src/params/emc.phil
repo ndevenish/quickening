@@ -1,0 +1,72 @@
+unit_cell = None
+  .type = unit_cell
+space_group = None
+  .type = space_group
+d_min = 4
+  .type = float(value_min=0)
+frames = None
+  .type = path
+  .help = "Single-file list of 1-based image numbers or ranges from screen."
+backend = *cpu cuda
+  .type = choice
+radius = None
+  .type = float(value_min=0)
+  .help = "Peak patch radius in inverse angstroms, defaults to 0.35 divided by the longest cell edge."
+sigma = None
+  .type = float(value_min=0)
+  .help = "Seed peak width in inverse angstroms, defaults to half the patch radius."
+schedule = None
+  .type = path
+  .help = "JSON reconstruction schedule, including resolution and orientation orders."
+candidate_order = None
+  .type = int(value_min=1)
+seed {
+  mtz = None
+    .type = path
+  label = IMEAN
+    .type = str
+  random = 11
+    .type = int(value_min=0)
+}
+prior {
+  expt = None
+    .type = path
+  fixed = False
+    .type = bool
+  concentration = 10000
+    .type = float(value_min=0)
+    .help = "Quaternion concentration of a soft indexed-orientation prior."
+}
+input {
+  store = None
+    .type = path
+    .help = "Reuse a sparse EMC frame store."
+  state = None
+    .type = path
+    .help = "Resume an EMC checkpoint with the same frames."
+  strong = None
+    .type = path
+    .help = "Source strong spots with shoeboxes for assigning indices to MAP stills."
+}
+output {
+  store = None
+    .type = path
+  state = emc.h5
+    .type = path
+  mtz = emc.mtz
+    .type = path
+  expt = emc_oriented.expt
+    .type = path
+  refl = None
+    .type = path
+    .help = "Write strong spots indexed using exported MAP orientations."
+  diagnostics = emc.json
+    .type = path
+  min_probability = 0.9
+    .type = float(value_min=0, value_max=1)
+  axes = None
+    .type = floats(size=3)
+    .help = "Ellipsoid semi-axes in the crystal Cartesian frame, in inverse angstroms."
+  shells = 10
+    .type = int(value_min=1)
+}

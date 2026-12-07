@@ -108,6 +108,14 @@ impl Model {
         Ok(model)
     }
 
+    pub fn cell(&self) -> [f64; 6] {
+        self.cell
+    }
+
+    pub fn rotations(&self) -> &[Quat] {
+        &self.group
+    }
+
     pub fn values(&self) -> &[f32] {
         &self.values
     }

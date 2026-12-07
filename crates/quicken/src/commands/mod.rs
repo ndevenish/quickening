@@ -6,6 +6,7 @@ pub mod bench;
 pub mod bench_file;
 pub mod cells;
 pub mod cells_file;
+pub mod emc;
 pub mod find_spots;
 pub mod import;
 pub mod index;

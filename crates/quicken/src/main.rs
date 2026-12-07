@@ -50,10 +50,16 @@ enum Command {
     /// Merge scaled intensities (as dials.merge).
     #[command(name = "merge")]
     Merge(CommonArgs),
+    /// Reconstruct a serial crystal intensity map from sparse stills.
+    Emc(CommonArgs),
 }
 
 /// Subcommand names for the resolver. A test checks this matches the clap definitions.
 const COMMANDS: &[CommandName] = &[
+    CommandName {
+        name: "emc",
+        aliases: &[],
+    },
     CommandName {
         name: "import",
         aliases: &[],
@@ -134,7 +140,8 @@ impl Command {
             | Command::Integrate(c)
             | Command::Bench(c)
             | Command::Scale(c)
-            | Command::Merge(c) => c,
+            | Command::Merge(c)
+            | Command::Emc(c) => c,
         }
     }
     fn master(&self) -> Option<params::Master> {
@@ -150,6 +157,7 @@ impl Command {
             "bench" => Some(params::bench::MASTER),
             "scale" => Some(params::scale::MASTER),
             "merge" => Some(params::merge::MASTER),
+            "emc" => Some(params::emc::MASTER),
             _ => None,
         }
     }
@@ -163,6 +171,7 @@ impl Command {
             Command::Bench(_) => "bench",
             Command::Scale(_) => "scale",
             Command::Merge(_) => "merge",
+            Command::Emc(_) => "emc",
         }
     }
 }
@@ -376,6 +385,9 @@ fn main() -> ExitCode {
         Command::Scale(_) => params::scale::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::scale::run(&p, &classified.inputs)),
+        Command::Emc(_) => params::emc::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::emc::run(&p, &classified.inputs, common.nproc)),
         Command::Merge(_) => params::merge::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::merge::run(&p, &classified.inputs, common.nproc)),

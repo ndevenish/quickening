@@ -265,6 +265,11 @@ impl Reconstruction {
         Ok(())
     }
 
+    pub fn posterior_resolution(&self) -> Option<f64> {
+        let record = self.progress.history.last()?;
+        Some(self.progress.schedule.stages[record.stage].d_min)
+    }
+
     /// Sampling of the most recently recorded posteriors, including after a stage
     /// transition or a reload.
     pub fn posterior_sampling(&self) -> Option<Sampling> {

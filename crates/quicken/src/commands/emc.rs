@@ -1,0 +1,345 @@
+//! EMC reconstruction and crystallographic outputs for a still sequence.
+
+use std::{io::BufWriter, path::PathBuf};
+
+use quicken_emc::{
+    candidates::{CandidateParams, Matcher},
+    extract::{self, ExtractParams},
+    oriented,
+    output::{self, Window},
+    prior::{PriorMode, Priors, indexed_orientations},
+    sampling::Sampling,
+    schedule::{Candidates, Reconstruction, Schedule, Stage},
+    seed,
+    store::FrameStore,
+    symmetry::{b_matrix, laue_rotations},
+};
+use quicken_index::{cell::UnitCell, symmetry::SpaceGroup};
+use quicken_reflection::refl;
+use rayon::prelude::*;
+
+use crate::params::emc::Params;
+
+use super::CommandResult;
+
+pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
+    let [input] = inputs else {
+        return Err("emc needs one imported still .expt or Nexus file".into());
+    };
+    if params.output.refl.is_some() != params.input.strong.is_some()
+        || (params.output.refl.is_some() && params.output.expt.is_none())
+    {
+        return Err("provide input.strong, output.refl and output.expt together".into());
+    }
+    let cell = UnitCell::parse(params.unit_cell.as_deref().ok_or("set unit_cell")?)?.params;
+    let group = SpaceGroup::from_name(params.space_group.as_deref().ok_or("set space_group")?)?;
+    let longest = cell[..3].iter().copied().fold(0., f64::max);
+    if !params.d_min.is_finite() || params.d_min <= 0. {
+        return Err("d_min must be positive and finite".into());
+    }
+    let threads =
+        nproc.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .map_err(|e| e.to_string())?;
+    pool.install(|| reconstruct(params, input, cell, &group, longest, threads))
+}
+
+fn reconstruct(
+    params: &Params,
+    input: &std::path::Path,
+    cell: [f64; 6],
+    group: &SpaceGroup,
+    longest: f64,
+    threads: usize,
+) -> CommandResult {
+    #[cfg(feature = "cuda")]
+    let cuda = (params.backend == "cuda")
+        .then(|| quicken_emc::cuda::Cuda::new(0))
+        .transpose()?;
+    #[cfg(not(feature = "cuda"))]
+    if params.backend == "cuda" {
+        return Err("backend=cuda requires building with --features cuda".into());
+    }
+    let source = extract::load_experiments(input)?;
+    if source
+        .experiments
+        .iter()
+        .any(|e| source.kind(e) == dx2rs::ExperimentKind::Rotation)
+    {
+        return Err("rotation data: EMC is for still sequences".into());
+    }
+    let images = params
+        .frames
+        .as_ref()
+        .map(|p| {
+            let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let mut indices = quicken_screen::frames::parse_ranges(&text)?;
+            indices.sort_unstable();
+            indices.dedup();
+            if indices.is_empty() || indices[0] == 0 {
+                return Err("frames must contain 1-based image numbers".to_string());
+            }
+            Ok(indices
+                .into_iter()
+                .map(|n| (n - 1) as usize)
+                .collect::<Vec<_>>())
+        })
+        .transpose()?;
+    let store = if let Some(path) = &params.input.store {
+        let mut store = FrameStore::read(path)?;
+        let [imageset] = source.imagesets.as_slice() else {
+            return Err("EMC requires one source imageset".into());
+        };
+        if std::fs::canonicalize(&store.info.data).map_err(|e| e.to_string())?
+            != std::fs::canonicalize(&imageset.template).map_err(|e| e.to_string())?
+        {
+            return Err("sparse store and source image data differ".into());
+        }
+        if let Some(images) = &images {
+            store
+                .frames
+                .retain(|f| images.binary_search(&(f.image as usize)).is_ok());
+            if store.frames.len() != images.len() {
+                return Err("some selected images are missing from the sparse store".into());
+            }
+        }
+        store
+    } else {
+        extract::extract(
+            &source,
+            &input.display().to_string(),
+            &ExtractParams {
+                d_min: Some(params.d_min),
+                images,
+                threads,
+                ..ExtractParams::default()
+            },
+        )?
+    };
+    if let Some(path) = &params.output.store {
+        store.write(path)?;
+    }
+    let b = b_matrix(cell)?;
+    let rotations = laue_rotations(group, &b)?;
+    let mut run = if let Some(path) = &params.input.state {
+        if params.prior.expt.is_some() || params.seed.mtz.is_some() || params.schedule.is_some() {
+            return Err(
+                "a resume uses the prior, seed and schedule saved in the checkpoint".into(),
+            );
+        }
+        let run = Reconstruction::load(path, &store)?;
+        if run.model.cell() != cell || run.model.rotations() != rotations {
+            return Err("cell or Laue group differs from the checkpoint".into());
+        }
+        run
+    } else {
+        let radius = params.radius.unwrap_or(0.35 / longest);
+        let sigma = params.sigma.unwrap_or(radius / 2.);
+        let model = seed::from_cell(
+            cell,
+            group,
+            params.d_min,
+            radius,
+            sigma,
+            params.seed.random,
+            params
+                .seed
+                .mtz
+                .as_deref()
+                .map(|path| (path, params.seed.label.as_str())),
+        )?;
+        let schedule = if let Some(path) = &params.schedule {
+            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display()))?
+        } else {
+            default_schedule(params.d_min, longest)
+        };
+        let candidates = params
+            .candidate_order
+            .map(|order| {
+                let sampling = Sampling::zone(order, &rotations);
+                let matcher = Matcher::new(&sampling, b, group)?;
+                let settings = CandidateParams::default();
+                let indices = store
+                    .frames
+                    .par_iter()
+                    .map(|frame| {
+                        let peaks: Vec<_> = frame.peaks.iter().map(|peak| peak.q).collect();
+                        matcher.candidates(&peaks, &settings)
+                    })
+                    .collect();
+                Ok::<_, String>(Candidates { order, indices })
+            })
+            .transpose()?;
+        let mut run = Reconstruction::new(model, &store, schedule, candidates)?;
+        if let Some(path) = &params.prior.expt {
+            let mode = if params.prior.fixed {
+                PriorMode::Fixed
+            } else {
+                PriorMode::VonMisesFisher {
+                    concentration: params.prior.concentration,
+                }
+            };
+            let orientations = indexed_orientations(path)?;
+            if !store
+                .frames
+                .iter()
+                .any(|f| orientations.contains_key(&f.image))
+            {
+                return Err("no unique indexed orientations matched the selected frames".into());
+            }
+            run = run.with_priors(Priors { mode, orientations })?;
+        }
+        run
+    };
+    loop {
+        #[cfg(feature = "cuda")]
+        let advanced = if let Some(cuda) = &cuda {
+            run.step_cuda(&store, cuda)?
+        } else {
+            run.step(&store)?
+        };
+        #[cfg(not(feature = "cuda"))]
+        let advanced = run.step(&store)?;
+        if !advanced {
+            break;
+        }
+        if let Some(path) = &params.output.state {
+            run.save(path)?;
+        }
+        let last = run.history().last().unwrap();
+        tracing::info!(
+            stage = last.stage + 1,
+            iteration = last.iteration + 1,
+            beta = last.beta,
+            delta_w = last.diagnostics.relative_change,
+            likelihood = last.diagnostics.log_likelihood,
+            "EMC iteration"
+        );
+    }
+    if let Some(path) = &params.output.state {
+        run.save(path)?;
+    }
+    write_outputs(params, &run, &source, &store, group)
+}
+
+fn default_schedule(d_min: f64, longest: f64) -> Schedule {
+    let coarse_d = d_min.max(4.);
+    let coarse = ((1.5 * longest / coarse_d).ceil() as u32).max(1);
+    let stage = |d_min, orders, fixed_posterior_step, betas| Stage {
+        d_min,
+        orders,
+        betas,
+        fixed_posterior_step,
+        min_iterations: 2,
+        max_iterations: 8,
+        hold_scale: 1,
+        monte_carlo_weights: 0,
+        rescan_every: 4,
+        map_tolerance: 0.002,
+        information_tolerance: 0.005,
+        likelihood_tolerance: 0.01,
+    };
+    let mut stages = vec![stage(coarse_d, vec![coarse], false, vec![0.05, 0.25, 1.])];
+    if coarse_d > d_min {
+        let fine = (3.8 * longest / d_min).ceil() as u32;
+        stages.push(stage(d_min, vec![coarse, fine], true, vec![1.]));
+    }
+    Schedule {
+        epsilon: 0.001,
+        stages,
+    }
+}
+
+fn write_outputs(
+    params: &Params,
+    run: &Reconstruction,
+    source: &dx2rs::ExperimentList,
+    store: &FrameStore,
+    group: &SpaceGroup,
+) -> CommandResult {
+    if params.output.mtz.is_none()
+        && params.output.expt.is_none()
+        && params.output.diagnostics.is_none()
+    {
+        return Ok(());
+    }
+    let sampling = run
+        .posterior_sampling()
+        .ok_or("no EMC posterior to export")?;
+    let d_min = run
+        .posterior_resolution()
+        .ok_or("no EMC resolution to export")?;
+    let frames = oriented::orientations(store, &sampling, run.fits())?;
+    if let Some(path) = &params.output.expt {
+        let mut experiments = oriented::experiments(
+            source,
+            &frames,
+            run.model.cell(),
+            group,
+            params.output.min_probability,
+        )?;
+        if let (Some(strong), Some(out)) = (&params.input.strong, &params.output.refl) {
+            let tables = refl::read(strong).map_err(|e| e.to_string())?;
+            let [table] = tables.as_slice() else {
+                return Err("input.strong needs one reflection table".into());
+            };
+            let indexed = oriented::assign_strong(source, &experiments, table, group, 0.3)?;
+            refl::write(out, &[indexed]).map_err(|e| e.to_string())?;
+        }
+        dx2rs::serialize::write(&mut experiments, path, "quicken.emc", crate::VERSION)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let map = if params.output.mtz.is_some() || params.output.diagnostics.is_some() {
+        let mut window = Window::for_model(&run.model);
+        if let Some(axes) = params.output.axes {
+            window.axes = axes;
+        }
+        // Exclude zero-scale and competing lattices from all exported maps.
+        let mut fits = run.fits().to_vec();
+        for (fit, frame) in fits.iter_mut().zip(&frames) {
+            if frame.multi_crystal {
+                fit.posterior.clear();
+            }
+        }
+        Some(output::integrate_fixed(
+            &run.model,
+            store,
+            &sampling,
+            &fits,
+            group,
+            d_min,
+            window,
+            params.output.shells,
+        )?)
+    } else {
+        None
+    };
+    if let (Some(path), Some(map)) = (&params.output.mtz, &map) {
+        let wavelength = source
+            .experiments
+            .first()
+            .and_then(|e| source.beam(e))
+            .ok_or("source experiments have no beam")?
+            .wavelength;
+        output::write_mtz(path, &run.model, group, wavelength, &map.reflections)?;
+    }
+    if let Some(path) = &params.output.diagnostics {
+        let map = map.as_ref().unwrap();
+        let diagnostics = serde_json::json!({
+            "d_min": d_min,
+            "iterations": run.history(),
+            "frames": frames,
+            "integrated_reflections": map.reflections.len(),
+            "half_map_cc": map.half_shells,
+        });
+        let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, &diagnostics).map_err(|e| e.to_string())?;
+        std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

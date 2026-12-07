@@ -5,6 +5,7 @@
 //! quicken doesn't implement is reported as such instead of as unknown (docs/phil.md §6).
 
 pub mod bench;
+pub mod emc;
 pub mod find_spots;
 pub mod import;
 pub mod index;
