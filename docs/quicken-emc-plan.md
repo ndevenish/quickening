@@ -142,16 +142,20 @@ What packet 3 implements, with its departures from the papers marked:
 2. **Scale.** A per-frame scale φ_k models crystal volume and flux; [L&E] has none.
    The default profiles it out per (j, k): φ = N_k / S_j, so the last term becomes
    −N_k log S_j at no extra cost. The alternative is Dragonfly's alternating per-frame
-   scale. Both are compared in packet 3.
+   scale ([emc.md §4.1](emc.md#41-implementation), eqs. 22–23). Both are compared in packet 3.
 3. **Posterior.** Per frame, keep a running maximum and normalise with log-sum-exp.
    Keep only entries with L_jk − max_j L ≥ log ε_p ([Lan] Appendix A, eq. 9). The
-   result is a sparse P with N_p entries per frame.
+   result is a sparse P with N_p entries per frame. A temperature β ≤ 1 multiplies
+   every L_jk before normalising: Dragonfly's deterministic annealing
+   ([emc.md §4.1](emc.md#41-implementation)), raised by the schedule. The ε_p cut applies
+   after β, so a low β keeps more entries.
 4. **Update (M and C fused).** The grid's ML update with linear interpolation:
    W′(p) = Σ_jk P_jk Σ_i f(p − R_j q_i) K_ik / Σ_j B̃_j D_j(p), with
    B̃_j = Σ_k P_jk φ_jk and D_j(p) = Σ_i c_i f(p − R_j q_i). [L&E]'s C-step instead weights
    every tomogram equally (eq. 14). That is undefined when a pruned posterior leaves
-   B_j = 0, so quicken uses the data-weighted form. Packet 3 checks it against eq. 14 on
-   dense posteriors, and checks what Dragonfly uses. The numerator is a sparse splat
+   B_j = 0, so quicken uses the data-weighted form. Dragonfly's tomogram update (eq. 22)
+   is data-weighted too, but its paper doesn't give the weights for the merge into the
+   grid. Packet 3 checks the form against eq. 14 on dense posteriors. The numerator is a sparse splat
    (N_p orientations × N photons per frame). The denominator is a full-detector splat per
    orientation with B̃_j > 0.
 5. **Symmetrise** (Friedel, Laue) and compute the diagnostics: ΔW, I(K,Ω|W),
@@ -161,7 +165,11 @@ What packet 3 implements, with its departures from the papers marked:
 
 [Lan]'s workflow, extended:
 
-1. A low-resolution global stage (d ≥ 4–5 Å, small n), started from the seed.
+1. A low-resolution global stage (d ≥ 4–5 Å, small n), started from the seed, at a low
+   β, raised as I(K,Ω|W) saturates. Our frames carry 10⁵–10⁶ photons, far above
+   Dragonfly's 2.8·10⁴ high-fluence case, so a β schedule is expected to be needed:
+   frames collapsing onto too few orientations is the failure it prevents. The lattice
+   seed may make it unnecessary, and packet 4 tests both.
 2. Raise n and d_min while I(K,Ω|W) keeps rising, as in [L&E]'s ramp.
 3. One full-resolution M-step with the converged posteriors ([Lan] §3.2).
 4. **Local refinement**: [Lan]'s (n_c, n_f) scheme, generalised to several levels (a
@@ -245,12 +253,15 @@ two NVLinked GH200s, or many PCIe GPU nodes over InfiniBand.
 ## Budgets
 
 "p·o" is one sparse entry (a non-zero pixel) scored against one orientation. The assumed
-rate is **10¹² p·o/s per GH200**, until packet 5 measures it. The only published rate is
-[L&E]'s, 3–5·10⁷ p·o/s on "a 3 GHz machine" in 2009 ([emc.md §2.4](emc.md#24-techniques-worth-keeping)).
-So the assumption is ~3·10⁴ times that. The CPU path (packet 3) at even 10⁹–10¹⁰ p·o/s
-on 72 Grace cores takes 10–100 min per global iteration on albion as it is (6.2·10¹²
-p·o), and 4.5–45 h on lysozyme (1.6·10¹⁴). It is the reference for small synthetic
-problems, not a way to run the real datasets; packet 3 measures its rate. N, the entries per frame, is
+rate is **10¹² p·o/s per GH200**, until packet 5 measures it. Published rates
+([emc.md §2.4, §4.2](emc.md#42-timing)): [L&E] 3–5·10⁷ p·o/s on "a 3 GHz machine"
+(2009), and Dragonfly 1.0·10¹⁰ p·o/s on 90 Xeon cores, 1.1·10⁸ per core (2016).
+The GH200 assumption is ~100 of those 90-core machines. On 72 Grace cores, the CPU path
+(packet 3) at Dragonfly's 2016 per-core rate would do ~8·10⁹ p·o/s. That is ~13 min per
+global iteration on albion as it is (6.2·10¹² p·o) and ~5.5 h on lysozyme (1.6·10¹⁴),
+less if Grace's cores are faster per p·o. So the CPU path can run albion-sized data,
+slowly, as well as being the reference for synthetic problems; packet 3 measures its
+rate. N, the entries per frame, is
 measured by packet 0's census ([parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)),
 which also has the full tables. The model, as `tools/emc/census_budget.py` evaluates it:
 
@@ -307,8 +318,8 @@ it on a frame subset at a lower resolution, then the local stage on every frame.
 | **0. Feasibility census** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)) | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
 | **1. Sparse frames and detector table** | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout; optional Dragonfly-format writer for the cross-check). Detector table with q_i, c_i, mask and per-shell ordering. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. |
 | **2. Rotation sampling** | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. |
-| **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score, scale (profiled and alternating), sparse posterior, fused update, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Optional: one iteration matches Dragonfly. |
-| **4. Schedule and local updates** | Resolution and n ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. |
+| **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score, scale (profiled and alternating), sparse posterior with temperature β, fused update, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Optional: one iteration matches Dragonfly. |
+| **4. Schedule and local updates** | Resolution, n and β ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. High-signal synthetic frames from a random seed, with and without a β schedule: whether frames collapse onto too few orientations. |
 | **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
 | **7. Outputs** | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |

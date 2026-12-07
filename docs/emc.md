@@ -13,10 +13,11 @@ Sources (PDFs in `papers/`, not committed; read them with poppler, `pdftotext -l
   two-axis X-ray diffraction patterns*, J. Appl. Cryst. **50**, 985–993 (2017), and its
   corrigendum, J. Appl. Cryst. **51**, 230 (2018). The corrigendum only fixes the colour
   key of Fig. 3. The method, applied to protein crystals.
+- **[Dfly]** K. Ayyer, T.-Y. Lan, V. Elser & N. D. Loh, *Dragonfly: an implementation of
+  the expand–maximize–compress algorithm for single-particle imaging*, J. Appl. Cryst.
+  **49**, 1320–1335 (2016). The reference implementation (§4).
 
-Related work they cite and that we will need: Ayyer, Lan, Elser & Loh (2016), J. Appl.
-Cryst. **49**, 1320 (*Dragonfly*, the reference EMC implementation, with per-frame scale
-factors); Wierman et al. (2016), IUCrJ **3**, 43 (single-axis crystal EMC, the step
+Related work they cite and that we will need: Wierman et al. (2016), IUCrJ **3**, 43 (single-axis crystal EMC, the step
 before [Lan]); Loh et al. (2010), PRL **104**, 225501 (per-frame fluence as an extra
 latent variable).
 
@@ -244,3 +245,67 @@ voxel should be ≈ 1/(4·a_max). Roughly:
 Here |G| is the order of the rotation part of the Laue group. [Lan] imposed no symmetry,
 but sampling only SO(3)/G divides M_rot by |G| once the model is symmetrised
 ([plan](quicken-emc-plan.md), Design).
+
+## 4. Ayyer et al. (2016): Dragonfly
+
+[Dfly] is the software paper for the reference EMC implementation: C with hybrid
+MPI + OpenMP, plus Python utilities and a simulator for single-particle imaging (SPI) at
+LCLS. It is GPL-3 (`github.com/duaneloh/Dragonfly`), so quicken may run it but not copy
+from it. Everything below is as of the 2016 paper; later versions may differ.
+
+### 4.1 Implementation
+
+- **Parallel over orientations**, unlike [Lan]'s frames. Each MPI or OpenMP rank takes a
+  subset of r, builds those tomograms from its copy of W on the fly, and computes R_dr
+  for all frames. R_dr is reduced across ranks for the normalisation. Each rank merges
+  its updated tomograms into a local model, and the models are reduced. So the full
+  P_dr (M_data × M_rot) is held in RAM. Appendix E says that is GB to TB, against MB
+  for the frames and the model, and "future versions may write them to disk". [Lan]
+  Appendix A's frame distribution with pruned P is the fix.
+- **Per-frame scale** (Appendix C, `need_scaling`). R_dr uses φ_d W_rt. With no joint
+  closed form, W and φ are updated alternately:
+  W′_rt = Σ_d P_dr K_dt / Σ_d P_dr φ_d (eq. 22) and φ′_d = Σ_t K_dt / Σ_rt P_dr W_rt
+  (eq. 23). Eq. 22 is the data-weighted tomogram update. The paper doesn't say how the
+  tomograms are weighted when merged into the 3D grid.
+- **Deterministic annealing** (§2.3, §3.2.2, Appendix F). With strong signal per frame,
+  too fine a rotation sampling or too few frames, reconstructions from random starts
+  get stuck: all frames collapse onto far too few orientations. The fix is
+  P_dr = R_dr^β / Σ_r R_dr^β with β < 1, raised during the run (`beta_schedule`:
+  multiply by `beta_jump` every `beta_period` iterations). In the high-fluence example
+  (N = 2.8·10⁴), β started at 0.001 and doubled every 10 iterations to 0.256 at
+  iteration 80. Then the sampling was raised from 6 to 9 for 10 more iterations.
+  Appendix F's argument is that at high signal, near-identical patterns gain likelihood
+  by taking separate orientations, so false maxima appear. The true solution is
+  empirically stable once reached.
+- **Pixel categories** (detector file, §2.5.2): 0 orients and merges; 1 merges only
+  (e.g. corners); 2 is bad. The detector file gives each pixel's q in voxel units and a
+  polarisation × solid-angle factor (Appendices B, D). Super-pixel binning is
+  supported, and Appendix D calls it compute- and memory-efficient when speckles are
+  oversampled.
+- **Photon format** (§2.5.3, `.emc`): a 1024-byte header (frame and pixel counts), then
+  per-frame counts of single- and multi-photon pixels, all single-photon pixel indices,
+  all multi-photon indices, and their counts. Everything is 32-bit.
+- **Schedule** (§3.2.1): raise the rotation level step by step (`run_emc.py -R`) once
+  the speckles stop changing, so only a few iterations run at the finest sampling.
+- **Diagnostics** (§3.1): r.m.s. model change, mutual information, model
+  log-likelihood (which can be transiently high early on, from over-fitting), and each
+  frame's most likely orientation over the iterations, the most informative of the
+  four.
+- **Background**: not modelled. A uniform background is only simulated. Future work
+  named in the paper: a measured "background file" as prior knowledge, and learning and
+  rejecting an unknown background (Loh 2014).
+
+### 4.2 Timing
+
+The one measured run, Fig. 7 (CXI, TMV, 150 × 150 pixels, N = 90, M_data = 5·10⁵): 55
+iterations in < 6 h on 90 Intel Xeon X7542 cores (2.67 GHz), the slowest at 15 min with
+204 960 orientations (level 16).
+
+| Run | p·o per iteration | Time | p·o/s | p·o/s per core |
+|---|---|---|---|---|
+| [Dfly] TMV, level 16 | 9.2·10¹² | 15 min on 90 cores | 1.0·10¹⁰ | 1.1·10⁸ |
+| [L&E] GroEL, n = 5 (§2.4) | 1.3·10¹¹ | 40 min, cores not stated | 5.3·10⁷ | — |
+
+Tables 3 and 4 give memory against dimensionless resolution R̃: P_dr is the largest
+term, scaling as R̃⁵. At S = 50 it reaches 468 GB for R̃ = 10 and 3.9 PB for R̃ = 45.
+
