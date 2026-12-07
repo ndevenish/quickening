@@ -1,9 +1,6 @@
 //! Integration of the EMC intensity model into the crystallographic ASU.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use quicken_index::{scale_asu, symmetry::SpaceGroup};
 use quicken_reflection::mtz::{Mtz, MtzColumn, MtzDataset, MtzSymmetry};
@@ -226,22 +223,22 @@ impl<'a> FixedMap<'a> {
         weights
     }
 
+    fn covers(&self, index: usize) -> bool {
+        !self.model.mask[index] || !self.symmetry_weights(index).is_empty()
+    }
+
     fn integrate(
         &self,
-        group: &SpaceGroup,
-        d_min: f64,
-        window: Window,
+        apertures: &[Aperture],
         uncertainty: Option<(&Problem<'_>, &[FrameFit])>,
-    ) -> Result<Vec<Reflection>, String> {
-        let covered = |i: usize| !self.model.mask[i] || !self.symmetry_weights(i).is_empty();
-        let apertures = apertures(self.model, group, d_min, window, covered)?;
+    ) -> Vec<Reflection> {
         let mut adjoint = HashMap::<usize, Vec<(usize, f64)>>::new();
         let mut reflections: Vec<_> = apertures
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(row, a)| {
                 let mut intensity = 0.;
-                for (i, aperture) in a.weights.into_iter().filter(|&(i, _)| self.model.mask[i]) {
+                for &(i, aperture) in a.weights.iter().filter(|&&(i, _)| self.model.mask[i]) {
                     for (j, w) in self.symmetry_weights(i) {
                         let coefficient = aperture * w * f64::from(self.model.values[j])
                             / f64::from(self.denominator[j]);
@@ -270,7 +267,7 @@ impl<'a> FixedMap<'a> {
                 row.sigma = Some(variance.sqrt());
             }
         }
-        Ok(reflections)
+        reflections
     }
 }
 
@@ -348,12 +345,11 @@ pub fn integrate_fixed(
         return Err("use at least one resolution shell".into());
     }
     let problem = Problem::fixed(model, store, sampling, d_min)?;
-    let reflections = FixedMap::new(&problem, fits, |_| true)?.integrate(
-        group,
-        d_min,
-        window,
-        Some((&problem, fits)),
-    )?;
+    let reflections = {
+        let full = FixedMap::new(&problem, fits, |_| true)?;
+        let apertures = apertures(model, group, d_min, window, |i| full.covers(i))?;
+        full.integrate(&apertures, Some((&problem, fits)))
+    };
     let mut assignment = vec![false; fits.len()];
     let mut frame_ids: Vec<_> = fits
         .iter()
@@ -369,19 +365,19 @@ pub fn integrate_fixed(
     for &i in frame_ids.iter().step_by(2) {
         assignment[i] = true;
     }
-    let half_a =
-        FixedMap::new(&problem, fits, |i| assignment[i])?.integrate(group, d_min, window, None)?;
-    let half_b =
-        FixedMap::new(&problem, fits, |i| !assignment[i])?.integrate(group, d_min, window, None)?;
-    let half_b: BTreeMap<_, _> = half_b.into_iter().map(|r| (r.hkl, r.intensity)).collect();
+    let half_a = FixedMap::new(&problem, fits, |i| assignment[i])?;
+    let half_b = FixedMap::new(&problem, fits, |i| !assignment[i])?;
+    let common = apertures(model, group, d_min, window, |i| {
+        half_a.covers(i) && half_b.covers(i)
+    })?;
+    let half_a = half_a.integrate(&common, None);
+    let half_b = half_b.integrate(&common, None);
     let max = d_min.recip().powi(2);
     let width = max / shells as f64;
     let mut pairs = vec![Vec::new(); shells];
-    for a in half_a {
-        if let Some(&b) = half_b.get(&a.hkl) {
-            let shell = ((a.d.recip().powi(2) / width) as usize).min(shells - 1);
-            pairs[shell].push([a.intensity, b]);
-        }
+    for (a, b) in half_a.into_iter().zip(half_b) {
+        let shell = ((a.d.recip().powi(2) / width) as usize).min(shells - 1);
+        pairs[shell].push([a.intensity, b.intensity]);
     }
     let half_shells = pairs
         .into_iter()
@@ -484,6 +480,7 @@ mod tests {
         reference::Posterior,
         store::{SparseFrame, StoreInfo},
     };
+    use std::collections::BTreeMap;
 
     #[test]
     fn shot_noise_combines_reused_photons_before_squaring() {
