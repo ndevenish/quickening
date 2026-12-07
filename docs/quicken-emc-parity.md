@@ -1094,16 +1094,19 @@ emc_patches --cell 54,94,100,90,90,90 --space-group P212121 --d-min 4 --frames 8
 
 | r_p (Å⁻¹) | patch fraction | patch score (s) | full score + S_j (s) | speed-up | patch pixels/s | full pixels/s | max relative difference |
 |---|---|---|---|---|---|---|---|
-| 0.002 | 0.050 | 1.66 | 7.95 | 4.8 | 6.6·10⁹ | 2.8·10¹⁰ | 4·10⁻¹³ |
-| 0.0035 | 0.177 | 5.19 | 14.1 | 2.7 | 7.5·10⁹ | 1.6·10¹⁰ | 1·10⁻¹⁴ |
+| 0.002 | 0.050 | 0.91 | 7.95 | 8.7 | 1.2·10¹⁰ | 2.8·10¹⁰ | 4·10⁻¹³ |
+| 0.0035 | 0.177 | 3.28 | 14.1 | 4.3 | 1.2·10¹⁰ | 1.6·10¹⁰ | 1·10⁻¹⁴ |
 
 A first version with one block per pair and one thread per reflection ran at
 6·10⁸ patch pixels/s (most threads idle: about 1 % of reflections are near the sphere);
-compacting the hits gave 5·10⁹, and sharing the walk across a tile's frames 6.6·10⁹. A
-patch pixel still costs about 4× a full-kernel pixel: per-frame reads of the dense row
-copies, visited entries outside the reach (about two thirds of a 3 × 3 × 3 cell block),
-and per-reflection synchronisation. GPU performance counters are not readable on this
-machine (`ERR_NVGPUCTRPERM`), so the split is not measured.
+compacting the hits gave 5·10⁹, and sharing the walk across a tile's frames 6.6·10⁹.
+Nsight Compute (profiling enabled for users with `NVreg_RestrictProfilingToAdminUsers=0`)
+then showed that version at 12.5 % occupancy: 193 registers per thread for two
+16-member f64 accumulator arrays. Staging each chunk's W in shared memory, with 8
+threads per group member consuming it, cut that to 86 registers (5 blocks per SM) and
+gave 1.2·10¹⁰. A patch pixel still costs about 2× a full-kernel pixel; the profile
+puts 43 % of stalls at block barriers (per chunk and per reflection) and most of the
+rest on L1/TEX reads.
 
 Still to do: S_j, the denominator and the numerator over patch pixels; the scale fit on
 the device; the patch kernels inside the iteration (local stage); r_p growing with |q|;
