@@ -242,12 +242,17 @@ extern "C" __global__ void numerator(GRID_ARGS, const Photon *photons, const Row
     GRID;
     Assignment a = assigned[blockIdx.x];
     Row row = rows[a.row];
-    for (uint32_t k = row.photon_begin + threadIdx.x; k < row.photon_end; k += threads) {
-        Photon p = photons[k];
-        Stencil s;
-        if (!stencil(grid, a.orientation, p.pixel, s)) continue;
-        float fraction = row.scale / (p.background + row.scale * gather(grid, s));
-        splat(volume, s, a.probability * p.count * fraction);
+    constexpr uint32_t photon_tile = threads * 8;
+    for (uint64_t base = uint64_t(row.photon_begin) + blockIdx.y * photon_tile;
+         base < row.photon_end; base += gridDim.y * photon_tile) {
+        for (uint32_t k = base + threadIdx.x;
+             k < min(base + photon_tile, uint64_t(row.photon_end)); k += threads) {
+            Photon p = photons[k];
+            Stencil s;
+            if (!stencil(grid, a.orientation, p.pixel, s)) continue;
+            float fraction = row.scale / (p.background + row.scale * gather(grid, s));
+            splat(volume, s, a.probability * p.count * fraction);
+        }
     }
 }
 

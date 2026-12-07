@@ -27,6 +27,7 @@ use crate::{
 
 const THREADS: u32 = 128;
 const PIXELS_PER_BLOCK: u32 = THREADS * 8;
+const PHOTONS_PER_BLOCK: u32 = THREADS * 8;
 const TILE_FRAMES: usize = 16;
 const TILE_ENTRIES: usize = 2 * 1024 * 1024;
 
@@ -535,12 +536,14 @@ impl UpdateVolumes {
     ) -> Result<(), DriverError> {
         let mut assigned = Vec::new();
         let mut changed = false;
+        let mut max_photons = 0;
         for (r, (fit, row)) in fits.iter().zip(&mut tile.rows).enumerate() {
             changed |= row.scale != fit.scale;
             row.scale = fit.scale;
             if fit.scale == 0. {
                 continue;
             }
+            max_photons = max_photons.max(row.photon_end - row.photon_begin);
             for p in &fit.posterior {
                 assigned.push(Assignment {
                     row: r as u32,
@@ -558,6 +561,9 @@ impl UpdateVolumes {
             return Ok(());
         }
         let stream = &cuda.stream;
+        if max_photons == 0 {
+            return Ok(());
+        }
         if changed {
             stream.memcpy_htod(&tile.rows, &mut device.rows.device)?;
         }
@@ -570,7 +576,8 @@ impl UpdateVolumes {
             .arg(&assigned)
             .arg(&mut self.numerator);
         // Concurrent writes to the volume use atomicAdd.
-        unsafe { launch.launch(blocks(count, 1)) }?;
+        let tiles = max_photons.div_ceil(PHOTONS_PER_BLOCK).min(65535);
+        unsafe { launch.launch(blocks(count, tiles)) }?;
         Ok(())
     }
 
