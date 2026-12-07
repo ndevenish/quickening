@@ -46,7 +46,8 @@ impl Cuda {
         };
         let grid = Grid::upload(&self.stream, model, store, &problem.rotations, pixels)?;
         let orientations: Vec<_> = (0..sampling.len() as u32).collect();
-        let score = DeviceScore::prepare(self, &grid, &orientations, &sampling.weights, mode)?;
+        let score =
+            DeviceScore::prepare(self, &grid, &orientations, &sampling.weights, mode, None)?;
         let mut device = DeviceTile::new(&self.transfer).map_err(cuda_error)?;
         let mut maximum = 0f64;
         for start in (0..scales.len()).step_by(TILE_FRAMES) {

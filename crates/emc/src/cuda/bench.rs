@@ -213,7 +213,7 @@ impl Cuda {
         let score_work = tile.photons.len() as u64 * orientations.len() as u64;
         let measure_integral = |mode| {
             self.measure(full_work, || {
-                DeviceScore::prepare(self, &grid, &orientations, &sampling.weights, mode)
+                DeviceScore::prepare(self, &grid, &orientations, &sampling.weights, mode, None)
             })
         };
         let measure_score = |score: &DeviceScore| {
@@ -252,7 +252,7 @@ impl Cuda {
             let mut update =
                 UpdateVolumes::new(self, model.values.len(), sampling.len()).map_err(cuda_error)?;
             update
-                .splat(self, &grid, &mut tile, &mut device, &fits)
+                .splat(self, &grid, None, &mut tile, &mut device, &fits)
                 .map_err(cuda_error)?;
             Ok(update)
         })?;
@@ -260,7 +260,9 @@ impl Cuda {
             let mut update =
                 UpdateVolumes::new(self, model.values.len(), sampling.len()).map_err(cuda_error)?;
             update.exposure.fill(1.);
-            update.splat_exposure(self, &grid).map_err(cuda_error)?;
+            update
+                .splat_exposure(self, &grid, None)
+                .map_err(cuda_error)?;
             Ok(update)
         })?;
         Ok(Benchmark {
@@ -287,17 +289,26 @@ mod tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn multi_block_splat_matches_scalar() {
-        iteration_matches_scalar(crate::model::Storage::Dense);
+        iteration_matches_scalar(crate::model::Storage::Dense, false);
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn scale_fit_matches_scalar() {
+        iteration_matches_scalar(crate::model::Storage::Dense, true);
+        iteration_matches_scalar(crate::model::Storage::Patches, true);
     }
 
     #[test]
     #[ignore = "requires a CUDA device"]
     fn patch_storage_iteration_matches_scalar() {
-        iteration_matches_scalar(crate::model::Storage::Patches);
+        iteration_matches_scalar(crate::model::Storage::Patches, false);
     }
 
-    fn iteration_matches_scalar(storage: crate::model::Storage) {
-        let (model, store) = fixture_with([160, 128], 3, storage).unwrap();
+    fn iteration_matches_scalar(storage: crate::model::Storage, fit_scale: bool) {
+        let (model, mut store) = fixture_with([160, 128], 3, storage).unwrap();
+        // Exercise the frame masks in the score, the scale fit and the denominator.
+        store.frames[1].masked = (0..store.table.len() as u32).step_by(7).collect();
         assert!(
             store
                 .frames
@@ -317,27 +328,29 @@ mod tests {
             d_min: 4.,
             beta: 0.1,
             epsilon: 1e-6,
-            fit_scale: false,
+            fit_scale,
             update: Update::ExpectedSplit,
         };
         let mut expected = model.clone();
+        let mut expected_fits = initial.clone();
         reference::iterate(
             &mut expected,
             &store,
             &sampling,
-            &mut initial.clone(),
+            &mut expected_fits,
             &searches,
             options,
         )
         .unwrap();
         let mut actual = model;
+        let mut actual_fits = initial.clone();
         Cuda::new(0)
             .unwrap()
             .iterate(
                 &mut actual,
                 &store,
                 &sampling,
-                &mut initial.clone(),
+                &mut actual_fits,
                 &searches,
                 options,
             )
@@ -350,5 +363,16 @@ mod tests {
             .map(|(a, b)| (a - b).abs() / peak)
             .fold(0., f32::max);
         assert!(error <= 1e-5, "max relative voxel error {error}");
+        for (a, b) in expected_fits.iter().zip(&actual_fits) {
+            assert!(
+                (a.scale - b.scale).abs() <= 1e-5 * a.scale.abs().max(1.),
+                "scale {} vs {}",
+                a.scale,
+                b.scale
+            );
+            if fit_scale {
+                assert!(a.scale != 1., "the scale was not fitted");
+            }
+        }
     }
 }

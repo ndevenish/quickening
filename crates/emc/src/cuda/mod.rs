@@ -53,6 +53,11 @@ pub struct Cuda {
     denominator: CudaFunction,
     densify: CudaFunction,
     patch_score: CudaFunction,
+    patch_integrate: CudaFunction,
+    scale_terms: CudaFunction,
+    scale_bisect: CudaFunction,
+    patch_numerator: CudaFunction,
+    patch_denominator: CudaFunction,
 }
 
 impl Cuda {
@@ -74,6 +79,11 @@ impl Cuda {
                 denominator: module.load_function("denominator")?,
                 densify: module.load_function("densify")?,
                 patch_score: module.load_function("patch_score")?,
+                patch_integrate: module.load_function("patch_integrate")?,
+                scale_terms: module.load_function("scale_terms")?,
+                scale_bisect: module.load_function("scale_bisect")?,
+                patch_numerator: module.load_function("patch_numerator")?,
+                patch_denominator: module.load_function("patch_denominator")?,
             })
         };
         load().map_err(cuda_error)
@@ -253,9 +263,24 @@ impl DeviceScore {
         needed: &[u32],
         weights: &[f64],
         mode: ScoreMode,
+        patches: Option<&patch::DevicePatches>,
     ) -> Result<Self, String> {
         let stream = &cuda.stream;
         let mut signal = stream.alloc_zeros(weights.len()).map_err(cuda_error)?;
+        let prior: Vec<_> = weights.iter().map(|&w| libm::logf(w as f32)).collect();
+        let prior = stream.clone_htod(&prior).map_err(cuda_error)?;
+        if let Some(patches) = patches {
+            // Patch-only: S_j over each orientation's patch pixels; the patch score sums
+            // its own S over the frame's unmasked patch pixels.
+            let indices = stream.clone_htod(needed).map_err(cuda_error)?;
+            cuda.patch_integrate(grid, patches, &indices, needed.len(), &mut signal)
+                .map_err(cuda_error)?;
+            return Ok(Self {
+                signal,
+                tomograms: None,
+                prior,
+            });
+        }
         let mut tomograms = match mode {
             ScoreMode::OnTheFly => None,
             ScoreMode::Materialized => {
@@ -289,11 +314,10 @@ impl DeviceScore {
             }
             .map_err(cuda_error)?;
         }
-        let prior: Vec<_> = weights.iter().map(|&w| libm::logf(w as f32)).collect();
         Ok(Self {
             signal,
             tomograms,
-            prior: stream.clone_htod(&prior).map_err(cuda_error)?,
+            prior,
         })
     }
 
@@ -392,7 +416,7 @@ mod tests {
         let expected_signal = f64::from(w * 0.8) + f64::from(model.sample(store.table.q[1]) * 0.6);
         let expected_score = f64::from(100. * libm::log1pf(20. * w) - 20. * (0.8 * w));
         for mode in [ScoreMode::OnTheFly, ScoreMode::Materialized] {
-            let device = DeviceScore::prepare(&cuda, &grid, &[0], &[1.], mode).unwrap();
+            let device = DeviceScore::prepare(&cuda, &grid, &[0], &[1.], mode, None).unwrap();
             let signal = stream.clone_dtoh(&device.signal).unwrap()[0];
             let scores = device.score(&cuda, &grid, &device_tile, 1).unwrap();
             let score = stream.clone_dtoh(&scores).unwrap()[0];
@@ -587,6 +611,7 @@ impl UpdateVolumes {
         &mut self,
         cuda: &Cuda,
         grid: &Grid,
+        patch: Option<(&patch::DevicePatches, &patch::DenseTile)>,
         tile: &mut Tile,
         device: &mut DeviceTile,
         fits: &[FrameFit],
@@ -626,6 +651,17 @@ impl UpdateVolumes {
         }
         let count = assigned.len() as u32;
         let assigned = stream.clone_htod(&assigned)?;
+        if let Some((patches, dense)) = patch {
+            return cuda.patch_numerator(
+                grid,
+                patches,
+                dense,
+                &device.rows.device,
+                &assigned,
+                count as usize,
+                &mut self.numerator,
+            );
+        }
         let mut launch = stream.launch_builder(&cuda.numerator);
         grid_args!(launch, grid)
             .arg(&device.photons.device)
@@ -638,7 +674,12 @@ impl UpdateVolumes {
         Ok(())
     }
 
-    fn splat_exposure(&mut self, cuda: &Cuda, grid: &Grid) -> Result<(), DriverError> {
+    fn splat_exposure(
+        &mut self,
+        cuda: &Cuda,
+        grid: &Grid,
+        patches: Option<&patch::DevicePatches>,
+    ) -> Result<(), DriverError> {
         let stream = &cuda.stream;
         let mut exposed = Vec::new();
         let mut pixels = Vec::new();
@@ -667,6 +708,17 @@ impl UpdateVolumes {
         let pixels = stream.clone_htod(&pixels)?;
         let values = stream.clone_htod(&values)?;
         let device = stream.clone_htod(&exposed)?;
+        if let Some(patches) = patches {
+            return cuda.patch_denominator(
+                grid,
+                patches,
+                &device,
+                exposed.len(),
+                &pixels,
+                &values,
+                &mut self.denominator,
+            );
+        }
         for start in (0..exposed.len()).step_by(65535) {
             let end = (start + 65535).min(exposed.len());
             let chunk = device.slice(start..end);
@@ -687,8 +739,13 @@ impl UpdateVolumes {
         Ok(())
     }
 
-    fn finish(mut self, cuda: &Cuda, grid: &Grid) -> Result<Volumes, DriverError> {
-        self.splat_exposure(cuda, grid)?;
+    fn finish(
+        mut self,
+        cuda: &Cuda,
+        grid: &Grid,
+        patches: Option<&patch::DevicePatches>,
+    ) -> Result<Volumes, DriverError> {
+        self.splat_exposure(cuda, grid, patches)?;
         let stream = &cuda.stream;
         Ok((
             stream.clone_dtoh(&self.numerator)?,
@@ -759,6 +816,12 @@ impl StreamFrames<'_> {
             &problem.rotations,
             problem.pixels,
         )?;
+        let patches = patch::DevicePatches::for_model(
+            stream,
+            problem.model,
+            &problem.store.table,
+            problem.pixels,
+        )?;
         let global: Vec<u32> = (0..execution.global_len.unwrap_or(weights.len()) as u32).collect();
         let needed: Vec<_> = needed
             .iter()
@@ -769,7 +832,12 @@ impl StreamFrames<'_> {
             None
         } else {
             Some(DeviceScore::prepare(
-                cuda, &grid, &needed, weights, cuda.mode,
+                cuda,
+                &grid,
+                &needed,
+                weights,
+                cuda.mode,
+                patches.as_ref(),
             )?)
         };
         if problem.options.fit_scale {
@@ -836,11 +904,31 @@ impl StreamFrames<'_> {
         let mut tile = next_tile().unwrap();
         current.upload(transfer, &tile).map_err(cuda_error)?;
         loop {
-            let pending = score
+            let dense = patches
                 .as_ref()
-                .map(|score| cuda.posteriors(&grid, score, &tile, &current, problem.options))
-                .transpose()
-                .map_err(cuda_error)?;
+                .map(|_| patch::DenseTile::build(cuda, &current, tile.rows.len(), grid.pixels))
+                .transpose()?;
+            let pending = match (&score, &patches, &dense) {
+                (None, ..) => None,
+                (Some(score), Some(patches), Some(dense)) => {
+                    let scores = cuda.patch_scores(
+                        &grid,
+                        patches,
+                        &score.prior,
+                        dense,
+                        &current,
+                        &tile.pairs,
+                    )?;
+                    Some(
+                        cuda.prune(&tile, &current, problem.options, &scores)
+                            .map_err(cuda_error)?,
+                    )
+                }
+                (Some(score), ..) => Some(
+                    cuda.posteriors(&grid, score, &tile, &current, problem.options)
+                        .map_err(cuda_error)?,
+                ),
+            };
             // Score runs on the compute stream while the next tile crosses C2C.
             // cudarc tracks the buffer dependencies between both streams.
             let next = next_tile();
@@ -858,7 +946,12 @@ impl StreamFrames<'_> {
                     vec![0.; tile.rows.len()],
                 )
             };
-            let scales: Vec<_> = if problem.options.fit_scale {
+            let scales: Vec<_> = if let (true, Some(patches), Some(dense)) =
+                (problem.options.fit_scale, &patches, &dense)
+            {
+                cuda.patch_scales(&grid, patches, dense, &posterior)
+                    .map_err(cuda_error)?
+            } else if problem.options.fit_scale {
                 tile.frames
                     .par_iter()
                     .zip(posterior.par_iter())
@@ -907,8 +1000,9 @@ impl StreamFrames<'_> {
                 ));
             }
             if let Some(volumes) = &mut volumes {
+                let patch = patches.as_ref().zip(dense.as_ref());
                 volumes
-                    .splat(cuda, &grid, &mut tile, &mut current, &updated)
+                    .splat(cuda, &grid, patch, &mut tile, &mut current, &updated)
                     .map_err(cuda_error)?;
             }
             let Some(next) = next else { break };
@@ -916,7 +1010,7 @@ impl StreamFrames<'_> {
             std::mem::swap(&mut current, &mut spare);
         }
         let volumes = volumes
-            .map(|v| v.finish(cuda, &grid))
+            .map(|v| v.finish(cuda, &grid, patches.as_ref()))
             .transpose()
             .map_err(cuda_error)?;
         Ok((volumes, scored))

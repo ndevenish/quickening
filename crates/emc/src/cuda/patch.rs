@@ -7,7 +7,7 @@ use crate::{model::Storage, patches::PatchIndex, quaternion::matrix};
 use std::time::Instant;
 
 /// The device copy of a [`PatchIndex`].
-struct DevicePatches {
+pub(super) struct DevicePatches {
     centers: CudaSlice<f64>,
     centers_len: u32,
     starts: CudaSlice<u32>,
@@ -41,6 +41,20 @@ macro_rules! patch_args {
 }
 
 impl DevicePatches {
+    /// The patches of a patch-stored model, or `None` for dense storage, which keeps the
+    /// full-detector kernels.
+    pub(super) fn for_model(
+        stream: &Arc<CudaStream>,
+        model: &Model,
+        table: &crate::detector::DetectorTable,
+        pixels: usize,
+    ) -> Result<Option<Self>, String> {
+        if model.storage() != Storage::Patches {
+            return Ok(None);
+        }
+        Self::upload(stream, &PatchIndex::new(model, table, pixels)?).map(Some)
+    }
+
     fn upload(stream: &Arc<CudaStream>, index: &PatchIndex) -> Result<Self, String> {
         let dims = index
             .dims
@@ -62,14 +76,19 @@ impl DevicePatches {
 }
 
 /// A tile's frames as dense per-row arrays over the table entries.
-struct DenseTile {
+pub(super) struct DenseTile {
     counts: CudaSlice<f32>,
     backgrounds: CudaSlice<f32>,
     masked: CudaSlice<u8>,
 }
 
 impl DenseTile {
-    fn build(cuda: &Cuda, tile: &DeviceTile, rows: usize, pixels: u32) -> Result<Self, String> {
+    pub(super) fn build(
+        cuda: &Cuda,
+        tile: &DeviceTile,
+        rows: usize,
+        pixels: u32,
+    ) -> Result<Self, String> {
         let stream = &cuda.stream;
         let len = rows * pixels as usize;
         let mut dense = Self {
@@ -105,7 +124,7 @@ pub struct PatchRate {
 }
 
 impl Cuda {
-    fn patch_scores(
+    pub(super) fn patch_scores(
         &self,
         grid: &Grid,
         patches: &DevicePatches,
@@ -147,6 +166,156 @@ impl Cuda {
         // Each block writes its group's scores, and every pair is in one group.
         unsafe { launch.launch(blocks(groups as u32, 1)) }.map_err(cuda_error)?;
         Ok(scores)
+    }
+
+    /// S_j over the patch pixels of each of `orientations`, into `signal`.
+    pub(super) fn patch_integrate(
+        &self,
+        grid: &Grid,
+        patches: &DevicePatches,
+        orientations: &CudaSlice<u32>,
+        count: usize,
+        signal: &mut CudaSlice<f64>,
+    ) -> Result<(), DriverError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let mut launch = self.stream.launch_builder(&self.patch_integrate);
+        grid_args!(launch, grid);
+        patch_args!(launch, patches);
+        launch.arg(orientations).arg(signal);
+        // Each block writes its own orientation's S_j.
+        unsafe { launch.launch(blocks(count as u32, 1)) }?;
+        Ok(())
+    }
+
+    /// Each tile row's scale, fitted on the device to its posterior (reference.rs,
+    /// `Problem::scale`, over the patch pixels).
+    pub(super) fn patch_scales(
+        &self,
+        grid: &Grid,
+        patches: &DevicePatches,
+        dense: &DenseTile,
+        posterior: &[Vec<Posterior>],
+    ) -> Result<Vec<f32>, DriverError> {
+        let stream = &self.stream;
+        let rows = posterior.len();
+        let assigned: Vec<Assignment> = posterior
+            .iter()
+            .enumerate()
+            .flat_map(|(r, p)| {
+                p.iter().map(move |p| Assignment {
+                    row: r as u32,
+                    orientation: p.orientation,
+                    probability: p.probability,
+                })
+            })
+            .collect();
+        if assigned.is_empty() {
+            return Ok(vec![0.; rows]);
+        }
+        let assigned_device = stream.clone_htod(&assigned)?;
+        let mut integrals = stream.alloc_zeros::<f64>(rows)?;
+        let mut cursors = stream.alloc_zeros::<u32>(rows)?;
+        let null = 0u64;
+        let launch_terms = |integrals: &mut CudaSlice<f64>,
+                            cursors: &mut CudaSlice<u32>,
+                            terms: Option<&mut CudaSlice<[f32; 2]>>|
+         -> Result<(), DriverError> {
+            let mut launch = stream.launch_builder(&self.scale_terms);
+            grid_args!(launch, grid);
+            patch_args!(launch, patches);
+            launch
+                .arg(&dense.counts)
+                .arg(&dense.backgrounds)
+                .arg(&dense.masked)
+                .arg(&assigned_device)
+                .arg(integrals)
+                .arg(cursors);
+            match terms {
+                Some(terms) => launch.arg(terms),
+                None => launch.arg(&null),
+            };
+            // Terms go to slots claimed with atomicAdd; integrals add atomically.
+            unsafe { launch.launch(blocks(assigned.len() as u32, 1)) }?;
+            Ok(())
+        };
+        launch_terms(&mut integrals, &mut cursors, None)?;
+        let counts = stream.clone_dtoh(&cursors)?;
+        let mut offsets = vec![0u32];
+        for &c in &counts {
+            offsets.push(offsets.last().unwrap() + c);
+        }
+        let total = *offsets.last().unwrap() as usize;
+        let mut terms = stream.alloc_zeros::<[f32; 2]>(total.max(1))?;
+        let mut cursors = stream.clone_htod(&offsets[..rows])?;
+        let mut unused = stream.alloc_zeros::<f64>(rows)?;
+        launch_terms(&mut unused, &mut cursors, Some(&mut terms))?;
+        let offsets = stream.clone_htod(&offsets)?;
+        let mut scales = stream.alloc_zeros::<f32>(rows)?;
+        let mut launch = stream.launch_builder(&self.scale_bisect);
+        launch
+            .arg(&terms)
+            .arg(&offsets)
+            .arg(&integrals)
+            .arg(&mut scales);
+        // One block per row writes its own scale.
+        unsafe { launch.launch(blocks(rows as u32, 1)) }?;
+        stream.clone_dtoh(&scales)
+    }
+
+    /// The numerator splat of `assigned` over patch pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn patch_numerator(
+        &self,
+        grid: &Grid,
+        patches: &DevicePatches,
+        dense: &DenseTile,
+        rows: &CudaSlice<Row>,
+        assigned: &CudaSlice<Assignment>,
+        count: usize,
+        volume: &mut CudaSlice<f32>,
+    ) -> Result<(), DriverError> {
+        let mut launch = self.stream.launch_builder(&self.patch_numerator);
+        grid_args!(launch, grid);
+        patch_args!(launch, patches);
+        launch
+            .arg(&dense.counts)
+            .arg(&dense.backgrounds)
+            .arg(rows)
+            .arg(assigned)
+            .arg(volume);
+        // Concurrent writes to the volume use atomicAdd.
+        unsafe { launch.launch(blocks(count as u32, 1)) }?;
+        Ok(())
+    }
+
+    /// The denominator splat of `exposures` over patch pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn patch_denominator(
+        &self,
+        grid: &Grid,
+        patches: &DevicePatches,
+        exposures: &CudaSlice<Exposure>,
+        count: usize,
+        masked_pixels: &CudaSlice<u32>,
+        masked_values: &CudaSlice<f64>,
+        volume: &mut CudaSlice<f32>,
+    ) -> Result<(), DriverError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let mut launch = self.stream.launch_builder(&self.patch_denominator);
+        grid_args!(launch, grid);
+        patch_args!(launch, patches);
+        launch
+            .arg(exposures)
+            .arg(masked_pixels)
+            .arg(masked_values)
+            .arg(volume);
+        // Concurrent writes to the volume use atomicAdd.
+        unsafe { launch.launch(blocks(count as u32, 1)) }?;
+        Ok(())
     }
 
     /// Score every frame of `store` against every sample of `sampling` with both the
@@ -193,6 +362,7 @@ impl Cuda {
             &orientations,
             &sampling.weights,
             ScoreMode::OnTheFly,
+            None,
         )?;
         self.stream.synchronize().map_err(cuda_error)?;
         let mut full_seconds = started.elapsed().as_secs_f64();

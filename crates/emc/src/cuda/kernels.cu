@@ -527,6 +527,130 @@ extern "C" __global__ void denominator(GRID_ARGS, const Exposure *exposures,
     }
 }
 
+// ---- Patch-only iteration (packet 12): S_j, the scale fit, and both splats over the
+// patch pixels of each orientation, for a patch-stored model. ----
+
+// The block-wide total of value, in every thread.
+__device__ double block_total(double value) {
+    __shared__ double total;
+    double t = sum(value);
+    if (threadIdx.x == 0) total = t;
+    __syncthreads();
+    t = total;
+    __syncthreads();
+    return t;
+}
+
+// S_j = Σ c W over the patch pixels (no frame masks): one block per orientation.
+extern "C" __global__ void patch_integrate(GRID_ARGS, PATCH_ARGS, const uint32_t *orientations,
+                                           double *signal) {
+    GRID;
+    PATCHES;
+    uint32_t j = orientations[blockIdx.x];
+    double total = 0;
+    for_patch_pixels(grid, patches, j, [&](bool valid, uint32_t i, const Stencil &s) {
+        if (valid) total += double(grid.correction[i] * gather(grid, s));
+    });
+    total = sum(total);
+    if (threadIdx.x == 0) signal[j] = total;
+}
+
+// The scale fit's terms for one posterior entry (block): (P·K, b/W) for each photon of
+// the row in the orientation's patches with W > 0, appended at the row's cursor, and
+// P·S_jk over the unmasked patch pixels into the row's integral. Without `terms` only
+// count the terms and sum the integral.
+extern "C" __global__ void scale_terms(GRID_ARGS, PATCH_ARGS, const float *counts,
+                                       const float *backgrounds, const uint8_t *masked,
+                                       const Assignment *assigned, double *integrals,
+                                       uint32_t *cursors, float2 *terms) {
+    GRID;
+    PATCHES;
+    Assignment a = assigned[blockIdx.x];
+    uint64_t base = uint64_t(a.row) * grid.pixels;
+    double integral = 0;
+    for_patch_pixels(grid, patches, a.orientation, [&](bool valid, uint32_t i, const Stencil &s) {
+        if (!valid) return;
+        float w = gather(grid, s);
+        if (!masked[base + i]) integral += double(grid.correction[i] * w);
+        float k = counts[base + i];
+        if (k > 0 && w > 0) {
+            uint32_t slot = atomicAdd(cursors + a.row, 1u);
+            if (terms) terms[slot] = make_float2(a.probability * k, backgrounds[base + i] / w);
+        }
+    });
+    integral = sum(integral);
+    if (threadIdx.x == 0 && !terms)
+        atomicAdd(integrals + a.row, double(a.probability * float(integral)));
+}
+
+// Each row's scale by bisection on the derivative of its expected log-likelihood
+// (reference.rs, Problem::scale): one block per row.
+extern "C" __global__ void scale_bisect(const float2 *terms, const uint32_t *offsets,
+                                        const double *integrals, float *scales) {
+    uint32_t begin = offsets[blockIdx.x], end = offsets[blockIdx.x + 1];
+    double integral = integrals[blockIdx.x];
+    auto derivative = [&](float scale) {
+        double t = 0;
+        for (uint32_t k = begin + threadIdx.x; k < end; k += threads)
+            t += double(terms[k].x) / double(scale + terms[k].y);
+        return block_total(t) - integral;
+    };
+    double photons = 0;
+    for (uint32_t k = begin + threadIdx.x; k < end; k += threads) photons += double(terms[k].x);
+    photons = block_total(photons);
+    float result = 0;
+    if (integral > 0 && derivative(0.f) > 0) {
+        float low = 0, high = float(photons / integral);
+        for (int step = 0; step < 32; ++step) {
+            float mid = low + (high - low) * 0.5f;
+            if (mid == low || mid == high) break;
+            if (derivative(mid) > 0) low = mid;
+            else high = mid;
+        }
+        result = low + (high - low) * 0.5f;
+    }
+    if (threadIdx.x == 0) scales[blockIdx.x] = result;
+}
+
+// The numerator splat over one assignment's patch pixels, from the tile's dense counts.
+extern "C" __global__ void patch_numerator(GRID_ARGS, PATCH_ARGS, const float *counts,
+                                           const float *backgrounds, const Row *rows,
+                                           const Assignment *assigned, float *volume) {
+    GRID;
+    PATCHES;
+    Assignment a = assigned[blockIdx.x];
+    Row row = rows[a.row];
+    uint64_t base = uint64_t(a.row) * grid.pixels;
+    for_patch_pixels(grid, patches, a.orientation, [&](bool valid, uint32_t i, const Stencil &s) {
+        if (!valid) return;
+        float k = counts[base + i];
+        if (!(k > 0)) return;
+        float fraction = row.scale / (backgrounds[base + i] + row.scale * gather(grid, s));
+        splat(volume, s, a.probability * k * fraction);
+    });
+}
+
+// The denominator splat over one exposed orientation's patch pixels.
+extern "C" __global__ void patch_denominator(GRID_ARGS, PATCH_ARGS, const Exposure *exposures,
+                                             const uint32_t *masked_pixels,
+                                             const double *masked_values, float *volume) {
+    GRID;
+    PATCHES;
+    Exposure e = exposures[blockIdx.x];
+    for_patch_pixels(grid, patches, e.orientation, [&](bool valid, uint32_t i, const Stencil &s) {
+        if (!valid) return;
+        uint32_t lo = e.mask_begin, hi = e.mask_end;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (masked_pixels[mid] < i) lo = mid + 1;
+            else hi = mid;
+        }
+        double masked = lo < e.mask_end && masked_pixels[lo] == i ? masked_values[lo] : 0.;
+        float weight = float(fmax(0., e.total - masked));
+        if (weight > 0) splat(volume, s, grid.correction[i] * weight);
+    });
+}
+
 // Constrain the device-to-host copy to retained probabilities across the tile.
 extern "C" __global__ void compact(const Row *rows, const uint32_t *lengths,
                                    const Probability *pruned, Probability *packed) {
