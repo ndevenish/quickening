@@ -669,3 +669,50 @@ scoring took about 14.3 ms compared with 3.1 ms for direct integral plus scoring
 The Eiger-sized materialisation would exceed the 512 MiB cap. The plan's budget
 uses the Eiger-sized on-the-fly rates. The measured rates replace the earlier
 10¹² p·o/s scoring assumption.
+
+## Packet 6: seeding, cell and priors
+
+`quicken emc` builds Gaussian peaks from the specified cell and space group.
+Allowed symmetry orbits missing from the seed MTZ get one shared random height
+per orbit. The MTZ reader defaults to `IMEAN` and expands the merged intensities
+through the space group and Friedel symmetry. It clips negative seed heights
+to zero. The CLI reads indexed stills with `prior.expt`. A soft prior sums the
+antipodal quaternion von Mises–Fisher density over the Laue orbit and is
+normalized on each active search grid. With `prior.fixed=True`, an indexed
+frame uses its exact DIALS rotation, including between grid samples. Frames
+without a unique prior run the standard search. Both prior modes are saved in
+checkpoints. The fixed-prior resume test covers a subsequent hierarchical stage
+and checks that free frames cannot score another frame's fixed rotation.
+
+### Thinned albion
+
+Run on the GH200 with CUDA.
+
+```bash
+cargo run --release -p quicken-emc --features cuda --example emc_thinned -- \
+  ~/data/emc_frames/albion.h5 ~/data/quicken_ref/albion_ssx/indexed.expt
+```
+
+The fixture selects 48 evenly spaced uniquely indexed stills in image order.
+The last 32 calibrate a 5 Å map with three M-steps starting from a random
+I23 cell seed and using their exact DIALS orientations. The first 16 are held
+out. Each retained photon is independently kept with probability
+`min(1, target / frame_photons)` inside 5 Å and outside the frame mask. The
+background profile is scaled by the same probability. Initial scale estimates
+are reduced by the thinning fraction and calibrated by the mean fitted to
+initial scale ratio from the 32 training frames. MAP recovery is computed
+against DIALS modulo I23 within δθ(24) ≈ 0.0393 rad using one global scoring
+pass from the same calibrated map for each condition.
+
+| Target photons/frame | Mean retained | No prior | Soft κ = 2,500 | Soft κ = 100,000 |
+|---:|---:|---:|---:|---:|
+| 100 | 100 | 5/16 | 16/16 | 16/16 |
+| 1,000 | 990 | 5/16 | 16/16 | 16/16 |
+| 5,000 | 4,977 | 5/16 | 16/16 | 16/16 |
+| 20,000 | 19,981 | 5/16 | 6/16 | 16/16 |
+
+The strong prior is centered on the reference orientation and measures how
+well the prior constrains the search. The held-out unassisted recovery was
+31% on this coarse grid across the measured photon counts. At 20,000 photons,
+the likelihood often moved the MAP outside the recovery radius with the
+weaker of the two priors.

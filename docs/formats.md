@@ -434,10 +434,13 @@ The CPU reference writes two root datasets in an HDF5 checkpoint.
 | Dataset | Type | Contents |
 |---|---|---|
 | `/model` | f32 | Dense reciprocal-space grid, x fastest, centred at the middle voxel |
-| `/state_json` | u8 | UTF-8 JSON with format version, cell, grid resolution, patch radius and Gaussian width, Laue rotations, schedule, candidates, frame IDs, scales, sparse posteriors, schedule position and diagnostics |
+| `/state_json` | u8 | UTF-8 JSON with format version, cell, grid resolution, patch radius and Gaussian width, Laue rotations, schedule, candidates, optional orientation priors, frame IDs, scales, sparse posteriors, schedule position and diagnostics |
 
 Version 1 rebuilds the lattice mask from the saved model parameters. Posterior
 indices address the 600-cell sampling in Hilbert order at the most recently
-recorded stage. Resume with the same sparse frame store and frame order. Each
+recorded stage. With fixed priors, exact frame-local rotations are appended to
+the grid in store order, and only their own frames can score those indices.
+Checkpoints written before priors were added default to the ordinary grid.
+Resume with the same sparse frame store and frame order. Each
 save closes a temporary file in the destination directory before replacing the
 checkpoint.
