@@ -117,7 +117,7 @@ impl Model {
         [index % n, index / n % n, index / (n * n)].map(|x| (x as f64 - (n / 2) as f64) * self.step)
     }
 
-    fn index(&self, x: usize, y: usize, z: usize) -> usize {
+    pub(crate) fn index(&self, x: usize, y: usize, z: usize) -> usize {
         (z * self.side + y) * self.side + x
     }
 
