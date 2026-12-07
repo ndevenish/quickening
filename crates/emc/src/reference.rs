@@ -2,6 +2,7 @@
 //! shard's numerator and denominator, ready for a future cross-shard reduction.
 
 use crate::model::{Model, gather, splat};
+use crate::prior::Priors;
 use crate::quaternion::{M3, mat_vec, matrix};
 use crate::sampling::Sampling;
 use crate::store::{FrameStore, SparseFrame};
@@ -185,15 +186,23 @@ impl Problem<'_> {
         f64::from(log_prior) + photons - f64::from(scale * self.integral(index, data))
     }
 
-    fn score(&self, data: &FrameData, scale: f32, search: &[u32], weights: &[f64]) -> Scored {
+    fn score(
+        &self,
+        data: &FrameData,
+        scale: f32,
+        search: &[u32],
+        weights: &[f64],
+        offsets: &[f32],
+    ) -> Scored {
         let cutoff = libm::logf(self.options.epsilon);
         let relative = |score: f64, max: f64| self.options.beta * (score - max) as f32;
         let mut max = f64::NEG_INFINITY;
         let mut marginal = 0.;
         let mut kept = Vec::new();
-        for &j in search {
+        for (i, &j) in search.iter().enumerate() {
             let index = j as usize;
-            let log_prior = libm::logf(weights[index] as f32);
+            let log_prior =
+                libm::logf(weights[index] as f32) + offsets.get(i).copied().unwrap_or(0.);
             let score = self.log_score(data, scale, index, log_prior);
             if score > max {
                 marginal *= f64::from(libm::expf((max - score) as f32));
@@ -431,6 +440,8 @@ pub(crate) enum Pass {
 
 pub(crate) struct Execution<'a> {
     pub pass: Pass,
+    pub priors: Option<&'a Priors>,
+    pub global_len: Option<usize>,
     #[cfg(feature = "cuda")]
     pub cuda: Option<crate::cuda::StreamFrames<'a>>,
     #[cfg(not(feature = "cuda"))]
@@ -444,11 +455,23 @@ impl<'a> Execution<'a> {
     ) -> Self {
         Self {
             pass,
+            priors: None,
+            global_len: None,
             #[cfg(feature = "cuda")]
             cuda,
             #[cfg(not(feature = "cuda"))]
             lifetime: std::marker::PhantomData,
         }
+    }
+
+    pub(crate) fn with_priors(mut self, priors: Option<&'a Priors>) -> Self {
+        self.priors = priors;
+        self
+    }
+
+    pub(crate) fn with_global_len(mut self, len: usize) -> Self {
+        self.global_len = Some(len);
+        self
     }
 
     pub(crate) fn scalar(pass: Pass) -> Self {
@@ -498,12 +521,12 @@ pub(crate) fn run(
         return Err("no detector pixels in the stage resolution range".into());
     }
     let rotations: Vec<_> = sampling.quats.iter().copied().map(matrix).collect();
-    let global: Vec<u32> = (0..sampling.len() as u32).collect();
+    let global: Vec<u32> = (0..execution.global_len.unwrap_or(sampling.len()) as u32).collect();
     let mut needed = vec![false; sampling.len()];
     for search in searches.iter().flatten() {
         if search.is_empty() {
-            needed.fill(true);
-            break;
+            needed[..global.len()].fill(true);
+            continue;
         }
         for &j in search {
             needed[j as usize] = true;
@@ -520,7 +543,7 @@ pub(crate) fn run(
             options,
         };
         let (volumes, scored) =
-            stream.run(problem, &sampling.weights, fits, searches, &needed, pass)?;
+            stream.run(problem, sampling, fits, searches, &needed, &execution)?;
         return Ok(finish(
             model,
             options,
@@ -562,7 +585,8 @@ pub(crate) fn run(
         .par_iter()
         .zip(searches)
         .zip(fits.par_iter())
-        .map(|((data, search), fit)| {
+        .zip(&store.frames)
+        .map(|(((data, search), fit), frame)| {
             data.as_ref().zip(search.as_ref()).map(|(data, search)| {
                 if pass == Pass::Compress {
                     Scored {
@@ -573,12 +597,17 @@ pub(crate) fn run(
                         pairs: 0,
                     }
                 } else {
-                    problem.score(
-                        data,
-                        fit.scale,
-                        if search.is_empty() { &global } else { search },
-                        &sampling.weights,
-                    )
+                    let search = if search.is_empty() { &global } else { search };
+                    let offsets = execution.priors.map_or_else(Vec::new, |p| {
+                        p.offsets(
+                            frame.image,
+                            &model.group,
+                            &sampling.quats,
+                            &sampling.weights,
+                            search,
+                        )
+                    });
+                    problem.score(data, fit.scale, search, &sampling.weights, &offsets)
                 }
             })
         })

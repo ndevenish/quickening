@@ -104,6 +104,7 @@ struct Row {
 struct Pair {
     uint32_t row;
     uint32_t orientation;
+    float prior_offset;
 };
 
 __device__ float lookup(Grid grid, const float *tomograms, uint32_t j, uint32_t i) {
@@ -162,7 +163,7 @@ extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double
     double masked_total = sum(masked);
     if (threadIdx.x == 0) {
         float integral = float(fmax(0., signal[j] - masked_total));
-        scores[blockIdx.x] = double(prior[j]) + photons_total - double(row.scale * integral);
+        scores[blockIdx.x] = double(prior[j] + pair.prior_offset) + photons_total - double(row.scale * integral);
     }
 }
 

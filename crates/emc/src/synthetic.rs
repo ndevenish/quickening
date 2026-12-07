@@ -1,6 +1,6 @@
 //! Synthetic stills using the reference forward model and a known background.
 
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use crate::background::RadialBins;
 use crate::detector::DetectorTable;
@@ -161,6 +161,7 @@ pub use crate::seed::mtz_heights;
 mod tests {
     use super::*;
     use quicken_reflection::mtz::{Mtz, MtzColumn, MtzSymmetry};
+    use std::collections::BTreeMap;
 
     #[test]
     fn reads_merged_intensity_column() {

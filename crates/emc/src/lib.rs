@@ -15,6 +15,7 @@ pub mod detector;
 pub mod extract;
 pub mod model;
 pub mod peaks;
+pub mod prior;
 pub mod quaternion;
 pub mod reference;
 pub mod rng;

@@ -111,6 +111,7 @@ struct Row {
 struct Pair {
     row: u32,
     orientation: u32,
+    prior_offset: f32,
 }
 
 // These records consist exclusively of 32-bit scalars, matching kernels.cu.
@@ -401,6 +402,7 @@ impl Tile {
             }));
         self.masks.extend(data.masked.iter().map(|&i| i as u32));
         self.pairs.extend(search.iter().map(|&orientation| Pair {
+            prior_offset: 0.,
             row: self.rows.len() as u32,
             orientation,
         }));
@@ -684,15 +686,17 @@ impl StreamFrames<'_> {
     pub(crate) fn run(
         &self,
         mut problem: Problem<'_>,
-        weights: &[f64],
+        sampling: &Sampling,
         fits: &[FrameFit],
         searches: &[Option<Vec<u32>>],
         needed: &[bool],
-        pass: Pass,
+        execution: &crate::reference::Execution<'_>,
     ) -> Result<(Option<Volumes>, Scores), String> {
         if problem.options.update != Update::ExpectedSplit {
             return Err("EMC CUDA requires the expected-split update".into());
         }
+        let pass = execution.pass;
+        let weights = &sampling.weights;
         let cuda = self.cuda;
         let stream = &cuda.stream;
         let grid = Grid::upload(
@@ -702,11 +706,11 @@ impl StreamFrames<'_> {
             &problem.rotations,
             problem.pixels,
         )?;
-        let global: Vec<u32> = (0..weights.len() as u32).collect();
-        let needed: Vec<_> = global
+        let global: Vec<u32> = (0..execution.global_len.unwrap_or(weights.len()) as u32).collect();
+        let needed: Vec<_> = needed
             .iter()
-            .zip(needed)
-            .filter_map(|(&j, &used)| used.then_some(j))
+            .enumerate()
+            .filter_map(|(j, &used)| used.then_some(j as u32))
             .collect();
         let score = if pass == Pass::Compress {
             None
@@ -756,7 +760,20 @@ impl StreamFrames<'_> {
                 active.next();
                 let data =
                     packed.map_or_else(|| problem.frame(frame), |p| p.frame(&problem, frame));
+                let begin = tile.pairs.len();
                 tile.push(k, data, search, fits[k].scale);
+                if let Some(priors) = execution.priors.filter(|_| pass != Pass::Compress) {
+                    let offsets = priors.offsets(
+                        frame.image,
+                        &problem.model.group,
+                        &sampling.quats,
+                        weights,
+                        search,
+                    );
+                    for (pair, offset) in tile.pairs[begin..].iter_mut().zip(offsets) {
+                        pair.prior_offset = offset;
+                    }
+                }
             }
             (!tile.rows.is_empty()).then_some(tile)
         };
@@ -811,9 +828,15 @@ impl StreamFrames<'_> {
                 let mut entropy = 0.;
                 let mut information = 0.;
                 if pass != Pass::Compress {
+                    let mut pairs =
+                        tile.pairs[row.pair_begin as usize..row.pair_end as usize].iter();
                     for p in &fit.posterior {
+                        let pair = pairs
+                            .find(|pair| pair.orientation == p.orientation)
+                            .unwrap();
                         let log_p = libm::logf(p.probability);
-                        let log_prior = libm::logf(weights[p.orientation as usize] as f32);
+                        let log_prior =
+                            libm::logf(weights[p.orientation as usize] as f32) + pair.prior_offset;
                         entropy -= p.probability * log_p;
                         information += f64::from(p.probability * (log_p - log_prior));
                     }

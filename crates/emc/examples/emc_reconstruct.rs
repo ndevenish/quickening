@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use quicken_emc::{
     candidates::{CandidateParams, Matcher},
+    prior::{PriorMode, Priors, indexed_orientations},
     sampling::Sampling,
     schedule::{Candidates, Reconstruction, Schedule},
     seed,
@@ -22,6 +23,8 @@ struct Config {
     seed: u64,
     seed_mtz: Option<PathBuf>,
     seed_mtz_label: Option<String>,
+    prior_expt: Option<PathBuf>,
+    prior_mode: Option<PriorMode>,
     schedule: Schedule,
     candidates: Option<Candidates>,
     candidate_order: Option<u32>,
@@ -89,7 +92,15 @@ fn run() -> Result<(), String> {
                 .as_deref()
                 .map(|path| (path, config.seed_mtz_label.as_deref().unwrap_or("IMEAN"))),
         )?;
-        Reconstruction::new(model, &store, config.schedule, candidates)?
+        let reconstruction = Reconstruction::new(model, &store, config.schedule, candidates)?;
+        match (config.prior_expt, config.prior_mode) {
+            (Some(path), Some(mode)) => reconstruction.with_priors(Priors {
+                mode,
+                orientations: indexed_orientations(&path)?,
+            })?,
+            (None, None) => reconstruction,
+            _ => return Err("supply both prior_expt and prior_mode".into()),
+        }
     } else {
         Reconstruction::load(state_path, &store)?
     };

@@ -6,6 +6,7 @@ use quicken_h5io::hdf5::File;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Model;
+use crate::prior::{PriorMode, Priors};
 use crate::quaternion::Quat;
 use crate::reference::{self, Diagnostics, FrameFit, Options, Update};
 use crate::sampling::{NearestIndex, Sampling, parents};
@@ -73,6 +74,8 @@ pub struct Record {
 struct Progress {
     schedule: Schedule,
     candidates: Option<Candidates>,
+    #[serde(default)]
+    priors: Option<Priors>,
     fits: Vec<FrameFit>,
     images: Vec<u32>,
     stage: usize,
@@ -95,6 +98,8 @@ struct Levels {
     samples: Vec<Sampling>,
     parents: Vec<Vec<u32>>,
     children: Vec<Vec<Vec<u32>>>,
+    fixed_indices: BTreeMap<u32, u32>,
+    global_len: usize,
     candidates: Option<Vec<Vec<u32>>>,
 }
 
@@ -148,6 +153,8 @@ impl Levels {
             samples,
             parents,
             children,
+            fixed_indices: BTreeMap::new(),
+            global_len: 0,
             candidates,
         })
     }
@@ -201,6 +208,7 @@ impl Reconstruction {
             progress: Progress {
                 schedule,
                 candidates,
+                priors: None,
                 bootstrapping,
                 fits: store.frames.iter().map(FrameFit::initial).collect(),
                 images: store.frames.iter().map(|f| f.image).collect(),
@@ -211,6 +219,33 @@ impl Reconstruction {
                 history: Vec::new(),
             },
         })
+    }
+
+    fn append_fixed(sampling: &mut Sampling, progress: &Progress) -> BTreeMap<u32, u32> {
+        let mut indices = BTreeMap::new();
+        if let Some(priors) = progress
+            .priors
+            .as_ref()
+            .filter(|p| matches!(p.mode, PriorMode::Fixed))
+        {
+            for &image in &progress.images {
+                if let Some(&q) = priors.orientations.get(&image) {
+                    indices.insert(image, sampling.len() as u32);
+                    sampling.quats.push(q);
+                    sampling.weights.push(1.);
+                }
+            }
+        }
+        indices
+    }
+
+    pub fn with_priors(mut self, priors: Priors) -> Result<Self, String> {
+        priors.validate()?;
+        if !self.progress.history.is_empty() {
+            return Err("set orientation priors before running EMC".into());
+        }
+        self.progress.priors = Some(priors);
+        Ok(self)
     }
 
     pub fn fits(&self) -> &[FrameFit] {
@@ -235,7 +270,9 @@ impl Reconstruction {
     pub fn posterior_sampling(&self) -> Option<Sampling> {
         let record = self.progress.history.last()?;
         let stage = &self.progress.schedule.stages[record.stage];
-        Some(stage.sampling(*stage.orders.last()?, &self.model.group))
+        let mut sampling = stage.sampling(*stage.orders.last()?, &self.model.group);
+        Self::append_fixed(&mut sampling, &self.progress);
+        Some(sampling)
     }
 
     /// Execute one iteration. Returns false once the schedule is finished.
@@ -297,7 +334,11 @@ impl Reconstruction {
             } else {
                 None
             };
-            self.levels = Some(Levels::new(&self.model, stage, candidates)?);
+            let mut levels = Levels::new(&self.model, stage, candidates)?;
+            let final_level = levels.samples.last_mut().unwrap();
+            levels.global_len = final_level.len();
+            levels.fixed_indices = Self::append_fixed(final_level, p);
+            self.levels = Some(levels);
         }
         let levels = self.levels.as_ref().unwrap();
         let rescan = stage.rescan_every != 0
@@ -309,18 +350,31 @@ impl Reconstruction {
             && (levels.samples.len() > 1 || stage.fixed_posterior_step)
         {
             let previous = &p.schedule.stages[p.stage - 1];
-            Some(Sampling::zone(
-                *previous.orders.last().unwrap(),
-                &self.model.group,
-            ))
+            let mut sampling =
+                previous.sampling(*previous.orders.last().unwrap(), &self.model.group);
+            Self::append_fixed(&mut sampling, p);
+            Some(sampling)
         } else {
             None
         };
         let incumbent = if let Some(old) = previous.as_ref().filter(|_| levels.samples.len() > 1) {
-            let index = NearestIndex::new(final_level);
+            let base = &levels.samples[0];
+            // The final-level index must exclude extra, frame-local samples.
+            let final_grid;
+            let target = if levels.fixed_indices.is_empty() {
+                final_level
+            } else {
+                final_grid = stage.sampling(*stage.orders.last().unwrap(), &base.group);
+                &final_grid
+            };
+            let index = NearestIndex::new(target);
             p.fits
                 .iter()
-                .map(|fit| {
+                .zip(&p.images)
+                .map(|(fit, image)| {
+                    if levels.fixed_indices.contains_key(image) {
+                        return Vec::new();
+                    }
                     fit.posterior
                         .iter()
                         .filter_map(|entry| {
@@ -334,7 +388,13 @@ impl Reconstruction {
         } else {
             p.fits
                 .iter()
-                .map(|fit| fit.posterior.iter().map(|p| p.orientation).collect())
+                .zip(&p.images)
+                .map(|(fit, image)| {
+                    if levels.fixed_indices.contains_key(image) {
+                        return Vec::new();
+                    }
+                    fit.posterior.iter().map(|p| p.orientation).collect()
+                })
                 .collect()
         };
         let mut searches: Vec<_> = p
@@ -342,6 +402,9 @@ impl Reconstruction {
             .iter()
             .enumerate()
             .map(|(k, _)| {
+                if levels.fixed_indices.contains_key(&p.images[k]) {
+                    return None;
+                }
                 if let Some(c) = &levels.candidates {
                     let row = &c[k];
                     return if p.bootstrapping && row.is_empty() {
@@ -359,6 +422,27 @@ impl Reconstruction {
                 })
             })
             .collect();
+        let include_prior_modes = |sampling: &Sampling, searches: &mut [Option<Vec<u32>>]| {
+            let Some(priors) = p.priors.as_ref().filter(|p| {
+                !p.orientations.is_empty() && matches!(p.mode, PriorMode::VonMisesFisher { .. })
+            }) else {
+                return;
+            };
+            let nearest = NearestIndex::new(sampling);
+            for (&image, row) in p.images.iter().zip(searches) {
+                let Some(&q) = priors.orientations.get(&image) else {
+                    continue;
+                };
+                if row.as_ref().is_some_and(Vec::is_empty) {
+                    continue;
+                }
+                let j = nearest.nearest(q).unwrap().0;
+                let row = row.get_or_insert_with(Vec::new);
+                if let Err(at) = row.binary_search(&j) {
+                    row.insert(at, j);
+                }
+            }
+        };
         let beta = stage.betas[p.temperature];
         let options = Options {
             beta,
@@ -393,6 +477,10 @@ impl Reconstruction {
         let mut scored_pairs = 0;
         let mut photon_orientation_pairs = 0;
         for (level, sampling) in levels.samples.iter().enumerate().take(levels.parents.len()) {
+            include_prior_modes(sampling, &mut searches);
+            if !searches.iter().any(Option::is_some) {
+                break;
+            }
             let d = reference::run(
                 model,
                 store,
@@ -407,7 +495,8 @@ impl Reconstruction {
                     reference::Pass::Evaluate,
                     #[cfg(feature = "cuda")]
                     cuda,
-                ),
+                )
+                .with_priors(p.priors.as_ref()),
             )?;
             scored_pairs += d.scored_pairs;
             photon_orientation_pairs += d.photon_orientation_pairs;
@@ -428,6 +517,12 @@ impl Reconstruction {
                 }
             }
         }
+        include_prior_modes(final_level, &mut searches);
+        for (&image, row) in p.images.iter().zip(&mut searches) {
+            if let Some(&j) = levels.fixed_indices.get(&image) {
+                *row = Some(vec![j]);
+            }
+        }
         let mut diagnostics = reference::run(
             model,
             store,
@@ -439,7 +534,9 @@ impl Reconstruction {
                 reference::Pass::Iterate,
                 #[cfg(feature = "cuda")]
                 cuda,
-            ),
+            )
+            .with_priors(p.priors.as_ref())
+            .with_global_len(levels.global_len),
         )?;
         if let Some((model, _)) = transition {
             self.model = model;
@@ -566,6 +663,9 @@ impl Reconstruction {
             || meta.progress.stage > meta.progress.schedule.stages.len()
         {
             return Err("checkpoint and store or schedule differ".into());
+        }
+        if let Some(priors) = &meta.progress.priors {
+            priors.validate()?;
         }
         Ok(Self {
             model,
