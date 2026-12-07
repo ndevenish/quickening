@@ -155,71 +155,7 @@ pub fn generate(
     })
 }
 
-/// Read a merged MTZ intensity column (type J), keyed by Miller index.
-pub fn mtz_heights(path: &Path, label: &str) -> Result<BTreeMap<[i32; 3], f32>, String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    if data.len() < 80 || &data[..4] != b"MTZ " {
-        return Err("invalid MTZ signature".into());
-    }
-    let little = match data[8] >> 4 {
-        4 => true,
-        1 => false,
-        _ => return Err("unsupported MTZ machine stamp".into()),
-    };
-    let word = |v: &[u8]| {
-        let bytes = v.try_into().unwrap();
-        if little {
-            u32::from_le_bytes(bytes)
-        } else {
-            u32::from_be_bytes(bytes)
-        }
-    };
-    let header = (word(&data[4..8]) as usize)
-        .checked_sub(1)
-        .and_then(|v| v.checked_mul(4))
-        .filter(|&v| (80..data.len()).contains(&v))
-        .ok_or("invalid MTZ header offset")?;
-    let mut dimensions = None;
-    let mut columns = Vec::new();
-    for line in data[header..].as_chunks::<80>().0 {
-        let line = std::str::from_utf8(line).map_err(|_| "invalid MTZ header text")?;
-        let fields: Vec<_> = line.split_whitespace().collect();
-        match fields.as_slice() {
-            ["NCOL", cols, rows, ..] => {
-                dimensions = Some((
-                    cols.parse::<usize>().map_err(|_| "invalid MTZ NCOL")?,
-                    rows.parse::<usize>().map_err(|_| "invalid MTZ row count")?,
-                ))
-            }
-            ["COLUMN", label, kind, ..] => columns.push((label.to_string(), kind.to_string())),
-            ["END", ..] => break,
-            _ => (),
-        }
-    }
-    let (cols, rows) = dimensions.ok_or("missing MTZ dimensions")?;
-    if cols != columns.len()
-        || cols.checked_mul(rows).and_then(|x| x.checked_mul(4)) != Some(header - 80)
-    {
-        return Err("invalid MTZ reflection table dimensions".into());
-    }
-    let index = |label: &str, kind: &str| {
-        columns
-            .iter()
-            .position(|(l, k)| l == label && k == kind)
-            .ok_or_else(|| format!("missing MTZ column {label} ({kind})"))
-    };
-    let hkl = [index("H", "H")?, index("K", "H")?, index("L", "H")?];
-    let intensity = index(label, "J")?;
-    let mut heights = BTreeMap::new();
-    for row in data[80..header].chunks_exact(cols * 4) {
-        let read = |i| f32::from_bits(word(&row[i * 4..i * 4 + 4]));
-        let height = read(intensity);
-        if height.is_finite() {
-            heights.insert(hkl.map(|i| read(i) as i32), height.max(0.));
-        }
-    }
-    Ok(heights)
-}
+pub use crate::seed::mtz_heights;
 
 #[cfg(test)]
 mod tests {

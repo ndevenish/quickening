@@ -1,12 +1,12 @@
 //! EMC reconstruction from a sparse frame store and optional checkpoint.
 
-use std::{collections::BTreeMap, path::Path};
+use std::path::{Path, PathBuf};
 
 use quicken_emc::{
     candidates::{CandidateParams, Matcher},
-    model::Model,
     sampling::Sampling,
     schedule::{Candidates, Reconstruction, Schedule},
+    seed,
     store::FrameStore,
     symmetry::{b_matrix, laue_rotations},
 };
@@ -20,6 +20,8 @@ struct Config {
     radius: f64,
     sigma: f64,
     seed: u64,
+    seed_mtz: Option<PathBuf>,
+    seed_mtz_label: Option<String>,
     schedule: Schedule,
     candidates: Option<Candidates>,
     candidate_order: Option<u32>,
@@ -75,14 +77,17 @@ fn run() -> Result<(), String> {
             .last()
             .ok_or("schedule has no stages")?
             .d_min;
-        let model = Model::gaussian(
+        let model = seed::from_cell(
             config.cell,
+            &group,
             d_min,
             config.radius,
             config.sigma,
-            &rotations,
             config.seed,
-            &BTreeMap::new(),
+            config
+                .seed_mtz
+                .as_deref()
+                .map(|path| (path, config.seed_mtz_label.as_deref().unwrap_or("IMEAN"))),
         )?;
         Reconstruction::new(model, &store, config.schedule, candidates)?
     } else {

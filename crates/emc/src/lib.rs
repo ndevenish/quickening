@@ -20,6 +20,7 @@ pub mod reference;
 pub mod rng;
 pub mod sampling;
 pub mod schedule;
+pub mod seed;
 pub mod store;
 pub mod symmetry;
 pub mod synthetic;
