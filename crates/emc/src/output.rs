@@ -553,4 +553,40 @@ mod tests {
         let expected = 9. * f64::from(2. / (1. + 2. * model.sample(q))).powi(2);
         assert!((result[0] - expected).abs() < 1e-12);
     }
+
+    #[test]
+    fn patch_storage_integrates_as_dense() {
+        let group = SpaceGroup::from_name("P222").unwrap();
+        let build = |storage| {
+            crate::seed::from_cell_with_step(
+                [21., 23., 26., 90., 90., 90.],
+                &group,
+                3.,
+                0.006,
+                0.003,
+                Some(0.0015),
+                storage,
+                2,
+                None,
+            )
+            .unwrap()
+        };
+        let dense = build(Storage::Dense);
+        let patches = build(Storage::Patches);
+        let window = Window::for_model(&dense);
+        let a = integrate_model(&dense, &group, 3.2, window).unwrap();
+        let b = integrate_model(&patches, &group, 3.2, window).unwrap();
+        assert!(a.len() > 50);
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.hkl, b.hkl);
+            assert!(
+                (a.intensity - b.intensity).abs() <= 1e-12 * a.intensity.abs().max(1.),
+                "{:?}: {} vs {}",
+                a.hkl,
+                a.intensity,
+                b.intensity
+            );
+        }
+    }
 }
