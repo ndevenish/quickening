@@ -11,8 +11,8 @@ and `docs/quicken-scale-parity.md`.
 
 ## 2. Toolchain
 
-- Rust 1.100+ stable and a C toolchain. Easiest: `pixi run build|test|clippy` (static
-  HDF5 2.x, no `HDF5_DIR`). Otherwise point `HDF5_DIR` at an HDF5 ≥ 2.0 install.
+- Rust 1.100+ stable and a C toolchain. HDF5 2.2.0 is built from source and linked
+  statically by default (needs cmake ≥ 3.26; `pixi run build|test|clippy` supplies it). Otherwise point `HDF5_DIR` at an HDF5 ≥ 2.0 install.
 - A Python with **dials, dxtbx, numpy** (the comparators import `dials.array_family`).
   Any DIALS install works (`<dialsbin>/cctbx.python`); the pixi python has no numpy.
   The reference results came from DIALS 3.dev.1587-g9d87d99cd; a different version should

@@ -19,10 +19,9 @@ cases="ccp helsinki ccp-error-fit helsinki-error-fit"
 # Synthetic combined partials (make_partials_fixture.py from ccp): preparation,
 # grouping and end to end only.
 partials=ccp-partials
-feat="--features static-hdf5"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
-$BUILD cargo build -p quicken $feat --bin quicken \
+$BUILD cargo build -p quicken --bin quicken \
   --example scale_prepared --example scale_groups --example scale_objective \
   --example scale_refine --example scale_outlier --example scale_error --example mtz_rewrite \
   --example merge_resolution --example merge_french_wilson

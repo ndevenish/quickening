@@ -11,10 +11,5 @@ publish.workspace = true
 hdf5.workspace = true
 hdf5-sys.workspace = true
 
-[features]
-# Build HDF5 (the version bundled by hdf5-metno-src, 2.2.0) from source and link it
-# statically. Takes effect only when HDF5_DIR is unset. Needs cmake >= 3.26.
-static-hdf5 = ["hdf5-sys/static", "hdf5-sys/zlib"]
-
 [lints]
 workspace = true
