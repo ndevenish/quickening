@@ -123,8 +123,8 @@ by this user, so its read rate was not measured.
 
 ### Budgets with the measured numbers
 
-The plan's [Budgets](quicken-emc-plan.md#budgets) model, from `census_budget.py`, at the
-assumed 10¹² p·o/s. Each entry is scored once per orientation. M_data counts the
+The packet 0 projection used 10¹² p·o/s. The current plan uses the
+[Packet 5 measurements](#packet-5-gpu-kernels). Each entry is scored once per orientation. M_data counts the
 non-blank frames: albion 1137, lysozyme 1000. n_g = ⌈1.5 a/3 Å⌉, n_f = ⌈3.8 a/2 Å⌉,
 n_c = 0.4 n_f, N_p = 100.
 
@@ -601,3 +601,71 @@ cargo run --release -p quicken-emc --example emc_reconstruct -- frames.h5 state.
 The checkpoint regression test resumes during candidate bootstrap and compares
 every subsequent grid and sparse posterior with the uninterrupted trajectory
 through a three-level hierarchy.
+
+## Packet 5: GPU kernels
+
+The build embeds CUDA kernels for SM80 and SM90. The tests and benchmarks below ran
+on one NVIDIA GH200 480GB (driver 580.196.07, CUDA 13.4 compiler). Enable the backend
+with the Cargo feature `cuda`. The reconstruction example accepts `--cuda` on a
+new run or when resuming an HDF5 checkpoint. That entry point packs the decoded
+photon lists in LPDDR and double-buffers tiles on a dedicated transfer stream.
+
+```sh
+cargo test -p quicken-emc --features cuda --lib -- --ignored
+RAYON_NUM_THREADS=8 cargo run --release -p quicken-emc --features cuda --example emc_reference -- --check-cuda
+RAYON_NUM_THREADS=8 cargo run --release -p quicken-emc --features cuda --example emc_reference -- --check-cuda --tetragonal --continuous
+cargo run -p quicken --features cuda -- bench emc=True 'synthetic.size=256 256' output.json=/tmp/quicken-emc-small.json
+cargo run -p quicken --features cuda -- bench emc=True 'synthetic.size=1024 1024' output.json=/tmp/quicken-emc-medium.json
+cargo run -p quicken --features cuda -- bench emc=True 'synthetic.size=4148 4362' output.json=/tmp/quicken-emc-eiger.json
+```
+
+The one-iteration checks use the Packet 3 truth model with fixed orientation lists,
+then a random-seed model with a global search. Each uses 96 frames, scale fitting and
+two temperatures (β = 0.0001 and 1). The table reports the maximum across both
+temperatures and both GPU score variants. The separate expected-count test also
+checks frame-masked photons and frame-masked detector exposure.
+
+| Fixture | Max score error (nats) | Max posterior error | Frames with different pruned sets | Max voxel error / peak W |
+|---|---:|---:|---:|---:|
+| P1, truth and global steps | 1.46·10⁻¹¹ | 4.66·10⁻¹⁰ | 0 | 5.07·10⁻⁷ |
+| P4₃2₁2, truth and continuous global steps | 1.46·10⁻¹¹ | 7.46·10⁻⁹ | 0 | 4.11·10⁻⁷ |
+| Plan tolerance | 10⁻³ | 10⁻⁴ | 0 outside the cutoff margin | 10⁻⁵ |
+
+CUDA's standard `log1pf` initially exceeded the absolute score tolerance on the
+high-count fixture (1.35·10⁻³ nats). Using the reference's nonnegative software-log
+approximation brought score error within tolerance. The geometry and score sums use
+f64. Splats still accumulate using unordered f32 atomics.
+
+The two-stage comparison anneals at 4.6 Å, compresses with fixed posteriors at 4 Å,
+then uses a coarse-to-fine search. Scalar and CUDA runs used the same seed and
+schedule. End-to-end timings cover the schedule and exclude fixture generation and
+initial photon packing. Both high-count fixtures packed to 3.00 bytes per nonzero
+pixel because their counts normally require an exception.
+
+| Fixture | Scalar / CUDA wall time | Rescored MAP, both | Map CC, both | Full log likelihood, scalar / CUDA |
+|---|---:|---:|---:|---:|
+| P1 | 1.590 / 0.413 s | 94/96 | 0.96258 | 656997.150 / 656997.135 |
+| P4₃2₁2 continuous | 2.091 / 0.662 s | 78/96 | 0.92879 | 358326.060 / 358326.058 |
+
+The microbenchmarks use eight synthetic frames with about 12% nonzero pixels, a
+51 Å cell, 4 Å resolution and 60 orientations. Rates are medians of five CUDA
+event timings after warm-up. Geometry and tiled photon buffers were already uploaded.
+The numerator benchmark assigns one orientation per frame. The denominator assumes
+all 60 orientations have exposure and uses an empty frame mask. These timings
+include device buffers and kernel launches for each measured pass.
+
+| Detector shape | Usable pixels | On-the-fly score (G p·o/s) | Materialised score (G p·o/s) | Integral + materialisation (G pix·o/s) | S_j (G pix·o/s) | Denominator (G pix·o/s) |
+|---|---:|---:|---:|---:|---:|---:|
+| 256 × 256 | 49,464 | 21.97 | 67.67 | 25.56 | 26.58 | 38.71 |
+| 1024 × 1024 | 791,008 | 26.03 | 73.04 | 3.47 | 35.94 | 61.97 |
+| 4148 × 4362 | 13,649,616 | 23.64 | — | — | 44.52 | 61.19 |
+
+Posterior pruning and compaction processed 27–31 million scores/s on these
+480-pair tiles. Sparse numerator rates were 1.65, 13.62 and 23.01 G retained p·o/s
+in detector size order, including volume initialization and assignment upload. At 256 × 256,
+materialisation plus scoring took about 0.16 ms compared with 0.24 ms for the
+direct integral plus on-the-fly scoring. At 1024 × 1024, materialisation plus
+scoring took about 14.3 ms compared with 3.1 ms for direct integral plus scoring.
+The Eiger-sized materialisation would exceed the 512 MiB cap. The plan's budget
+uses the Eiger-sized on-the-fly rates. The measured rates replace the earlier
+10¹² p·o/s scoring assumption.

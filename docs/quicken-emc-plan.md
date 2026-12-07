@@ -265,33 +265,24 @@ planned GPU route (PLAN §3). Shared device plumbing goes in `quicken-accel`; th
 kernels go in a new `quicken-emc` crate with a `cuda` feature. The CPU path (`rayon`)
 is the scalar reference and runs small problems, including on the Mac.
 
-- **Score kernel** (the hot loop). Do not materialise tomograms W_ij: on a 16M Eiger,
-  one orientation block of them is GBs. Instead each thread block owns a tile of frames
-  with their photons in shared memory and loops over an orientation block. For each
-  photon it rotates q_i (9 FMA), reads the model with trilinear interpolation (8
-  gathers; neighbouring orientations hit neighbouring voxels, so they come from L1/L2),
-  and accumulates. Each thread keeps the online maximum and the pruned list for its
-  frames.
-  For small detectors (MM-PAD-sized), the alternative of materialising log W blocks
-  and doing a sparse-dense product may win. Packet 5 benchmarks both.
-  Hardware texture filtering is fast, but its 8-bit weights are not reproducible on
-  the CPU; it is evaluated as an option only.
-- **Full-detector kernels**: S_j (gather) and the denominator splat (scatter). These
-  are M_rot × M_pix work and dominate the local stage on large detectors.
-- **Update splat**: the sparse numerator, with atomics.
-- **Storage and streaming.** Only the model, the W′ numerator and denominator, and S_j
-  must be resident in HBM (≤ 0.5 GB for HEWL, ~6 GB for a 200 Å cell). Photons and the
-  sparse P need not be. The loop runs **frames outer**, as [Lan]'s ranks do (Appendix
-  A): a tile of frames is copied to the GPU and scored against every orientation of the
-  stage, its posteriors are normalised, and its numerator splat is done before the next
-  tile. That works because a frame's P is complete once its tile has seen all
-  orientations. Each iteration then reads the photon store once, sequentially. Tiles
-  are double-buffered so the copy overlaps compute. The store is held as sorted pixel
-  indices, delta-coded as varints, plus an exception list for counts ≥ 2: 1.15 B per
-  entry on albion and lysozyme frames, against 4 B for raw `u32` (packet 0). It lives in
-  HBM, then the LPDDR5X (over C2C), then NVMe, whichever first holds it. Even from NVMe
-  the read takes minutes per iteration, against hours of compute, so storage does not
-  limit a run's size. Compute does (Budgets).
+- **Score kernel.** The on-the-fly path assigns a CUDA block to each frame–orientation
+  pair. Threads rotate and interpolate the sparse pixels in parallel and reduce their
+  scores in f64. The materialised path caches interpolated W values before applying
+  the frame's scale and background. Its table is capped at 512 MiB. The GPU prunes
+  each frame against its maximum and packs the retained probabilities before copying
+  them to the host.
+- **Detector and update kernels.** S_j uses tiled gathers over detector pixels.
+  The denominator splats only exposed orientations and subtracts frame-masked
+  exposure before scattering. The numerator splats retained frame–orientation
+  assignments. Both splats use f32 atomics. Scale fitting, grid compression and
+  symmetrisation use the scalar implementations on the host.
+- **Storage and streaming.** The scheduled CUDA example packs the loaded photon lists
+  in host memory as delta-coded indices with varint count exceptions. It decodes one
+  frame tile at a time and overlaps page-locked LPDDR transfers with scoring on a
+  separate CUDA stream. The numerator splat uses the same device tile. The model,
+  detector table, numerator, denominator and S_j stay in HBM through the iteration.
+  The implementation reads the HDF5 store before packing. Direct streaming from
+  an on-disk packed store is future work for collections beyond LPDDR capacity.
 
 ### Numerics
 
@@ -331,24 +322,16 @@ two NVLinked GH200s, or many PCIe GPU nodes over InfiniBand.
 
 ## Budgets
 
-"p·o" is one sparse entry (a non-zero pixel) scored against one orientation. The assumed
-rate is **10¹² p·o/s per GH200**, until packet 5 measures it. Published rates
-([emc.md §2.4, §4.2](emc.md#42-timing)): [L&E] 3–5·10⁷ p·o/s on "a 3 GHz machine"
-(2009), and Dragonfly 1.0·10¹⁰ p·o/s on 90 Xeon cores, 1.1·10⁸ per core (2016).
-The GH200 assumption is ~100 of those 90-core machines. The only published GPU rate
-([EEL], emc.md §6) is 1.5·10⁹ dense pixel-orientation evaluations per second per GTX 680,
-at ~1.4 % of that card's peak. Scaled by peak flops alone, that style of kernel would give
-~3·10¹⁰ on an H100. So the 10¹² assumption needs a kernel ~30× more efficient than any
-published one: compute-bound, with model reads from cache. Packet 5 is where this is
-won or lost. [Lan18], closest to our data, took 41 h + 25 h (plus 68 h for half-data
-reconstructions) on 64 vCPUs for 1.2·10⁵ frames. On 72 Grace cores, the CPU path
-(packet 3) at Dragonfly's 2016 per-core rate would do ~8·10⁹ p·o/s. That is ~13 min per
-global iteration on albion as it is (6.2·10¹² p·o) and ~5.5 h on lysozyme (1.6·10¹⁴),
-less if Grace's cores are faster per p·o. So the CPU path can run albion-sized data,
-slowly, as well as being the reference for synthetic problems; packet 3 measures its
-rate. N, the entries per frame, is
-measured by packet 0's census ([parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)),
-which also has the full tables. The model, as `tools/emc/census_budget.py` evaluates it:
+"p·o" is one sparse entry (a non-zero pixel) scored against one orientation. Packet 5
+measured the on-the-fly path on a GH200. These projections use conservative rounded Eiger-sized
+microbenchmark rates **2.3·10¹⁰ p·o/s** for scoring, **4.5·10¹⁰ pixel-orientation/s**
+for S_j and **6.1·10¹⁰ pixel-orientation/s** for the denominator. They are per-kernel
+projections. End-to-end time depends on the search, masks, posterior density, scale
+fitting and transfers. The previous scoring assumption was 10¹² p·o/s.
+[Packet 5 measurements](quicken-emc-parity.md#packet-5-gpu-kernels)
+
+N and M_pix come from the packet 0 census. The model in `tools/emc/census_budget.py`
+uses the following work estimates. [Census tables](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)
 
 - n_f = ⌈3.8 a_max/d_min⌉, n_c = 0.4 n_f, global n_g = ⌈1.5 a_max/d_global⌉ ([Lan]'s 150,
   60 and 40 for HEWL at 2 and 3 Å); M_rot(n) = 10(5n³ + n)/|G|.
@@ -357,34 +340,33 @@ which also has the full tables. The model, as `tools/emc/census_budget.py` evalu
 - Memory: 4 B per entry plus 2 B per multi-count entry, 8 B per sparse-P entry, and a
   (8 a_max/d_min + 1)³ f32 grid per model volume.
 
-| Case | N to 3 Å / 2 Å | Global (per iteration) | Local (per iteration) | Full-detector S_j at n_f | Memory |
+| Case | N to 3 Å / 2 Å | Global score per iteration | Local score per iteration | Full-detector S_j at n_f | Memory |
 |---|---|---|---|---|---|
-| [Lan] reproduction: 2.7·10⁵ frames, M_pix ≈ 10⁵, no symmetry, n = 40 | 3000 (assumed) | 2.6·10¹⁵ p·o ≈ 45 min | 1.3·10¹² ≈ 1 s | 1.7·10¹³ ≈ 20 s | < 10 GB |
-| albion as is: 1137 non-blank frames, 51 Å, I23, (n_c, n_f) = (39, 98) | 7.5·10⁴ / 1.4·10⁵ | 6.2·10¹² ≈ 6 s | 2.5·10¹¹ ≈ 0.25 s | 2.6·10¹³ ≈ 26 s | photons 0.6 GiB |
-| lysozyme_ssx_25keV as is: 1000 frames, HEWL, 422, (60, 151) | 4.1·10⁵ / 8.0·10⁵ | 1.6·10¹⁴ ≈ 2.7 min | 1.3·10¹² ≈ 1.3 s | 1.3·10¹⁴ ≈ 2.1 min | photons 3.1 GiB |
-| albion-like frames, 10⁶ of them | as albion | 5.5·10¹⁵ ≈ 1.5 h | 2.2·10¹⁴ ≈ 3.7 min | 2.6·10¹³ ≈ 26 s | photons 527 GiB, P 12 GiB |
-| lysozyme-like frames, 10⁶ of them | as lysozyme | 1.6·10¹⁷ ≈ 46 h | 1.3·10¹⁵ ≈ 21 min | 1.3·10¹⁴ ≈ 2.1 min | photons 3.1 TiB, P 12 GiB |
-| 200 Å cell, 2 Å, order 4, 10⁶ frames | — | global only at low n | ≈ HEWL's if n_c and n_f scale together | 6.9·10¹⁵ ≈ 2 h: needs packet 10 | model 2 GB/volume |
+| [Lan] reproduction: 2.7·10⁵ frames, M_pix ≈ 10⁵, no symmetry, n = 40 | 3000 (assumed) | 2.6·10¹⁵ p·o ≈ 31 h | 1.3·10¹² ≈ 57 s | 1.7·10¹³ ≈ 6.3 min | < 10 GB |
+| albion as is: 1137 non-blank frames, 51 Å, I23, (n_c, n_f) = (39, 98) | 7.5·10⁴ / 1.4·10⁵ | 6.2·10¹² ≈ 4.5 min | 2.5·10¹¹ ≈ 11 s | 2.6·10¹³ ≈ 9.6 min | photons 0.6 GiB |
+| lysozyme_ssx_25keV as is: 1000 frames, HEWL, 422, (60, 151) | 4.1·10⁵ / 8.0·10⁵ | 1.6·10¹⁴ ≈ 1.9 h | 1.3·10¹² ≈ 57 s | 1.3·10¹⁴ ≈ 48 min | photons 3.1 GiB |
+| albion-like frames, 10⁶ of them | as albion | 5.5·10¹⁵ ≈ 2.8 d | 2.2·10¹⁴ ≈ 2.7 h | 2.6·10¹³ ≈ 9.6 min | photons 527 GiB, P 12 GiB |
+| lysozyme-like frames, 10⁶ of them | as lysozyme | 1.6·10¹⁷ ≈ 81 d | 1.3·10¹⁵ ≈ 16 h | 1.3·10¹⁴ ≈ 48 min | photons 3.1 TiB, P 12 GiB |
+| 200 Å cell, 2 Å, order 4, 10⁶ frames | — | global only at low n | ≈ HEWL's if n_c and n_f scale together | 6.9·10¹⁵ ≈ 43 h | model 2 GB/volume |
 
-The datasets in hand take seconds to minutes per iteration and fit one GH200 easily. At
-10⁶ frames the measured N is 14–80× the 10⁴ assumed before the census, almost all
-background. Storage is handled by streaming the compressed store
-([GPU kernels](#gpu-kernels), "Storage and streaming"): 160 GiB (albion-like) to
-0.9 TiB (lysozyme-like). Compute is the limit. For scale, [Lan]'s global stage was
-2.6·10¹⁵ p·o per iteration and ran on CPUs. albion-like frames at 10⁶ need 5.5·10¹⁵
-(1.5 h per iteration on one GH200), lysozyme-like 1.6·10¹⁷ (46 h). [L&E]'s
-coarse-to-fine schedule cuts the global stage without any orientation information. Run
-it on a frame subset at a lower resolution, then the local stage on every frame. With
-10⁵ frames at 4 Å, a global iteration takes 2.5 min (albion-like) or 65 min
-(lysozyme-like). The local stage on all 10⁶ frames takes 3.7 or 21 min per iteration.
+The full-detector column assumes every orientation is scored. The denominator adds
+about 74% of the S_j time if every orientation has exposure. Restricted searches
+reduce S_j to the union of searched orientations, and the denominator only visits
+orientations with positive exposure. A complete fine-grid sweep is expensive even
+on the datasets in hand. At 10⁶ frames the packed photon payload is estimated at
+160 GiB for albion-like frames or 0.9 TiB for lysozyme-like frames. The latter exceeds
+one GH200's LPDDR and needs larger host storage or sharding. For scoring, a 10⁵-frame
+global subset at 4 Å projects to about 1.8 h for albion-like frames or 47 h for
+lysozyme-like frames, using the census's reduced-resolution work. Candidate-restricted
+searches and periodic rescans determine the actual cost.
 
 ## Machine: one GH200, two or many
 
 - **Start on one GH200** (this machine), planning for its whole GPU: 96 GB HBM
   (Decision 6; the 8 GiB free during packet 0 was other users' temporary load). The
-  datasets in hand fit in HBM outright. Larger photon stores stream from the LPDDR5X or
-  NVMe ([GPU kernels](#gpu-kernels)). Only a very large cell's dense model outgrows one
-  GPU, which packet 10's lattice-sparse model handles.
+  detector and dense grids for the datasets in hand fit in HBM. Photon tiles stream
+  from LPDDR5X. Collections beyond LPDDR capacity need sharding or an on-disk reader.
+  Packet 10's lattice-sparse model is intended to reduce the expensive fine-grid sweeps.
 - **A second GH200 helps only with wall time.** Frame sharding gives close to 2×, and
   NVLink is not needed (one model-sized all-reduce per iteration). The goal is "as fast
   as possible, and scales when needed" (decided 2026-12-07), so multi-rank (packet 8) is
@@ -405,7 +387,7 @@ it on a frame subset at a lower resolution, then the local stage on every frame.
 | **2. Rotation sampling** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-2-rotation-sampling-2026-12-07); exact zones for groups without 4- or 6-fold axes only) | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. Candidate orientations per frame: candidate peaks matched against the lattice, with a calibrated local-refinement pass (needs packet 1's peaks). | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. On albion's DIALS-indexed frames, the fraction whose DIALS orientation (modulo the Laue group) lies within δθ of a candidate, and the candidates per frame, recorded against r_p. |
 | **3. Scalar reference EMC + synthetic generator** ([parity record](quicken-emc-parity.md#packet-3-scalar-reference-and-synthetic-generator)) | CPU (rayon over frames), f32 with the shared software log/exp: score with the background term, per-frame scale by line search (alternating with W), sparse posterior with temperature β, lattice-restricted fused update with the expected photon split, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Expected-split update vs [Lan18]'s per-tomogram line search: map CC and weak-intensity bias recorded. Synthetic frames carry a radial background 10–100× the Bragg photons (as albion and [Lan18]). On a synthetic P4₃2₁2 crystal (an inexact zone), orientation recovery and map CC for frames whose true orientation lies within δθ of the zone boundary against the rest: if they differ, boundary weights get a Monte Carlo correction, then a sampling exact for 4-fold groups (cubochoric) is considered ([parity, packet 2](quicken-emc-parity.md#zone-weights-monte-carlo)). |
 | **4. Schedule and local updates** ([parity record](quicken-emc-parity.md#packet-4-schedule-and-local-updates)) | Resolution, n and β ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. High-signal synthetic frames from a random seed, with and without a β schedule: whether frames collapse onto too few orientations. |
-| **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
+| **5. GPU kernels** ([parity record](quicken-emc-parity.md#packet-5-gpu-kernels)) | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
 | **7. Outputs** | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
 | **8. Multi-rank** (later milestone) | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
@@ -420,13 +402,13 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
 - **Photons per frame** (measured by packet 0). [Lan] had 3000 per frame, with 90 %
   background. albion has 1.4·10⁵ non-zero pixels per frame to 2 Å, of which blank
   frames alone give 5.8·10⁴; lysozyme_ssx_25keV has 8·10⁵. The score's cost is linear
-  in N, so at 10⁶ frames a global iteration over every frame takes 1.5 h (albion-like)
-  to 46 h (lysozyme-like) on one GH200 (Budgets). Storage is streamed and does not
-  limit this. Mitigations, in order:
+  in N. At 10⁶ frames the unrestricted global score alone projects to 2.8 d for
+  albion-like frames or 81 d for lysozyme-like frames on one GH200 (Budgets).
+  Mitigations, in order:
   - a global stage on a frame subset at lower resolution, then the local stage on every
     frame ([L&E]'s coarse-to-fine; Budgets);
   - resolution and shell cuts for the global stages (albion at 4 Å instead of 3 Å:
-    1.5 h → 25 min per global iteration);
+    about 2.8 d → 18 h per global iteration at 10⁶ frames);
   - excluding the water-ring band from the global search;
   - **background out of the score.** Model the expected count as
     c_i(φ_k W(R_j q_i) + b_k B_i), with B_i the per-pixel background in the detector
@@ -461,7 +443,8 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
   - binned pixels for these two terms only (exact if peaks span several bins);
   - reusing S_j between late iterations, when W hardly changes;
   - the lattice-sparse model, where S_j is a sum over reflections near the Ewald sphere.
-  Packet 5 measures these, packet 10 implements the best.
+  Packet 5 measured the direct detector passes. Binning, reuse and reflection-driven
+  traversal remain candidates for reducing that cost.
 - **Non-isomorphism and partiality.** Per-frame cell variation smears high-resolution
   peaks in one model. Ewald-sphere point sampling of a voxel model approximates
   partiality. Watch it in packet 9's high-resolution CC½. A per-frame cell is out of

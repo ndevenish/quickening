@@ -69,7 +69,9 @@ def main() -> None:
     p.add_argument("--d-min", type=float, default=2.0)
     p.add_argument("--d-global", type=float, default=3.0)
     p.add_argument("--n-p", type=float, default=100.0, help="probable coarse samples per frame")
-    p.add_argument("--rate", type=float, default=1e12, help="assumed p·o per second")
+    p.add_argument("--rate", type=float, default=2.3e10, help="score p·o per second")
+    p.add_argument("--integral-rate", type=float, default=4.5e10, help="S_j pixels/s")
+    p.add_argument("--denominator-rate", type=float, default=6.1e10, help="denominator pixels/s")
     p.add_argument("--frames", type=float, default=1e6, help="M_data for the projection")
     a = p.parse_args()
 
@@ -155,25 +157,29 @@ def main() -> None:
     print(
         f"\nBudgets for M_data = {sci(a.frames)} non-blank frames like these "
         f"(N = {n_glob:.0f} entries to {dg} Å, {n_loc:.0f} to {dm} Å), |G| = {g}, "
-        f"n_g = {n_g}, (n_c, n_f) = ({n_c}, {n_f}), N_p = {a.n_p:.0f}, at {sci(a.rate)} p·o/s:\n"
+        f"n_g = {n_g}, (n_c, n_f) = ({n_c}, {n_f}), N_p = {a.n_p:.0f}.\n"
+        f"Rates: score {sci(a.rate)} p·o/s, S_j {sci(a.integral_rate)} pixels/s, "
+        f"denominator {sci(a.denominator_rate)} pixels/s.\n"
     )
     stages = [
-        ("global, n_g", a.frames * n_glob * mr_g),
-        ("local (n_c, n_f)", a.frames * n_loc * fine_per_frame),
-        ("full-detector S_j at n_g", mpix_g * mr_g),
-        ("full-detector S_j at n_f", mpix_m * mr_f),
+        ("global, n_g", a.frames * n_glob * mr_g, mr_g, a.rate, True),
+        ("local (n_c, n_f)", a.frames * n_loc * fine_per_frame,
+         f"{sci(fine_per_frame)} per frame", a.rate, True),
+        ("full-detector S_j at n_g", mpix_g * mr_g, mr_g, a.integral_rate, False),
+        ("full-detector S_j at n_f", mpix_m * mr_f, mr_f, a.integral_rate, False),
+        ("full-detector denominator at n_f (all exposed)",
+         mpix_m * mr_f, mr_f, a.denominator_rate, False),
     ]
     here = nb.sum()
     scale = here / a.frames
-    print(f"| Stage (per iteration) | M_rot | p·o | Time | At this dataset's {here} frames |")
+    print(f"| Stage (per iteration) | M_rot | Entry-orientation pairs | Time | At this dataset's {here} frames |")
     print("|---|---|---|---|---|")
-    mrots = [mr_g, f"{sci(fine_per_frame)} per frame", mr_g, mr_f]
-    for k, ((name, po), mr) in enumerate(zip(stages, mrots)):
+    for name, po, mr, rate, frame_dependent in stages:
         mr = mr if isinstance(mr, str) else sci(mr)
-        po_here = po * scale if k < 2 else po
+        po_here = po * scale if frame_dependent else po
         print(
-            f"| {name} | {mr} | {sci(po)} | {duration(po / a.rate)} "
-            f"| {sci(po_here)}, {duration(po_here / a.rate)} |"
+            f"| {name} | {mr} | {sci(po)} | {duration(po / rate)} "
+            f"| {sci(po_here)}, {duration(po_here / rate)} |"
         )
     photons_b = a.frames * (4 * n_loc + 2 * multi)
     p_b = a.frames * fine_per_frame * 8
