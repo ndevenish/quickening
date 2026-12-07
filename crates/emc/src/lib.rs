@@ -5,7 +5,7 @@
 //! ([`store`]) that [`extract`] fills. Packet 2: rotation sampling ([`sampling`]) in a
 //! fundamental zone of the Laue group ([`symmetry`]), and candidate orientations per
 //! frame ([`candidates`]). Packet 3 adds the [`reference`] iteration and
-//! [`synthetic`] data.
+//! [`synthetic`] data. Packet 4 adds the resumable [`schedule`].
 
 pub mod background;
 pub mod candidates;
@@ -17,6 +17,7 @@ pub mod quaternion;
 pub mod reference;
 pub mod rng;
 pub mod sampling;
+pub mod schedule;
 pub mod store;
 pub mod symmetry;
 pub mod synthetic;

@@ -1,0 +1,655 @@
+//! Checkpointable resolution and temperature schedule with hierarchical searches.
+
+use std::{collections::BTreeMap, path::Path};
+
+use quicken_h5io::hdf5::File;
+use serde::{Deserialize, Serialize};
+
+use crate::model::Model;
+use crate::quaternion::Quat;
+use crate::reference::{self, Diagnostics, FrameFit, Options, Update};
+use crate::sampling::{NearestIndex, Sampling, parents};
+use crate::store::{FrameStore, read_1d, write_1d};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Stage {
+    pub d_min: f64,
+    /// Coarsest through finest orders. A single order gives a global search.
+    pub orders: Vec<u32>,
+    /// Annealing levels in ascending order, each held until a plateau or the cap.
+    pub betas: Vec<f32>,
+    pub min_iterations: u32,
+    pub max_iterations: u32,
+    pub hold_scale: u32,
+    /// Compress once at the new resolution with the previous stage's fixed
+    /// posteriors and scales before this stage begins scoring.
+    #[serde(default)]
+    pub fixed_posterior_step: bool,
+    /// Uniform draws for the Voronoi volumes of inexact zones (0 uses the
+    /// original quadrature weights).
+    #[serde(default)]
+    pub monte_carlo_weights: usize,
+    /// Period in iterations for restarting the local search from a global coarse
+    /// scan. Zero disables periodic rescans.
+    pub rescan_every: u32,
+    pub map_tolerance: f64,
+    pub information_tolerance: f64,
+    /// Advance to the next orientation order on small relative likelihood gain.
+    pub likelihood_tolerance: f64,
+}
+
+impl Stage {
+    fn sampling(&self, n: u32, group: &[Quat]) -> Sampling {
+        let mut sampling = Sampling::zone(n, group);
+        sampling.calibrate_weights(self.monte_carlo_weights, 0xabc);
+        sampling
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Schedule {
+    pub epsilon: f32,
+    pub stages: Vec<Stage>,
+}
+
+/// Candidate indices use the Hilbert order of this sampling order and the
+/// model's fundamental zone. A frame with an empty list joins after bootstrap.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Candidates {
+    pub order: u32,
+    pub indices: Vec<Vec<u32>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Record {
+    pub stage: usize,
+    pub iteration: u32,
+    pub beta: f32,
+    pub diagnostics: Diagnostics,
+    pub fixed_posterior_change: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Progress {
+    schedule: Schedule,
+    candidates: Option<Candidates>,
+    fits: Vec<FrameFit>,
+    images: Vec<u32>,
+    stage: usize,
+    iteration: u32,
+    temperature: usize,
+    temperature_iterations: u32,
+    bootstrapping: bool,
+    history: Vec<Record>,
+}
+
+#[derive(Debug)]
+pub struct Reconstruction {
+    pub model: Model,
+    progress: Progress,
+    levels: Option<Levels>,
+}
+
+#[derive(Debug)]
+struct Levels {
+    samples: Vec<Sampling>,
+    parents: Vec<Vec<u32>>,
+    children: Vec<Vec<Vec<u32>>>,
+    candidates: Option<Vec<Vec<u32>>>,
+}
+
+impl Levels {
+    fn new(model: &Model, stage: &Stage, candidates: Option<&Candidates>) -> Result<Self, String> {
+        let samples: Vec<_> = stage
+            .orders
+            .iter()
+            .map(|&n| stage.sampling(n, &model.group))
+            .collect();
+        let parents: Vec<_> = samples
+            .windows(2)
+            .map(|s| parents(&s[1], &s[0]).ok_or("a fine sample has no coarse parent"))
+            .collect::<Result<_, _>>()?;
+        let children = parents
+            .iter()
+            .zip(&samples)
+            .map(|(map, sample)| {
+                let mut children = vec![Vec::new(); sample.len()];
+                for (j, &i) in map.iter().enumerate() {
+                    children[i as usize].push(j as u32);
+                }
+                children
+            })
+            .collect();
+        let candidates = candidates
+            .map(|c| {
+                let source = Sampling::zone(c.order, &model.group);
+                let target = NearestIndex::new(&samples[0]);
+                c.indices
+                    .iter()
+                    .map(|row| {
+                        let mut projected = Vec::with_capacity(row.len());
+                        for &j in row {
+                            let &q = source
+                                .quats
+                                .get(j as usize)
+                                .ok_or("candidate index out of range")?;
+                            let (i, _) =
+                                target.nearest(q).ok_or("candidate has no coarse sample")?;
+                            projected.push(i);
+                        }
+                        projected.sort_unstable();
+                        projected.dedup();
+                        Ok(projected)
+                    })
+                    .collect::<Result<_, String>>()
+            })
+            .transpose()?;
+        Ok(Self {
+            samples,
+            parents,
+            children,
+            candidates,
+        })
+    }
+
+    fn children_of(&self, level: usize, fit: &FrameFit) -> Vec<u32> {
+        let mut next: Vec<_> = fit
+            .posterior
+            .iter()
+            .flat_map(|p| self.children[level][p.orientation as usize].iter().copied())
+            .collect();
+        next.sort_unstable();
+        next
+    }
+
+    fn ancestors(&self, orientations: &[u32]) -> Vec<u32> {
+        let mut row: Vec<_> = orientations
+            .iter()
+            .map(|&orientation| {
+                self.parents
+                    .iter()
+                    .rev()
+                    .fold(orientation, |j, parent| parent[j as usize])
+            })
+            .collect();
+        row.sort_unstable();
+        row.dedup();
+        row
+    }
+}
+
+impl Reconstruction {
+    pub fn new(
+        model: Model,
+        store: &FrameStore,
+        schedule: Schedule,
+        candidates: Option<Candidates>,
+    ) -> Result<Self, String> {
+        validate(&model, &schedule, store)?;
+        if candidates
+            .as_ref()
+            .is_some_and(|c| c.order == 0 || c.indices.len() != store.frames.len())
+        {
+            return Err("invalid candidate sampling or frame count".into());
+        }
+        let bootstrapping = candidates.as_ref().is_some_and(|c| {
+            c.indices.iter().any(Vec::is_empty) && c.indices.iter().any(|r| !r.is_empty())
+        });
+        Ok(Self {
+            model,
+            levels: None,
+            progress: Progress {
+                schedule,
+                candidates,
+                bootstrapping,
+                fits: store.frames.iter().map(FrameFit::initial).collect(),
+                images: store.frames.iter().map(|f| f.image).collect(),
+                stage: 0,
+                iteration: 0,
+                temperature: 0,
+                temperature_iterations: 0,
+                history: Vec::new(),
+            },
+        })
+    }
+
+    pub fn fits(&self) -> &[FrameFit] {
+        &self.progress.fits
+    }
+
+    pub fn history(&self) -> &[Record] {
+        &self.progress.history
+    }
+
+    /// Extend a running or completed reconstruction at the allocated grid resolution.
+    pub fn extend(&mut self, store: &FrameStore, stages: Vec<Stage>) -> Result<(), String> {
+        let mut schedule = self.progress.schedule.clone();
+        schedule.stages.extend(stages);
+        validate(&self.model, &schedule, store)?;
+        self.progress.schedule = schedule;
+        Ok(())
+    }
+
+    /// Sampling of the most recently recorded posteriors, including after a stage
+    /// transition or a reload.
+    pub fn posterior_sampling(&self) -> Option<Sampling> {
+        let record = self.progress.history.last()?;
+        let stage = &self.progress.schedule.stages[record.stage];
+        Some(stage.sampling(*stage.orders.last()?, &self.model.group))
+    }
+
+    /// Execute one iteration. Returns false once the schedule is finished.
+    pub fn step(&mut self, store: &FrameStore) -> Result<bool, String> {
+        let p = &mut self.progress;
+        let Some(stage) = p.schedule.stages.get(p.stage) else {
+            return Ok(false);
+        };
+        if !p
+            .images
+            .iter()
+            .copied()
+            .eq(store.frames.iter().map(|f| f.image))
+        {
+            return Err("checkpoint and store frame IDs differ".into());
+        }
+        if self.levels.is_none() {
+            let candidates = if p.stage == 0 {
+                p.candidates.as_ref()
+            } else {
+                None
+            };
+            self.levels = Some(Levels::new(&self.model, stage, candidates)?);
+        }
+        let levels = self.levels.as_ref().unwrap();
+        let rescan = stage.rescan_every != 0
+            && p.iteration > 0
+            && p.iteration.is_multiple_of(stage.rescan_every);
+        let final_level = levels.samples.last().unwrap();
+        let previous = if p.iteration == 0
+            && p.stage > 0
+            && (levels.samples.len() > 1 || stage.fixed_posterior_step)
+        {
+            let previous = &p.schedule.stages[p.stage - 1];
+            Some(Sampling::zone(
+                *previous.orders.last().unwrap(),
+                &self.model.group,
+            ))
+        } else {
+            None
+        };
+        let incumbent = if let Some(old) = previous.as_ref().filter(|_| levels.samples.len() > 1) {
+            let index = NearestIndex::new(final_level);
+            p.fits
+                .iter()
+                .map(|fit| {
+                    fit.posterior
+                        .iter()
+                        .filter_map(|entry| {
+                            index
+                                .nearest(old.quats[entry.orientation as usize])
+                                .map(|(j, _)| j)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        } else {
+            p.fits
+                .iter()
+                .map(|fit| fit.posterior.iter().map(|p| p.orientation).collect())
+                .collect()
+        };
+        let mut searches: Vec<_> = p
+            .fits
+            .iter()
+            .enumerate()
+            .map(|(k, _)| {
+                if let Some(c) = &levels.candidates {
+                    let row = &c[k];
+                    return if p.bootstrapping && row.is_empty() {
+                        None
+                    } else if rescan && !p.bootstrapping && p.iteration > 0 {
+                        Some(Vec::new())
+                    } else {
+                        Some(row.clone())
+                    };
+                }
+                Some(if !rescan && levels.samples.len() > 1 {
+                    levels.ancestors(&incumbent[k])
+                } else {
+                    Vec::new()
+                })
+            })
+            .collect();
+        let beta = stage.betas[p.temperature];
+        let options = Options {
+            beta,
+            d_min: stage.d_min,
+            epsilon: p.schedule.epsilon,
+            fit_scale: p.iteration >= stage.hold_scale,
+            update: Update::ExpectedSplit,
+        };
+        let fixed_posterior_change = if stage.fixed_posterior_step {
+            previous
+                .as_ref()
+                .map(|sampling| {
+                    reference::compress(&mut self.model, store, sampling, &p.fits, stage.d_min)
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let mut fit = p.fits.clone();
+        let mut scored_pairs = 0;
+        let mut photon_orientation_pairs = 0;
+        for (level, sampling) in levels.samples.iter().enumerate().take(levels.parents.len()) {
+            let d = reference::evaluate(
+                &mut self.model,
+                store,
+                sampling,
+                &mut fit,
+                &searches,
+                options,
+            )?;
+            scored_pairs += d.scored_pairs;
+            photon_orientation_pairs += d.photon_orientation_pairs;
+            for (search, fit) in searches.iter_mut().zip(&fit) {
+                if search.is_some() {
+                    *search = Some(levels.children_of(level, fit));
+                }
+            }
+        }
+        if levels.samples.len() > 1 {
+            // A coarse sample can score poorly even when one of its fine
+            // children scores well. Always recheck retained fine hypotheses.
+            for (row, previous) in searches.iter_mut().zip(incumbent) {
+                if let Some(row) = row {
+                    row.extend(previous);
+                    row.sort_unstable();
+                    row.dedup();
+                }
+            }
+        }
+        let mut diagnostics = reference::iterate(
+            &mut self.model,
+            store,
+            final_level,
+            &mut fit,
+            &searches,
+            options,
+        )?;
+        diagnostics.scored_pairs += scored_pairs;
+        diagnostics.photon_orientation_pairs += photon_orientation_pairs;
+        let previous = p
+            .history
+            .last()
+            .filter(|r| r.stage == p.stage && r.beta == beta && p.temperature_iterations > 0);
+        let plateau = previous.is_some_and(|r| {
+            (diagnostics.information - r.diagnostics.information).abs()
+                <= stage.information_tolerance
+        });
+        let stable = plateau && diagnostics.relative_change <= stage.map_tolerance;
+        let next_order = p
+            .schedule
+            .stages
+            .get(p.stage + 1)
+            .is_some_and(|next| next.orders.last() > stage.orders.last());
+        let small_gain = next_order
+            && previous.is_some_and(|r| {
+                let old = r.diagnostics.log_likelihood;
+                (diagnostics.log_likelihood - old).abs() <= stage.likelihood_tolerance * old.abs()
+            });
+        p.fits = fit;
+        p.history.push(Record {
+            stage: p.stage,
+            iteration: p.iteration,
+            beta,
+            diagnostics,
+            fixed_posterior_change,
+        });
+        p.iteration += 1;
+        p.temperature_iterations += 1;
+        let capped = p.temperature_iterations >= stage.max_iterations;
+        if p.temperature_iterations >= stage.min_iterations
+            && (capped || stable || plateau && p.temperature + 1 < stage.betas.len() || small_gain)
+        {
+            p.temperature_iterations = 0;
+            if p.temperature + 1 < stage.betas.len() {
+                p.temperature += 1;
+            } else if p.bootstrapping {
+                p.bootstrapping = false;
+            } else {
+                p.stage += 1;
+                p.iteration = 0;
+                p.temperature = 0;
+                self.levels = None;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Atomically replace an HDF5 checkpoint with the current grid and progress.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let metadata = Checkpoint {
+            version: 1,
+            cell: self.model.cell,
+            d_min: self.model.d_min,
+            radius: self.model.radius,
+            sigma: self.model.sigma,
+            group: self.model.group.clone(),
+            progress: &self.progress,
+        };
+        let name = path
+            .file_name()
+            .ok_or("checkpoint needs a filename")?
+            .to_string_lossy();
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".{name}.{}.{id}.tmp", std::process::id()));
+        let file = File::create_excl(&temp).map_err(|e| e.to_string())?;
+        let result = (|| {
+            let root = file.group("/").map_err(|e| e.to_string())?;
+            write_1d(
+                &root,
+                "state_json",
+                &serde_json::to_vec(&metadata).map_err(|e| e.to_string())?,
+            )?;
+            write_1d(&root, "model", self.model.values())?;
+            drop(root);
+            file.close().map_err(|e| e.to_string())?;
+            std::fs::rename(&temp, path).map_err(|e| e.to_string())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+        result
+    }
+
+    pub fn load(path: &Path, store: &FrameStore) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        let root = file.group("/").map_err(|e| e.to_string())?;
+        let meta: Checkpoint<Progress> =
+            serde_json::from_slice(&read_1d::<u8>(&root, "state_json")?)
+                .map_err(|e| e.to_string())?;
+        if meta.version != 1 {
+            return Err("unsupported EMC checkpoint version".into());
+        }
+        let mut model = Model::gaussian(
+            meta.cell,
+            meta.d_min,
+            meta.radius,
+            meta.sigma,
+            &meta.group,
+            0,
+            &BTreeMap::new(),
+        )?;
+        let values: Vec<f32> = read_1d(&root, "model")?;
+        if values.len() != model.values.len() || values.iter().any(|x| !x.is_finite() || *x < 0.) {
+            return Err("invalid checkpoint grid".into());
+        }
+        model.values = values;
+        validate(&model, &meta.progress.schedule, store)?;
+        if !meta
+            .progress
+            .images
+            .iter()
+            .copied()
+            .eq(store.frames.iter().map(|f| f.image))
+            || meta.progress.fits.len() != store.frames.len()
+            || meta.progress.stage > meta.progress.schedule.stages.len()
+        {
+            return Err("checkpoint and store or schedule differ".into());
+        }
+        Ok(Self {
+            model,
+            progress: meta.progress,
+            levels: None,
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Checkpoint<P> {
+    version: u32,
+    cell: [f64; 6],
+    d_min: f64,
+    radius: f64,
+    sigma: f64,
+    group: Vec<Quat>,
+    progress: P,
+}
+
+fn validate(model: &Model, schedule: &Schedule, store: &FrameStore) -> Result<(), String> {
+    if schedule.stages.is_empty()
+        || store.frames.is_empty()
+        || !(0. < schedule.epsilon && schedule.epsilon <= 1.)
+    {
+        return Err("schedule requires stages, frames and posterior epsilon in (0, 1]".into());
+    }
+    for stage in &schedule.stages {
+        if store.info.d_min.is_some_and(|d| stage.d_min < d) {
+            return Err("EMC stage resolution exceeds the frame store cutoff".into());
+        }
+        if !stage.d_min.is_finite()
+            || stage.d_min < model.d_min
+            || store.table.prefix_for(stage.d_min) == 0
+            || stage.orders.is_empty()
+            || stage.orders[0] == 0
+            || stage.orders.windows(2).any(|w| w[0] >= w[1])
+            || stage.betas.is_empty()
+            || stage.betas.iter().any(|&b| !(0. < b && b <= 1.))
+            || stage.betas.windows(2).any(|w| w[0] >= w[1])
+            || stage.min_iterations == 0
+            || stage.max_iterations < stage.min_iterations
+            || [
+                stage.map_tolerance,
+                stage.information_tolerance,
+                stage.likelihood_tolerance,
+            ]
+            .iter()
+            .any(|&v| !v.is_finite() || v < 0.)
+        {
+            return Err("invalid EMC stage".into());
+        }
+    }
+    if schedule.stages[0].fixed_posterior_step {
+        return Err("a fixed posterior step needs a previous stage".into());
+    }
+    if schedule.stages.windows(2).any(|w| w[0].d_min < w[1].d_min) {
+        return Err("schedule must run in ascending resolution".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detector::DetectorTable;
+    use crate::quaternion::IDENTITY;
+    use crate::synthetic::{self, Settings};
+
+    #[test]
+    fn resume_repeats_hierarchical_trajectory() {
+        let model = Model::gaussian(
+            [10., 11., 12., 90., 90., 90.],
+            4.,
+            0.032,
+            0.015,
+            &[IDENTITY],
+            7,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let table = DetectorTable::from_parts(
+            [0., 0., 1.],
+            [3, 1],
+            vec![0, 1, 2],
+            vec![[0.1, 0., 0.], [0., 0.18, 0.], [0., 0., 0.24]],
+            vec![0.8, 0.9, 1.],
+        )
+        .unwrap();
+        let data = synthetic::generate(
+            &model,
+            table,
+            Settings {
+                frames: 4,
+                seed: 1,
+                background_ratio: 20.,
+                scale: 20.,
+                scale_variation: 0.1,
+            },
+            Some(&[IDENTITY; 4]),
+        )
+        .unwrap();
+        let stage = Stage {
+            d_min: 4.2,
+            orders: vec![1],
+            betas: vec![0.2, 1.],
+            min_iterations: 1,
+            max_iterations: 1,
+            hold_scale: 1,
+            fixed_posterior_step: false,
+            monte_carlo_weights: 0,
+            rescan_every: 1,
+            map_tolerance: 0.,
+            information_tolerance: 0.,
+            likelihood_tolerance: 0.,
+        };
+        let fine = Stage {
+            d_min: 4.,
+            orders: vec![1, 2, 3],
+            betas: vec![1.],
+            max_iterations: 4,
+            map_tolerance: f64::MAX,
+            information_tolerance: f64::MAX,
+            fixed_posterior_step: true,
+            ..stage.clone()
+        };
+        let schedule = Schedule {
+            epsilon: 1e-3,
+            stages: vec![stage, fine],
+        };
+        let candidates = Candidates {
+            order: 1,
+            indices: vec![vec![0], vec![], vec![0], vec![]],
+        };
+        let mut original =
+            Reconstruction::new(model, &data.store, schedule, Some(candidates)).unwrap();
+        assert!(original.step(&data.store).unwrap());
+        assert!(original.fits()[1].posterior.is_empty());
+        let file =
+            std::env::temp_dir().join(format!("quicken-emc-state-{}.h5", std::process::id()));
+        original.save(&file).unwrap();
+        let mut resumed = Reconstruction::load(&file, &data.store).unwrap();
+        while original.step(&data.store).unwrap() {
+            assert!(resumed.step(&data.store).unwrap());
+            assert_eq!(original.model.values(), resumed.model.values());
+            assert_eq!(original.fits(), resumed.fits());
+        }
+        assert!(!resumed.step(&data.store).unwrap());
+        assert_eq!(resumed.history().len(), 5);
+        assert!(resumed.history()[3].fixed_posterior_change.is_some());
+        assert!(resumed.fits().iter().all(|f| !f.posterior.is_empty()));
+        std::fs::remove_file(file).unwrap();
+    }
+}

@@ -425,3 +425,19 @@ NaN for no limit), `epsilon` (the background outlier tail probability),
   `/frames/peak_offset`. `xy` (f64, P × 2: count-weighted centroid in pixels), `q`
   (f64, P × 3: s1 − s0 at the centroid), `counts` (u32), `excess` (f64: counts above
   the background), `pixels` (u16).
+
+
+## 9. EMC reconstruction checkpoint (`quicken-emc`)
+
+The CPU reference writes two root datasets in an HDF5 checkpoint.
+
+| Dataset | Type | Contents |
+|---|---|---|
+| `/model` | f32 | Dense reciprocal-space grid, x fastest, centred at the middle voxel |
+| `/state_json` | u8 | UTF-8 JSON with format version, cell, grid resolution, patch radius and Gaussian width, Laue rotations, schedule, candidates, frame IDs, scales, sparse posteriors, schedule position and diagnostics |
+
+Version 1 rebuilds the lattice mask from the saved model parameters. Posterior
+indices address the 600-cell sampling in Hilbert order at the most recently
+recorded stage. Resume with the same sparse frame store and frame order. Each
+save closes a temporary file in the destination directory before replacing the
+checkpoint.

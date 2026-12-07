@@ -525,3 +525,79 @@ leaves recovery unchanged. It adjusts prior volumes while the sample positions
 stay fixed. The continuous-orientation results remain below the 95% recovery
 and 0.95 map CC demonstrated by the on-grid P1 fixture. These measurements
 support retaining the 600-cell sampling for the next packet.
+
+## Packet 4: schedule and local updates
+
+The reference accepts stages with decreasing d, increasing sampling orders
+within a hierarchy, and configurable β values. It checks an orientation
+information plateau and relative ΔW for convergence, with a likelihood-gain
+criterion before increasing the order. It can compress once at a finer
+resolution using the previous stage's frozen posteriors and scales. The local
+search periodically starts from a coarse global rescan and carries retained
+fine hypotheses forward. With spot-matched candidates, candidate-free frames
+join a full search after the initial bootstrap.
+
+With the same P1 data and 40 scoring iterations, the local run used a 4.6 Å
+global bootstrap and a 4 Å stage with a fixed-posterior compression followed
+by the order 1 → 2 hierarchy. The table compares the final models with a fresh
+full search at 4 Å and β = 1, using each model's fitted scales. The likelihood
+is relative to background only and includes the quadrature prior.
+
+| Run | Photon–orientation pairs | Wall time (s) | MAP samples occupied at first / final iteration | Map CC | Full log likelihood |
+|---|---:|---:|---:|---:|---:|
+| Full (L&E eq. 10), β = 1 | 980,582,400 | 5.186 | 85 / 86 | 0.96831 | 671,953.455 |
+| Full, β = 0.0001 → 0.01 → 1 | 980,582,400 | 5.251 | 85 / 86 | 0.96956 | 671,897.632 |
+| Local, β = 1 | 107,095,200 | 2.705 | — / 86 | 0.96677 | 671,959.486 |
+
+Local scoring did 9.16× less work and took 1.92× less wall time, including the
+coarse rescans, fixed-posterior compression and other full-detector passes.
+The likelihood gap was 0.00090% and the map CC difference was 0.00154.
+Both global runs occupied at least 83 MAP samples in every iteration, with
+86 distinct orientation samples in the truth. There was no collapse on this
+high-signal fixture. The continuous tetragonal run had a 0.566%
+likelihood gap and CC 0.87739 for local versus 0.87475 for full search.
+
+On the continuously rotated P1 fixture at order 6, the unannealed full search
+recovered 87/96 orientations with CC 0.88746. The hierarchy used 12.93× fewer scoring pairs, with map CC 0.86790 and a 2.599%
+likelihood gap. Continuous P1 data at these orders fall short of the
+on-grid acceptance results.
+
+### CPU reference from a frame store
+
+The `emc_reconstruct` example runs packet-1 stores through these stages, writes
+one JSON diagnostics record per iteration, and checkpoints in HDF5
+([format](formats.md#9-emc-reconstruction-checkpoint-quicken-emc)). A config
+for the default P1 fixture is shown below. For extracted real frames,
+`candidate_order` optionally runs packet-2 candidate matching at that order.
+Precomputed candidates can instead be supplied as `candidates` with
+`order` and `indices` arrays in frame-store order.
+
+```json
+{
+  "cell": [12, 14, 16, 81, 97, 108],
+  "space_group": "P1",
+  "radius": 0.035,
+  "sigma": 0.017,
+  "seed": 11,
+  "schedule": {
+    "epsilon": 0.001,
+    "stages": [
+      {"d_min": 4.6, "orders": [2], "betas": [0.01, 1.0],
+       "min_iterations": 1, "max_iterations": 2, "hold_scale": 1, "rescan_every": 0,
+       "map_tolerance": 0.005, "information_tolerance": 0.005, "likelihood_tolerance": 0.01},
+      {"d_min": 4.0, "orders": [1, 2], "betas": [1.0], "fixed_posterior_step": true,
+       "min_iterations": 2, "max_iterations": 5, "hold_scale": 0, "rescan_every": 3,
+       "map_tolerance": 0.005, "information_tolerance": 0.005, "likelihood_tolerance": 0.01}
+    ]
+  }
+}
+```
+
+```sh
+cargo run --release -p quicken-emc --example emc_reconstruct -- frames.h5 state.h5 config.json
+cargo run --release -p quicken-emc --example emc_reconstruct -- frames.h5 state.h5
+```
+
+The checkpoint regression test resumes during candidate bootstrap and compares
+every subsequent grid and sparse posterior with the uninterrupted trajectory
+through a three-level hierarchy.
