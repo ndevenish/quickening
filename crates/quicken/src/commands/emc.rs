@@ -6,7 +6,7 @@ use quicken_emc::{
     candidates::{CandidateParams, Matcher},
     extract::{self, ExtractParams},
     oriented,
-    output::{self, Window},
+    output::{self, MapOptions, Window},
     prior::{PriorMode, Priors, indexed_orientations},
     sampling::Sampling,
     schedule::{Candidates, Reconstruction, Schedule, Stage},
@@ -311,22 +311,15 @@ fn write_outputs(
             &sampling,
             &fits,
             group,
-            d_min,
-            window,
-            params.output.shells,
+            MapOptions {
+                d_min,
+                window,
+                shells: params.output.shells,
+            },
         )?)
     } else {
         None
     };
-    if let (Some(path), Some(map)) = (&params.output.mtz, &map) {
-        let wavelength = source
-            .experiments
-            .first()
-            .and_then(|e| source.beam(e))
-            .ok_or("source experiments have no beam")?
-            .wavelength;
-        output::write_mtz(path, &run.model, group, wavelength, &map.reflections)?;
-    }
     if let Some(path) = &params.output.diagnostics {
         let map = map.as_ref().unwrap();
         let diagnostics = serde_json::json!({
@@ -340,6 +333,15 @@ fn write_outputs(
         let mut writer = BufWriter::new(file);
         serde_json::to_writer_pretty(&mut writer, &diagnostics).map_err(|e| e.to_string())?;
         std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+    }
+    if let (Some(path), Some(map)) = (&params.output.mtz, &map) {
+        let wavelength = source
+            .experiments
+            .first()
+            .and_then(|e| source.beam(e))
+            .ok_or("source experiments have no beam")?
+            .wavelength;
+        output::write_mtz(path, &run.model, group, wavelength, &map.reflections)?;
     }
     Ok(())
 }

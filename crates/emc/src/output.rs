@@ -214,7 +214,7 @@ impl<'a> FixedMap<'a> {
                     self.model
                         .stencil(rotated.map(|v| sign * v))
                         .into_iter()
-                        .filter(|&(i, w)| w > 0. && self.denominator[i] > 0.)
+                        .filter(|&(i, w)| w > 1e-6 && self.denominator[i] > 0.)
                         .map(|(i, w)| (i, f64::from(w))),
                 );
             }
@@ -298,7 +298,8 @@ fn photon_variances(
                     .model
                     .stencil(mat_vec(rotation, problem.store.table.q[i]));
                 let signal = fit.scale * gather(&problem.model.values, &stencil);
-                let derivative = f64::from(p.probability * (fit.scale / (background + signal)));
+                let derivative =
+                    f64::from(p.probability) * f64::from(fit.scale / (background + signal));
                 for (j, w) in stencil.into_iter().filter(|&(_, w)| w > 0.) {
                     if let Some(entries) = adjoint.get(&j) {
                         for &(row, coefficient) in entries {
@@ -321,6 +322,13 @@ fn photon_variances(
     variances
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MapOptions {
+    pub d_min: f64,
+    pub window: Window,
+    pub shells: usize,
+}
+
 /// Reconstruct the full map and two half maps from the same starting model,
 /// with converged orientation posteriors and scales frozen.
 pub fn integrate_fixed(
@@ -329,10 +337,13 @@ pub fn integrate_fixed(
     sampling: &Sampling,
     fits: &[FrameFit],
     group: &SpaceGroup,
-    d_min: f64,
-    window: Window,
-    shells: usize,
+    options: MapOptions,
 ) -> Result<MapOutput, String> {
+    let MapOptions {
+        d_min,
+        window,
+        shells,
+    } = options;
     if shells == 0 {
         return Err("use at least one resolution shell".into());
     }
@@ -461,4 +472,74 @@ pub fn write_mtz(
     }
     .write_to_file(path)
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        background::RadialBins,
+        detector::DetectorTable,
+        quaternion::IDENTITY,
+        reference::Posterior,
+        store::{SparseFrame, StoreInfo},
+    };
+
+    #[test]
+    fn shot_noise_combines_reused_photons_before_squaring() {
+        let model = Model::gaussian(
+            [10., 10., 10., 90., 90., 90.],
+            4.,
+            0.03,
+            0.015,
+            &[IDENTITY],
+            7,
+            &BTreeMap::from([([1, 0, 0], 1.), ([-1, 0, 0], 1.)]),
+        )
+        .unwrap();
+        let q = [0.1, 0., 0.];
+        let table =
+            DetectorTable::from_parts([0., 0., 1.], [1, 1], vec![0], vec![q], vec![1.]).unwrap();
+        let store = FrameStore {
+            bins: RadialBins::uniform(&table, 1),
+            table,
+            frames: vec![SparseFrame {
+                multi: vec![0],
+                multi_count: vec![9],
+                background: vec![1.],
+                ..SparseFrame::default()
+            }],
+            info: StoreInfo {
+                source: String::new(),
+                data: String::new(),
+                d_min: None,
+                d_max: None,
+                epsilon: 1e-5,
+                peak_min_pixels: 2,
+                peak_max_pixels: 200,
+            },
+        };
+        let mut sampling = Sampling::full(1);
+        sampling.quats[..2].fill(IDENTITY);
+        let problem = Problem::fixed(&model, &store, &sampling, 4.).unwrap();
+        let fits = [FrameFit {
+            scale: 2.,
+            posterior: vec![
+                Posterior {
+                    orientation: 0,
+                    probability: 0.25,
+                },
+                Posterior {
+                    orientation: 1,
+                    probability: 0.75,
+                },
+            ],
+        }];
+        let (voxel, weight) = model.stencil(q)[0];
+        assert_eq!(weight, 1.);
+        let adjoint = HashMap::from([(voxel, vec![(0, 1.)])]);
+        let result = photon_variances(&problem, &fits, &adjoint, 1);
+        let expected = 9. * f64::from(2. / (1. + 2. * model.sample(q))).powi(2);
+        assert!((result[0] - expected).abs() < 1e-12);
+    }
 }
