@@ -67,7 +67,7 @@ impl RadialBins {
 }
 
 /// P(X ≥ k) for X ~ Poisson(λ), summed from k upwards.
-fn poisson_tail(k: u32, lambda: f64) -> f64 {
+pub(crate) fn poisson_tail(k: u32, lambda: f64) -> f64 {
     if k == 0 {
         return 1.0;
     }

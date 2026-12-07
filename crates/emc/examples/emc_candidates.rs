@@ -2,7 +2,8 @@
 //! (docs/quicken-emc-plan.md, packet 2).
 //!
 //!   emc_candidates --cell a,b,c,al,be,ga --space-group SG [--n 70] [--r-p 0.005,...]
-//!                  [--min-matches 3] [--d-peaks 4] [--screen TABLE]
+//!                  [--min-matches 3] [--kappa K] [--false-rate F] [--d-peaks 4]
+//!                  [--screen TABLE]
 //!                  <frames.h5> <indexed.expt>
 //!
 //! Samples the Laue group's fundamental zone at order n, matches every frame's
@@ -13,7 +14,11 @@
 //! - candidates per frame, on indexed and on the other frames, and with `--screen`
 //!   (a `quicken screen` table) the other frames' fraction with any candidate by class:
 //!   hit (≥ 30 spots), weak (1–29) and blank (0);
-//! - the peaks that match at DIALS' own orientation (the r_p needed without sampling).
+//! - the peaks that match at DIALS' own orientation (the r_p needed without sampling);
+//! - the match count each frame needed (with `--false-rate`, set per frame from the
+//!   chance-match rate) and the expected chance matches μ.
+//!
+//! `--kappa K` widens each peak's radius by K·δθ·|q|.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,7 +35,7 @@ use rayon::prelude::*;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: emc_candidates --cell a,b,c,al,be,ga --space-group SG [--n 70] [--r-p R,...] [--min-matches 3] [--d-peaks 4] [--screen TABLE] <frames.h5> <indexed.expt>"
+        "usage: emc_candidates --cell a,b,c,al,be,ga --space-group SG [--n 70] [--r-p R,...] [--min-matches 3] [--kappa K] [--false-rate F] [--d-peaks 4] [--screen TABLE] <frames.h5> <indexed.expt>"
     );
     std::process::exit(2)
 }
@@ -58,6 +63,8 @@ fn run() -> Result<(), String> {
     let mut min_matches = 3;
     let mut d_peaks = 4.0;
     let mut screen: Option<PathBuf> = None;
+    let mut kappa = 0.0;
+    let mut false_rate = None;
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     let floats = |s: Option<String>| -> Vec<f64> {
@@ -73,6 +80,8 @@ fn run() -> Result<(), String> {
             "--n" => n = floats(args.next())[0] as u32,
             "--r-p" => r_ps = floats(args.next()),
             "--min-matches" => min_matches = floats(args.next())[0] as usize,
+            "--kappa" => kappa = floats(args.next())[0],
+            "--false-rate" => false_rate = Some(floats(args.next())[0]),
             "--d-peaks" => d_peaks = floats(args.next())[0],
             "--screen" => screen = Some(args.next().unwrap_or_else(|| usage()).into()),
             s if s.starts_with('-') => usage(),
@@ -203,16 +212,25 @@ fn run() -> Result<(), String> {
 
     let matcher = Matcher::new(&zone, b, &sg)?;
     println!(
-        "| r_p (Å⁻¹) | indexed: DIALS within δθ of a candidate | within 2δθ | with any candidate | candidates per indexed frame, median (p90) | other frames with any candidate | candidates per other frame with any, median (p90) | peaks matching at DIALS' orientation, median | time (s) |"
+        "| r_p (Å⁻¹) | matches needed, median (p90); μ median | indexed: DIALS within δθ of a candidate | within 2δθ | with any candidate | candidates per indexed frame, median (p90) | other frames with any candidate | candidates per other frame with any, median (p90) | peaks matching at DIALS' orientation, median | time (s) |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
     for &r_p in &r_ps {
         let t0 = Instant::now();
         let params = CandidateParams {
             d_min: d_peaks,
             r_p,
+            kappa,
             min_matches,
+            false_rate,
         };
+        let (mut need, mut mu): (Vec<f64>, Vec<f64>) = peaks
+            .iter()
+            .map(|p| {
+                let (k, m) = matcher.threshold(p, &params);
+                (k as f64, m)
+            })
+            .unzip();
         // Per frame: candidates, best angle to a DIALS orientation (indexed frames).
         let results: Vec<(usize, f64)> = (0..store.frames.len())
             .into_par_iter()
@@ -251,6 +269,8 @@ fn run() -> Result<(), String> {
                     &peaks[k],
                     &CandidateParams {
                         min_matches: 1,
+                        kappa: 0.0,
+                        false_rate: None,
                         ..params
                     },
                     |_, c| best = best.max(c),
@@ -282,7 +302,10 @@ fn run() -> Result<(), String> {
         let n_other = store.frames.len() - n_indexed;
         let f = |x: usize, n: usize| x as f64 / n.max(1) as f64;
         println!(
-            "| {r_p} | {:.3} | {:.3} | {:.3} | {:.0} ({:.0}) | {:.3} | {:.0} ({:.0}) | {:.0} | {:.1} |",
+            "| {r_p} | {:.0} ({:.0}); {:.2} | {:.3} | {:.3} | {:.3} | {:.0} ({:.0}) | {:.3} | {:.0} ({:.0}) | {:.0} | {:.1} |",
+            percentile(&mut need.clone(), 0.5),
+            percentile(&mut need, 0.9),
+            percentile(&mut mu, 0.5),
             f(within, n_indexed),
             f(within2, n_indexed),
             f(any, n_indexed),

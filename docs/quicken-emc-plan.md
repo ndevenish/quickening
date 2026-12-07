@@ -70,10 +70,9 @@ references, in order of strength:
    the EMC-oriented frames: integrate and merge them with the normal pipeline, and check
    that their intensities agree with the hits'.
 
-Optionally, cross-check the algorithm against **Dragonfly** (Ayyer et al. 2016): one
-iteration from the same model on the same sparse frames should give the same P_jk and
-updated model, within floating-point tolerance. Dragonfly is a separate program with its
-own licence: run it as an external tool, never copy its code.
+There is no cross-check against **Dragonfly** (Ayyer et al. 2016): it would need the
+frames in Dragonfly's input format, and that writer was dropped (2026-12-07). The
+synthetic truth above is the reference instead.
 
 Kernels: every GPU and CPU SIMD kernel has the packet 3 scalar CPU implementation as its
 reference, but EMC is exempt from CLAUDE.md's bit-identical rule (decided 2026-12-07).
@@ -128,7 +127,10 @@ the tolerances in Design §Numerics.
   inside it up to a rotation (1, 2, 222, 3, 32, 23) the samples are rotated to make G
   an exact symmetry: the zone holds one sample per G-orbit and expands to the full
   set. Groups with 4- or 6-fold axes can't be made exact. Their zone covers SO(3) to
-  1.2–1.3 δθ at its boundaries, with 3·10⁻⁴ of rotations beyond δθ at n = 40
+  1.2–1.3 δθ at its boundaries, with 3·10⁻⁴ of rotations beyond δθ at n = 40. The
+  samples next to the boundary (a layer one sample thick, 22–33 % of the zone at
+  n = 8, falling as 1/n) carry weights off by ~15 % rms against their Monte Carlo
+  Voronoi volumes, against ~1.5 % for exact zones
   ([parity, packet 2](quicken-emc-parity.md#packet-2-rotation-sampling-2026-12-07)).
 - **Indexing ambiguity** (merohedral lattices with lower Laue symmetry, e.g. P3). The
   fundamental zone of the *Laue group*, not the lattice, contains the alternative
@@ -149,12 +151,14 @@ the tolerances in Design §Numerics.
   are caught by the global rescans. On albion (n = 70, ≥ 3 matches within
   r_p = 0.002 Å⁻¹) every indexed frame's DIALS orientation is within δθ of one of its
   ~400 candidates, all other hits and 58 % of weak frames get candidates, and 2 % of
-  blank frames do. **Open:** frames with many peaks (lysozyme: median 71 within 4 Å,
-  most not from the indexed lattice) get 10⁴–10⁵ chance candidates at ≥ 3 matches,
-  and a higher count loses the true orientation. A threshold from the chance-match
-  rate (a binomial tail over M_rot), and a match radius that grows with |q| to absorb
-  the sampling error δθ·|q|, are the next things to try, before packet 4 uses the
-  candidates.
+  blank frames do. Frames with many peaks (lysozyme: median 71 within 4 Å, most not
+  from the indexed lattice) get 10⁴–10⁵ chance candidates at a fixed 3 matches, so
+  the count is set per frame from the chance-match rate: the smallest m ≥ 3 with
+  about 10 chance candidates expected among the zone's samples. A peak matches
+  within r_p + κ·δθ·|q| (r_p = 0.001 Å⁻¹, κ = 0.5), which absorbs the sampling error.
+  That keeps every DIALS orientation on albion with ~120 candidates per frame, and
+  81 % on lysozyme with ~9. The rest have too few peaks on the indexed lattice to
+  beat chance, and take the full search.
 
 ### Model
 
@@ -391,9 +395,9 @@ it on a frame subset at a lower resolution, then the local stage on every frame.
 | Packet | Deliverable | Completion check |
 |---|---|---|
 | **0. Feasibility census** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-0-feasibility-census-2026-12-07)) | CPU only, existing readers. For albion (and the second dataset once chosen, Decision 4), per frame: masked photon counts by resolution shell, for hits, non-hits with any signal, and blanks (by `screen` class); the cell; free HBM on this machine. Plug these into the Budgets model. Move albion and the DIALS references to this machine. | Table recorded in a new `docs/quicken-emc-parity.md`: N, M_pix, M_data, n_c, n_f, M_rot and the p·o per stage for each dataset. Go/no-go for one GH200 stated. |
-| **1. Sparse frames and detector table** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-1-sparse-frames-and-detector-table-2026-12-07); the Dragonfly-format writer is not done) | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout; optional Dragonfly-format writer for the cross-check). Detector table with q_i, c_i, mask and per-shell ordering. Per-frame radial background b_k by [Lan18]'s iterated outlier rejection, and candidate peaks, in the same pass. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. On synthetic frames with a known radial background, b_k recovered within its Poisson error. On albion, DIALS' indexed spots are among the candidate peaks (recall recorded). |
+| **1. Sparse frames and detector table** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-1-sparse-frames-and-detector-table-2026-12-07)) | `quicken-emc` crate. Frame extraction into a sparse store (HDF5, own layout). Detector table with q_i, c_i, mask and per-shell ordering. Per-frame radial background b_k by [Lan18]'s iterated outlier rejection, and candidate peaks, in the same pass. | q_i equal DIALS' s1 − s0 at pixel centres within 1e-12 (dxtbx `get_lab_coord`). Photon totals per frame equal the image sums over the mask. Round trip of the store. On synthetic frames with a known radial background, b_k recovered within its Poisson error. On albion, DIALS' indexed spots are among the candidate peaks (recall recorded). |
 | **2. Rotation sampling** (done 2026-12-07, [parity record](quicken-emc-parity.md#packet-2-rotation-sampling-2026-12-07); exact zones for groups without 4- or 6-fold axes only) | 600-cell sampler with weights; fundamental zone per Laue group; coarse→fine parent map; space-filling ordering. Candidate orientations per frame: candidate peaks matched against the lattice (needs packet 1's peaks). | Count = 10(5n³+n) over SO(3); Σw = 1; measured covering radius ≈ 0.944/n from 10⁶ random rotations; the zone samples, expanded by G, reproduce the full set; every fine sample has one parent. On albion's DIALS-indexed frames, the fraction whose DIALS orientation (modulo the Laue group) lies within δθ of a candidate, and the candidates per frame, recorded against r_p. |
-| **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score with the background term, per-frame scale by line search (alternating with W), sparse posterior with temperature β, lattice-restricted fused update with the expected photon split, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Expected-split update vs [Lan18]'s per-tomogram line search: map CC and weak-intensity bias recorded. Synthetic frames carry a radial background 10–100× the Bragg photons (as albion and [Lan18]). Optional: one iteration matches Dragonfly. |
+| **3. Scalar reference EMC + synthetic generator** | CPU (rayon over frames), f32 with the shared software log/exp: score with the background term, per-frame scale by line search (alternating with W), sparse posterior with temperature β, lattice-restricted fused update with the expected photon split, symmetrisation, diagnostics, state file. Generator: truth intensities (synthetic or a merged MTZ) as Gaussian peaks on the lattice, plus radial background, any `.expt` detector, random orientations, per-frame scale, Poisson. | Fixed point ([L&E] App. B): one iteration from the truth with abundant data leaves the model unchanged within sampling error. From a random seed, a small synthetic crystal (small cell, 4 Å) converges: ≥ 95 % of frames within δθ of the truth, map CC ≥ 0.95. Data-weighted vs eq. 14 C-step compared on dense posteriors. Expected-split update vs [Lan18]'s per-tomogram line search: map CC and weak-intensity bias recorded. Synthetic frames carry a radial background 10–100× the Bragg photons (as albion and [Lan18]). |
 | **4. Schedule and local updates** | Resolution, n and β ramp, [Lan]'s local scheme and its multi-level extension, global rescans, stopping rules. | On synthetic data where the full search is affordable, local updates reach the same log-likelihood (≤ 1 % gap) and map CC. Measured speed-up compared with eq. 10. High-signal synthetic frames from a random seed, with and without a β schedule: whether frames collapse onto too few orientations. |
 | **5. GPU kernels** | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |

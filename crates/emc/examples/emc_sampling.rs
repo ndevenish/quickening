@@ -1,7 +1,7 @@
 //! The rotation sampling checks (docs/quicken-emc-plan.md, packet 2).
 //!
 //!   emc_sampling [--space-group SG --cell a,b,c,al,be,ga] [--n 4,8,20] [--randoms 1000000]
-//!                [--parents NC,NF]
+//!                [--parents NC,NF] [--mc-weights N,R]
 //!
 //! For each n: the sample count against 10(5n³ + n) (over SO(3), and over the Laue
 //! group's fundamental zone against M_rot/|G|), Σw, and the covering radius measured
@@ -9,6 +9,10 @@
 //! expanded by G. For an exact zone, also that the zone expanded by G reproduces the
 //! (aligned) full set. With `--parents`, the coarse → fine parent map: every fine
 //! sample's parent, the children per parent and the largest fine-to-parent angle.
+//! With `--mc-weights N,R`, each zone sample's Voronoi volume at order N is estimated
+//! from R random rotations (each reduced into the zone, then assigned to its nearest
+//! sample modulo G) and compared with its weight, separately for boundary samples
+//! (nearest to some rotation in the zone only through a g ≠ 1) and interior ones.
 
 use std::time::Instant;
 
@@ -38,6 +42,7 @@ fn run() -> Result<(), String> {
     let mut ns = vec![4u32, 8, 20];
     let mut randoms = 1_000_000;
     let mut parent_orders: Option<(u32, u32)> = None;
+    let mut mc: Option<(u32, usize)> = None;
     let mut args = std::env::args().skip(1);
     let floats = |s: Option<String>| -> Vec<f64> {
         s.unwrap_or_else(|| usage())
@@ -51,6 +56,10 @@ fn run() -> Result<(), String> {
             "--cell" => cell = floats(args.next()).try_into().ok(),
             "--n" => ns = floats(args.next()).iter().map(|&v| v as u32).collect(),
             "--randoms" => randoms = floats(args.next())[0] as usize,
+            "--mc-weights" => {
+                let v = floats(args.next());
+                mc = Some((v[0] as u32, v[1] as usize));
+            }
             "--parents" => {
                 let v = floats(args.next());
                 parent_orders = Some((v[0] as u32, v[1] as u32));
@@ -139,6 +148,9 @@ fn run() -> Result<(), String> {
             t0.elapsed().as_secs_f64()
         );
     }
+    if let Some((n, r)) = mc {
+        mc_weights(&group, n, r);
+    }
     if let Some((nc, nf)) = parent_orders {
         let t0 = Instant::now();
         let coarse = Sampling::zone(nc, &group);
@@ -174,4 +186,73 @@ fn run() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Monte Carlo Voronoi volumes of the zone samples against their weights.
+fn mc_weights(group: &[Quat], n: u32, randoms: usize) {
+    use quicken_emc::quaternion::conj;
+    use quicken_emc::rng::Rng;
+    let t0 = Instant::now();
+    let zone = Sampling::zone(n, group);
+    let index = NearestIndex::new(&zone);
+    let chunk = 1 << 16;
+    let (counts, boundary) = (0..randoms.div_ceil(chunk))
+        .into_par_iter()
+        .map(|c| {
+            let mut rng = Rng::new(0xabc ^ (c as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mut counts = vec![0u32; zone.len()];
+            let mut boundary = vec![false; zone.len()];
+            for _ in 0..chunk.min(randoms - c * chunk) {
+                // Into the zone first, so g ≠ 1 means "across the zone's boundary".
+                let r = zone.reduce(rng.quaternion());
+                let best = group
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(gi, &g)| index.nearest_plain(mul(conj(g), r)).map(|x| (gi, x)))
+                    .min_by(|a, b| a.1.1.total_cmp(&b.1.1));
+                if let Some((gi, (j, _))) = best {
+                    counts[j as usize] += 1;
+                    boundary[j as usize] |= gi != 0;
+                }
+            }
+            (counts, boundary)
+        })
+        .reduce(
+            || (vec![0u32; zone.len()], vec![false; zone.len()]),
+            |mut a, b| {
+                for i in 0..a.0.len() {
+                    a.0[i] += b.0[i];
+                    a.1[i] |= b.1[i];
+                }
+                a
+            },
+        );
+    let total: f64 = counts.iter().map(|&c| f64::from(c)).sum();
+    let mut stats = [(0usize, 0.0f64, 0.0f64, 0.0f64); 2];
+    for j in 0..zone.len() {
+        let expect = zone.weights[j] * total;
+        let rel = f64::from(counts[j]) / expect - 1.0;
+        let z = (f64::from(counts[j]) - expect) / expect.sqrt();
+        let s = &mut stats[usize::from(boundary[j])];
+        s.0 += 1;
+        s.1 += rel * rel;
+        s.2 += z * z;
+        s.3 = s.3.max(rel.abs());
+    }
+    println!(
+        "MC weights at n = {n}, {randoms} random rotations ({:.0} per sample), {:.1} s:",
+        total / zone.len() as f64,
+        t0.elapsed().as_secs_f64()
+    );
+    for (name, s) in ["interior", "boundary"].iter().zip(stats) {
+        if s.0 > 0 {
+            println!(
+                "  {name}: {} samples, rms relative error {:.3}, max {:.3}, mean z² {:.2} (1 = counting noise only)",
+                s.0,
+                (s.1 / s.0 as f64).sqrt(),
+                s.3,
+                s.2 / s.0 as f64
+            );
+        }
+    }
 }

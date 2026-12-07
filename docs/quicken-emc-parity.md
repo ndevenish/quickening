@@ -320,5 +320,79 @@ p90 143; 41 indexed frames, 779 other hits, 180 weak):
 of them (within 0.002 Å⁻¹) match the DIALS lattice at its own orientation: most are
 other lattices or not Bragg peaks. So a fixed match count either admits chance
 matches (10⁴–10⁵ candidates per frame) or loses the true orientation. [Lan18]'s
-criterion assumed ≤ 20 peaks per frame. See the plan's open point on the
-criterion (Design, Rotation sampling).
+criterion assumed ≤ 20 peaks per frame.
+
+### Candidate criterion: chance-rate threshold and |q|-dependent radius
+
+Two changes to the matcher (`candidates.rs`). Peak i matches within
+r_i = r_p + κ·δθ·|q_i|, since a sample up to δθ from the truth moves a peak by up to
+δθ·|q|. The count is set per frame: a wrong orientation matches ~Poisson(μ) peaks
+with μ = Σ (4/3)π r_i³ ρ (ρ the allowed lattice points per Å⁻³), and a frame needs
+the smallest m ≥ 3 with M·P(X ≥ m) ≤ F, about F chance candidates per frame among
+the M zone samples. Same runs as above (n = 70), with `--kappa K --false-rate F`.
+
+**lysozyme** (41 indexed frames):
+
+| κ | F | r_p | Matches needed, median (p90); μ | DIALS within δθ of a candidate | Candidates per indexed frame, median (p90) | Other frames with any: hit / weak |
+|---|---|---|---|---|---|---|
+| fixed ≥ 3 (above) | | 0.002 | 3; 0.56 | 0.976 | 22 674 (75 289) | 779/779, 126/180 |
+| 0 | 1 | 0.001 | 5 (5); 0.07 | 0.195 | 1 (3) | 416/779, 37/180 |
+| 0 | 1 | 0.002 | 8 (10); 0.56 | 0.659 | 3 (10) | 644/779, 54/180 |
+| 0 | 1 | 0.003 | 13 (18); 1.90 | 0.732 | 3 (9) | 593/779, 38/180 |
+| 0 | 10 | 0.001 | 4 (5); 0.07 | 0.293 | 3 (23) | 701/779, 63/180 |
+| 0 | 10 | 0.002 | 7 (9); 0.56 | 0.780 | 8 (30) | 773/779, 84/180 |
+| 0 | 10 | 0.003 | 12 (16); 1.90 | 0.829 | 10 (33) | 762/779, 68/180 |
+| 0.5 | 1 | 0.001 | 9 (12); 0.72 | 0.780 | 3 (8) | 665/779, 63/180 |
+| 0.5 | 1 | 0.002 | 14 (19); 2.20 | 0.683 | 4 (11) | 581/779, 41/180 |
+| 0.5 | 1 | 0.003 | 20 (31); 5.01 | 0.341 | 1 (10) | 464/779, 12/180 |
+| **0.5** | **10** | **0.001** | 8 (11); 0.72 | **0.805** | **9 (27)** | 772/779, 93/180 |
+| 0.5 | 10 | 0.002 | 12 (18); 2.20 | 0.780 | 10 (33) | 768/779, 71/180 |
+| 0.5 | 10 | 0.003 | 19 (28); 5.01 | 0.537 | 10 (22) | 731/779, 39/180 |
+| 1 | 1 | 0.001 | 15 (22); 2.75 | 0.561 | 3 (9) | 536/779, 31/180 |
+| 1 | 10 | 0.001 | 14 (20); 2.75 | 0.780 | 11 (29) | 756/779, 61/180 |
+| 1 | 10 | 0.002 | 20 (32); 5.79 | 0.366 | 3 (25) | 705/779, 38/180 |
+
+**albion** (462 indexed frames):
+
+| κ | F | r_p | Matches needed, median (p90) | DIALS within δθ | Candidates per indexed frame, median (p90) | Other frames with any: hit / weak / blank |
+|---|---|---|---|---|---|---|
+| fixed ≥ 3 (above) | | 0.002 | 3 | 1.000 | 381 (1487) | 256/256, 242/419, 9/463 |
+| 0 | 10 | 0.002 | 3 (3) | 1.000 | 270 (539) | 256/256, 242/419, 9/463 |
+| 0 | 10 | 0.003 | 3 (4) | 1.000 | 325 (654) | 256/256, 260/419, 9/463 |
+| **0.5** | **10** | **0.001** | 3 (4) | **1.000** | **122 (375)** | 256/256, 249/419, 9/463 |
+| 0.5 | 10 | 0.002 | 4 (5) | 1.000 | 238 (526) | 256/256, 259/419, 8/463 |
+| 0.5 | 1 | 0.001 | 3 (4) | 1.000 | 100 (247) | 256/256, 247/419, 9/463 |
+
+The default is now κ = 0.5, r_p = 0.001 Å⁻¹, F = 10. The chance-rate threshold
+removes lysozyme's chance candidates (22 674 → 9 per indexed frame) and keeps the
+DIALS orientation on 81 % of its indexed frames (from 98 % with the chance
+candidates). On albion it changes nothing that mattered: every orientation is kept,
+with a third of the candidates. Albion's remaining ~100 candidates are the samples
+around the true orientation, not chance. The |q| term helps when r_p is small and
+hurts when it is large (μ grows as r³). The lost 19 % on lysozyme are frames where
+DIALS' lattice explains too few of the peaks (median 10 of 71, and the threshold
+is 8): no peak-count threshold separates those from chance. Under Decision 7 they
+take the full search. 6 of the 41 indexed frames (15 %) have candidates but none near
+DIALS' orientation. On frames with this many unexplained peaks those may be other
+lattices, which was not checked.
+
+### Zone weights (Monte Carlo)
+
+`emc_sampling --mc-weights 8,30000000`: 3·10⁷ random rotations reduced into the
+zone, each assigned to its nearest sample modulo G, at n = 8. Each sample's count
+against its weight. "Boundary" samples are those that some rotation in the zone
+reaches only through a g ≠ 1. z² = 1 is counting noise alone.
+
+| Group | Samples per … | Interior: rms rel. error (max), z² | Boundary: samples, rms rel. error (max), z² |
+|---|---|---|---|
+| SO(3) | 1168 | 0.033 (0.20), 1.21 | none |
+| I23 (exact) | 14 019 | 0.017 (0.11), 3.6 | 519 of 2140: 0.016 (0.12), 3.5 |
+| P4₃2₁2 | 9360 | 0.031 (0.30), 8.7 | 702 of 3205: 0.144 (0.48), 196 |
+| P6₁22 | 14 019 | 0.031 (0.21), 13 | 674 of 2140: 0.137 (0.46), 263 |
+| I432 | 28 436 | 0.040 (0.15), 45 | 353 of 1055: 0.151 (0.38), 660 |
+
+[L&E]'s weights approximate the Voronoi volumes to ~1.5 % rms (the excess over
+counting noise for SO(3) and I23). In the inexact zones, the boundary samples' weights
+are off by ~15 % rms and up to ~50 %, and the interior ones by ~3 %. The boundary is
+a layer about one sample thick, so its share of the zone falls as 1/n: 22–33 % here
+at n = 8, a few % at the n_f of the local stage.
