@@ -375,8 +375,8 @@ searches and periodic rescans determine the actual cost.
   Packet 10's lattice-sparse model is intended to reduce the expensive fine-grid sweeps.
 - **A second GH200 helps only with wall time.** Frame sharding gives close to 2×, and
   NVLink is not needed (one model-sized all-reduce per iteration). The goal is "as fast
-  as possible, and scales when needed" (decided 2026-12-07), so multi-rank (packet 8) is
-  a later milestone after single-GPU optimisation. From packet 3 on, frames, posteriors
+  as possible, and scales when needed" (decided 2026-12-07). Multi-rank support is
+  listed under [Future improvements](#future-improvements). From packet 3 on, frames, posteriors
   and the update are kept per shard, even with one shard, so adding ranks is additive
   and needs no restructuring.
 - **Many smaller nodes** run the same frame-sharded code. Per-node memory is a model
@@ -396,12 +396,20 @@ searches and periodic rescans determine the actual cost.
 | **5. GPU kernels** ([parity record](quicken-emc-parity.md#packet-5-gpu-kernels)) | Score (on-the-fly and materialised variants), S_j, splats, posterior pruning; LPDDR streaming of photon tiles. Microbenchmarks in `quicken bench`. | Within the one-iteration tolerances (Design §Numerics) of packet 3 on its fixtures. Measured p·o/s and full-detector interpolations/s on this GH200, recorded, and the Budgets table updated. |
 | **6. Seeding, cell and priors** ([parity record](quicken-emc-parity.md#packet-6-seeding-cell-and-priors)) | Seed from cell (random heights) or MTZ; prior orientations for indexed frames (a von Mises–Fisher prior around DIALS' orientation, or fixed). | Thinned albion (correctness bar 2): orientation recovery against DIALS vs N per frame, with and without priors, recorded. |
 | **7. Outputs** ([parity record](quicken-emc-parity.md#packet-7-map-integration-and-conventional-integration)) | Integration of the map at hkl (ellipsoidal window, background shell, partials rejected) → MTZ; half-map CC½ (frames split in two, M-step with fixed posteriors); MAP orientations to `.expt` for frames above a posterior-sharpness cut; diagnostics JSON. σ(I_hkl) by error propagation through the update ([Lan18] Appendix A). Multi-crystal frames flagged from the converged P (> 0.05 at two orientations not related by the point group, [Lan18]). | Synthetic: integrated intensities vs truth (R, CC) recorded. Oriented frames integrate with `quicken integrate`, and their merged intensities agree with the map's. |
-| **8. Multi-rank** (later milestone) | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
 | **9. Real-data acceptance** | Full runs on albion and the larger collection: hits only vs hits + EMC. | The correctness bar 3 metrics recorded in the parity doc, with wall time, peak memory and the stage breakdown (no fixed budget: the profile says what to optimise next). |
 | **10. Model extensions** (follow-on, by need) | A fixed per-pixel background term B_i (detector-frame structure the radial b_k misses), from `screen`'s blank frames; a "no crystal" class in the posterior to soft-reject blanks; patch storage of W with S_j from the reflections; multi-lattice rejection (normalised surprise). | Each one judged on packet 9's metrics against the previous model. |
 
-Packets 1 and 2 can run in parallel; 3 needs both; 4 and 5 need 3; 6 and 7 need 4; 8
-needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
+Packets 1 and 2 can run in parallel. Packet 3 needs both. Packets 4 and 5 need 3.
+Packets 6 and 7 need 4. Packet 9 uses the single-GPU kernels and outputs from
+packets 5–7. Packet 0 comes first and can change the plan's sizes.
+
+## Future improvements
+
+| Packet | Deliverable | Completion check |
+|---|---|---|
+| **8. Multi-rank** | Frame sharding, S_j split, all-reduce via NCCL; one process per GPU. | One iteration within the §Numerics tolerances for 1, 2 and 4 ranks (several ranks on one GPU, then 2 GH200), whole runs within the reseeded spread. Scaling efficiency measured. |
+
+Multi-rank support builds on packet 5.
 
 ## Risks
 
@@ -474,7 +482,7 @@ needs 5; 9 needs 6–8. Packet 0 comes first and can change the plan's sizes.
 2. **Outputs** (2026-12-07): both the integrated map (MTZ) and the oriented frames
    (`.expt`) for the normal integrate/scale/merge pipeline.
 3. **Speed** (2026-12-07): no fixed wall-time budget: as fast as possible, scaling to
-   more GPUs when needed. Multi-rank (packet 8) is a later milestone.
+   more GPUs when needed. See [Future improvements](#future-improvements) for multi-rank support.
 4. **The second dataset** (open, to choose later): a larger, sparse (low-dose or
    small-crystal) Diamond SSX collection with a known structure, beyond albion's 1600
    frames. Until then, packets 0 and 9 use albion only. Packet 0 also measured the
