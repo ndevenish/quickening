@@ -116,7 +116,78 @@ fn bisect(mut low: f32, mut high: f32, derivative: impl Fn(f32) -> f64) -> f32 {
     low + (high - low) * 0.5
 }
 
-impl Problem<'_> {
+impl<'a> Problem<'a> {
+    pub(crate) fn fixed(
+        model: &'a Model,
+        store: &'a FrameStore,
+        sampling: &Sampling,
+        d_min: f64,
+    ) -> Result<Self, String> {
+        let pixels = store.table.prefix_for(d_min);
+        if !d_min.is_finite()
+            || d_min < model.d_min
+            || pixels == 0
+            || store.info.d_min.is_some_and(|d| d_min < d)
+        {
+            return Err("invalid fixed-posterior resolution".into());
+        }
+        Ok(Problem {
+            model,
+            store,
+            rotations: sampling.quats.iter().copied().map(matrix).collect(),
+            pixels,
+            signal_sum: Vec::new(),
+            options: Options {
+                d_min,
+                beta: 1.,
+                epsilon: 1.,
+                fit_scale: false,
+                update: Update::ExpectedSplit,
+            },
+        })
+    }
+
+    pub(crate) fn fixed_volumes(
+        &self,
+        fits: &[FrameFit],
+        include: impl Fn(usize) -> bool + Sync,
+    ) -> Result<(Vec<f32>, Vec<f32>), String> {
+        if fits.len() != self.store.frames.len()
+            || fits.iter().any(|fit| {
+                !fit.scale.is_finite()
+                    || fit.scale < 0.
+                    || fit.posterior.iter().any(|p| {
+                        p.orientation as usize >= self.rotations.len()
+                            || !p.probability.is_finite()
+                            || p.probability < 0.
+                    })
+            })
+        {
+            return Err("invalid fixed EMC fits".into());
+        }
+        let scored: Vec<_> = fits
+            .iter()
+            .enumerate()
+            .map(|(i, fit)| {
+                (include(i) && fit.scale > 0. && !fit.posterior.is_empty()).then(|| Scored {
+                    fit: fit.clone(),
+                    likelihood: 0.,
+                    information: 0.,
+                    entropy: 0.,
+                    pairs: 0,
+                })
+            })
+            .collect();
+        let data: Vec<_> = self
+            .store
+            .frames
+            .par_iter()
+            .zip(&scored)
+            .map(|(frame, fit)| fit.as_ref().map(|_| self.frame(frame)))
+            .collect();
+        Ok(self.split(&data, &scored, false, true))
+    }
+
     pub(crate) fn frame(&self, f: &SparseFrame) -> FrameData {
         let end = self.pixels as u32;
         let ones = &f.ones[..f.ones.partition_point(|&i| i < end)];

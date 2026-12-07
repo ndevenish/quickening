@@ -1,6 +1,6 @@
 //! Integration of the EMC intensity model into the crystallographic ASU.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use quicken_index::{scale_asu, symmetry::SpaceGroup};
 use quicken_reflection::mtz::{Mtz, MtzColumn, MtzDataset, MtzSymmetry};
@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{Model, norm},
-    quaternion::{inverse, mat_vec},
+    quaternion::{M3, inverse, mat_vec, matrix},
+    reference::{FrameFit, Problem},
+    rng::Rng,
+    sampling::Sampling,
+    store::FrameStore,
     symmetry::b_matrix,
 };
 
@@ -156,6 +160,182 @@ pub fn integrate_model(
             sigma: None,
         })
         .collect())
+}
+
+/// One range of equal width in 1/d². A correlation needs two reflections
+/// and nonzero intensity variance in both halves.
+#[derive(Clone, Debug, Serialize)]
+pub struct HalfShell {
+    pub d_star_sq: [f64; 2],
+    pub pairs: usize,
+    pub cc_half: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MapOutput {
+    pub reflections: Vec<Reflection>,
+    pub half_shells: Vec<HalfShell>,
+}
+
+struct FixedMap<'a> {
+    model: &'a Model,
+    numerator: Vec<f32>,
+    denominator: Vec<f32>,
+    rotations: Vec<M3>,
+}
+
+impl<'a> FixedMap<'a> {
+    fn new(
+        problem: &Problem<'a>,
+        fits: &[FrameFit],
+        include: impl Fn(usize) -> bool + Sync,
+    ) -> Result<Self, String> {
+        let (numerator, denominator) = problem.fixed_volumes(fits, include)?;
+        Ok(Self {
+            model: problem.model,
+            numerator,
+            denominator,
+            rotations: problem.model.group.iter().copied().map(matrix).collect(),
+        })
+    }
+
+    /// Linear weights from the exposed raw voxels to one symmetrized voxel.
+    /// Missing tomograms do not contribute their starting values.
+    fn symmetry_weights(&self, index: usize) -> Vec<(usize, f64)> {
+        let mut weights = Vec::new();
+        let q = self.model.coordinate(index);
+        for rotation in &self.rotations {
+            let rotated = mat_vec(rotation, q);
+            for sign in [1., -1.] {
+                weights.extend(
+                    self.model
+                        .stencil(rotated.map(|v| sign * v))
+                        .into_iter()
+                        .filter(|&(i, w)| w > 0. && self.denominator[i] > 0.)
+                        .map(|(i, w)| (i, f64::from(w))),
+                );
+            }
+        }
+        let total: f64 = weights.iter().map(|&(_, w)| w).sum();
+        for (_, w) in &mut weights {
+            *w /= total;
+        }
+        weights
+    }
+
+    fn integrate(
+        &self,
+        group: &SpaceGroup,
+        d_min: f64,
+        window: Window,
+    ) -> Result<Vec<Reflection>, String> {
+        let covered = |i: usize| !self.model.mask[i] || !self.symmetry_weights(i).is_empty();
+        let apertures = apertures(self.model, group, d_min, window, covered)?;
+        Ok(apertures
+            .into_iter()
+            .map(|a| {
+                let intensity = a
+                    .weights
+                    .into_iter()
+                    .filter(|&(i, _)| self.model.mask[i])
+                    .flat_map(|(i, aperture)| {
+                        self.symmetry_weights(i)
+                            .into_iter()
+                            .map(move |(j, w)| (j, aperture * w))
+                    })
+                    .map(|(i, weight)| {
+                        weight * f64::from(self.model.values[i]) * f64::from(self.numerator[i])
+                            / f64::from(self.denominator[i])
+                    })
+                    .sum();
+                Reflection {
+                    hkl: a.hkl,
+                    d: a.d,
+                    intensity,
+                    sigma: None,
+                }
+            })
+            .collect())
+    }
+}
+
+/// Reconstruct the full map and two half maps from the same starting model,
+/// with converged orientation posteriors and scales frozen.
+pub fn integrate_fixed(
+    model: &Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    fits: &[FrameFit],
+    group: &SpaceGroup,
+    d_min: f64,
+    window: Window,
+    shells: usize,
+) -> Result<MapOutput, String> {
+    if shells == 0 {
+        return Err("use at least one resolution shell".into());
+    }
+    let problem = Problem::fixed(model, store, sampling, d_min)?;
+    let reflections = FixedMap::new(&problem, fits, |_| true)?.integrate(group, d_min, window)?;
+    let mut assignment = vec![false; fits.len()];
+    let mut frame_ids: Vec<_> = fits
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.scale > 0. && !f.posterior.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let mut rng = Rng::new(0x454d43);
+    for i in (1..frame_ids.len()).rev() {
+        let j = (rng.next_u64() % (i + 1) as u64) as usize;
+        frame_ids.swap(i, j);
+    }
+    for &i in frame_ids.iter().step_by(2) {
+        assignment[i] = true;
+    }
+    let half_a =
+        FixedMap::new(&problem, fits, |i| assignment[i])?.integrate(group, d_min, window)?;
+    let half_b =
+        FixedMap::new(&problem, fits, |i| !assignment[i])?.integrate(group, d_min, window)?;
+    let half_b: BTreeMap<_, _> = half_b.into_iter().map(|r| (r.hkl, r.intensity)).collect();
+    let max = d_min.recip().powi(2);
+    let width = max / shells as f64;
+    let mut pairs = vec![Vec::new(); shells];
+    for a in half_a {
+        if let Some(&b) = half_b.get(&a.hkl) {
+            let shell = ((a.d.recip().powi(2) / width) as usize).min(shells - 1);
+            pairs[shell].push([a.intensity, b]);
+        }
+    }
+    let half_shells = pairs
+        .into_iter()
+        .enumerate()
+        .map(|(i, points)| HalfShell {
+            d_star_sq: [i as f64 * width, (i + 1) as f64 * width],
+            pairs: points.len(),
+            cc_half: correlation(&points),
+        })
+        .collect();
+    Ok(MapOutput {
+        reflections,
+        half_shells,
+    })
+}
+
+pub fn correlation(pairs: &[[f64; 2]]) -> Option<f64> {
+    if pairs.len() < 2 {
+        return None;
+    }
+    let n = pairs.len() as f64;
+    let mean = std::array::from_fn::<_, 2, _>(|i| pairs.iter().map(|x| x[i]).sum::<f64>() / n);
+    let mut xx = 0.;
+    let mut yy = 0.;
+    let mut xy = 0.;
+    for &[x, y] in pairs {
+        let (x, y) = (x - mean[0], y - mean[1]);
+        xx += x * x;
+        yy += y * y;
+        xy += x * y;
+    }
+    (xx > 0. && yy > 0.).then(|| (xy / (xx * yy).sqrt()).clamp(-1., 1.))
 }
 
 pub fn write_mtz(
