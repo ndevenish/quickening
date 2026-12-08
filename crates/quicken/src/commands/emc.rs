@@ -149,7 +149,7 @@ fn reconstruct(
             let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display()))?
         } else {
-            default_schedule(params.d_min, longest)
+            default_schedule(params.d_min, longest, params.screen)
         };
         // The spot size from the hits' profiles sets the base radius: 3σ of the widest axis.
         let spot = params.profile.as_deref().map(profile_sigma).transpose()?;
@@ -364,7 +364,7 @@ fn largest_eigenvalue(m: [[f64; 3]; 3]) -> f64 {
     q + 2. * p * phi.cos()
 }
 
-fn default_schedule(d_min: f64, longest: f64) -> Schedule {
+fn default_schedule(d_min: f64, longest: f64, screen: usize) -> Schedule {
     let coarse_d = d_min.max(4.);
     let coarse = ((1.5 * longest / coarse_d).ceil() as u32).max(1);
     let stage = |d_min, orders, fixed_posterior_step, betas| Stage {
@@ -376,6 +376,7 @@ fn default_schedule(d_min: f64, longest: f64) -> Schedule {
         max_iterations: 8,
         hold_scale: 1,
         monte_carlo_weights: 0,
+        screen,
         rescan_every: 4,
         map_tolerance: 0.002,
         information_tolerance: 0.005,

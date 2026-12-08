@@ -24,6 +24,7 @@ pub struct Params {
     pub voxel: Option<f64>,
     pub storage: String,
     pub schedule: Option<PathBuf>,
+    pub screen: usize,
     pub candidate_order: Option<u32>,
     pub seed: Seed,
     pub prior: Prior,

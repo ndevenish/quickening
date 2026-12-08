@@ -6,7 +6,7 @@
 //! fundamental zone of the Laue group ([`symmetry`]), and candidate orientations per
 //! frame ([`candidates`]). Packet 3 adds the [`reference`] iteration and
 //! [`synthetic`] data. Packet 4 adds the resumable [`schedule`]. Packet 12 adds the
-//! lattice-patch pixels and sums ([`patches`]).
+//! lattice-patch pixels and sums ([`patches`]), packet 13 the global [`screen`].
 
 pub mod background;
 pub mod candidates;
@@ -25,6 +25,7 @@ pub mod reference;
 pub mod rng;
 pub mod sampling;
 pub mod schedule;
+pub mod screen;
 pub mod seed;
 pub mod store;
 pub mod symmetry;

@@ -4,7 +4,7 @@
 //!   emc_orientability --cell a,b,c,al,be,ga --space-group SG --mtz MERGED.mtz
 //!                     [--order N] [--d-min D] [--frames F] [--targets T1,T2,...]
 //!                     [--truth-sigma S] [--truth-step S] [--seed N]
-//!                     [--rescore N] [--bf16] [--screen-only] <frames.h5>
+//!                     [--rescore N] [--bf16] [--screen-only] [--screen N] <frames.h5>
 //!
 //! Synthetic frames on a real store's detector table: each takes a real frame's radial
 //! background profile and mask, in store order, plus Poisson Bragg photons from a
@@ -24,6 +24,10 @@
 //! optimum (A − S)/B, and rescores its top `--rescore` samples with the exact score at
 //! the oracle scale. `--bf16` rounds W, W², K/b and K/b² to bf16 and accumulates in f32
 //! blocks, as tensor cores would. `--screen-only` skips the full exact search.
+//!
+//! `--screen N` also runs the production path: the same iteration with the GPU screen
+//! keeping N orientations per frame (with φ at its closed-form optimum) and the exact
+//! score over those, at the exact run's scales. It reports the frames whose MAP equals the exact search's and lies within δθ.
 
 #[cfg(feature = "cuda")]
 fn run() -> Result<(), String> {
@@ -64,6 +68,7 @@ fn run() -> Result<(), String> {
     let mut rescore = 1000usize;
     let mut bf = false;
     let mut screen_only = false;
+    let mut production = 0usize;
     let mut input = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -80,6 +85,7 @@ fn run() -> Result<(), String> {
             "--rescore" => rescore = floats(args.next())[0] as usize,
             "--bf16" => bf = true,
             "--screen-only" => screen_only = true,
+            "--screen" => production = floats(args.next())[0] as usize,
             _ if !arg.starts_with("--") => input = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -170,6 +176,7 @@ fn run() -> Result<(), String> {
     );
     println!("|---|---|---|---|---|---|");
     let mut screen_rows = Vec::new();
+    let mut screened = Vec::new();
     for &target in &targets {
         let started = Instant::now();
         let synthetic: Vec<(SparseFrame, f64, f64)> = (0..frames)
@@ -223,7 +230,7 @@ fn run() -> Result<(), String> {
         let realised = synthetic.iter().map(|s| s.1).sum::<f64>() / frames as f64;
         let background = synthetic.iter().map(|s| s.2).sum::<f64>() / frames as f64;
         store.frames = synthetic.into_iter().map(|s| s.0).collect();
-        let schedule = Schedule {
+        let schedule = |screen| Schedule {
             epsilon: 0.001,
             stages: vec![Stage {
                 d_min,
@@ -234,6 +241,7 @@ fn run() -> Result<(), String> {
                 hold_scale: 1,
                 fixed_posterior_step: false,
                 monte_carlo_weights: 0,
+                screen,
                 rescan_every: 0,
                 map_tolerance: 0.,
                 information_tolerance: 0.,
@@ -247,7 +255,7 @@ fn run() -> Result<(), String> {
         if screen_only {
             println!("| {target:.0} | {realised:.0} | {background:.0} | – | – | – |");
         } else {
-            let mut run = Reconstruction::new(scoring.clone(), &store, schedule, None)?;
+            let mut run = Reconstruction::new(scoring.clone(), &store, schedule(0), None)?;
             run.step_cuda(&store, &cuda)?;
             let mut recovered = 0;
             let mut masses = Vec::new();
@@ -275,6 +283,27 @@ fn run() -> Result<(), String> {
                 masses[masses.len() / 2],
                 started.elapsed().as_secs_f64()
             );
+            if production > 0 {
+                let started = Instant::now();
+                let mut run =
+                    Reconstruction::new(scoring.clone(), &store, schedule(production), None)?;
+                run.step_cuda(&store, &cuda)?;
+                let (mut same, mut near_truth) = (0, 0);
+                for ((fit, &truth), &exact) in run.fits().iter().zip(&orientations).zip(&maps) {
+                    let map = fit
+                        .posterior
+                        .iter()
+                        .max_by(|a, b| a.probability.total_cmp(&b.probability))
+                        .ok_or("empty posterior")?
+                        .orientation;
+                    same += usize::from(map == exact);
+                    near_truth += usize::from(near(&sampling, &rotations, map, truth, delta));
+                }
+                screened.push(format!(
+                    "| {target:.0} | {same}/{frames} | {near_truth}/{frames} | {recovered}/{frames} | {:.0} |",
+                    started.elapsed().as_secs_f64()
+                ));
+            }
             exact_maps = Some(maps);
         }
         let started = Instant::now();
@@ -378,6 +407,18 @@ fn run() -> Result<(), String> {
     println!("|---|---|---|---|---|---|---|---|---|---|---|");
     for row in screen_rows {
         println!("{row}");
+    }
+    if !screened.is_empty() {
+        println!();
+        println!("Production path: the GPU screen's top {production}, then the exact score.");
+        println!();
+        println!(
+            "| Bragg photons, target | MAP = exact MAP | MAP within δθ | exact MAP within δθ | time (s) |"
+        );
+        println!("|---|---|---|---|---|");
+        for row in screened {
+            println!("{row}");
+        }
     }
     Ok(())
 }

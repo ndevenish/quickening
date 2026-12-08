@@ -192,6 +192,7 @@ fn stage(d_min: f64, orders: Vec<u32>, betas: Vec<f32>, iterations: u32, mc_draw
         hold_scale: 1,
         fixed_posterior_step: false,
         monte_carlo_weights: mc_draws,
+        screen: 0,
         rescan_every: 5,
         map_tolerance: 0.005,
         information_tolerance: 0.005,
@@ -245,6 +246,64 @@ fn accuracy(fits: &[FrameFit], truth: &[Quat], sampling: &Sampling) -> Vec<bool>
                 .any(|&g| angle(q, mul(g, r)) <= delta_theta(sampling.n))
         })
         .collect()
+}
+
+/// The exact MAP of each frame (global search, β = 1, the given scales) against the
+/// matrix screen's top N.
+fn report_screen(
+    label: &str,
+    model: &Model,
+    data: &synthetic::Synthetic,
+    sampling: &Sampling,
+    scales: &[f32],
+) -> Result<(), String> {
+    let mut fits: Vec<_> = scales
+        .iter()
+        .map(|&scale| FrameFit {
+            scale,
+            posterior: Vec::new(),
+        })
+        .collect();
+    let searches = vec![Some(Vec::new()); fits.len()];
+    let mut scratch = model.clone();
+    reference::iterate(
+        &mut scratch,
+        &data.store,
+        sampling,
+        &mut fits,
+        &searches,
+        Options {
+            d_min: 4.,
+            beta: 1.,
+            epsilon: 1e-6,
+            fit_scale: false,
+            update: Update::ExpectedSplit,
+        },
+    )?;
+    let maps: Vec<u32> = fits
+        .iter()
+        .map(|fit| {
+            fit.posterior
+                .iter()
+                .max_by(|a, b| a.probability.total_cmp(&b.probability))
+                .map_or(u32::MAX, |p| p.orientation)
+        })
+        .collect();
+    let mut line = format!("{label}, {} samples:", sampling.len());
+    for top in [1, 3, 10, 30] {
+        let rows = quicken_emc::screen::top_orientations(model, &data.store, sampling, 4., top)?;
+        let recalled = rows
+            .iter()
+            .zip(&maps)
+            .filter(|(row, map)| row.binary_search(map).is_ok())
+            .count();
+        line += &format!(
+            " top {top} holds the exact MAP for {recalled}/{};",
+            maps.len()
+        );
+    }
+    println!("{line}");
+    Ok(())
 }
 
 fn report(
@@ -459,6 +518,7 @@ fn run() -> Result<(), String> {
     let mut specified_group = None;
     let mut mc_draws = 0;
     let mut radius_check = false;
+    let mut screen_check = false;
     let mut output_check = None;
     #[cfg(feature = "cuda")]
     let mut check_cuda = false;
@@ -475,6 +535,7 @@ fn run() -> Result<(), String> {
             "--tetragonal" => tetragonal = true,
             "--continuous" => continuous = true,
             "--radius-check" => radius_check = true,
+            "--screen-check" => screen_check = true,
             "--output-check" => output_check = Some(args.next().ok_or("missing output MTZ path")?),
             #[cfg(feature = "cuda")]
             "--check-cuda" => check_cuda = true,
@@ -661,6 +722,29 @@ fn run() -> Result<(), String> {
         cuda_check(&truth, &fixed, &sampling, &searches)?;
         cuda_check(&seed, &data, &sampling, &dense)?;
         return cuda_schedule_check(&seed, &truth, &data, order, mc_draws);
+    }
+    if screen_check {
+        report_screen(
+            "truth model, true scales",
+            &truth,
+            &data,
+            &sampling,
+            &data.scales,
+        )?;
+        let learned = schedule_run(
+            &seed,
+            &data,
+            vec![stage(4., vec![order], vec![1.], 40, mc_draws)],
+            "global β=1",
+        )?;
+        let scales: Vec<f32> = learned.fits().iter().map(|f| f.scale).collect();
+        return report_screen(
+            "learned model (global β=1), fitted scales",
+            &learned.model,
+            &data,
+            &sampling,
+            &scales,
+        );
     }
     let mut comparison = Vec::new();
     for update in [Update::InterpolatedSplit, Update::UniformTomograms] {

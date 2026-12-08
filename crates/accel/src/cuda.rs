@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-pub use cudarc::driver;
+pub use cudarc::{cublas, driver};
 use driver::{CudaContext, CudaModule};
 
 /// Open the selected device and load an embedded CUDA fat binary.

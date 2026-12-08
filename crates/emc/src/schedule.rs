@@ -30,6 +30,10 @@ pub struct Stage {
     /// original quadrature weights).
     #[serde(default)]
     pub monte_carlo_weights: usize,
+    /// Keep only each frame's best `screen` orientations of a global search, ranked by
+    /// the matrix screen, and score those exactly. Zero scores every orientation.
+    #[serde(default)]
+    pub screen: usize,
     /// Period in iterations for restarting the local search from a global coarse
     /// scan. Zero disables periodic rescans.
     pub rescan_every: u32,
@@ -482,6 +486,17 @@ impl Reconstruction {
         let mut scored_pairs = 0;
         let mut photon_orientation_pairs = 0;
         for (level, sampling) in levels.samples.iter().enumerate().take(levels.parents.len()) {
+            reference::screen_searches(
+                model,
+                store,
+                sampling,
+                sampling.len(),
+                &mut searches,
+                stage.d_min,
+                stage.screen,
+                #[cfg(feature = "cuda")]
+                cuda,
+            )?;
             include_prior_modes(sampling, &mut searches);
             if !searches.iter().any(Option::is_some) {
                 break;
@@ -522,6 +537,17 @@ impl Reconstruction {
                 }
             }
         }
+        reference::screen_searches(
+            model,
+            store,
+            final_level,
+            levels.global_len,
+            &mut searches,
+            stage.d_min,
+            stage.screen,
+            #[cfg(feature = "cuda")]
+            cuda,
+        )?;
         include_prior_modes(final_level, &mut searches);
         for (&image, row) in p.images.iter().zip(&mut searches) {
             if let Some(&j) = levels.fixed_indices.get(&image) {
@@ -797,6 +823,7 @@ mod tests {
             hold_scale: 1,
             fixed_posterior_step: false,
             monte_carlo_weights: 0,
+            screen: 0,
             rescan_every: 1,
             map_tolerance: 0.,
             information_tolerance: 0.,

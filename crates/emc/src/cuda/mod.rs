@@ -61,6 +61,10 @@ pub struct Cuda {
     scale_bisect: CudaFunction,
     patch_numerator: CudaFunction,
     patch_denominator: CudaFunction,
+    screen_init: CudaFunction,
+    screen_scatter: CudaFunction,
+    screen_w: CudaFunction,
+    screen_select: CudaFunction,
 }
 
 impl Cuda {
@@ -87,6 +91,10 @@ impl Cuda {
                 scale_bisect: module.load_function("scale_bisect")?,
                 patch_numerator: module.load_function("patch_numerator")?,
                 patch_denominator: module.load_function("patch_denominator")?,
+                screen_init: module.load_function("screen_init")?,
+                screen_scatter: module.load_function("screen_scatter")?,
+                screen_w: module.load_function("screen_w")?,
+                screen_select: module.load_function("screen_select")?,
             })
         };
         load().map_err(cuda_error)
@@ -179,6 +187,7 @@ macro_rules! grid_args {
 // After grid_args!, which it uses.
 mod patch;
 pub use patch::PatchRate;
+mod screen;
 
 fn blocks(x: u32, y: u32) -> LaunchConfig {
     LaunchConfig {

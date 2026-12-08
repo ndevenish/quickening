@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <cuda_runtime.h>
+#include <cuda_bf16.h>
 
 constexpr unsigned int threads = 128;
 
@@ -660,4 +661,132 @@ extern "C" __global__ void compact(const Row *rows, const uint32_t *lengths,
     for (unsigned r = 0; r < blockIdx.x; ++r) offset += lengths[r];
     for (unsigned k = threadIdx.x; k < lengths[blockIdx.x]; k += threads)
         packed[offset + k] = pruned[rows[blockIdx.x].pair_begin + k];
+}
+
+// ---------------------------------------------------------------------------------------
+// The matrix screen (screen.rs, packet 13). Per frame, D = K/b − c over unmasked pixels
+// (−c without a photon, 0 when masked) and Y = K/b², so that A − S = Σ W·D and
+// B = Σ W²·Y are matrix products of bf16 tiles with f32 accumulation (cuBLAS). D is formed
+// in f32 before rounding: A and S nearly cancel without Bragg signal.
+
+__device__ uint16_t bf16_bits(float x) {
+    __nv_bfloat16 b = __float2bfloat16_rn(x);
+    return *reinterpret_cast<uint16_t *>(&b);
+}
+
+// D = −c over every pixel of rows [0, gridDim.y), Y = 0; row-major [row][pixel].
+extern "C" __global__ void screen_init(const float *correction, uint32_t pixels, uint16_t *d,
+                                       uint16_t *y) {
+    uint64_t base = uint64_t(blockIdx.y) * pixels;
+    for (uint32_t i = blockIdx.x * threads + threadIdx.x; i < pixels; i += gridDim.x * threads) {
+        d[base + i] = bf16_bits(-correction[i]);
+        y[base + i] = 0;
+    }
+}
+
+// Masked pixels to 0 and photon pixels to K/b − c, K/b², for row `first + blockIdx.x`.
+// Photon lists exclude masked pixels, so the two writes never meet.
+extern "C" __global__ void screen_scatter(const Photon *photons, const uint32_t *masks,
+                                          const Row *rows, const float *correction,
+                                          uint32_t pixels, uint32_t first, uint16_t *d,
+                                          uint16_t *y) {
+    Row row = rows[blockIdx.x];
+    uint64_t base = uint64_t(first + blockIdx.x) * pixels;
+    for (uint32_t k = row.mask_begin + threadIdx.x; k < row.mask_end; k += threads)
+        d[base + masks[k]] = 0;
+    for (uint32_t k = row.photon_begin + threadIdx.x; k < row.photon_end; k += threads) {
+        Photon p = photons[k];
+        float x = p.count / p.background;
+        d[base + p.pixel] = bf16_bits(x - correction[p.pixel]);
+        y[base + p.pixel] = bf16_bits(x / p.background);
+    }
+}
+
+// W and W² of orientations first + blockIdx.y, row-major [orientation][pixel], in bf16.
+extern "C" __global__ void screen_w(GRID_ARGS, uint32_t first, uint16_t *w, uint16_t *w2) {
+    GRID;
+    uint32_t j = first + blockIdx.y;
+    uint64_t base = uint64_t(blockIdx.y) * grid.pixels;
+    for (uint32_t i = blockIdx.x * threads + threadIdx.x; i < grid.pixels;
+         i += gridDim.x * threads) {
+        float v = sample(grid, j, i);
+        w[base + i] = bf16_bits(v);
+        w2[base + i] = bf16_bits(v * v);
+    }
+}
+
+constexpr uint32_t screen_capacity = 4096;
+
+// Keep frame blockIdx.x's best `top` orientations. Scores of this tile's `count`
+// orientations (from `first`) above the frame's threshold join its buffer; when it holds
+// more than `top`, a bitonic sort (score descending, index ascending) keeps the best and
+// raises the threshold. The caller keeps count ≤ capacity − top. With count 0 it only
+// compacts.
+extern "C" __global__ void screen_select(const float *difference, const float *quadratic,
+                                         uint32_t ld, const double *log_weight, uint32_t first,
+                                         uint32_t count, uint32_t top, float *best_score,
+                                         uint32_t *best_index, uint32_t *best_count,
+                                         float *threshold) {
+    __shared__ float score[screen_capacity];
+    __shared__ uint32_t index[screen_capacity];
+    __shared__ uint32_t n;
+    uint32_t k = blockIdx.x;
+    float t = threshold[k];
+    float *scores = best_score + uint64_t(k) * screen_capacity;
+    uint32_t *indices = best_index + uint64_t(k) * screen_capacity;
+    if (threadIdx.x == 0) n = best_count[k];
+    __syncthreads();
+    for (uint32_t j = threadIdx.x; j < count; j += threads) {
+        double a = difference[uint64_t(k) * ld + j];
+        double b = quadratic[uint64_t(k) * ld + j];
+        double s = log_weight[first + j];
+        if (a > 0 && b > 0) s += a * a / (2 * b);
+        float value = float(s);
+        if (value > t) {
+            uint32_t slot = atomicAdd(&n, 1u);
+            scores[slot] = value;
+            indices[slot] = first + j;
+        }
+    }
+    __syncthreads();
+    uint32_t total = n;
+    if (total > top) {
+        for (uint32_t m = threadIdx.x; m < screen_capacity; m += threads) {
+            score[m] = m < total ? scores[m] : -INFINITY;
+            index[m] = m < total ? indices[m] : 0xffffffffu;
+        }
+        __syncthreads();
+        // Descending by score, then ascending by index.
+        for (uint32_t size = 2; size <= screen_capacity; size *= 2) {
+            for (uint32_t stride = size / 2; stride > 0; stride /= 2) {
+                for (uint32_t m = threadIdx.x; m < screen_capacity; m += threads) {
+                    uint32_t other = m ^ stride;
+                    if (other > m) {
+                        bool before = score[m] > score[other] ||
+                                      (score[m] == score[other] && index[m] < index[other]);
+                        bool descending = (m & size) == 0;
+                        if (before != descending) {
+                            float s = score[m];
+                            score[m] = score[other];
+                            score[other] = s;
+                            uint32_t i = index[m];
+                            index[m] = index[other];
+                            index[other] = i;
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+        }
+        for (uint32_t m = threadIdx.x; m < top; m += threads) {
+            scores[m] = score[m];
+            indices[m] = index[m];
+        }
+        if (threadIdx.x == 0) {
+            best_count[k] = top;
+            threshold[k] = score[top - 1];
+        }
+    } else if (threadIdx.x == 0) {
+        best_count[k] = total;
+    }
 }

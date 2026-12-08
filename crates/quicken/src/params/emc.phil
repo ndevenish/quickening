@@ -30,6 +30,9 @@ storage = *dense patches
 schedule = None
   .type = path
   .help = "JSON reconstruction schedule, including resolution and orientation orders."
+screen = 1000
+  .type = int(value_min=0)
+  .help = "Global searches in the default schedule keep each frame's best orientations by the matrix screen, a second-order score as matrix products, and score only those exactly; 0 scores every orientation exactly. A schedule file sets its own."
 candidate_order = None
   .type = int(value_min=1)
 seed {

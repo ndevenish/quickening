@@ -50,6 +50,7 @@ fn run() -> Result<(), String> {
             hold_scale,
             fixed_posterior_step: false,
             monte_carlo_weights: 0,
+            screen: 0,
             rescan_every: 0,
             map_tolerance: 0.,
             information_tolerance: 0.,

@@ -936,6 +936,67 @@ pub(crate) fn compress_with(
     .map(|d| d.relative_change)
 }
 
+/// Replace each global search (an empty row) with the matrix screen's `top` best of the
+/// first `len` samples of `sampling` (docs/quicken-emc-plan.md, packet 13). Rows that are
+/// already restricted, or absent, are kept.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen_searches(
+    model: &Model,
+    store: &FrameStore,
+    sampling: &Sampling,
+    len: usize,
+    searches: &mut [Option<Vec<u32>>],
+    d_min: f64,
+    top: usize,
+    #[cfg(feature = "cuda")] cuda: Option<crate::cuda::StreamFrames<'_>>,
+) -> Result<(), String> {
+    let global: Vec<usize> = searches
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.as_ref().is_some_and(Vec::is_empty))
+        .map(|(k, _)| k)
+        .collect();
+    if top == 0 || global.is_empty() || top >= len {
+        return Ok(());
+    }
+    let pixels = store.table.prefix_for(d_min);
+    if pixels == 0 || len > sampling.len() {
+        return Err("invalid screen resolution or sample count".into());
+    }
+    let problem = Problem {
+        model,
+        store,
+        rotations: sampling.quats[..len].iter().copied().map(matrix).collect(),
+        pixels,
+        signal_sum: Vec::new(),
+        options: Options {
+            d_min,
+            beta: 1.,
+            epsilon: 1.,
+            fit_scale: false,
+            update: Update::ExpectedSplit,
+        },
+    };
+    #[cfg(feature = "cuda")]
+    if let Some(stream) = cuda {
+        let rows = stream.screen(&problem, &sampling.weights[..len], &global, top)?;
+        for (k, row) in global.into_iter().zip(rows) {
+            searches[k] = Some(row);
+        }
+        return Ok(());
+    }
+    let data: Vec<FrameData> = global
+        .par_iter()
+        .map(|&k| problem.frame(&store.frames[k]))
+        .collect();
+    let frames: Vec<&FrameData> = data.iter().collect();
+    let rows = crate::screen::screen(&problem, &sampling.weights[..len], len, &frames, top);
+    for (k, row) in global.into_iter().zip(rows) {
+        searches[k] = Some(row);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
