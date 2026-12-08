@@ -114,7 +114,9 @@ fn run() -> Result<(), String> {
         })
         .collect();
     let wanted: BTreeSet<u32> = failing.iter().map(|f| f.0).collect();
-    let mut reflections: BTreeMap<u32, Vec<([i32; 3], [f64; 3], f64)>> = BTreeMap::new();
+    // Per image: Miller index, calculated pixel position and intensity.
+    type Reflection = ([i32; 3], [f64; 3], f64);
+    let mut reflections: BTreeMap<u32, Vec<Reflection>> = BTreeMap::new();
     for table in refl::read(&need("refl")?).map_err(|e| e.to_string())? {
         let (
             Some(Column::Int(ids)),
@@ -154,7 +156,10 @@ fn run() -> Result<(), String> {
         .enumerate()
         .map(|(k, f)| (f.image, k))
         .collect();
-    let mut summary = Vec::new();
+    // Bragg photons, share of reflections inside the patches (by count, by intensity),
+    // median distance, net score and photon excess at the DIALS orientation and the MAP.
+    type Summary = (f64, f64, f64, f64, f64, f64, f64, f64);
+    let mut summary: Vec<Summary> = Vec::new();
     let mut flips = [0usize; 5];
     for (n, &(image, bragg, error, map, scores, scales)) in failing.iter().enumerate() {
         let dials = *truth.get(&image).ok_or("no DIALS orientation")?;
@@ -300,7 +305,7 @@ fn run() -> Result<(), String> {
     }
     println!();
     println!("All {} failing frames, medians:", summary.len());
-    let median = |f: &dyn Fn(&(f64, f64, f64, f64, f64, f64, f64, f64)) -> f64| {
+    let median = |f: &dyn Fn(&Summary) -> f64| {
         let mut v: Vec<f64> = summary.iter().map(f).collect();
         v.sort_by(f64::total_cmp);
         v.get(v.len() / 2).copied().unwrap_or(f64::NAN)

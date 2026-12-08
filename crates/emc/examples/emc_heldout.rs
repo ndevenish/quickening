@@ -6,7 +6,8 @@
 //!               --integrated integrated.expt --refl integrated.refl
 //!               --test test_images.txt [--state emc.h5 --store frames.h5
 //!               [--shape | --template T.h5]
-//!               [--state-frames list.txt] [--search N]]
+//!               [--state-frames list.txt] [--search N [--top-cache top.bin]
+//!               [--likelihood poisson|cap:T|outlier:ε]]]
 //!               <emc.json>
 //!
 //! `test_images.txt` lists 1-based image numbers. Bragg photons are the summed
@@ -25,11 +26,14 @@
 //! builds) runs one global search of the test frames under that model: the GPU screen's
 //! top 1000 of the zone at order N, rescored exactly with the scale fitted, and reports
 //! its MAP against DIALS. `--search-tsv` writes each frame's MAP, scores and scales.
+//! `--top-cache` saves the screen's picks, or loads them if the file exists (they do not
+//! depend on the likelihood). `--likelihood` rescores under a robust per-pixel term
+//! ([`Likelihood`]): the Poisson term capped at T nats, or a Poisson-outlier mixture.
 
 use quicken_emc::{
     prior::indexed_orientations_for,
     quaternion::{Quat, angle, matrix, mul},
-    reference::frame_scores,
+    reference::{Likelihood, frame_scores, frame_scores_with},
     sampling::{Sampling, delta_theta},
     schedule::Reconstruction,
     store::FrameStore,
@@ -55,6 +59,8 @@ fn run() -> Result<(), String> {
     let mut template = None;
     let mut search = None;
     let mut search_tsv = None;
+    let mut top_cache = None;
+    let mut likelihood = Likelihood::Poisson;
     let path = |v: Option<String>| v.map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -74,6 +80,17 @@ fn run() -> Result<(), String> {
             "--state-frames" => state_frames = path(args.next()),
             "--search" => search = floats(args.next()).first().map(|&n| n as u32),
             "--search-tsv" => search_tsv = path(args.next()),
+            "--top-cache" => top_cache = path(args.next()),
+            "--likelihood" => {
+                let v = args.next().unwrap_or_default();
+                let number = |s: &str| s.parse::<f64>().map_err(|e| e.to_string());
+                likelihood = match v.split_once(':') {
+                    None if v == "poisson" => Likelihood::Poisson,
+                    Some(("cap", t)) => Likelihood::Capped(number(t)?),
+                    Some(("outlier", e)) => Likelihood::Outlier(number(e)?),
+                    _ => return Err(format!("unknown likelihood {v}")),
+                }
+            }
             _ if !arg.starts_with("--") => json = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -270,6 +287,8 @@ fn run() -> Result<(), String> {
                 order,
                 d_min,
                 search_tsv.as_deref(),
+                top_cache.as_deref(),
+                likelihood,
             )?;
             #[cfg(not(feature = "cuda"))]
             return Err(format!("--search {order} needs a CUDA build"));
@@ -324,6 +343,7 @@ fn run() -> Result<(), String> {
 /// One global search of the test frames under `model`: the GPU screen's top 1000 at
 /// `order`, rescored exactly.
 #[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
 fn global_search(
     model: &quicken_emc::model::Model,
     store: &FrameStore,
@@ -333,6 +353,8 @@ fn global_search(
     order: u32,
     d_min: f64,
     tsv: Option<&std::path::Path>,
+    top_cache: Option<&std::path::Path>,
+    likelihood: Likelihood,
 ) -> Result<(), String> {
     let mut lines = vec![
         "image\tbragg\tmisorientation_mrad\tdials_wins\tmap_w\tmap_x\tmap_y\tmap_z\tscore_dials\tscore_map\tscale_dials\tscale_map".to_string(),
@@ -342,8 +364,42 @@ fn global_search(
     subset.frames.retain(|f| images.contains(&f.image));
     let sampling = Sampling::zone(order, group);
     let started = std::time::Instant::now();
-    let cuda = quicken_emc::cuda::Cuda::new(0)?;
-    let top = cuda.top_orientations(model, &subset, &sampling, d_min, 1000)?;
+    let top = match top_cache {
+        Some(path) if path.exists() => {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let words: Vec<u32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&b| u32::from_le_bytes(b))
+                .collect();
+            // Per frame in store order: a length, then that many samples.
+            let mut top = Vec::new();
+            let mut rest = &words[..];
+            while let Some((&n, tail)) = rest.split_first() {
+                top.push(tail[..n as usize].to_vec());
+                rest = &tail[n as usize..];
+            }
+            if top.len() != subset.frames.len() {
+                return Err("top cache does not match the test frames".into());
+            }
+            top
+        }
+        _ => {
+            let cuda = quicken_emc::cuda::Cuda::new(0)?;
+            let top = cuda.top_orientations(model, &subset, &sampling, d_min, 1000)?;
+            if let Some(path) = top_cache {
+                let mut bytes = Vec::new();
+                for row in &top {
+                    for w in std::iter::once(row.len() as u32).chain(row.iter().copied()) {
+                        bytes.extend(w.to_le_bytes());
+                    }
+                }
+                std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+            }
+            top
+        }
+    };
     let screen = started.elapsed().as_secs_f64();
     let dt = delta_theta(order);
     let by_image: BTreeMap<u32, usize> = subset
@@ -353,6 +409,7 @@ fn global_search(
         .map(|(k, f)| (f.image, k))
         .collect();
     let mut found = Vec::new();
+    let mut recalled = 0;
     for ((image, q, _), row) in cases.iter().zip(rows) {
         let k = by_image[image];
         let mut rotations: Vec<_> = top[k]
@@ -361,7 +418,15 @@ fn global_search(
             .collect();
         // The DIALS orientation last, for comparison.
         rotations.push(matrix(*q));
-        let scores = frame_scores(model, &subset, k, &rotations, d_min)?;
+        let scores = frame_scores_with(model, &subset, k, &rotations, d_min, likelihood)?;
+        let near = |j: u32| {
+            group
+                .iter()
+                .map(|&g| angle(*q, mul(g, sampling.quats[j as usize])))
+                .fold(f64::INFINITY, f64::min)
+                <= 0.0378
+        };
+        recalled += usize::from(top[k].iter().any(|&j| near(j)));
         let (best, best_score) = top[k]
             .iter()
             .zip(&scores)
@@ -398,7 +463,7 @@ fn global_search(
     }
     println!();
     println!(
-        "Global search at order {order} ({} samples, δθ = {:.1} mrad): GPU screen top 1000 in {screen:.0} s, exact rescoring in {:.0} s",
+        "Global search at order {order} ({} samples, δθ = {:.1} mrad), {likelihood:?}: GPU screen top 1000 in {screen:.0} s, exact rescoring in {:.0} s; {recalled} frames have a pick within 37.8 mrad",
         sampling.len(),
         dt * 1e3,
         started.elapsed().as_secs_f64() - screen

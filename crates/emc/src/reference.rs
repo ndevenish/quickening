@@ -993,6 +993,50 @@ pub fn frame_scores(
     rotations: &[M3],
     d_min: f64,
 ) -> Result<Vec<(f64, f32)>, String> {
+    frame_scores_with(model, store, frame, rotations, d_min, Likelihood::Poisson)
+}
+
+/// The per-pixel likelihood a frame is scored under, relative to background only.
+/// Experimental: only [`frame_scores_with`] offers the alternatives to Poisson.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Likelihood {
+    /// K·log(1 + φW/b) − c·φW per pixel.
+    Poisson,
+    /// The Poisson term capped at the given number of nats per pixel.
+    Capped(f64),
+    /// Each pixel's count is Poisson with probability 1 − ε, or drawn from an
+    /// orientation-free outlier distribution P(K) = 1/((K + 1)(K + 2)) with probability
+    /// ε (the value): the term is log[(1 − ε)·Pois(K; c(b + φW)) + ε·P(K)] less the same
+    /// at W = 0, so a pixel neither orientation explains counts the same for both.
+    Outlier(f64),
+}
+
+/// [`Likelihood::Outlier`]'s term for one pixel: count `k`, expected background `cb`
+/// and signal `cs` (both times the pixel's correction), and `log_outlier`, the log of
+/// ε/(1 − ε)·P(K)·K!.
+fn outlier_term(k: f64, cb: f64, cs: f64, log_outlier: f64) -> f64 {
+    let log_add = |a: f64, b: f64| {
+        let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+        if lo == f64::NEG_INFINITY {
+            hi
+        } else {
+            hi + (lo - hi).exp().ln_1p()
+        }
+    };
+    let poisson = |mean: f64| if k > 0. { k * mean.ln() - mean } else { -mean };
+    log_add(poisson(cb + cs), log_outlier) - log_add(poisson(cb), log_outlier)
+}
+
+/// [`frame_scores`] under `likelihood`, with the scale fitted under it (the robust
+/// likelihoods by golden section over log φ).
+pub fn frame_scores_with(
+    model: &Model,
+    store: &FrameStore,
+    frame: usize,
+    rotations: &[M3],
+    d_min: f64,
+    likelihood: Likelihood,
+) -> Result<Vec<(f64, f32)>, String> {
     let pixels = store.table.prefix_for(d_min);
     let source = store.frames.get(frame).ok_or("no such frame")?;
     let signal_sum = rotations
@@ -1020,6 +1064,37 @@ pub fn frame_scores(
         },
     };
     let data = problem.frame(source);
+    // For the robust likelihoods: each unmasked pixel's count, expected background,
+    // correction and log outlier weight; NaN marks a masked pixel.
+    let dense: Vec<(f64, f64, f64, f64)> = if likelihood == Likelihood::Poisson {
+        Vec::new()
+    } else {
+        let weight = match likelihood {
+            Likelihood::Outlier(epsilon) => (epsilon / (1. - epsilon)).ln(),
+            _ => f64::NEG_INFINITY,
+        };
+        let mut count = vec![0f64; pixels];
+        for &i in &data.masked {
+            count[i] = f64::NAN;
+        }
+        for &(i, k, _) in &data.photons {
+            count[i] = f64::from(k);
+        }
+        count
+            .iter()
+            .enumerate()
+            .map(|(i, &k)| {
+                let c = store.table.correction[i];
+                let cb = c * f64::from(background(store.background_at(source, i as u32)));
+                let log_outlier = if k > 0. {
+                    weight - (k + 1.).ln() - (k + 2.).ln() + libm::lgamma(k + 1.)
+                } else {
+                    weight - 2f64.ln()
+                };
+                (k, cb, c, log_outlier)
+            })
+            .collect()
+    };
     Ok((0..rotations.len())
         .into_par_iter()
         .map(|j| {
@@ -1028,7 +1103,61 @@ pub fn frame_scores(
                 probability: 1.,
             }];
             let scale = problem.scale(&data, &posterior);
-            (problem.log_score(&data, scale, j, 0.), scale)
+            if likelihood == Likelihood::Poisson {
+                return (problem.log_score(&data, scale, j, 0.), scale);
+            }
+            // The unmasked pixels this orientation predicts signal on.
+            let lit: Vec<(f64, f64, f64, f64, f64)> = dense
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| !d.0.is_nan())
+                .filter_map(|(i, &(k, cb, c, log_outlier))| {
+                    let w = f64::from(problem.w(j, i));
+                    (w > 0.).then_some((k, cb, c * w, log_outlier, w))
+                })
+                .collect();
+            let score = |phi: f64| -> f64 {
+                lit.iter()
+                    .map(|&(k, cb, cw, log_outlier, _)| match likelihood {
+                        Likelihood::Capped(cap) => {
+                            let cs = phi * cw;
+                            (k * (cs / cb).ln_1p() - cs).min(cap)
+                        }
+                        _ => outlier_term(k, cb, phi * cw, log_outlier),
+                    })
+                    .sum()
+            };
+            // Fit the scale under this likelihood: golden section over log φ, from a
+            // hundredth to ten times the Poisson fit.
+            let base = f64::from(scale).max(1e-3);
+            let (mut lo, mut hi) = ((base / 100.).ln(), (base * 10.).ln());
+            let ratio = (5f64.sqrt() - 1.) / 2.;
+            let (mut a, mut b) = (hi - ratio * (hi - lo), lo + ratio * (hi - lo));
+            let (mut fa, mut fb) = (score(a.exp()), score(b.exp()));
+            for _ in 0..40 {
+                if fa > fb {
+                    hi = b;
+                    (b, fb) = (a, fa);
+                    a = hi - ratio * (hi - lo);
+                    fa = score(a.exp());
+                } else {
+                    lo = a;
+                    (a, fa) = (b, fb);
+                    b = lo + ratio * (hi - lo);
+                    fb = score(b.exp());
+                }
+            }
+            let (phi, best) = if fa > fb {
+                (a.exp(), fa)
+            } else {
+                (b.exp(), fb)
+            };
+            // φ = 0 scores 0; never prefer a worse fit.
+            if best > 0. {
+                (best, phi as f32)
+            } else {
+                (0., 0.)
+            }
         })
         .collect())
 }
@@ -1114,6 +1243,29 @@ mod tests {
         assert_eq!(kept[0].orientation, 0);
         assert!((kept.iter().map(|p| p.probability).sum::<f32>() - 1.).abs() < 1e-5);
     }
+    /// Without outliers the term is Poisson's; with them, a count far beyond both
+    /// predictions scores the same under each, and a well-predicted one still gains.
+    #[test]
+    fn outlier_term_reduces_to_poisson_and_bounds_bright_pixels() {
+        for (k, cb, cs) in [(0f64, 2.5f64, 3f64), (3., 2.5, 0.5), (40., 1.2, 30.)] {
+            let poisson = k * (cs / cb).ln_1p() - cs;
+            let term = outlier_term(k, cb, cs, f64::NEG_INFINITY);
+            assert!((term - poisson).abs() < 1e-9 * poisson.abs().max(1.));
+        }
+        let epsilon: f64 = 1e-3;
+        let k = 1000f64;
+        let log_outlier =
+            (epsilon / (1. - epsilon)).ln() - (k + 1.).ln() - (k + 2.).ln() + libm::lgamma(k + 1.);
+        let weak = outlier_term(k, 2.5, 1., log_outlier);
+        let strong = outlier_term(k, 2.5, 50., log_outlier);
+        assert!((weak - strong).abs() < 1e-6, "{weak} {strong}");
+        let fitted = outlier_term(k, 2.5, k - 2.5, log_outlier);
+        assert!(
+            (10. ..25.).contains(&(fitted - strong)),
+            "{fitted} {strong}"
+        );
+    }
+
     use crate::background::RadialBins;
     use crate::detector::DetectorTable;
     use crate::quaternion::IDENTITY;
