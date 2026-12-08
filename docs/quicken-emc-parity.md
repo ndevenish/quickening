@@ -1391,6 +1391,42 @@ reflection outweighs the rest of the pattern. Capping each pixel's net term at T
 122 frames for T = 1, 2, 5, 10 and 20. The next step is a likelihood robust to
 per-reflection intensity errors, judged by a full held-out search.
 
+**Robust likelihoods in the held-out search** (`emc_heldout --likelihood`, the same
+model and screen, its top 1000 cached with `--top-cache` and rescored under each
+likelihood; `reference::Likelihood`). The capped score sums min(K·log(1 + φW/b) − c·φW,
+T) over the pixels with W > 0. The outlier mixture takes each pixel's count as Poisson
+with probability 1 − ε, or from P(K) = 1/((K + 1)(K + 2)) with probability ε, relative to
+the same mixture at W = 0, so a count that neither orientation explains scores the
+same for both. A gamma-Poisson count (signal variance φW + (φW)²/α) does not help: its
+tail is exponential in K/φW, so one 1000-count pixel still scores about 1400 nats
+more under a strong reflection (φW = 50) than a weak one (φW = 1). 251 of the 300
+frames have a screened pick within 37.8 mrad of DIALS, the most that rescoring can
+find.
+
+| Likelihood | Scale fitted under | Within 37.8 mrad | Within δθ | Search misses | Rescoring (s) |
+|---|---|---|---|---|---|
+| Poisson | Poisson | 152 | 123 | 26 | 284 |
+| cap 5 nats | Poisson | 139 | 56 | 49 | 382 |
+| outlier, ε = 10⁻⁴ / 10⁻³ / 10⁻² | Poisson | 73 / 69 / 67 | 30 / 27 / 25 | 46 / 46 / 47 | 294 |
+| cap 10³⁰ nats (check) | itself | 152 | 123 | 26 | 352 |
+| cap 5 nats | itself | **226** | **177** | 33 | 350 |
+| cap 20 nats | itself | 221 | 179 | 31 | 350 |
+| outlier, ε = 10⁻⁴ / 10⁻³ | itself | 193 / 188 | 143 / 139 | 42 / 45 | 608 |
+
+The scale must be fitted under the robust score (golden section over log φ, from
+φ_Poisson/100 to 10·φ_Poisson). The Poisson fit is pulled up by the bright pixels, so
+with their reward capped every other predicted reflection is overpredicted. Fitted under
+itself, the cap at 5 nats orients 226 of 300 (75 %): 49/76 frames at 1000–3000 Bragg
+photons, 118/153 at 3000–10 000 and 57/62 above. Of its 74 failures, at least 49 have
+no screened pick near DIALS, so the Poisson screen now limits recall. The cap is
+insensitive between 5 and 20 nats. The outlier mixture also floors the penalty for a
+predicted pixel with no counts, so it charges little for reflections that are absent
+(off the Ewald sphere, or weak in this crystal), and it does worse than the cap.
+
+Next: a screen consistent with the capped score, so the 49 frames without a near pick
+can be recovered, and the capped score in the EMC update itself (posterior and scale),
+not only in held-out rescoring.
+
 Three findings:
 
 1. **Sampling.** At order 25 a sharp map's spots fall outside their patches for the
