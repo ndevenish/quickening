@@ -211,11 +211,14 @@ impl Cuda {
             .iter()
             .enumerate()
             .flat_map(|(r, p)| {
-                p.iter().map(move |p| Assignment {
-                    row: r as u32,
-                    orientation: p.orientation,
-                    probability: p.probability,
-                })
+                crate::reference::scale_support(p)
+                    .iter()
+                    .map(move |p| Assignment {
+                        row: r as u32,
+                        orientation: p.orientation,
+                        probability: p.probability,
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect();
         if assigned.is_empty() {

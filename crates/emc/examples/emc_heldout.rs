@@ -4,7 +4,8 @@
 //!   emc_heldout --cell a,b,c,al,be,ga --space-group SG --order N [--d-min 6]
 //!               --source imported.expt --indexed indexed.expt
 //!               --integrated integrated.expt --refl integrated.refl
-//!               --test test_images.txt [--state emc.h5 --store frames.h5 [--shape]]
+//!               --test test_images.txt [--state emc.h5 --store frames.h5 [--shape]
+//!               [--state-frames list.txt] [--search N]]
 //!               <emc.json>
 //!
 //! `test_images.txt` lists 1-based image numbers. Bragg photons are the summed
@@ -17,6 +18,11 @@
 //! zone sample nearest it, and at the MAP rotation, to tell a search that missed a
 //! better orientation from a likelihood that prefers the wrong one. `--shape` scores
 //! with the store's fitted background shape, as `quicken emc background.shape=True`.
+//! `--state-frames` names the 1-based images the checkpoint was run on, when it is not
+//! the store's whole set (a model trained without the test frames). `--search N` (CUDA
+//! builds) runs one global search of the test frames under that model: the GPU screen's
+//! top 1000 of the zone at order N, rescored exactly with the scale fitted, and reports
+//! its MAP against DIALS.
 
 use quicken_emc::{
     prior::indexed_orientations_for,
@@ -43,7 +49,8 @@ fn run() -> Result<(), String> {
     let (mut cell, mut sg, mut order, mut d_min) = (None, None, None, 6.);
     let (mut source, mut indexed, mut integrated, mut reflections, mut test, mut json) =
         (None, None, None, None, None, None);
-    let (mut state, mut store, mut shape) = (None, None, false);
+    let (mut state, mut store, mut shape, mut state_frames) = (None, None, false, None);
+    let mut search = None;
     let path = |v: Option<String>| v.map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -59,6 +66,8 @@ fn run() -> Result<(), String> {
             "--state" => state = path(args.next()),
             "--store" => store = path(args.next()),
             "--shape" => shape = true,
+            "--state-frames" => state_frames = path(args.next()),
+            "--search" => search = floats(args.next()).first().map(|&n| n as u32),
             _ if !arg.starts_with("--") => json = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -181,7 +190,19 @@ fn run() -> Result<(), String> {
         if shape {
             store.fit_background_shape(100.);
         }
-        let run = Reconstruction::load(state, &store)?;
+        let model = if let Some(list) = &state_frames {
+            let keep: std::collections::BTreeSet<u32> = std::fs::read_to_string(list)
+                .map_err(|e| e.to_string())?
+                .split_whitespace()
+                .filter_map(|n| n.parse::<u32>().ok())
+                .map(|n| n - 1)
+                .collect();
+            let mut subset = store.clone();
+            subset.frames.retain(|f| keep.contains(&f.image));
+            Reconstruction::load(state, &subset)?.model
+        } else {
+            Reconstruction::load(state, &store)?.model
+        };
         let sampling = Sampling::zone(order, &group);
         let index: BTreeMap<u32, usize> = store
             .frames
@@ -210,7 +231,7 @@ fn run() -> Result<(), String> {
                 }
             }
             let rotations = [matrix(*q), matrix(sampling.quats[nearest]), matrix(*map)];
-            let s = frame_scores(&run.model, &store, k, &rotations, d_min)?;
+            let s = frame_scores(&model, &store, k, &rotations, d_min)?;
             n += 1;
             dials_better += usize::from(s[0].0 > s[2].0);
             nearest_better += usize::from(s[1].0 > s[2].0);
@@ -230,6 +251,12 @@ fn run() -> Result<(), String> {
         println!(
             "Of {n} frames, the DIALS orientation outscores the MAP on {dials_better} and the nearest zone sample on {nearest_better}."
         );
+        if let Some(order) = search {
+            #[cfg(feature = "cuda")]
+            global_search(&model, &store, &group, &cases, &rows, order, d_min)?;
+            #[cfg(not(feature = "cuda"))]
+            return Err(format!("--search {order} needs a CUDA build"));
+        }
     }
     println!();
     println!(
@@ -272,6 +299,99 @@ fn run() -> Result<(), String> {
             "| {label} | {n} | {one} ({:.0} %) | {two} ({:.0} %) | {misorientation:.1} | {probability:.3} |",
             100. * one as f64 / n as f64,
             100. * two as f64 / n as f64
+        );
+    }
+    Ok(())
+}
+
+/// One global search of the test frames under `model`: the GPU screen's top 1000 at
+/// `order`, rescored exactly.
+#[cfg(feature = "cuda")]
+fn global_search(
+    model: &quicken_emc::model::Model,
+    store: &FrameStore,
+    group: &[Quat],
+    cases: &[(u32, Quat, Option<Quat>)],
+    rows: &[(f64, f64, f64)],
+    order: u32,
+    d_min: f64,
+) -> Result<(), String> {
+    let images: std::collections::BTreeSet<u32> = cases.iter().map(|c| c.0).collect();
+    let mut subset = store.clone();
+    subset.frames.retain(|f| images.contains(&f.image));
+    let sampling = Sampling::zone(order, group);
+    let started = std::time::Instant::now();
+    let cuda = quicken_emc::cuda::Cuda::new(0)?;
+    let top = cuda.top_orientations(model, &subset, &sampling, d_min, 1000)?;
+    let screen = started.elapsed().as_secs_f64();
+    let dt = delta_theta(order);
+    let by_image: BTreeMap<u32, usize> = subset
+        .frames
+        .iter()
+        .enumerate()
+        .map(|(k, f)| (f.image, k))
+        .collect();
+    let mut found = Vec::new();
+    for ((image, q, _), row) in cases.iter().zip(rows) {
+        let k = by_image[image];
+        let mut rotations: Vec<_> = top[k]
+            .iter()
+            .map(|&j| matrix(sampling.quats[j as usize]))
+            .collect();
+        // The DIALS orientation last, for comparison.
+        rotations.push(matrix(*q));
+        let scores = frame_scores(model, &subset, k, &rotations, d_min)?;
+        let (best, best_score) = top[k]
+            .iter()
+            .zip(&scores)
+            .map(|(&j, s)| (j, s.0))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .ok_or("empty screen")?;
+        let dials_wins = scores[scores.len() - 1].0 > best_score;
+        let error = group
+            .iter()
+            .map(|&g| angle(*q, mul(g, sampling.quats[best as usize])))
+            .fold(f64::INFINITY, f64::min);
+        found.push((row.0, error, dials_wins));
+    }
+    println!();
+    println!(
+        "Global search at order {order} ({} samples, δθ = {:.1} mrad): GPU screen top 1000 in {screen:.0} s, exact rescoring in {:.0} s",
+        sampling.len(),
+        dt * 1e3,
+        started.elapsed().as_secs_f64() - screen
+    );
+    println!();
+    println!(
+        "| Bragg photons | frames | MAP within δθ | within 2δθ | within 37.8 mrad | missed (DIALS scores higher) |"
+    );
+    println!("|---|---|---|---|---|---|");
+    let edges = [0., 1000., 3000., 10000., f64::INFINITY];
+    for bin in edges
+        .windows(2)
+        .map(|w| (w[0], w[1]))
+        .chain([(0., f64::INFINITY)])
+    {
+        let subset: Vec<_> = found
+            .iter()
+            .filter(|r| (bin.0..bin.1).contains(&r.0))
+            .collect();
+        if subset.is_empty() {
+            continue;
+        }
+        let n = subset.len();
+        let within = |limit: f64| subset.iter().filter(|r| r.1 <= limit).count();
+        let label = if bin == (0., f64::INFINITY) {
+            "all".to_string()
+        } else {
+            format!("{}–{}", bin.0, bin.1)
+        };
+        let missed = subset.iter().filter(|r| r.1 > 0.0378 && r.2).count();
+        println!(
+            "| {label} | {n} | {} | {} | {} | {missed} |",
+            within(dt),
+            within(2. * dt),
+            within(0.0378)
         );
     }
     Ok(())

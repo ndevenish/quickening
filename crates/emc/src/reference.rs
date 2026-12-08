@@ -101,6 +101,51 @@ fn log_ratio(signal: f32, bg: f32) -> f32 {
     libm::log1pf(signal / bg)
 }
 
+/// Most orientations a scale fit uses.
+const SCALE_ORIENTATIONS: usize = 256;
+
+/// The orientations a frame's scale is fitted over: the most probable ones holding
+/// 1 − 10⁻⁴ of the posterior mass, at most [`SCALE_ORIENTATIONS`], renormalised. The
+/// fit costs orientations × photons per bisection step, and a near-dense frame with a
+/// broad posterior (thousands of orientations, 5·10⁵ photon entries on galileo) took
+/// hours. A broad posterior barely constrains φ, so its tail is dropped. Ties keep the
+/// posterior's order; the kept set is returned in that order.
+pub(crate) fn scale_support(posterior: &[Posterior]) -> std::borrow::Cow<'_, [Posterior]> {
+    if posterior.len() <= 1 {
+        return std::borrow::Cow::Borrowed(posterior);
+    }
+    let mut order: Vec<usize> = (0..posterior.len()).collect();
+    order.sort_by(|&a, &b| {
+        posterior[b]
+            .probability
+            .total_cmp(&posterior[a].probability)
+            .then(a.cmp(&b))
+    });
+    let total: f64 = posterior.iter().map(|p| f64::from(p.probability)).sum();
+    let mut mass = 0.;
+    let mut kept = 0;
+    for &i in &order {
+        if kept == SCALE_ORIENTATIONS || mass >= (1. - 1e-4) * total {
+            break;
+        }
+        mass += f64::from(posterior[i].probability);
+        kept += 1;
+    }
+    if kept == posterior.len() {
+        return std::borrow::Cow::Borrowed(posterior);
+    }
+    let mut keep = order[..kept].to_vec();
+    keep.sort_unstable();
+    std::borrow::Cow::Owned(
+        keep.into_iter()
+            .map(|i| Posterior {
+                orientation: posterior[i].orientation,
+                probability: (f64::from(posterior[i].probability) / mass) as f32,
+            })
+            .collect(),
+    )
+}
+
 fn bisect(mut low: f32, mut high: f32, derivative: impl Fn(f32) -> f64) -> f32 {
     for _ in 0..32 {
         let mid = low + (high - low) * 0.5;
@@ -370,6 +415,8 @@ impl<'a> Problem<'a> {
     }
 
     pub(crate) fn scale(&self, data: &FrameData, posterior: &[Posterior]) -> f32 {
+        let posterior = scale_support(posterior);
+        let posterior = &posterior[..];
         let mut integral = 0.;
         let mut terms = Vec::new();
         for p in posterior {
@@ -1050,6 +1097,23 @@ pub(crate) fn screen_searches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_support_keeps_the_mass() {
+        let p = |orientation, probability| Posterior {
+            orientation,
+            probability,
+        };
+        let sharp = [p(3, 0.99995), p(9, 0.00005)];
+        assert_eq!(&scale_support(&sharp)[..], &[p(3, 1.)]);
+        let even = [p(1, 0.5), p(2, 0.5)];
+        assert_eq!(&scale_support(&even)[..], &even);
+        let broad: Vec<_> = (0..1000).map(|j| p(j, 0.001)).collect();
+        let kept = scale_support(&broad);
+        assert_eq!(kept.len(), SCALE_ORIENTATIONS);
+        assert_eq!(kept[0].orientation, 0);
+        assert!((kept.iter().map(|p| p.probability).sum::<f32>() - 1.).abs() < 1e-5);
+    }
     use crate::background::RadialBins;
     use crate::detector::DetectorTable;
     use crate::quaternion::IDENTITY;
