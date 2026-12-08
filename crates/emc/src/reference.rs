@@ -52,6 +52,12 @@ pub struct Options {
     pub epsilon: f32,
     pub fit_scale: bool,
     pub update: Update,
+    /// Most a pixel's term K·log(1 + φW/b) − c·φW may add to a score, in nats:
+    /// infinite for the Poisson likelihood. One bright spot under a strong reflection
+    /// otherwise outweighs the rest of a still's pattern (docs/quicken-emc-parity.md).
+    pub cap: f32,
+    /// Counts above this are clipped in the matrix screen's sums; infinite for none.
+    pub screen_clip: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,6 +105,18 @@ fn background(value: f64) -> f32 {
 
 fn log_ratio(signal: f32, bg: f32) -> f32 {
     libm::log1pf(signal / bg)
+}
+
+/// One photon pixel's share of the score, K·log(1 + s/b), with its net term
+/// K·log(1 + s/b) − c·s held at most `cap` (`penalty` is c·s, which the integral
+/// subtracts). The CUDA kernels compute the same in the same order.
+pub(crate) fn photon_term(count: f32, signal: f32, bg: f32, penalty: f32, cap: f32) -> f32 {
+    let term = count * log_ratio(signal, bg);
+    if term - penalty > cap {
+        cap + penalty
+    } else {
+        term
+    }
 }
 
 /// Most orientations a scale fit uses.
@@ -188,6 +206,8 @@ impl<'a> Problem<'a> {
                 epsilon: 1.,
                 fit_scale: false,
                 update: Update::ExpectedSplit,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             },
         })
     }
@@ -344,10 +364,15 @@ impl<'a> Problem<'a> {
         index: usize,
         log_prior: f32,
     ) -> f64 {
+        let cap = self.options.cap;
         let photons: f64 = data
             .photons
             .iter()
-            .map(|&(i, count, bg)| f64::from(count * log_ratio(scale * self.w(index, i), bg)))
+            .map(|&(i, count, bg)| {
+                let signal = scale * self.w(index, i);
+                let penalty = self.correction(i) * signal;
+                f64::from(photon_term(count, signal, bg, penalty, cap))
+            })
             .sum();
         f64::from(log_prior) + photons - f64::from(scale * self.integral(index, data))
     }
@@ -425,22 +450,37 @@ impl<'a> Problem<'a> {
             for &(i, k, bg) in &data.photons {
                 let w = self.w(j, i);
                 if w > 0. {
-                    terms.push((p.probability * k, bg / w));
+                    terms.push((p.probability, k, bg / w, self.correction(i) * w));
                 }
             }
         }
-        let derivative = |scale| {
+        // A pixel whose net term is capped at this scale adds nothing to the score's
+        // slope: its photon term's slope is replaced by the c·W the integral takes off.
+        // Each pixel's capped term is concave in φ, so the slope still falls with φ.
+        let cap = self.options.cap;
+        let derivative = |scale: f32| {
             terms
                 .iter()
-                .map(|&(k, ratio)| f64::from(k) / f64::from(scale + ratio))
+                .map(|&(p, k, ratio, cw)| {
+                    if cap < f32::INFINITY && k * libm::log1pf(scale / ratio) - cw * scale > cap {
+                        f64::from(p * cw)
+                    } else {
+                        f64::from(p * k) / f64::from(scale + ratio)
+                    }
+                })
                 .sum::<f64>()
                 - integral
         };
         if integral <= 0. || derivative(0.) <= 0. {
             return 0.;
         }
-        // Ignoring background gives an upper bound on the nonnegative optimum.
-        let upper = (terms.iter().map(|&(k, _)| f64::from(k)).sum::<f64>() / integral) as f32;
+        // Ignoring background gives an upper bound on the nonnegative optimum. Under a
+        // cap a capped pixel's c·W can exceed K/φ there, so the fit may stop at it.
+        let upper = (terms
+            .iter()
+            .map(|&(p, k, ..)| f64::from(p * k))
+            .sum::<f64>()
+            / integral) as f32;
         bisect(0., upper, derivative)
     }
 
@@ -966,6 +1006,8 @@ pub(crate) fn compress_with(
         epsilon: 1.,
         fit_scale: false,
         update: Update::ExpectedSplit,
+        cap: f32::INFINITY,
+        screen_clip: f32::INFINITY,
     };
     run(
         model,
@@ -1027,8 +1069,9 @@ fn outlier_term(k: f64, cb: f64, cs: f64, log_outlier: f64) -> f64 {
     log_add(poisson(cb + cs), log_outlier) - log_add(poisson(cb), log_outlier)
 }
 
-/// [`frame_scores`] under `likelihood`, with the scale fitted under it (the robust
-/// likelihoods by golden section over log φ).
+/// [`frame_scores`] under `likelihood`, with the scale fitted under it: the capped
+/// score as the EMC update does ([`Options::cap`]), the outlier mixture by golden
+/// section over log φ.
 pub fn frame_scores_with(
     model: &Model,
     store: &FrameStore,
@@ -1061,12 +1104,18 @@ pub fn frame_scores_with(
             epsilon: 1.,
             fit_scale: true,
             update: Update::ExpectedSplit,
+            cap: match likelihood {
+                Likelihood::Capped(cap) => cap as f32,
+                _ => f32::INFINITY,
+            },
+            screen_clip: f32::INFINITY,
         },
     };
     let data = problem.frame(source);
     // For the robust likelihoods: each unmasked pixel's count, expected background,
     // correction and log outlier weight; NaN marks a masked pixel.
-    let dense: Vec<(f64, f64, f64, f64)> = if likelihood == Likelihood::Poisson {
+    let outlier = matches!(likelihood, Likelihood::Outlier(_));
+    let dense: Vec<(f64, f64, f64, f64)> = if !outlier {
         Vec::new()
     } else {
         let weight = match likelihood {
@@ -1103,7 +1152,7 @@ pub fn frame_scores_with(
                 probability: 1.,
             }];
             let scale = problem.scale(&data, &posterior);
-            if likelihood == Likelihood::Poisson {
+            if !outlier {
                 return (problem.log_score(&data, scale, j, 0.), scale);
             }
             // The unmasked pixels this orientation predicts signal on.
@@ -1118,17 +1167,10 @@ pub fn frame_scores_with(
                 .collect();
             let score = |phi: f64| -> f64 {
                 lit.iter()
-                    .map(|&(k, cb, cw, log_outlier, _)| match likelihood {
-                        Likelihood::Capped(cap) => {
-                            let cs = phi * cw;
-                            (k * (cs / cb).ln_1p() - cs).min(cap)
-                        }
-                        _ => outlier_term(k, cb, phi * cw, log_outlier),
-                    })
+                    .map(|&(k, cb, cw, log_outlier, _)| outlier_term(k, cb, phi * cw, log_outlier))
                     .sum()
             };
-            // Fit the scale under this likelihood: golden section over log φ, from a
-            // hundredth to ten times the Poisson fit.
+            // Golden section over log φ, from a hundredth to ten times the Poisson fit.
             let base = f64::from(scale).max(1e-3);
             let (mut lo, mut hi) = ((base / 100.).ln(), (base * 10.).ln());
             let ratio = (5f64.sqrt() - 1.) / 2.;
@@ -1174,6 +1216,7 @@ pub(crate) fn screen_searches(
     searches: &mut [Option<Vec<u32>>],
     d_min: f64,
     top: usize,
+    screen_clip: f32,
     #[cfg(feature = "cuda")] cuda: Option<crate::cuda::StreamFrames<'_>>,
 ) -> Result<(), String> {
     let global: Vec<usize> = searches
@@ -1201,6 +1244,8 @@ pub(crate) fn screen_searches(
             epsilon: 1.,
             fit_scale: false,
             update: Update::ExpectedSplit,
+            cap: f32::INFINITY,
+            screen_clip,
         },
     };
     #[cfg(feature = "cuda")]
@@ -1357,6 +1402,8 @@ mod tests {
                 epsilon: 1e-6,
                 fit_scale: true,
                 update: Update::ExpectedSplit,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             },
             Execution::new(
                 Pass::Iterate,

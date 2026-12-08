@@ -159,12 +159,14 @@ fn reconstruct(
         }
         run
     } else {
-        let schedule: Schedule = if let Some(path) = &params.schedule {
+        let mut schedule: Schedule = if let Some(path) = &params.schedule {
             let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display()))?
         } else {
             default_schedule(params.d_min, longest, params.screen)
         };
+        schedule.cap = params.cap.or(schedule.cap);
+        schedule.screen_clip = params.screen_clip.or(schedule.screen_clip);
         // The spot size from the hits' profiles sets the base radius: 3σ of the widest axis.
         let spot = params.profile.as_deref().map(profile_sigma).transpose()?;
         let radius = params
@@ -403,6 +405,8 @@ fn default_schedule(d_min: f64, longest: f64, screen: usize) -> Schedule {
     }
     Schedule {
         epsilon: 0.001,
+        cap: None,
+        screen_clip: None,
         stages,
     }
 }

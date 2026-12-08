@@ -131,6 +131,7 @@ pub struct PatchRate {
 }
 
 impl Cuda {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn patch_scores(
         &self,
         grid: &Grid,
@@ -139,6 +140,7 @@ impl Cuda {
         dense: &DenseTile,
         tile: &DeviceTile,
         pairs: &[Pair],
+        cap: f32,
     ) -> Result<CudaSlice<f64>, String> {
         let stream = &self.stream;
         // Group the pairs by orientation, at most one per row (the kernel's group_max).
@@ -169,6 +171,7 @@ impl Cuda {
             .arg(&tile.pairs.device)
             .arg(&starts)
             .arg(&order)
+            .arg(&cap)
             .arg(&mut scores);
         // Each block writes its group's scores, and every pair is in one group.
         unsafe { launch.launch(blocks(groups as u32, 1)) }.map_err(cuda_error)?;
@@ -204,6 +207,7 @@ impl Cuda {
         patches: &DevicePatches,
         dense: &DenseTile,
         posterior: &[Vec<Posterior>],
+        cap: f32,
     ) -> Result<Vec<f32>, DriverError> {
         let stream = &self.stream;
         let rows = posterior.len();
@@ -230,7 +234,7 @@ impl Cuda {
         let null = 0u64;
         let launch_terms = |integrals: &mut CudaSlice<f64>,
                             cursors: &mut CudaSlice<u32>,
-                            terms: Option<&mut CudaSlice<[f32; 2]>>|
+                            terms: Option<&mut CudaSlice<[f32; 4]>>|
          -> Result<(), DriverError> {
             let mut launch = stream.launch_builder(&self.scale_terms);
             grid_args!(launch, grid);
@@ -257,7 +261,7 @@ impl Cuda {
             offsets.push(offsets.last().unwrap() + c);
         }
         let total = *offsets.last().unwrap() as usize;
-        let mut terms = stream.alloc_zeros::<[f32; 2]>(total.max(1))?;
+        let mut terms = stream.alloc_zeros::<[f32; 4]>(total.max(1))?;
         let mut cursors = stream.clone_htod(&offsets[..rows])?;
         let mut unused = stream.alloc_zeros::<f64>(rows)?;
         launch_terms(&mut unused, &mut cursors, Some(&mut terms))?;
@@ -268,6 +272,7 @@ impl Cuda {
             .arg(&terms)
             .arg(&offsets)
             .arg(&integrals)
+            .arg(&cap)
             .arg(&mut scales);
         // One block per row writes its own scale.
         unsafe { launch.launch(blocks(rows as u32, 1)) }?;
@@ -360,6 +365,8 @@ impl Cuda {
                 epsilon: 1e-6,
                 fit_scale: false,
                 update: Update::ExpectedSplit,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             },
         };
         let grid = Grid::upload(&self.stream, model, store, &problem.rotations, pixels)?;
@@ -389,13 +396,20 @@ impl Cuda {
             let count = tile.pairs.len();
             let started = Instant::now();
             let dense = DenseTile::build(self, &device, tile.rows.len(), grid.pixels)?;
-            let patch =
-                self.patch_scores(&grid, &patches, &full.prior, &dense, &device, &tile.pairs)?;
+            let patch = self.patch_scores(
+                &grid,
+                &patches,
+                &full.prior,
+                &dense,
+                &device,
+                &tile.pairs,
+                problem.options.cap,
+            )?;
             self.stream.synchronize().map_err(cuda_error)?;
             patch_seconds += started.elapsed().as_secs_f64();
             let started = Instant::now();
             let reference = full
-                .score(self, &grid, &device, count)
+                .score(self, &grid, &device, count, problem.options.cap)
                 .map_err(cuda_error)?;
             self.stream.synchronize().map_err(cuda_error)?;
             full_seconds += started.elapsed().as_secs_f64();
@@ -428,6 +442,145 @@ impl Cuda {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With each pixel's term capped (reference.rs, `Options::cap`), the GPU scores
+    /// (dense on the fly, materialized, and patch) match the scalar reference, and the
+    /// device scale fit matches `Problem::scale`. The cap is small enough to bite here.
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn capped_scores_and_scales_match_scalar() {
+        let cuda = Cuda::new(0).unwrap();
+        let sampling = Sampling::full(2);
+        let scales = [4., 8., 2.];
+        for storage in [Storage::Dense, Storage::Patches] {
+            let (model, store) = bench::fixture_shaped([160, 128], 3, storage, 0.).unwrap();
+            let modes: &[ScoreMode] = match storage {
+                Storage::Dense => &[ScoreMode::OnTheFly, ScoreMode::Materialized],
+                Storage::Patches => &[ScoreMode::OnTheFly],
+            };
+            for &mode in modes {
+                for cap in [f32::INFINITY, 0.5] {
+                    let error = cuda
+                        .max_score_error(&model, &store, &sampling, &scales, 4., mode, cap)
+                        .unwrap();
+                    assert!(error < 1e-3, "{storage:?} {mode:?} cap {cap}: {error}");
+                }
+            }
+        }
+        // The device scale fit, over three orientations per frame.
+        let (model, mut store) =
+            bench::fixture_shaped([160, 128], 3, Storage::Patches, 0.).unwrap();
+        let pixels = store.table.prefix_for(4.);
+        let rotations: Vec<_> = sampling.quats.iter().copied().map(matrix).collect();
+        // Frames with signal: about 30·W counts at frame k's own orientation k, and a
+        // few bright outliers for the cap to hold.
+        for (k, frame) in store.frames.iter_mut().enumerate() {
+            frame.ones.clear();
+            frame.multi.clear();
+            frame.multi_count.clear();
+            for (i, &q) in store.table.q[..pixels].iter().enumerate() {
+                let w = model.sample(crate::quaternion::mat_vec(&rotations[k], q));
+                let count = (30. * w).round() as u32 + if i % 97 == 0 { 300 } else { 0 };
+                match count {
+                    0 => {}
+                    1 => frame.ones.push(i as u32),
+                    _ => {
+                        frame.multi.push(i as u32);
+                        frame.multi_count.push(count);
+                    }
+                }
+            }
+        }
+        let signal_sum: Vec<f64> = rotations
+            .iter()
+            .map(|r| {
+                store.table.q[..pixels]
+                    .iter()
+                    .zip(&store.table.correction)
+                    .map(|(&q, &c)| {
+                        f64::from(model.sample(crate::quaternion::mat_vec(r, q)) * c as f32)
+                    })
+                    .sum()
+            })
+            .collect();
+        let index = PatchIndex::new(&model, &store.table, pixels).unwrap();
+        let grid = Grid::upload(&cuda.stream, &model, &store, &rotations, pixels).unwrap();
+        let patches = DevicePatches::upload(&cuda.stream, &index).unwrap();
+        let posterior: Vec<Vec<Posterior>> = (0..3u32)
+            .map(|k| {
+                [(k, 0.5), (k + 5, 0.3), (k + 11, 0.2)]
+                    .map(|(orientation, probability)| Posterior {
+                        orientation,
+                        probability,
+                    })
+                    .to_vec()
+            })
+            .collect();
+        let mut fitted = Vec::new();
+        for cap in [f32::INFINITY, 2., 0.5] {
+            let problem = Problem {
+                model: &model,
+                store: &store,
+                rotations: rotations.clone(),
+                pixels,
+                signal_sum: signal_sum.clone(),
+                options: Options {
+                    d_min: 4.,
+                    beta: 1.,
+                    epsilon: 1e-6,
+                    fit_scale: true,
+                    update: Update::ExpectedSplit,
+                    cap,
+                    screen_clip: f32::INFINITY,
+                },
+            };
+            let data: Vec<_> = store.frames.iter().map(|f| problem.frame(f)).collect();
+            // At the scales the score check uses, the cap changes the scores.
+            let changed: f64 = data
+                .iter()
+                .zip(scales)
+                .flat_map(|(data, scale)| {
+                    let problem = &problem;
+                    (0..sampling.len()).map(move |j| {
+                        let poisson = Problem {
+                            options: Options {
+                                cap: f32::INFINITY,
+                                ..problem.options
+                            },
+                            rotations: problem.rotations.clone(),
+                            signal_sum: problem.signal_sum.clone(),
+                            ..*problem
+                        };
+                        poisson.log_score(data, scale, j, 0.)
+                            - problem.log_score(data, scale, j, 0.)
+                    })
+                })
+                .sum();
+            assert_eq!(cap == f32::INFINITY, changed == 0., "cap {cap}: {changed}");
+            let mut tile = Tile::default();
+            for (k, data) in data.iter().enumerate() {
+                tile.push(k, problem.frame(&store.frames[k]), &[0], 1.);
+                assert!(!data.photons.is_empty());
+            }
+            let mut device = DeviceTile::new(&cuda.transfer).unwrap();
+            device.upload(&cuda.transfer, &tile).unwrap();
+            let dense = DenseTile::build(&cuda, &device, tile.rows.len(), grid.pixels).unwrap();
+            let gpu = cuda
+                .patch_scales(&grid, &patches, &dense, &posterior, cap)
+                .unwrap();
+            for ((data, p), gpu) in data.iter().zip(&posterior).zip(gpu) {
+                let cpu = problem.scale(data, p);
+                assert!(cpu > 0.);
+                fitted.push(cpu);
+                assert!(
+                    (gpu - cpu).abs() <= 1e-4 * cpu,
+                    "cap {cap}: GPU {gpu} CPU {cpu}"
+                );
+            }
+        }
+        // The cap moves every frame's fit.
+        assert!((0..3).all(|k| fitted[k] != fitted[6 + k]), "{fitted:?}");
+    }
 
     #[test]
     #[ignore = "requires a CUDA device"]

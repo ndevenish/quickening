@@ -26,6 +26,8 @@ pub struct Params {
     pub schedule: Option<PathBuf>,
     pub screen: usize,
     pub candidate_order: Option<u32>,
+    pub cap: Option<f32>,
+    pub screen_clip: Option<f32>,
     pub background: Background,
     pub seed: Seed,
     pub prior: Prior,

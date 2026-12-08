@@ -211,6 +211,8 @@ fn schedule_run(
         &data.store,
         Schedule {
             epsilon: 0.001,
+            cap: None,
+            screen_clip: None,
             stages,
         },
         None,
@@ -278,6 +280,8 @@ fn report_screen(
             epsilon: 1e-6,
             fit_scale: false,
             update: Update::ExpectedSplit,
+            cap: f32::INFINITY,
+            screen_clip: f32::INFINITY,
         },
     )?;
     let maps: Vec<u32> = fits
@@ -291,7 +295,14 @@ fn report_screen(
         .collect();
     let mut line = format!("{label}, {} samples:", sampling.len());
     for top in [1, 3, 10, 30] {
-        let rows = quicken_emc::screen::top_orientations(model, &data.store, sampling, 4., top)?;
+        let rows = quicken_emc::screen::top_orientations(
+            model,
+            &data.store,
+            sampling,
+            4.,
+            top,
+            f32::INFINITY,
+        )?;
         let recalled = rows
             .iter()
             .zip(&maps)
@@ -328,6 +339,8 @@ fn report(
             epsilon: 0.001,
             fit_scale: false,
             update: Update::ExpectedSplit,
+            cap: f32::INFINITY,
+            screen_clip: f32::INFINITY,
         },
     )?;
     let recovered = accuracy(&fits, &data.orientations, &sampling);
@@ -400,7 +413,15 @@ fn cuda_check(
     let mut backends = Vec::new();
     for mode in [ScoreMode::OnTheFly, ScoreMode::Materialized] {
         let cuda = Cuda::new(0)?.with_score_mode(mode);
-        let score = cuda.max_score_error(model, &data.store, sampling, &data.scales, 4., mode)?;
+        let score = cuda.max_score_error(
+            model,
+            &data.store,
+            sampling,
+            &data.scales,
+            4.,
+            mode,
+            f32::INFINITY,
+        )?;
         backends.push((mode, cuda, score));
     }
     for beta in [0.0001, 1.] {
@@ -410,6 +431,8 @@ fn cuda_check(
             epsilon: 1e-6,
             fit_scale: true,
             update: Update::ExpectedSplit,
+            cap: f32::INFINITY,
+            screen_clip: f32::INFINITY,
         };
         let mut expected_map = model.clone();
         let mut expected_fits = fits.clone();
@@ -489,6 +512,8 @@ fn cuda_schedule_check(
         &data.store,
         Schedule {
             epsilon: 0.001,
+            cap: None,
+            screen_clip: None,
             stages,
         },
         None,
@@ -649,6 +674,8 @@ fn run() -> Result<(), String> {
                 epsilon: 1e-6,
                 fit_scale: false,
                 update,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             },
         )?;
         let weak: Vec<_> = heights
@@ -769,6 +796,8 @@ fn run() -> Result<(), String> {
                 epsilon: 1e-12,
                 fit_scale: false,
                 update,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             },
         )?;
         println!(

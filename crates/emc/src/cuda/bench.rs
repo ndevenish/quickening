@@ -207,6 +207,8 @@ impl Cuda {
                 epsilon: 1e-6,
                 fit_scale: false,
                 update: Update::ExpectedSplit,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             },
         };
         let grid = Grid::upload(
@@ -233,7 +235,7 @@ impl Cuda {
         let measure_score = |score: &DeviceScore| {
             self.measure(score_work, || {
                 score
-                    .score(self, &grid, &device, tile.pairs.len())
+                    .score(self, &grid, &device, tile.pairs.len(), problem.options.cap)
                     .map_err(cuda_error)
             })
             .map(|(rate, _)| rate)
@@ -247,7 +249,7 @@ impl Cuda {
             (None, None)
         };
         let scores = score
-            .score(self, &grid, &device, tile.pairs.len())
+            .score(self, &grid, &device, tile.pairs.len(), problem.options.cap)
             .map_err(cuda_error)?;
         let (posterior, _) = self.measure(tile.pairs.len() as u64, || {
             self.prune(&tile, &device, problem.options, &scores)
@@ -342,6 +344,8 @@ mod tests {
                 epsilon: 1e-6,
                 fit_scale: false,
                 update: Update::ExpectedSplit,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             };
             let searches = vec![Some((0..sampling.len() as u32).collect()); fits.len()];
             let mut fitted = model.clone();
@@ -411,6 +415,8 @@ mod tests {
             epsilon: 1e-6,
             fit_scale,
             update: Update::ExpectedSplit,
+            cap: f32::INFINITY,
+            screen_clip: f32::INFINITY,
         };
         let mut expected = model.clone();
         let mut expected_fits = initial.clone();

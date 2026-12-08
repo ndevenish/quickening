@@ -339,6 +339,7 @@ impl DeviceScore {
         grid: &Grid,
         tile: &DeviceTile,
         count: usize,
+        cap: f32,
     ) -> Result<CudaSlice<f64>, DriverError> {
         let stream = &cuda.stream;
         let mut scores = unsafe { stream.alloc(count) }?;
@@ -357,6 +358,7 @@ impl DeviceScore {
             .arg(&tile.masks.device)
             .arg(&tile.rows.device)
             .arg(&tile.pairs.device)
+            .arg(&cap)
             .arg(&mut scores);
         // Each block writes exactly one score for its pair.
         unsafe { launch.launch(blocks(count as u32, 1)) }?;
@@ -431,7 +433,9 @@ mod tests {
         for mode in [ScoreMode::OnTheFly, ScoreMode::Materialized] {
             let device = DeviceScore::prepare(&cuda, &grid, &[0], &[1.], mode, None).unwrap();
             let signal = stream.clone_dtoh(&device.signal).unwrap()[0];
-            let scores = device.score(&cuda, &grid, &device_tile, 1).unwrap();
+            let scores = device
+                .score(&cuda, &grid, &device_tile, 1, f32::INFINITY)
+                .unwrap();
             let score = stream.clone_dtoh(&scores).unwrap()[0];
             assert!((signal - expected_signal).abs() < 1e-7);
             assert!((score - expected_score).abs() < 1e-3);
@@ -968,6 +972,7 @@ impl StreamFrames<'_> {
                         dense,
                         &current,
                         &tile.pairs,
+                        problem.options.cap,
                     )?;
                     Some(
                         cuda.prune(&tile, &current, problem.options, &scores)
@@ -1001,7 +1006,7 @@ impl StreamFrames<'_> {
             let scales: Vec<_> = if let (true, Some(patches), Some(dense)) =
                 (problem.options.fit_scale, &patches, &dense)
             {
-                cuda.patch_scales(&grid, patches, dense, &posterior)
+                cuda.patch_scales(&grid, patches, dense, &posterior, problem.options.cap)
                     .map_err(cuda_error)?
             } else if problem.options.fit_scale {
                 tile.frames
@@ -1092,7 +1097,7 @@ impl Cuda {
         device: &DeviceTile,
         options: Options,
     ) -> Result<PendingPosterior, DriverError> {
-        let scores = score.score(self, grid, device, tile.pairs.len())?;
+        let scores = score.score(self, grid, device, tile.pairs.len(), options.cap)?;
         self.prune(tile, device, options, &scores)
     }
 

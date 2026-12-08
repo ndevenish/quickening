@@ -7,7 +7,8 @@
 //!               --test test_images.txt [--state emc.h5 --store frames.h5
 //!               [--shape | --template T.h5]
 //!               [--state-frames list.txt] [--search N [--top-cache top.bin]
-//!               [--likelihood poisson|cap:T|outlier:ε]]]
+//!               [--likelihood poisson|cap:T|outlier:ε] [--screen-clip K]
+//!               [--recall-only]]]
 //!               <emc.json>
 //!
 //! `test_images.txt` lists 1-based image numbers. Bragg photons are the summed
@@ -29,11 +30,13 @@
 //! `--top-cache` saves the screen's picks, or loads them if the file exists (they do not
 //! depend on the likelihood). `--likelihood` rescores under a robust per-pixel term
 //! ([`Likelihood`]): the Poisson term capped at T nats, or a Poisson-outlier mixture.
+//! `--screen-clip` clips counts in the screen's sums; `--recall-only` reports only how
+//! many frames' picks include an orientation near DIALS.
 
 use quicken_emc::{
     prior::indexed_orientations_for,
     quaternion::{Quat, angle, matrix, mul},
-    reference::{Likelihood, frame_scores, frame_scores_with},
+    reference::{Likelihood, frame_scores},
     sampling::{Sampling, delta_theta},
     schedule::Reconstruction,
     store::FrameStore,
@@ -61,6 +64,8 @@ fn run() -> Result<(), String> {
     let mut search_tsv = None;
     let mut top_cache = None;
     let mut likelihood = Likelihood::Poisson;
+    let mut screen_clip = f32::INFINITY;
+    let mut recall_only = false;
     let path = |v: Option<String>| v.map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -81,6 +86,8 @@ fn run() -> Result<(), String> {
             "--search" => search = floats(args.next()).first().map(|&n| n as u32),
             "--search-tsv" => search_tsv = path(args.next()),
             "--top-cache" => top_cache = path(args.next()),
+            "--screen-clip" => screen_clip = floats(args.next())[0] as f32,
+            "--recall-only" => recall_only = true,
             "--likelihood" => {
                 let v = args.next().unwrap_or_default();
                 let number = |s: &str| s.parse::<f64>().map_err(|e| e.to_string());
@@ -289,9 +296,14 @@ fn run() -> Result<(), String> {
                 search_tsv.as_deref(),
                 top_cache.as_deref(),
                 likelihood,
+                screen_clip,
+                recall_only,
             )?;
             #[cfg(not(feature = "cuda"))]
-            return Err(format!("--search {order} needs a CUDA build"));
+            {
+                let _ = (search_tsv, top_cache, likelihood, screen_clip, recall_only);
+                return Err(format!("--search {order} needs a CUDA build"));
+            }
         }
     }
     println!();
@@ -355,6 +367,8 @@ fn global_search(
     tsv: Option<&std::path::Path>,
     top_cache: Option<&std::path::Path>,
     likelihood: Likelihood,
+    screen_clip: f32,
+    recall_only: bool,
 ) -> Result<(), String> {
     let mut lines = vec![
         "image\tbragg\tmisorientation_mrad\tdials_wins\tmap_w\tmap_x\tmap_y\tmap_z\tscore_dials\tscore_map\tscale_dials\tscale_map".to_string(),
@@ -387,7 +401,7 @@ fn global_search(
         }
         _ => {
             let cuda = quicken_emc::cuda::Cuda::new(0)?;
-            let top = cuda.top_orientations(model, &subset, &sampling, d_min, 1000)?;
+            let top = cuda.top_orientations(model, &subset, &sampling, d_min, 1000, screen_clip)?;
             if let Some(path) = top_cache {
                 let mut bytes = Vec::new();
                 for row in &top {
@@ -408,6 +422,32 @@ fn global_search(
         .enumerate()
         .map(|(k, f)| (f.image, k))
         .collect();
+    if recall_only {
+        let mut recalled = [0usize; 5];
+        let edges = [0., 1000., 3000., 10000., f64::INFINITY];
+        for ((image, q, _), row) in cases.iter().zip(rows) {
+            let k = by_image[image];
+            let near = top[k].iter().any(|&j| {
+                group
+                    .iter()
+                    .map(|&g| angle(*q, mul(g, sampling.quats[j as usize])))
+                    .fold(f64::INFINITY, f64::min)
+                    <= 0.0378
+            });
+            if near {
+                let bin = edges.windows(2).position(|w| (w[0]..w[1]).contains(&row.0));
+                recalled[bin.unwrap_or(0)] += 1;
+                recalled[4] += 1;
+            }
+        }
+        println!(
+            "Screen at order {order}, counts clipped at {screen_clip}, in {screen:.0} s: a pick within 37.8 mrad for {} of {} frames (by Bragg photons 0–1000, 1000–3000, 3000–10 000, above: {:?})",
+            recalled[4],
+            cases.len(),
+            &recalled[..4]
+        );
+        return Ok(());
+    }
     let mut found = Vec::new();
     let mut recalled = 0;
     for ((image, q, _), row) in cases.iter().zip(rows) {
@@ -418,7 +458,9 @@ fn global_search(
             .collect();
         // The DIALS orientation last, for comparison.
         rotations.push(matrix(*q));
-        let scores = frame_scores_with(model, &subset, k, &rotations, d_min, likelihood)?;
+        let scores = quicken_emc::reference::frame_scores_with(
+            model, &subset, k, &rotations, d_min, likelihood,
+        )?;
         let near = |j: u32| {
             group
                 .iter()

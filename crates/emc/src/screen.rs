@@ -10,7 +10,8 @@
 //! Over φ ≥ 0 the optimum is (A − S)²/(2B), at φ = (A − S)/B when A > S, and otherwise 0.
 //! The screen adds log w_j and ranks by that. Each W value serves every frame, so on the
 //! GPU A, B and S are matrix products (packet 13's tensor-core kernel). This module is
-//! the scalar reference: f32 terms summed in f64.
+//! the scalar reference: f32 terms summed in f64. With `Options::screen_clip`, counts
+//! above it are clipped in A and B, so one bright pixel cannot decide the ranking.
 
 use crate::quaternion::{M3, mat_vec};
 use crate::reference::{FrameData, Problem};
@@ -45,6 +46,7 @@ pub(crate) fn screen_sums(
         .map(|data| {
             let (mut a, mut b) = (0f64, 0f64);
             for &(i, count, bg) in &data.photons {
+                let count = count.min(problem.options.screen_clip);
                 let w = w[i];
                 a += f64::from(count * w / bg);
                 b += f64::from(count * w * w / (bg * bg));
@@ -101,6 +103,7 @@ pub fn top_orientations(
     sampling: &crate::sampling::Sampling,
     d_min: f64,
     top: usize,
+    screen_clip: f32,
 ) -> Result<Vec<Vec<u32>>, String> {
     let mut searches = vec![Some(Vec::new()); store.frames.len()];
     crate::reference::screen_searches(
@@ -111,6 +114,7 @@ pub fn top_orientations(
         &mut searches,
         d_min,
         top,
+        screen_clip,
         #[cfg(feature = "cuda")]
         None,
     )?;

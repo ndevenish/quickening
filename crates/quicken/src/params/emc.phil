@@ -35,6 +35,12 @@ screen = 1000
   .help = "Global searches in the default schedule keep each frame's best orientations by the matrix screen, a second-order score as matrix products, and score only those exactly; 0 scores every orientation exactly. A schedule file sets its own."
 candidate_order = None
   .type = int(value_min=1)
+cap = None
+  .type = float(value_min=0)
+  .help = "Most one pixel's term may add to a frame's score at an orientation, in nats (also in the scale fit). Without it the Poisson score lets a still's brightest spot under the map's strongest reflection outweigh the rest of its pattern; 5 suits galileo. Overrides the schedule's."
+screen_clip = None
+  .type = float(value_min=0)
+  .help = "Clip counts above this in the matrix screen's sums. Overrides the schedule's."
 background {
   shape = True
     .type = bool

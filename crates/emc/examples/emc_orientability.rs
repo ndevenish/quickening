@@ -232,6 +232,8 @@ fn run() -> Result<(), String> {
         store.frames = synthetic.into_iter().map(|s| s.0).collect();
         let schedule = |screen| Schedule {
             epsilon: 0.001,
+            cap: None,
+            screen_clip: None,
             stages: vec![Stage {
                 d_min,
                 orders: vec![order],

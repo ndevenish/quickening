@@ -71,7 +71,7 @@ fn run() -> Result<(), String> {
     );
     let cuda = Cuda::new(0)?;
     let started = Instant::now();
-    let rows = cuda.top_orientations(&model, &store, &sampling, d_min, top)?;
+    let rows = cuda.top_orientations(&model, &store, &sampling, d_min, top, f32::INFINITY)?;
     let seconds = started.elapsed().as_secs_f64();
     let pairs = sampling.len() as f64 * pixels as f64 * rows.len() as f64;
     println!(

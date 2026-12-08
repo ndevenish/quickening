@@ -55,6 +55,13 @@ impl Stage {
 pub struct Schedule {
     pub epsilon: f32,
     pub stages: Vec<Stage>,
+    /// [`Options::cap`]: the most one pixel adds to a frame's score, in nats. None for
+    /// the Poisson likelihood.
+    #[serde(default)]
+    pub cap: Option<f32>,
+    /// [`Options::screen_clip`]: counts above it are clipped in the matrix screen.
+    #[serde(default)]
+    pub screen_clip: Option<f32>,
 }
 
 /// Candidate indices use the Hilbert order of this sampling order and the
@@ -459,6 +466,8 @@ impl Reconstruction {
             epsilon: p.schedule.epsilon,
             fit_scale: p.iteration >= stage.hold_scale,
             update: Update::ExpectedSplit,
+            cap: p.schedule.cap.unwrap_or(f32::INFINITY),
+            screen_clip: p.schedule.screen_clip.unwrap_or(f32::INFINITY),
         };
         let mut transition = previous
             .as_ref()
@@ -494,6 +503,7 @@ impl Reconstruction {
                 &mut searches,
                 stage.d_min,
                 stage.screen,
+                options.screen_clip,
                 #[cfg(feature = "cuda")]
                 cuda,
             )?;
@@ -545,6 +555,7 @@ impl Reconstruction {
             &mut searches,
             stage.d_min,
             stage.screen,
+            p.schedule.screen_clip.unwrap_or(f32::INFINITY),
             #[cfg(feature = "cuda")]
             cuda,
         )?;
@@ -841,6 +852,8 @@ mod tests {
         };
         let schedule = Schedule {
             epsilon: 1e-3,
+            cap: None,
+            screen_clip: None,
             stages: vec![stage, fine],
         };
         let candidates = Candidates {

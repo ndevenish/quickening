@@ -101,6 +101,7 @@ fn run() -> Result<(), String> {
         &scales,
         d_min,
         ScoreMode::OnTheFly,
+        f32::INFINITY,
     )?;
     println!(
         "max patch score error {score:.3e} nats ({:.1} s)",
@@ -114,6 +115,8 @@ fn run() -> Result<(), String> {
             epsilon: 1e-6,
             fit_scale: true,
             update: Update::ExpectedSplit,
+            cap: f32::INFINITY,
+            screen_clip: f32::INFINITY,
         };
         let started = Instant::now();
         let mut expected_map = model.clone();

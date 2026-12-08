@@ -41,6 +41,8 @@ fn run() -> Result<(), String> {
     drop(all_frames);
     let schedule = |iterations, hold_scale| Schedule {
         epsilon: 0.001,
+        cap: None,
+        screen_clip: None,
         stages: vec![Stage {
             d_min,
             orders: vec![order],

@@ -202,9 +202,17 @@ __device__ float log1p_signal(float x) {
         - half_square + f + k * 6.9313812256e-01f;
 }
 
+// One photon pixel's share of the score, K·log(1 + s/b), with its net term (less
+// `penalty` = c·s) held at most `cap` (reference.rs, photon_term).
+__device__ float photon_term(float count, float signal, float background, float penalty,
+                             float cap) {
+    float term = count * log1p_signal(signal / background);
+    return term - penalty > cap ? cap + penalty : term;
+}
+
 extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double *signal,
                                  const float *prior, const Photon *photons, const uint32_t *masks,
-                                 const Row *rows, const Pair *pairs, double *scores) {
+                                 const Row *rows, const Pair *pairs, float cap, double *scores) {
     GRID;
     Pair pair = pairs[blockIdx.x];
     uint32_t j = pair.orientation;
@@ -213,7 +221,11 @@ extern "C" __global__ void score(GRID_ARGS, const float *tomograms, const double
     for (uint32_t k = row.photon_begin + threadIdx.x; k < row.photon_end; k += threads) {
         Photon p = photons[k];
         float w = lookup(grid, tomograms, j, p.pixel);
-        if (w > 0) log_ratio += double(p.count * log1p_signal(row.scale * w / p.background));
+        if (w > 0) {
+            float s = row.scale * w;
+            log_ratio += double(
+                photon_term(p.count, s, p.background, grid.correction[p.pixel] * s, cap));
+        }
     }
     double masked = 0;
     for (uint32_t k = row.mask_begin + threadIdx.x; k < row.mask_end; k += threads) {
@@ -357,7 +369,7 @@ extern "C" __global__ void patch_score(GRID_ARGS, PATCH_ARGS, const float *prior
                                        const float *counts, const float *backgrounds,
                                        const uint8_t *masked, const Row *rows, const Pair *pairs,
                                        const uint32_t *group_starts, const uint32_t *group_pairs,
-                                       double *scores) {
+                                       float cap, double *scores) {
     GRID;
     PATCHES;
     uint32_t first = group_starts[blockIdx.x];
@@ -393,8 +405,11 @@ extern "C" __global__ void patch_score(GRID_ARGS, PATCH_ARGS, const float *prior
                 if (masked[row + pixel]) continue;
                 integral += double(grid.correction[pixel] * w);
                 float k = counts[row + pixel];
-                if (k > 0)
-                    log_ratio += double(k * log1p_signal(scale[member] * w / backgrounds[row + pixel]));
+                if (k > 0) {
+                    float s = scale[member] * w;
+                    log_ratio += double(photon_term(k, s, backgrounds[row + pixel],
+                                                    grid.correction[pixel] * s, cap));
+                }
             }
         }
         __syncthreads();
@@ -558,14 +573,14 @@ extern "C" __global__ void patch_integrate(GRID_ARGS, PATCH_ARGS, const uint32_t
     if (threadIdx.x == 0) signal[j] = total;
 }
 
-// The scale fit's terms for one posterior entry (block): (P·K, b/W) for each photon of
-// the row in the orientation's patches with W > 0, appended at the row's cursor, and
+// The scale fit's terms for one posterior entry (block): (P, K, b/W, c·W) for each photon
+// of the row in the orientation's patches with W > 0, appended at the row's cursor, and
 // P·S_jk over the unmasked patch pixels into the row's integral. Without `terms` only
 // count the terms and sum the integral.
 extern "C" __global__ void scale_terms(GRID_ARGS, PATCH_ARGS, const float *counts,
                                        const float *backgrounds, const uint8_t *masked,
                                        const Assignment *assigned, double *integrals,
-                                       uint32_t *cursors, float2 *terms) {
+                                       uint32_t *cursors, float4 *terms) {
     GRID;
     PATCHES;
     Assignment a = assigned[blockIdx.x];
@@ -578,7 +593,9 @@ extern "C" __global__ void scale_terms(GRID_ARGS, PATCH_ARGS, const float *count
         float k = counts[base + i];
         if (k > 0 && w > 0) {
             uint32_t slot = atomicAdd(cursors + a.row, 1u);
-            if (terms) terms[slot] = make_float2(a.probability * k, backgrounds[base + i] / w);
+            if (terms)
+                terms[slot] = make_float4(a.probability, k, backgrounds[base + i] / w,
+                                          grid.correction[i] * w);
         }
     });
     integral = sum(integral);
@@ -587,19 +604,27 @@ extern "C" __global__ void scale_terms(GRID_ARGS, PATCH_ARGS, const float *count
 }
 
 // Each row's scale by bisection on the derivative of its expected log-likelihood
-// (reference.rs, Problem::scale): one block per row.
-extern "C" __global__ void scale_bisect(const float2 *terms, const uint32_t *offsets,
-                                        const double *integrals, float *scales) {
+// (reference.rs, Problem::scale), with each pixel's net term capped at `cap`: one block
+// per row.
+extern "C" __global__ void scale_bisect(const float4 *terms, const uint32_t *offsets,
+                                        const double *integrals, float cap, float *scales) {
     uint32_t begin = offsets[blockIdx.x], end = offsets[blockIdx.x + 1];
     double integral = integrals[blockIdx.x];
+    bool capped = cap < INFINITY;
     auto derivative = [&](float scale) {
         double t = 0;
-        for (uint32_t k = begin + threadIdx.x; k < end; k += threads)
-            t += double(terms[k].x) / double(scale + terms[k].y);
+        for (uint32_t k = begin + threadIdx.x; k < end; k += threads) {
+            float4 e = terms[k];
+            if (capped && e.y * log1p_signal(scale / e.z) - e.w * scale > cap)
+                t += double(e.x * e.w);
+            else
+                t += double(e.x * e.y) / double(scale + e.z);
+        }
         return block_total(t) - integral;
     };
     double photons = 0;
-    for (uint32_t k = begin + threadIdx.x; k < end; k += threads) photons += double(terms[k].x);
+    for (uint32_t k = begin + threadIdx.x; k < end; k += threads)
+        photons += double(terms[k].x * terms[k].y);
     photons = block_total(photons);
     float result = 0;
     if (integral > 0 && derivative(0.f) > 0) {
@@ -684,19 +709,20 @@ extern "C" __global__ void screen_init(const float *correction, uint32_t pixels,
     }
 }
 
-// Masked pixels to 0 and photon pixels to K/b − c, K/b², for row `first + blockIdx.x`.
+// Masked pixels to 0 and photon pixels to K/b − c, K/b² (K clipped at `clip`), for row
+// `first + blockIdx.x`.
 // Photon lists exclude masked pixels, so the two writes never meet.
 extern "C" __global__ void screen_scatter(const Photon *photons, const uint32_t *masks,
                                           const Row *rows, const float *correction,
-                                          uint32_t pixels, uint32_t first, uint16_t *d,
-                                          uint16_t *y) {
+                                          uint32_t pixels, uint32_t first, float clip,
+                                          uint16_t *d, uint16_t *y) {
     Row row = rows[blockIdx.x];
     uint64_t base = uint64_t(first + blockIdx.x) * pixels;
     for (uint32_t k = row.mask_begin + threadIdx.x; k < row.mask_end; k += threads)
         d[base + masks[k]] = 0;
     for (uint32_t k = row.photon_begin + threadIdx.x; k < row.photon_end; k += threads) {
         Photon p = photons[k];
-        float x = p.count / p.background;
+        float x = fminf(p.count, clip) / p.background;
         d[base + p.pixel] = bf16_bits(x - correction[p.pixel]);
         y[base + p.pixel] = bf16_bits(x / p.background);
     }

@@ -2,9 +2,11 @@ use super::*;
 use crate::quaternion::matrix;
 
 impl Cuda {
-    /// Evaluate the maximum absolute score error across a full search. Use small
+    /// Evaluate the maximum absolute score error across a full search, each pixel's
+    /// net term capped at `cap` ([`Options::cap`]). Use small
     /// reference fixtures: this deliberately evaluates every pair on the CPU. A
     /// patch-stored model is scored over its patch pixels (`mode` is then unused).
+    #[allow(clippy::too_many_arguments)]
     pub fn max_score_error(
         &self,
         model: &Model,
@@ -13,6 +15,7 @@ impl Cuda {
         scales: &[f32],
         d_min: f64,
         mode: ScoreMode,
+        cap: f32,
     ) -> Result<f64, String> {
         if scales.len() != store.frames.len() || sampling.is_empty() {
             return Err("score check requires one scale per frame and nonempty sampling".into());
@@ -43,6 +46,8 @@ impl Cuda {
                 epsilon: 1e-6,
                 fit_scale: false,
                 update: Update::ExpectedSplit,
+                cap,
+                screen_clip: f32::INFINITY,
             },
         };
         let grid = Grid::upload(&self.stream, model, store, &problem.rotations, pixels)?;
@@ -69,10 +74,18 @@ impl Cuda {
             let scores = if let Some(patches) = &patches {
                 let dense =
                     super::patch::DenseTile::build(self, &device, tile.rows.len(), grid.pixels)?;
-                self.patch_scores(&grid, patches, &score.prior, &dense, &device, &tile.pairs)?
+                self.patch_scores(
+                    &grid,
+                    patches,
+                    &score.prior,
+                    &dense,
+                    &device,
+                    &tile.pairs,
+                    cap,
+                )?
             } else {
                 score
-                    .score(self, &grid, &device, tile.pairs.len())
+                    .score(self, &grid, &device, tile.pairs.len(), cap)
                     .map_err(cuda_error)?
             };
             let values = self.stream.clone_dtoh(&scores).map_err(cuda_error)?;

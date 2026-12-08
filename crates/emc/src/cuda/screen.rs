@@ -103,6 +103,7 @@ impl StreamFrames<'_> {
                     .arg(&grid.correction)
                     .arg(&grid.pixels)
                     .arg(&first)
+                    .arg(&problem.options.screen_clip)
                     .arg(&mut d)
                     .arg(&mut y);
                 // Each block writes its own frame row.
@@ -247,6 +248,7 @@ impl Cuda {
         sampling: &crate::sampling::Sampling,
         d_min: f64,
         top: usize,
+        screen_clip: f32,
     ) -> Result<Vec<Vec<u32>>, String> {
         let mut searches = vec![Some(Vec::new()); store.frames.len()];
         crate::reference::screen_searches(
@@ -257,6 +259,7 @@ impl Cuda {
             &mut searches,
             d_min,
             top,
+            screen_clip,
             Some(StreamFrames::new(self)),
         )?;
         Ok(searches
@@ -305,6 +308,8 @@ mod tests {
                 epsilon: 1.,
                 fit_scale: false,
                 update: Update::ExpectedSplit,
+                cap: f32::INFINITY,
+                screen_clip: f32::INFINITY,
             },
         };
         let frames: Vec<usize> = (0..store.frames.len()).collect();
