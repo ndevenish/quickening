@@ -8,7 +8,8 @@
 //!               [--shape | --template T.h5]
 //!               [--state-frames list.txt] [--search N [--top-cache top.bin]
 //!               [--likelihood poisson|cap:T|outlier:ε] [--screen-clip K]
-//!               [--recall-only] [--fixed-scale initial|poisson|capped]]]
+//!               [--recall-only]
+//!               [--fixed-scale initial|poisson|capped|calibrate|median]]]
 //!               <emc.json>
 //!
 //! `test_images.txt` lists 1-based image numbers. Bragg photons are the summed
@@ -33,7 +34,10 @@
 //! `--screen-clip` clips counts in the screen's sums; `--recall-only` reports only how
 //! many frames' picks include an orientation near DIALS. `--fixed-scale` scores every
 //! rotation of a frame at one scale, as the EMC does: the initial estimate from its
-//! peaks, or the fit at the DIALS orientation under Poisson or the capped likelihood.
+//! peaks, or the fit at the DIALS orientation under Poisson or the capped likelihood;
+//! or, without the DIALS orientation, the initial estimate times the median ratio of
+//! the capped fit at DIALS to it over 300 training frames (`calibrate`), or the median
+//! of the scales fitted at each of the frame's picks (`median`).
 
 use quicken_emc::{
     prior::indexed_orientations_for,
@@ -287,6 +291,57 @@ fn run() -> Result<(), String> {
         println!(
             "Of {n} frames, the DIALS orientation outscores the MAP on {dials_better} and the nearest zone sample on {nearest_better}."
         );
+        // The initial estimate's calibration against the capped fit, on training frames.
+        let mut calibration = 1f32;
+        if fixed_scale.as_deref() == Some("calibrate") {
+            let train: std::collections::BTreeSet<u32> = match &state_frames {
+                Some(list) => std::fs::read_to_string(list)
+                    .map_err(|e| e.to_string())?
+                    .split_whitespace()
+                    .filter_map(|n| n.parse::<u32>().ok())
+                    .map(|n| n - 1)
+                    .collect(),
+                None => return Err("--fixed-scale calibrate needs --state-frames".into()),
+            };
+            let candidates: Vec<usize> = store
+                .frames
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| train.contains(&f.image) && truth.contains_key(&f.image))
+                .map(|(k, _)| k)
+                .collect();
+            let step = (candidates.len() / 300).max(1);
+            let mut ratios: Vec<f32> = Vec::new();
+            for &k in candidates.iter().step_by(step) {
+                let frame = &store.frames[k];
+                let initial = quicken_emc::reference::FrameFit::initial(frame).scale;
+                let fitted = quicken_emc::reference::frame_scores_with(
+                    &model,
+                    &store,
+                    k,
+                    &[matrix(truth[&frame.image])],
+                    d_min,
+                    likelihood,
+                    None,
+                )?[0]
+                    .1;
+                if initial > 0. && fitted > 0. {
+                    ratios.push(fitted / initial);
+                }
+            }
+            ratios.sort_by(f32::total_cmp);
+            let n = ratios.len();
+            if n == 0 {
+                return Err("no training frames to calibrate the scale".into());
+            }
+            calibration = ratios[n / 2];
+            println!(
+                "Scale calibration over {n} training frames: capped fit / initial median {:.4} (p10 {:.4}, p90 {:.4})",
+                calibration,
+                ratios[n / 10],
+                ratios[9 * n / 10]
+            );
+        }
         if let Some(order) = search {
             #[cfg(feature = "cuda")]
             global_search(
@@ -303,6 +358,7 @@ fn run() -> Result<(), String> {
                 screen_clip,
                 recall_only,
                 fixed_scale.as_deref(),
+                calibration,
             )?;
             #[cfg(not(feature = "cuda"))]
             {
@@ -382,6 +438,7 @@ fn global_search(
     screen_clip: f32,
     recall_only: bool,
     fixed_scale: Option<&str>,
+    calibration: f32,
 ) -> Result<(), String> {
     let mut lines = vec![
         "image\tbragg\tmisorientation_mrad\tdials_wins\tmap_w\tmap_x\tmap_y\tmap_z\tscore_dials\tscore_map\tscale_dials\tscale_map".to_string(),
@@ -490,6 +547,25 @@ fn global_search(
             }
             Some("poisson") => fit_at_dials(Likelihood::Poisson)?,
             Some("capped") => fit_at_dials(likelihood)?,
+            Some("calibrate") => Some(
+                quicken_emc::reference::FrameFit::initial(&subset.frames[k]).scale * calibration,
+            ),
+            Some("median") => {
+                let mut fitted: Vec<f32> = quicken_emc::reference::frame_scores_with(
+                    model,
+                    &subset,
+                    k,
+                    &rotations[..rotations.len() - 1],
+                    d_min,
+                    likelihood,
+                    None,
+                )?
+                .into_iter()
+                .map(|s| s.1)
+                .collect();
+                fitted.sort_by(f32::total_cmp);
+                fitted.get(fitted.len() / 2).copied()
+            }
             Some(other) => return Err(format!("unknown fixed scale {other}")),
         };
         let scores = quicken_emc::reference::frame_scores_with(
