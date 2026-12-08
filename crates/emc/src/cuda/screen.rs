@@ -237,6 +237,35 @@ fn select(
     Ok(())
 }
 
+impl Cuda {
+    /// Each frame's `top` best orientations of `sampling` by the GPU screen, ascending:
+    /// [`crate::screen::top_orientations`] on the device.
+    pub fn top_orientations(
+        &self,
+        model: &crate::model::Model,
+        store: &crate::store::FrameStore,
+        sampling: &crate::sampling::Sampling,
+        d_min: f64,
+        top: usize,
+    ) -> Result<Vec<Vec<u32>>, String> {
+        let mut searches = vec![Some(Vec::new()); store.frames.len()];
+        crate::reference::screen_searches(
+            model,
+            store,
+            sampling,
+            sampling.len(),
+            &mut searches,
+            d_min,
+            top,
+            Some(StreamFrames::new(self)),
+        )?;
+        Ok(searches
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

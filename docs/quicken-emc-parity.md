@@ -1209,3 +1209,44 @@ Packet 12 is done. Open, and not needed by later packets:
 - the local stage (indexed priors, hierarchical orders) timed on all galileo frames;
 - the patch walk's block barriers (43 % of stalls).
 
+
+## Packet 13: matrix screen
+
+**Screen** (`screen.rs`, `cuda/screen.rs`). A global search keeps each frame's top N
+orientations by the screen score log w_j + (A − S)²/(2B) (φ at its closed-form optimum,
+[above](#orientability-and-the-matrix-screen-galileo)) and scores only those exactly
+(`Stage::screen`, `quicken emc screen=`, default 1000 in the default schedule). The CPU
+reference sums f32 terms in f64. The GPU forms, per frame tile, D = K/b − c and
+Y = K/b² as dense bf16 rows over the detector table (D in f32 before rounding, so the
+photon and S terms do not cancel in bf16), and per orientation tile W and W² in bf16.
+cuBLAS `gemm_ex` gives A − S = W·Dᵀ and B = W²·Yᵀ with f32 accumulation. `screen_select`
+keeps a 4096-entry candidate buffer per frame on the device, pruned by bitonic sort to the
+top N whenever a tile overflows it.
+
+`screen_matches_scalar` (6 frames of the packet 5 fixture, one masked, all of SO(3) at
+order 5, 6300 samples in two orientation tiles; top 1, 5 and 40): every GPU pick scores
+within 1 % of the score range of the CPU's N-th best, and each frame's CPU best is always
+picked. The picked sets equal the CPU's on 17 of 18 frame × N cases.
+
+**Recall on galileo-background frames** (synthetic frames as
+[above](#orientability-and-the-matrix-screen-galileo), 32 per brightness, including
+hit-bright ones; `--screen 1000` runs the production path, the same iteration with the
+GPU screen's top 1000 and the exact score over those):
+
+```bash
+emc_orientability --cell 54,94,100,90,90,90 --space-group P212121 --mtz ../hits/merged.mtz \
+    --order 25 --d-min 6 --frames 32 --targets 1000,3000,10000,30000 --rescore 1000 --bf16 \
+    --screen 1000 sub1000_4A.h5
+```
+
+| Bragg photons (6 Å) | exact MAP within δθ | screened MAP = exact MAP | screened MAP within δθ | exact iteration (s) | screened iteration (s) |
+|---|---|---|---|---|---|
+| 1000 | 12/32 | 32/32 | 12/32 | 280 | 15 |
+| 3000 | 30/32 | 32/32 | 30/32 | 279 | 13 |
+| 10 000 | 31/32 | 32/32 | 31/32 | 274 | 13 |
+| 30 000 | 31/32 | 32/32 | 31/32 | 274 | 13 |
+
+The production path finds the exact search's MAP on all 128 frames, 20× faster on these
+32 frames (shared with another GPU job), and the brightest frames (about 2× a p90 hit
+at 6 Å) are no harder. The CPU emulation at the true scale dropped the exact MAP from its
+top 1000 on one 30 000-photon frame; with the fitted φ that the kernel uses, it kept all.
