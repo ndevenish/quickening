@@ -253,6 +253,15 @@ What packet 3 implements, with its departures from the papers marked:
      rescores. On galileo-background synthetic frames at 6 Å, that picks the exact
      search's MAP on every frame, with bf16 inputs too
      ([parity](quicken-emc-parity.md#orientability-and-the-matrix-screen-galileo)).
+   - **Per-pixel cap** (departure; `Options::cap`, off by default). Each photon
+     pixel's net term K log(1 + c φ W/b) − c φ W adds at most T nats (T = 5 on
+     galileo), in the score and the scale fit. A still's reflections differ from the
+     map by partiality and crystal-to-crystal factors, and under the plain Poisson term
+     one bright spot under a strong reflection outweighs the rest of the pattern. The
+     screen clips counts at a few times the background instead (`Options::screen_clip`,
+     10 on galileo). Map updates should keep the Poisson scale: a scale fitted under
+     the cap ignores the strongest pixels and degrades the map
+     ([parity](quicken-emc-parity.md#held-out-test-on-galileos-indexed-frames-2026-12-08)).
 2. **Scale.** A per-frame scale φ_k ≥ 0 models illuminated crystal volume and flux;
    [L&E] has none. With a background term it has no closed form. As in [Lan18] (eq. 8),
    it is updated in alternation with W, by a line search on a convex 1D function of each

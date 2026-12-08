@@ -1423,9 +1423,49 @@ insensitive between 5 and 20 nats. The outlier mixture also floors the penalty f
 predicted pixel with no counts, so it charges little for reflections that are absent
 (off the Ewald sphere, or weak in this crystal), and it does worse than the cap.
 
-Next: a screen consistent with the capped score, so the 49 frames without a near pick
-can be recovered, and the capped score in the EMC update itself (posterior and scale),
-not only in held-out rescoring.
+**The cap in the EMC, and the screen's count clip** (`Options::cap` and
+`Options::screen_clip`; `quicken emc cap= screen_clip=`, or the schedule's `cap` and
+`screen_clip`). The cap holds each photon pixel's net term at most T nats in the score
+and the scale fit, on the CPU and in the CUDA score, patch-score and scale kernels
+(`capped_scores_and_scales_match_scalar`: GPU scores within 10⁻³ nats, scales within
+10⁻⁴ relative, with the cap biting). Each pixel's capped term is concave in φ, so the
+scale's bisection on the derivative still holds. The clip caps counts in the screen's
+sums A and B. Its recall (frames whose top 1000 holds a sample within 37.8 mrad of
+DIALS, same map and order 100, `emc_heldout --recall-only`):
+
+| Screen clip (counts) | none | 3 | 5 | 10 | 30 |
+|---|---|---|---|---|---|
+| Recall | 251 | 2 | 274 | **290** | 287 |
+
+At 3 counts, barely above the background of about 2.5, almost every lit pixel clips
+and the screen loses its contrast.
+
+Rescored under the cap (5 nats), the same map orients 224/300 on the clip-5 picks and
+233/300 (185 within δθ) on the clip-10 picks. The extra recall mostly turns search
+misses (DIALS scoring above the MAP: 33 unclipped, 11 at clip 10) into frames that
+prefer a wrong pick, so the capped score is now the limit.
+
+Training under the cap (the same patch map, 4 iterations, `cap=5`) is worse. The
+training frames' orientations are fixed, so only their scales change. Fitted under the
+cap, a scale ignores the strongest pixels, and the map loses intensity accuracy: CC
+with DIALS' merged IMEAN 0.550 against 0.747. Held out, that map orients 197/300 (cap,
+clip-5 picks) against 224 for the Poisson-trained one. Map updates keep the Poisson
+scale; the cap is for ranking orientations.
+
+**One scale per frame.** The EMC scores every orientation of a frame at one scale.
+Rescored with one fixed scale per frame (cap 5, clip-10 picks, `emc_heldout
+--fixed-scale`):
+
+| Scale | Within 37.8 mrad | Within δθ |
+|---|---|---|
+| fitted at each rotation | 233 | 185 |
+| capped fit at the DIALS orientation | **238** | 191 |
+| Poisson fit at the DIALS orientation | 149 | 91 |
+| initial estimate (mean peak excess, `FrameFit::initial`) | 26 | 10 |
+
+A single scale is enough if it is the capped fit at the right orientation. The
+initial estimate is not in the map's units, so a global search from it fails. A
+calibrated orientation-free estimate is the next thing to try.
 
 Three findings:
 
