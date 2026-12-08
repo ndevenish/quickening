@@ -1210,6 +1210,155 @@ Packet 12 is done. Open, and not needed by later packets:
 - the patch walk's block barriers (43 % of stalls).
 
 
+## Held-out test on galileo's indexed frames (2026-12-08)
+
+Can EMC orient real frames whose answer is known? 300 of the 3343 indexed galileo
+frames (single-crystal, integrated; random, seed 20261207) lose their DIALS
+orientations. The other 3043 keep theirs as fixed priors and so build the model. One
+stage at 6 Å, a global search over the P2₁2₁2₁ zone at order 25 (195 375 samples,
+δθ = 37.8 mrad) for the held-out frames, four iterations at β = 1, dense storage, radius
+0.0035 Å⁻¹, a random seed (no MTZ, so no leak from the merged hits). `emc_heldout` scores
+each held-out frame's MAP rotation against DIALS (modulo the Laue group), binned by its
+summed integrated intensity to 6 Å:
+
+```bash
+quicken emc -v hits/imported.expt frames=frames.txt unit_cell=54,94,100,90,90,90 \
+  space_group=P212121 d_min=6 radius_growth=0 prior.expt=train.expt prior.fixed=True \
+  schedule=schedule.json backend=cuda
+emc_heldout --cell 54,94,100,90,90,90 --space-group P212121 --order 25 --d-min 6 \
+  --source hits/imported.expt --indexed hits/indexed.expt --integrated hits/integrated_1.expt \
+  --refl hits/integrated_1.refl --test test_images.txt [--state emc.h5 --store indexed_6A.h5] emc.json
+```
+
+**Radial background (before the fix), 1 h 29 min:**
+
+| Bragg photons (6 Å) | frames | MAP within δθ | within 2δθ | median misorientation (mrad) |
+|---|---|---|---|---|
+| 300–1000 | 9 | 0 | 0 | 1595 |
+| 1000–3000 | 76 | 2 (3 %) | 2 (3 %) | 1447 |
+| 3000–10 000 | 153 | 25 (16 %) | 29 (19 %) | 1258 |
+| ≥ 10 000 | 62 | 20 (32 %) | 24 (39 %) | 1069 |
+| all | 300 | 47 (16 %) | 55 (18 %) | 1329 |
+
+The posteriors are sharp (median MAP probability 1.000) yet mostly wrong, far below the
+synthetic frames' 30/32 at 3000 photons. A control set of 200 training frames comes out
+at 0 mrad, so the comparison is sound. Scoring each held-out frame exactly under the
+learned model (scale fitted at each rotation; `--state --store`) separates the causes:
+
+- On 187 of the 253 failures the DIALS orientation itself scores below the MAP, by a
+  median of 136 nats: the likelihood prefers the wrong orientation.
+- On the other 66 the DIALS orientation wins, but the nearest zone sample (median
+  22 mrad away) does not, except on 7: the learned model, built from exact
+  orientations, is sharper than the order-25 sampling error × |q| allows.
+
+**The cause: the background is not radial.** `emc_background_ratio` sums the counts
+and the radial background over all 3343 frames for each table entry:
+R = ΣK / Σ c·b(|q|) should be 1 within Poisson error (1.1 %), plus a small Bragg share.
+
+| |q| (Å⁻¹) | sd of R per pixel | Poisson sd | R by 45° azimuth sector |
+|---|---|---|---|
+| 0.040 | 0.130 | 0.010 | 1.18 1.09 1.01 0.96 0.99 0.90 0.91 1.04 |
+| 0.093 | 0.099 | 0.011 | 1.09 1.05 1.02 0.99 1.02 0.94 0.98 1.05 |
+| 0.160 | 0.086 | 0.011 | 1.06 1.02 1.00 0.99 1.01 0.94 0.99 1.03 |
+
+R's quantiles over the detector are 0.77 / 0.96 / 1.01 / 1.06 / 1.28 (1, 25, 50, 75,
+99 %). The structure is broad, at pixel and module scale, and fixed from frame to frame.
+A galileo frame has 1.5·10⁶ background photons to 6 Å against a few thousand Bragg
+photons. So a few percent of fixed structure outweighs the Bragg signal, and any
+orientation whose patches cover bright pixels gains. The synthetic tests drew a radial
+background and could not show this.
+
+The pattern is stable. R from odd against even frames correlates at 0.974 per pixel,
+and from the first against the second half of the run (in image order) at 0.969, each
+with a spread of 0.15. The two halves differ by 0.034 and 0.038 (sd per pixel), against
+about 0.022 from Poisson noise alone; the rest is Bragg photons on different pixels and a
+little drift over time. So averaging frames measures it: 3343 frames give about 1 % per
+pixel, all 25 600 about 0.4 %.
+
+**The fix** (packet 10's per-pixel background term, multiplicative): the expected
+background is c_i·s_i·b_k(|q_i|), with s_i measured from the frames themselves
+(`FrameStore::fit_background_shape`, `quicken emc background.shape=True`, the default):
+(ΣK + m)/(Σc·b + m) per entry with m = 100 prior counts, normalised so each radial bin
+keeps Σc·s = Σc. Under the unchanged learned model, the shape alone makes the DIALS
+orientation outscore the MAP on 157 of 300 frames (111 before) and the nearest zone
+sample on 48 (7 before).
+
+**With the shape, retrained** (same run, `background.shape=True`; `shape/`):
+
+| Bragg photons (6 Å) | frames | MAP within δθ | within 2δθ |
+|---|---|---|---|
+| 1000–3000 | 76 | 7 (9 %) | 7 (9 %) |
+| 3000–10 000 | 153 | 26 (17 %) | 29 (19 %) |
+| ≥ 10 000 | 62 | 20 (32 %) | 24 (39 %) |
+| all | 300 | 53 (18 %) | 60 (20 %) |
+
+A small gain: under its own model the DIALS orientation still loses to the MAP on 181
+frames. The shape is real but is not the main cause. This run took 6 h 30 min, 5.2 h of
+it in one iteration's CPU scale fit (dense storage): frames with broad posteriors times
+5·10⁵ photon entries each. The fit now uses the most probable orientations holding
+1 − 10⁻⁴ of the mass, at most 256 (`scale_support`).
+
+**The map had not converged.** Its relative change was still 0.2 per iteration after
+four. `emc_model_floor` samples W at the lattice points within 6 Å, 0.003 Å⁻¹ from them
+(4σ of a real spot), and at the cell centres h + ½:
+
+| Model | W at lattice points, p50 | W 0.003 Å⁻¹ off, p50 | W at h + ½ | CC with DIALS' merged IMEAN (6 Å) |
+|---|---|---|---|---|
+| dense, 4 iterations (held-out run) | 0.033 | 0.016 | 0 | 0.61 |
+| dense, 20 iterations (training frames only) | 0.052 | 0.009 | 0 | 0.73 |
+| patches (`profile=`), 20 iterations | 0.127 | 0.0001 | 0 | 0.75 |
+
+The 4-iteration map is half floor: wherever the mask allows (radius 0.0035 Å⁻¹ on a
+0.0025 Å⁻¹ voxel, so about 70 % of the pixels), W holds signal that no Bragg peak puts
+there. The likely mechanism is the expected-split update's slow decay of spurious
+signal: with no Bragg photons, a voxel's next value is W/(1 + φW/b), so excess left by
+the seed (random heights 0.1–1.1, against learned peaks of about 0.05) shrinks only as
+b/(φn). The relative change falls as 1/n too (0.17, 0.034 and 0.017 at iterations 4, 12
+and 20). A floor over most of the detector lets an orientation gain by putting it on
+bright background, like the shape it partly absorbs. Patch storage confines it to about
+5 % of the pixels and the learned floor all but vanishes there; its log-likelihood after
+20 iterations is 1.94·10⁷ against 8.3·10⁶ for the dense map.
+
+**One global search under a fixed model** (`emc_heldout --search N`, with
+`--state-frames`): the 300 test frames, the map trained on the other 3043 for 20
+iterations, the GPU screen's top 1000 of the zone at order N rescored exactly (scale
+fitted at each), with the background shape. "Search misses" are failures where the DIALS
+orientation scores above the MAP found, so a better search could fix them; the other
+failures are the model's.
+
+| Model | Order (samples) | Screen (s) | Within 37.8 mrad | Within δθ | Search misses |
+|---|---|---|---|---|---|
+| dense | 25 (195 375) | 8 | 52 | 52 | – |
+| dense | 50 (1.56·10⁶) | 48 | 107 | 90 | 26 |
+| dense | 100 (1.25·10⁷) | 456 | 125 (42 %) | 81 | 3 |
+| patches | 50 (1.56·10⁶) | 36 | 68 | 64 | 113 |
+| patches | 100 (1.25·10⁷) | 271 | 147 (49 %) | 118 | 28 |
+
+By Bragg photons (within 37.8 mrad, order 100), the dense map finds 1/9 frames below
+1000, 20/76 at 1000–3000, 66/153 at 3000–10 000 and 38/62 above; the patch map 1/9,
+26/76, 80/153 and 40/62. Exact rescoring of 1000 orientations
+per frame takes about 200 s on the CPU for the 300 frames.
+
+Three findings:
+
+1. **Sampling.** At order 25 a sharp map's spots fall outside their patches for the
+   nearest sample (22 mrad × |q| = 0.0037 Å⁻¹ at 6 Å, beyond the 0.0035 radius). Finer
+   orders recover the frames the model favours: at order 100 only 3 failures are search
+   misses. The screen makes that affordable (8 min for 300 frames against
+   1.25·10⁷ samples; it scales with frames × samples).
+2. **The model.** Even at order 100, 172 of 300 frames prefer a wrong orientation over
+   DIALS' under the 20-iteration dense map. The synthetic frames (true model, radial
+   background) oriented 30/32 at 3000 photons. So the learned map, not the information
+   in the frames, limits orientation. The patch map is far cleaner and does best at
+   order 100 (147/300), but it needs the finer sampling: at order 50 most of its
+   failures (113) are search misses, at order 100 still 28. Under it 125 frames prefer
+   a wrong orientation.
+3. **Convergence.** The expected-split update needs tens of iterations to clear the
+   seed, and a global stage cannot afford that per stage. Remedies to try: a seed with
+   heights near the data's scale (from the merged MTZ when there is one), an
+   accelerated or exact per-voxel M-step, and holding the map's support to the patches.
+
+
 ## Packet 13: matrix screen
 
 **Screen** (`screen.rs`, `cuda/screen.rs`). A global search keeps each frame's top N

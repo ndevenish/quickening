@@ -3,7 +3,11 @@
 //! the Bragg share). Prints R's spread within each radial bin against the Poisson
 //! spread, and R by azimuthal sector (lab frame) in a few bins.
 //!
-//!   emc_background_ratio [--sectors 8] [--map R.f32] <frames.h5>
+//!   emc_background_ratio [--sectors 8] [--map R.f32] [--select odd|even|first|second]
+//!                        <frames.h5>
+//!
+//! `--select` keeps every other frame, or the first or second half in image order, to
+//! test whether the pattern is stable.
 //!
 //! `--map` writes R per image pixel (row-major f32, NaN outside the table).
 
@@ -13,17 +17,29 @@ use std::path::PathBuf;
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let (mut input, mut sectors, mut map) = (None, 8usize, None);
+    let (mut input, mut sectors, mut map, mut select) = (None, 8usize, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--sectors" => sectors = args.next().and_then(|v| v.parse().ok()).unwrap_or(8),
             "--map" => map = args.next().map(PathBuf::from),
+            "--select" => select = args.next(),
             _ if !arg.starts_with("--") => input = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
     }
     let input = input.ok_or("usage: emc_background_ratio <frames.h5>")?;
-    let store = FrameStore::read(&input)?;
+    let mut store = FrameStore::read(&input)?;
+    store.frames.sort_by_key(|f| f.image);
+    let half = store.frames.len() / 2;
+    let frames = std::mem::take(&mut store.frames);
+    store.frames = match select.as_deref() {
+        None => frames,
+        Some("odd") => frames.into_iter().skip(1).step_by(2).collect(),
+        Some("even") => frames.into_iter().step_by(2).collect(),
+        Some("first") => frames.into_iter().take(half).collect(),
+        Some("second") => frames.into_iter().skip(half).collect(),
+        Some(other) => return Err(format!("unknown selection {other}")),
+    };
     let table = &store.table;
     let n = table.len();
     let bins = &store.bins;
