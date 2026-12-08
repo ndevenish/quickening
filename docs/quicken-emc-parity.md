@@ -1362,6 +1362,35 @@ background alone (`background.shape=False`, otherwise the same) it finds 138/300
 within δθ, 34 search misses), and the map is unchanged (CC 0.755). So for the clean patch
 map the template is worth about 9 frames in 300; the map itself limits the rest.
 
+**Iterations.** The patch map (blank template) trained for 4, 8 and 20 iterations
+gives CC 0.747, 0.751 and 0.755 and orients 152, 148 and 147 of the 300 held-out frames
+(order 100). Over-relaxing the update (W·(n/d)^α) is unstable because φ and W trade
+scale: at α = 2 the map's scale drifts (peaks of about 590) and the likelihood falls
+after iteration 8; α = 3 diverges. Seeding from the merged MTZ starts on a different
+scale and ends lower. For the patch map, convergence is not the limit.
+
+**The failing frames** (`emc_frame_diag`, the 4-iteration patch map, the 122 frames
+where the DIALS orientation scores below a MAP beyond 37.8 mrad):
+
+- Geometry is consistent: every integrated DIALS reflection to 6 Å lies inside the
+  map's patch at the DIALS orientation, a median 0.0007 Å⁻¹ from B·h.
+- The DIALS orientation explains more Bragg photons: the photon excess over background
+  in its patches is a median 5207 against 3913 at the MAP. Its net score is lower
+  (median 1213 against 3520).
+- The MAP's advantage sits on one or two spots. In each frame examined, a 3×3 cluster of
+  the frame's brightest pixels (several hundred to 1300 counts each, on a background of
+  2–3) under one of the map's strongest reflections carries most of it: on image 3205,
+  three pixels give 10 480 of the MAP's net 10 889, against 3254 for the whole DIALS
+  orientation.
+
+The score K·log(1 + φW/b) trusts each spot's brightness as Poisson around φW, but a
+still's reflection intensities vary from the map's by large factors (partiality,
+crystal to crystal), so matching the frame's brightest spot to the map's brightest
+reflection outweighs the rest of the pattern. Capping each pixel's net term at T nats
+(scales unchanged) makes the DIALS orientation win on 94, 98, 102, 102 and 101 of the
+122 frames for T = 1, 2, 5, 10 and 20. The next step is a likelihood robust to
+per-reflection intensity errors, judged by a full held-out search.
+
 Three findings:
 
 1. **Sampling.** At order 25 a sharp map's spots fall outside their patches for the

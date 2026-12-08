@@ -24,7 +24,7 @@
 //! the store's whole set (a model trained without the test frames). `--search N` (CUDA
 //! builds) runs one global search of the test frames under that model: the GPU screen's
 //! top 1000 of the zone at order N, rescored exactly with the scale fitted, and reports
-//! its MAP against DIALS.
+//! its MAP against DIALS. `--search-tsv` writes each frame's MAP, scores and scales.
 
 use quicken_emc::{
     prior::indexed_orientations_for,
@@ -54,6 +54,7 @@ fn run() -> Result<(), String> {
     let (mut state, mut store, mut shape, mut state_frames) = (None, None, false, None);
     let mut template = None;
     let mut search = None;
+    let mut search_tsv = None;
     let path = |v: Option<String>| v.map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -72,6 +73,7 @@ fn run() -> Result<(), String> {
             "--template" => template = path(args.next()),
             "--state-frames" => state_frames = path(args.next()),
             "--search" => search = floats(args.next()).first().map(|&n| n as u32),
+            "--search-tsv" => search_tsv = path(args.next()),
             _ if !arg.starts_with("--") => json = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -259,7 +261,16 @@ fn run() -> Result<(), String> {
         );
         if let Some(order) = search {
             #[cfg(feature = "cuda")]
-            global_search(&model, &store, &group, &cases, &rows, order, d_min)?;
+            global_search(
+                &model,
+                &store,
+                &group,
+                &cases,
+                &rows,
+                order,
+                d_min,
+                search_tsv.as_deref(),
+            )?;
             #[cfg(not(feature = "cuda"))]
             return Err(format!("--search {order} needs a CUDA build"));
         }
@@ -321,7 +332,11 @@ fn global_search(
     rows: &[(f64, f64, f64)],
     order: u32,
     d_min: f64,
+    tsv: Option<&std::path::Path>,
 ) -> Result<(), String> {
+    let mut lines = vec![
+        "image\tbragg\tmisorientation_mrad\tdials_wins\tmap_w\tmap_x\tmap_y\tmap_z\tscore_dials\tscore_map\tscale_dials\tscale_map".to_string(),
+    ];
     let images: std::collections::BTreeSet<u32> = cases.iter().map(|c| c.0).collect();
     let mut subset = store.clone();
     subset.frames.retain(|f| images.contains(&f.image));
@@ -359,6 +374,27 @@ fn global_search(
             .map(|&g| angle(*q, mul(g, sampling.quats[best as usize])))
             .fold(f64::INFINITY, f64::min);
         found.push((row.0, error, dials_wins));
+        let m = sampling.quats[best as usize];
+        let d = scores[scores.len() - 1];
+        let map = scores[top[k].iter().position(|&j| j == best).unwrap_or(0)];
+        lines.push(format!(
+            "{}\t{:.0}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}",
+            image + 1,
+            row.0,
+            error * 1e3,
+            u8::from(dials_wins),
+            m[0],
+            m[1],
+            m[2],
+            m[3],
+            d.0,
+            map.0,
+            d.1,
+            map.1
+        ));
+    }
+    if let Some(path) = tsv {
+        std::fs::write(path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
     }
     println!();
     println!(
