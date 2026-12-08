@@ -1226,7 +1226,7 @@ top N whenever a tile overflows it.
 `screen_matches_scalar` (6 frames of the packet 5 fixture, one masked, all of SO(3) at
 order 5, 6300 samples in two orientation tiles; top 1, 5 and 40): every GPU pick scores
 within 1 % of the score range of the CPU's N-th best, and each frame's CPU best is always
-picked. The picked sets equal the CPU's on 17 of 18 frame × N cases.
+picked. The picked sets equal the CPU's on 16 of 18 frame × N cases.
 
 **Recall on galileo-background frames** (synthetic frames as
 [above](#orientability-and-the-matrix-screen-galileo), 32 per brightness, including
