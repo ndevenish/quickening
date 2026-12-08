@@ -1339,6 +1339,26 @@ By Bragg photons (within 37.8 mrad, order 100), the dense map finds 1/9 frames b
 26/76, 80/153 and 40/62. Exact rescoring of 1000 orientations
 per frame takes about 200 s on the CPU for the 300 frames.
 
+**A template from blank frames** (`template.rs`, `emc_background_template`). The 6811
+galileo frames with at most 2 spots, from the 6 Å store of all 25 600 frames, give a
+background template without Bragg photons. Fitted to the even ones and scored by
+Pearson χ² per entry on the odd ones (1 for a perfect model):
+
+| Background | χ² per entry |
+|---|---|
+| radial | 1.0407 |
+| multiplicative template | 1.0030 |
+| affine template (per-pixel slope and offset against the frame's level) | 6.19 |
+
+The multiplicative template removes 93 % of the radial background's excess. The
+affine one cannot be determined: a frame's radial level varies by only 4–5 % (CV,
+blanks and hits alike), so a pixel's offset is indistinguishable from its scale over
+that range, and the per-pixel regression is noise (slope ± 0.20, as √(μ/(n·var b))
+predicts). An additive term would also make no difference to these frames' scores.
+Retrained with the blank multiplicative template (patch map, 20 iterations, CC 0.755),
+the order-100 search finds 147/300 within 37.8 mrad (119 within δθ, 27 search misses),
+the same as with the shape fitted to the training frames themselves.
+
 Three findings:
 
 1. **Sampling.** At order 25 a sharp map's spots fall outside their patches for the
