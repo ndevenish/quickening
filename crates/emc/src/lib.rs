@@ -30,3 +30,4 @@ pub mod seed;
 pub mod store;
 pub mod symmetry;
 pub mod synthetic;
+pub mod template;

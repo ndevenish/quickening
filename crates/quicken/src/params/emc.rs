@@ -36,7 +36,9 @@ pub struct Params {
 #[derive(Debug, Deserialize)]
 pub struct Background {
     pub shape: bool,
+    pub form: String,
     pub shape_prior: f64,
+    pub template: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -4,13 +4,12 @@
 
 use std::path::Path;
 
-use rayon::prelude::*;
-
 use quicken_h5io::hdf5::{self, Group, H5Type};
 
 use crate::background::RadialBins;
 use crate::detector::DetectorTable;
 use crate::peaks::Peak;
+use crate::template::{Form, Template};
 
 pub const FORMAT: &str = "quicken-emc-frames";
 pub const VERSION: u32 = 1;
@@ -87,11 +86,11 @@ pub struct FrameStore {
     pub table: DetectorTable,
     pub bins: RadialBins,
     pub frames: Vec<SparseFrame>,
-    /// The background's fixed per-entry shape s_i (packet 10): the expected background
-    /// of entry i on frame k is c_i·s_i·b_k(|q_i|). `None` is s = 1, a radial
-    /// background. Not stored on disk: [`FrameStore::fit_background_shape`] measures
-    /// it from the frames.
-    pub shape: Option<Vec<f32>>,
+    /// The background's fixed per-entry template (packet 10): the expected background
+    /// of entry i on frame k is c_i·(s_i·b_k(|q_i|) + a_i). `None` is the radial
+    /// background. Not stored with the frames: [`Template::fit`] measures it (blank
+    /// frames are best) and [`Template::read`] loads a saved one.
+    pub shape: Option<Template>,
 }
 
 fn ctx<T, E: std::fmt::Display>(r: Result<T, E>, what: &str) -> Result<T, String> {
@@ -388,90 +387,19 @@ impl FrameStore {
         })
     }
 
-    /// Frame `frame`'s background level at entry `i` per unit correction: s_i·b_k.
+    /// Frame `frame`'s background level at entry `i` per unit correction: s_i·b_k + a_i.
     pub fn background_at(&self, frame: &SparseFrame, i: u32) -> f64 {
         let level = frame.background[self.bins.bin_of(i)];
         match &self.shape {
-            Some(shape) => level * f64::from(shape[i as usize]),
+            Some(template) => template.level(i as usize, level),
             None => level,
         }
     }
 
-    /// Measure the background's fixed shape over the frames (packet 10): for each
-    /// entry, s_i = (ΣK + m)/(Σ c_i·b_k + m) over the frames where it is unmasked,
-    /// with m = `prior` expected counts pulling noisy entries to 1, then scaled so
-    /// Σ c·s = Σ c in each radial bin (the radial b_k stays the bin's level). Galileo's
-    /// detector departs from radial by about 9 % per pixel (parity record, held-out
-    /// test). The sums are exact or in frame order, so the shape is reproducible.
+    /// Fit the multiplicative background template to this store's own frames and use
+    /// it ([`Template`], with `prior` counts).
     pub fn fit_background_shape(&mut self, prior: f64) {
-        let n = self.table.len();
-        let bins = &self.bins;
-        let counts = self
-            .frames
-            .par_iter()
-            .fold(
-                || vec![0u64; n],
-                |mut k, frame| {
-                    for &i in &frame.ones {
-                        k[i as usize] += 1;
-                    }
-                    for (&i, &c) in frame.multi.iter().zip(&frame.multi_count) {
-                        k[i as usize] += u64::from(c);
-                    }
-                    k
-                },
-            )
-            .reduce(
-                || vec![0u64; n],
-                |mut a, b| {
-                    a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
-                    a
-                },
-            );
-        // Counts at masked entries are excluded frame by frame.
-        let mut counts: Vec<f64> = counts.into_iter().map(|k| k as f64).collect();
-        let mut level = vec![0f64; bins.len()];
-        let mut masked_level = vec![0f64; n];
-        for frame in &self.frames {
-            for (l, &b) in level.iter_mut().zip(&frame.background) {
-                *l += b;
-            }
-            if frame.masked.is_empty() {
-                continue;
-            }
-            let mut ones = frame.ones.iter().peekable();
-            let mut multi = frame.multi.iter().zip(&frame.multi_count).peekable();
-            for &i in &frame.masked {
-                masked_level[i as usize] += frame.background[bins.bin_of(i)];
-                while ones.next_if(|&&j| j < i).is_some() {}
-                if ones.next_if(|&&j| j == i).is_some() {
-                    counts[i as usize] -= 1.;
-                }
-                while multi.next_if(|&(&j, _)| j < i).is_some() {}
-                if let Some((_, &c)) = multi.next_if(|&(&j, _)| j == i) {
-                    counts[i as usize] -= f64::from(c);
-                }
-            }
-        }
-        let mut shape = vec![1f32; n];
-        for b in 0..bins.len() {
-            let range = bins.start[b] as usize..bins.start[b + 1] as usize;
-            let (mut sum_c, mut sum_cs) = (0f64, 0f64);
-            let mut raw = Vec::with_capacity(range.len());
-            for i in range.clone() {
-                let c = self.table.correction[i];
-                let expected = c * (level[b] - masked_level[i]);
-                let s = (counts[i] + prior) / (expected + prior);
-                raw.push(s);
-                sum_c += c;
-                sum_cs += c * s;
-            }
-            let norm = if sum_cs > 0. { sum_c / sum_cs } else { 1. };
-            for (i, s) in range.zip(raw) {
-                shape[i] = (s * norm) as f32;
-            }
-        }
-        self.shape = Some(shape);
+        self.shape = Some(Template::fit(self, Form::Multiplicative, prior));
     }
 }
 
@@ -558,7 +486,7 @@ mod tests {
             frames,
         };
         store.fit_background_shape(100.);
-        let shape = store.shape.as_ref().unwrap();
+        let shape = &store.shape.as_ref().unwrap().scale;
         for b in 0..store.bins.len() {
             let range = store.bins.start[b] as usize..store.bins.start[b + 1] as usize;
             let sum_c: f64 = range.clone().map(|i| store.table.correction[i]).sum();

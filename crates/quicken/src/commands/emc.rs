@@ -2,6 +2,7 @@
 
 use std::{io::BufWriter, path::PathBuf};
 
+use quicken_emc::template::{Form, Template};
 use quicken_emc::{
     candidates::{CandidateParams, Matcher},
     extract::{self, ExtractParams},
@@ -122,21 +123,17 @@ fn reconstruct(
     if let Some(path) = &params.output.store {
         store.write(path)?;
     }
-    if params.background.shape {
+    if let Some(path) = &params.background.template {
+        store.shape = Some(Template::read(path, &store)?);
+        tracing::info!(path = %path.display(), "EMC background template");
+    } else if params.background.shape {
         let started = std::time::Instant::now();
-        store.fit_background_shape(params.background.shape_prior);
-        let shape = store.shape.as_deref().unwrap_or_default();
-        let mean = shape.iter().map(|&s| f64::from(s)).sum::<f64>() / shape.len().max(1) as f64;
-        let sd = (shape
-            .iter()
-            .map(|&s| (f64::from(s) - mean).powi(2))
-            .sum::<f64>()
-            / shape.len().max(1) as f64)
-            .sqrt();
+        let form: Form = params.background.form.parse()?;
+        store.shape = Some(Template::fit(&store, form, params.background.shape_prior));
         tracing::info!(
-            sd,
+            ?form,
             seconds = started.elapsed().as_secs_f64(),
-            "EMC background shape"
+            "EMC background template fitted to the frames"
         );
     }
     let b = b_matrix(cell)?;

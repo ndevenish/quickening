@@ -4,7 +4,8 @@
 //!   emc_heldout --cell a,b,c,al,be,ga --space-group SG --order N [--d-min 6]
 //!               --source imported.expt --indexed indexed.expt
 //!               --integrated integrated.expt --refl integrated.refl
-//!               --test test_images.txt [--state emc.h5 --store frames.h5 [--shape]
+//!               --test test_images.txt [--state emc.h5 --store frames.h5
+//!               [--shape | --template T.h5]
 //!               [--state-frames list.txt] [--search N]]
 //!               <emc.json>
 //!
@@ -17,7 +18,8 @@
 //! checkpoint's model (scale fitted at each rotation) at the DIALS orientation, at the
 //! zone sample nearest it, and at the MAP rotation, to tell a search that missed a
 //! better orientation from a likelihood that prefers the wrong one. `--shape` scores
-//! with the store's fitted background shape, as `quicken emc background.shape=True`.
+//! with the store's fitted background shape, as `quicken emc background.shape=True`;
+//! `--template` with a saved template (`emc_background_template`).
 //! `--state-frames` names the 1-based images the checkpoint was run on, when it is not
 //! the store's whole set (a model trained without the test frames). `--search N` (CUDA
 //! builds) runs one global search of the test frames under that model: the GPU screen's
@@ -50,6 +52,7 @@ fn run() -> Result<(), String> {
     let (mut source, mut indexed, mut integrated, mut reflections, mut test, mut json) =
         (None, None, None, None, None, None);
     let (mut state, mut store, mut shape, mut state_frames) = (None, None, false, None);
+    let mut template = None;
     let mut search = None;
     let path = |v: Option<String>| v.map(PathBuf::from);
     while let Some(arg) = args.next() {
@@ -66,6 +69,7 @@ fn run() -> Result<(), String> {
             "--state" => state = path(args.next()),
             "--store" => store = path(args.next()),
             "--shape" => shape = true,
+            "--template" => template = path(args.next()),
             "--state-frames" => state_frames = path(args.next()),
             "--search" => search = floats(args.next()).first().map(|&n| n as u32),
             _ if !arg.starts_with("--") => json = Some(PathBuf::from(arg)),
@@ -187,7 +191,9 @@ fn run() -> Result<(), String> {
     }
     if let (Some(state), Some(store)) = (&state, &store) {
         let mut store = FrameStore::read(store)?;
-        if shape {
+        if let Some(path) = &template {
+            store.shape = Some(quicken_emc::template::Template::read(path, &store)?);
+        } else if shape {
             store.fit_background_shape(100.);
         }
         let model = if let Some(list) = &state_frames {

@@ -39,9 +39,15 @@ background {
   shape = True
     .type = bool
     .help = "Measure a fixed per-pixel background shape from the frames (counts over the radial background, summed over every frame) and use it in the score: the expected background is c·s·b(|q|). Detector structure the radial background misses otherwise outweighs the Bragg signal of near-dense frames."
+  form = *multiplicative affine
+    .type = choice
+    .help = "The fitted template: the frame's radial level times a per-pixel shape, or that plus a per-pixel offset (regressed across frames)."
   shape_prior = 100
     .type = float(value_min=0)
-    .help = "Expected counts of prior weight pulling each pixel's shape towards 1."
+    .help = "Expected counts of prior weight pulling each pixel's multiplicative shape towards 1."
+  template = None
+    .type = path
+    .help = "A background template saved by emc_background_template (from blank frames, for the same detector table), used instead of fitting one."
 }
 seed {
   mtz = None
