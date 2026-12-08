@@ -1357,7 +1357,10 @@ that range, and the per-pixel regression is noise (slope ± 0.20, as √(μ/(n·
 predicts). An additive term would also make no difference to these frames' scores.
 Retrained with the blank multiplicative template (patch map, 20 iterations, CC 0.755),
 the order-100 search finds 147/300 within 37.8 mrad (119 within δθ, 27 search misses),
-the same as with the shape fitted to the training frames themselves.
+the same as with the shape fitted to the training frames themselves. With the radial
+background alone (`background.shape=False`, otherwise the same) it finds 138/300 (112
+within δθ, 34 search misses), and the map is unchanged (CC 0.755). So for the clean patch
+map the template is worth about 9 frames in 300; the map itself limits the rest.
 
 Three findings:
 
