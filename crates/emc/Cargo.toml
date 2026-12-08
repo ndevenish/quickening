@@ -36,3 +36,7 @@ required-features = ["cuda"]
 [[example]]
 name = "emc_screen_time"
 required-features = ["cuda"]
+
+[[example]]
+name = "emc_sweep"
+required-features = ["cuda"]
