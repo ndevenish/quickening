@@ -617,6 +617,7 @@ mod tests {
         let table =
             DetectorTable::from_parts([0., 0., 1.], [1, 1], vec![0], vec![q], vec![1.]).unwrap();
         let store = FrameStore {
+            shape: None,
             bins: RadialBins::uniform(&table, 1),
             table,
             frames: vec![SparseFrame {

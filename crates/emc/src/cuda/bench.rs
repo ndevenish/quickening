@@ -136,6 +136,7 @@ pub(crate) fn fixture_shaped(
         })
         .collect();
     let store = FrameStore {
+        shape: None,
         info: StoreInfo {
             source: "synthetic CUDA benchmark".into(),
             data: String::new(),

@@ -4,17 +4,27 @@
 //!   emc_heldout --cell a,b,c,al,be,ga --space-group SG --order N [--d-min 6]
 //!               --source imported.expt --indexed indexed.expt
 //!               --integrated integrated.expt --refl integrated.refl
-//!               --test test_images.txt <emc.json>
+//!               --test test_images.txt [--state emc.h5 --store frames.h5 [--shape]]
+//!               <emc.json>
 //!
 //! `test_images.txt` lists 1-based image numbers. Bragg photons are the summed
 //! intensities (`intensity.sum.value`, positive variance) of the image's integrated
 //! reflections with d ≥ d_min. The misorientation is the smallest angle between the
 //! DIALS orientation and the MAP rotation over the Laue group; δθ = 0.944/N.
+//!
+//! With `--state` and `--store`, each test frame is also scored exactly under the
+//! checkpoint's model (scale fitted at each rotation) at the DIALS orientation, at the
+//! zone sample nearest it, and at the MAP rotation, to tell a search that missed a
+//! better orientation from a likelihood that prefers the wrong one. `--shape` scores
+//! with the store's fitted background shape, as `quicken emc background.shape=True`.
 
 use quicken_emc::{
     prior::indexed_orientations_for,
-    quaternion::{Quat, angle, mul},
-    sampling::delta_theta,
+    quaternion::{Quat, angle, matrix, mul},
+    reference::frame_scores,
+    sampling::{Sampling, delta_theta},
+    schedule::Reconstruction,
+    store::FrameStore,
     symmetry::{b_matrix, laue_rotations},
 };
 use quicken_index::symmetry::SpaceGroup;
@@ -33,6 +43,7 @@ fn run() -> Result<(), String> {
     let (mut cell, mut sg, mut order, mut d_min) = (None, None, None, 6.);
     let (mut source, mut indexed, mut integrated, mut reflections, mut test, mut json) =
         (None, None, None, None, None, None);
+    let (mut state, mut store, mut shape) = (None, None, false);
     let path = |v: Option<String>| v.map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -45,6 +56,9 @@ fn run() -> Result<(), String> {
             "--integrated" => integrated = path(args.next()),
             "--refl" => reflections = path(args.next()),
             "--test" => test = path(args.next()),
+            "--state" => state = path(args.next()),
+            "--store" => store = path(args.next()),
+            "--shape" => shape = true,
             _ if !arg.starts_with("--") => json = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -137,6 +151,7 @@ fn run() -> Result<(), String> {
     }
     let dt = delta_theta(order);
     let mut rows = Vec::new();
+    let mut cases = Vec::new();
     for &image in &test {
         let (Some(&q), Some(&(rotation, probability, scale))) =
             (truth.get(&image), fits.get(&image))
@@ -159,6 +174,62 @@ fn run() -> Result<(), String> {
             error * 1e3
         );
         rows.push((bragg, error, probability));
+        cases.push((image, q, rotation));
+    }
+    if let (Some(state), Some(store)) = (&state, &store) {
+        let mut store = FrameStore::read(store)?;
+        if shape {
+            store.fit_background_shape(100.);
+        }
+        let run = Reconstruction::load(state, &store)?;
+        let sampling = Sampling::zone(order, &group);
+        let index: BTreeMap<u32, usize> = store
+            .frames
+            .iter()
+            .enumerate()
+            .map(|(k, f)| (f.image, k))
+            .collect();
+        println!();
+        println!(
+            "| image | Bragg photons | misorientation (mrad) | nearest sample (mrad) | score: DIALS − MAP | nearest sample − MAP | scale at DIALS / MAP |"
+        );
+        println!("|---|---|---|---|---|---|---|");
+        let (mut dials_better, mut nearest_better, mut n) = (0, 0, 0);
+        for ((image, q, map), row) in cases.iter().zip(&rows) {
+            let (Some(&k), Some(map)) = (index.get(image), map) else {
+                continue;
+            };
+            let (mut best, mut nearest) = (f64::INFINITY, 0);
+            for (j, &s) in sampling.quats.iter().enumerate() {
+                let a = group
+                    .iter()
+                    .map(|&g| angle(*q, mul(g, s)))
+                    .fold(f64::INFINITY, f64::min);
+                if a < best {
+                    (best, nearest) = (a, j);
+                }
+            }
+            let rotations = [matrix(*q), matrix(sampling.quats[nearest]), matrix(*map)];
+            let s = frame_scores(&run.model, &store, k, &rotations, d_min)?;
+            n += 1;
+            dials_better += usize::from(s[0].0 > s[2].0);
+            nearest_better += usize::from(s[1].0 > s[2].0);
+            println!(
+                "| {} | {:.0} | {:.1} | {:.1} | {:.1} | {:.1} | {:.3} / {:.3} |",
+                image + 1,
+                row.0,
+                row.1 * 1e3,
+                best * 1e3,
+                s[0].0 - s[2].0,
+                s[1].0 - s[2].0,
+                s[0].1,
+                s[2].1
+            );
+        }
+        println!();
+        println!(
+            "Of {n} frames, the DIALS orientation outscores the MAP on {dials_better} and the nearest zone sample on {nearest_better}."
+        );
     }
     println!();
     println!(

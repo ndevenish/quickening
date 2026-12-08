@@ -264,7 +264,7 @@ impl<'a> Problem<'a> {
                 (
                     i as usize,
                     count as f32,
-                    background(f.background[self.store.bins.bin_of(i)]),
+                    background(self.store.background_at(f, i)),
                 )
             })
             .collect();
@@ -528,7 +528,7 @@ impl<'a> Problem<'a> {
                         continue;
                     }
                     exposure += p * scale;
-                    let bg = background(frame.background[self.store.bins.bin_of(i as u32)]);
+                    let bg = background(self.store.background_at(frame, i as u32));
                     lower = lower.max(-bg / scale);
                 }
                 let exposure = exposure * self.correction(i);
@@ -936,6 +936,56 @@ pub(crate) fn compress_with(
     .map(|d| d.relative_change)
 }
 
+/// Frame `frame`'s exact score (without the log prior) at each of `rotations`, with
+/// its scale fitted there by the reference line search: (score, scale) per rotation.
+/// A diagnostic, for comparing a frame's known orientation with the search's choice.
+pub fn frame_scores(
+    model: &Model,
+    store: &FrameStore,
+    frame: usize,
+    rotations: &[M3],
+    d_min: f64,
+) -> Result<Vec<(f64, f32)>, String> {
+    let pixels = store.table.prefix_for(d_min);
+    let source = store.frames.get(frame).ok_or("no such frame")?;
+    let signal_sum = rotations
+        .par_iter()
+        .map(|rotation| {
+            store.table.q[..pixels]
+                .iter()
+                .zip(&store.table.correction)
+                .map(|(&q, &c)| f64::from(model.sample(mat_vec(rotation, q)) * c as f32))
+                .sum::<f64>()
+        })
+        .collect();
+    let problem = Problem {
+        model,
+        store,
+        rotations: rotations.to_vec(),
+        pixels,
+        signal_sum,
+        options: Options {
+            d_min,
+            beta: 1.,
+            epsilon: 1.,
+            fit_scale: true,
+            update: Update::ExpectedSplit,
+        },
+    };
+    let data = problem.frame(source);
+    Ok((0..rotations.len())
+        .into_par_iter()
+        .map(|j| {
+            let posterior = [Posterior {
+                orientation: j as u32,
+                probability: 1.,
+            }];
+            let scale = problem.scale(&data, &posterior);
+            (problem.log_score(&data, scale, j, 0.), scale)
+        })
+        .collect())
+}
+
 /// Replace each global search (an empty row) with the matrix screen's `top` best of the
 /// first `len` samples of `sampling` (docs/quicken-emc-plan.md, packet 13). Rows that are
 /// already restricted, or absent, are kept.
@@ -1060,6 +1110,7 @@ mod tests {
             ..SparseFrame::default()
         };
         let store = FrameStore {
+            shape: None,
             bins: RadialBins::uniform(&table, 1),
             table,
             info: StoreInfo {

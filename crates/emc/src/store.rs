@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use rayon::prelude::*;
+
 use quicken_h5io::hdf5::{self, Group, H5Type};
 
 use crate::background::RadialBins;
@@ -85,6 +87,11 @@ pub struct FrameStore {
     pub table: DetectorTable,
     pub bins: RadialBins,
     pub frames: Vec<SparseFrame>,
+    /// The background's fixed per-entry shape s_i (packet 10): the expected background
+    /// of entry i on frame k is c_i·s_i·b_k(|q_i|). `None` is s = 1, a radial
+    /// background. Not stored on disk: [`FrameStore::fit_background_shape`] measures
+    /// it from the frames.
+    pub shape: Option<Vec<f32>>,
 }
 
 fn ctx<T, E: std::fmt::Display>(r: Result<T, E>, what: &str) -> Result<T, String> {
@@ -377,13 +384,207 @@ impl FrameStore {
             table,
             bins,
             frames,
+            shape: None,
         })
+    }
+
+    /// Frame `frame`'s background level at entry `i` per unit correction: s_i·b_k.
+    pub fn background_at(&self, frame: &SparseFrame, i: u32) -> f64 {
+        let level = frame.background[self.bins.bin_of(i)];
+        match &self.shape {
+            Some(shape) => level * f64::from(shape[i as usize]),
+            None => level,
+        }
+    }
+
+    /// Measure the background's fixed shape over the frames (packet 10): for each
+    /// entry, s_i = (ΣK + m)/(Σ c_i·b_k + m) over the frames where it is unmasked,
+    /// with m = `prior` expected counts pulling noisy entries to 1, then scaled so
+    /// Σ c·s = Σ c in each radial bin (the radial b_k stays the bin's level). Galileo's
+    /// detector departs from radial by about 9 % per pixel (parity record, held-out
+    /// test). The sums are exact or in frame order, so the shape is reproducible.
+    pub fn fit_background_shape(&mut self, prior: f64) {
+        let n = self.table.len();
+        let bins = &self.bins;
+        let counts = self
+            .frames
+            .par_iter()
+            .fold(
+                || vec![0u64; n],
+                |mut k, frame| {
+                    for &i in &frame.ones {
+                        k[i as usize] += 1;
+                    }
+                    for (&i, &c) in frame.multi.iter().zip(&frame.multi_count) {
+                        k[i as usize] += u64::from(c);
+                    }
+                    k
+                },
+            )
+            .reduce(
+                || vec![0u64; n],
+                |mut a, b| {
+                    a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+                    a
+                },
+            );
+        // Counts at masked entries are excluded frame by frame.
+        let mut counts: Vec<f64> = counts.into_iter().map(|k| k as f64).collect();
+        let mut level = vec![0f64; bins.len()];
+        let mut masked_level = vec![0f64; n];
+        for frame in &self.frames {
+            for (l, &b) in level.iter_mut().zip(&frame.background) {
+                *l += b;
+            }
+            if frame.masked.is_empty() {
+                continue;
+            }
+            let mut ones = frame.ones.iter().peekable();
+            let mut multi = frame.multi.iter().zip(&frame.multi_count).peekable();
+            for &i in &frame.masked {
+                masked_level[i as usize] += frame.background[bins.bin_of(i)];
+                while ones.next_if(|&&j| j < i).is_some() {}
+                if ones.next_if(|&&j| j == i).is_some() {
+                    counts[i as usize] -= 1.;
+                }
+                while multi.next_if(|&(&j, _)| j < i).is_some() {}
+                if let Some((_, &c)) = multi.next_if(|&(&j, _)| j == i) {
+                    counts[i as usize] -= f64::from(c);
+                }
+            }
+        }
+        let mut shape = vec![1f32; n];
+        for b in 0..bins.len() {
+            let range = bins.start[b] as usize..bins.start[b + 1] as usize;
+            let (mut sum_c, mut sum_cs) = (0f64, 0f64);
+            let mut raw = Vec::with_capacity(range.len());
+            for i in range.clone() {
+                let c = self.table.correction[i];
+                let expected = c * (level[b] - masked_level[i]);
+                let s = (counts[i] + prior) / (expected + prior);
+                raw.push(s);
+                sum_c += c;
+                sum_cs += c * s;
+            }
+            let norm = if sum_cs > 0. { sum_c / sum_cs } else { 1. };
+            for (i, s) in range.zip(raw) {
+                shape[i] = (s * norm) as f32;
+            }
+        }
+        self.shape = Some(shape);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fixed per-entry pattern under a radial background is recovered within its
+    /// Poisson error, counts at masked entries are left out, and each bin keeps Σc·s = Σc.
+    #[test]
+    fn background_shape_recovers_a_fixed_pattern() {
+        let side = 32usize;
+        let c = (side as f64 - 1.) / 2.;
+        let mut entries: Vec<(u32, [f64; 3], f64)> = (0..side * side)
+            .map(|i| {
+                let (x, y) = ((i % side) as f64 - c, (i / side) as f64 - c);
+                (
+                    i as u32,
+                    [x * 1e-3, y * 1e-3, 0.],
+                    1. / (1. + (x * x + y * y) * 1e-3),
+                )
+            })
+            .collect();
+        let len = |q: [f64; 3]| (q[0] * q[0] + q[1] * q[1]).sqrt();
+        entries.sort_by(|a, b| len(a.1).total_cmp(&len(b.1)).then(a.0.cmp(&b.0)));
+        let table = DetectorTable::from_parts(
+            [0., 0., -1.],
+            [side, side],
+            entries.iter().map(|e| e.0).collect(),
+            entries.iter().map(|e| e.1).collect(),
+            entries.iter().map(|e| e.2).collect(),
+        )
+        .unwrap();
+        let bins = RadialBins::uniform(&table, 4);
+        let n = table.len();
+        let truth: Vec<f64> = (0..n)
+            .map(|i| 1. + 0.15 * ((table.pixel[i] * 7919 % 13) as f64 / 6. - 1.))
+            .collect();
+        let mut rng = crate::rng::Rng::new(5);
+        let frames: Vec<SparseFrame> = (0..400u32)
+            .map(|k| {
+                let background: Vec<f64> = (0..4)
+                    .map(|b| 3. + b as f64 + 0.01 * f64::from(k))
+                    .collect();
+                let mut frame = SparseFrame {
+                    image: k,
+                    background: background.clone(),
+                    // Entry 5 is masked on even frames, with a large count kept there.
+                    masked: if k % 2 == 0 { vec![5] } else { vec![] },
+                    ..SparseFrame::default()
+                };
+                for i in 0..n {
+                    let mut count = rng.poisson(
+                        table.correction[i] * truth[i] * background[bins.bin_of(i as u32)],
+                    );
+                    if i == 5 && k % 2 == 0 {
+                        count += 1000;
+                    }
+                    match count {
+                        0 => (),
+                        1 => frame.ones.push(i as u32),
+                        count => {
+                            frame.multi.push(i as u32);
+                            frame.multi_count.push(count as u32);
+                        }
+                    }
+                }
+                frame
+            })
+            .collect();
+        let mut store = FrameStore {
+            shape: None,
+            info: StoreInfo {
+                source: String::new(),
+                data: String::new(),
+                d_min: None,
+                d_max: None,
+                epsilon: 1e-5,
+                peak_min_pixels: 2,
+                peak_max_pixels: 100,
+            },
+            table,
+            bins,
+            frames,
+        };
+        store.fit_background_shape(100.);
+        let shape = store.shape.as_ref().unwrap();
+        for b in 0..store.bins.len() {
+            let range = store.bins.start[b] as usize..store.bins.start[b + 1] as usize;
+            let sum_c: f64 = range.clone().map(|i| store.table.correction[i]).sum();
+            let sum_cs: f64 = range
+                .clone()
+                .map(|i| store.table.correction[i] * f64::from(shape[i]))
+                .sum();
+            assert!((sum_cs / sum_c - 1.).abs() < 1e-5);
+        }
+        for i in 0..n {
+            let expected = store.table.correction[i] * 2000.;
+            let tolerance = 5. / expected.sqrt() + 0.15 * 100. / expected;
+            assert!(
+                (f64::from(shape[i]) - truth[i]).abs() < tolerance,
+                "entry {i}: {} against {}",
+                shape[i],
+                truth[i]
+            );
+        }
+        assert!(
+            (store.background_at(&store.frames[1], 7)
+                - store.frames[1].background[store.bins.bin_of(7)] * f64::from(shape[7]))
+            .abs()
+                < 1e-12
+        );
+    }
 
     #[test]
     fn round_trip() {
@@ -422,6 +623,7 @@ mod tests {
             background_iterations: 3,
         };
         let store = FrameStore {
+            shape: None,
             info: StoreInfo {
                 source: "x.expt".into(),
                 data: "x.nxs".into(),

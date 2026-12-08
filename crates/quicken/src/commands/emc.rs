@@ -88,7 +88,7 @@ fn reconstruct(
                 .collect::<Vec<_>>())
         })
         .transpose()?;
-    let store = if let Some(path) = &params.input.store {
+    let mut store = if let Some(path) = &params.input.store {
         let mut store = FrameStore::read(path)?;
         let [imageset] = source.imagesets.as_slice() else {
             return Err("EMC requires one source imageset".into());
@@ -121,6 +121,23 @@ fn reconstruct(
     };
     if let Some(path) = &params.output.store {
         store.write(path)?;
+    }
+    if params.background.shape {
+        let started = std::time::Instant::now();
+        store.fit_background_shape(params.background.shape_prior);
+        let shape = store.shape.as_deref().unwrap_or_default();
+        let mean = shape.iter().map(|&s| f64::from(s)).sum::<f64>() / shape.len().max(1) as f64;
+        let sd = (shape
+            .iter()
+            .map(|&s| (f64::from(s) - mean).powi(2))
+            .sum::<f64>()
+            / shape.len().max(1) as f64)
+            .sqrt();
+        tracing::info!(
+            sd,
+            seconds = started.elapsed().as_secs_f64(),
+            "EMC background shape"
+        );
     }
     let b = b_matrix(cell)?;
     let rotations = laue_rotations(group, &b)?;

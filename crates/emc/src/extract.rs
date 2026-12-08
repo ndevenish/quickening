@@ -280,6 +280,7 @@ pub fn extract(
         .map(|f| f.ok_or("a frame was not read"))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(FrameStore {
+        shape: None,
         info: StoreInfo {
             source: source_name.to_string(),
             data: s.data.display().to_string(),

@@ -143,6 +143,7 @@ pub fn generate(
     };
     Ok(Synthetic {
         store: FrameStore {
+            shape: None,
             info,
             table,
             bins,

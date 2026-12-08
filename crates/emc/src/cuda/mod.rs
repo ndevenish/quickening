@@ -397,6 +397,7 @@ mod tests {
         )
         .unwrap();
         let store = FrameStore {
+            shape: None,
             bins: RadialBins::uniform(&table, 1),
             table,
             info: StoreInfo {

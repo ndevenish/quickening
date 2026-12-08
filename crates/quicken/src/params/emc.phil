@@ -35,6 +35,14 @@ screen = 1000
   .help = "Global searches in the default schedule keep each frame's best orientations by the matrix screen, a second-order score as matrix products, and score only those exactly; 0 scores every orientation exactly. A schedule file sets its own."
 candidate_order = None
   .type = int(value_min=1)
+background {
+  shape = True
+    .type = bool
+    .help = "Measure a fixed per-pixel background shape from the frames (counts over the radial background, summed over every frame) and use it in the score: the expected background is c·s·b(|q|). Detector structure the radial background misses otherwise outweighs the Bragg signal of near-dense frames."
+  shape_prior = 100
+    .type = float(value_min=0)
+    .help = "Expected counts of prior weight pulling each pixel's shape towards 1."
+}
 seed {
   mtz = None
     .type = path

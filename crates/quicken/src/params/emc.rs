@@ -26,10 +26,17 @@ pub struct Params {
     pub schedule: Option<PathBuf>,
     pub screen: usize,
     pub candidate_order: Option<u32>,
+    pub background: Background,
     pub seed: Seed,
     pub prior: Prior,
     pub input: Input,
     pub output: Output,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Background {
+    pub shape: bool,
+    pub shape_prior: f64,
 }
 
 #[derive(Debug, Deserialize)]

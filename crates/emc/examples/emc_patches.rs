@@ -212,6 +212,7 @@ fn gpu_rate(
     radius: f64,
 ) -> Result<String, String> {
     let store = FrameStore {
+        shape: None,
         table: store.table.clone(),
         bins: store.bins.clone(),
         info: store.info.clone(),
