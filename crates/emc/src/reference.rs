@@ -1035,7 +1035,15 @@ pub fn frame_scores(
     rotations: &[M3],
     d_min: f64,
 ) -> Result<Vec<(f64, f32)>, String> {
-    frame_scores_with(model, store, frame, rotations, d_min, Likelihood::Poisson)
+    frame_scores_with(
+        model,
+        store,
+        frame,
+        rotations,
+        d_min,
+        Likelihood::Poisson,
+        None,
+    )
 }
 
 /// The per-pixel likelihood a frame is scored under, relative to background only.
@@ -1071,7 +1079,8 @@ fn outlier_term(k: f64, cb: f64, cs: f64, log_outlier: f64) -> f64 {
 
 /// [`frame_scores`] under `likelihood`, with the scale fitted under it: the capped
 /// score as the EMC update does ([`Options::cap`]), the outlier mixture by golden
-/// section over log φ.
+/// section over log φ. A given `scale` is used at every rotation instead (not with
+/// the outlier mixture, which always fits its own).
 pub fn frame_scores_with(
     model: &Model,
     store: &FrameStore,
@@ -1079,6 +1088,7 @@ pub fn frame_scores_with(
     rotations: &[M3],
     d_min: f64,
     likelihood: Likelihood,
+    scale: Option<f32>,
 ) -> Result<Vec<(f64, f32)>, String> {
     let pixels = store.table.prefix_for(d_min);
     let source = store.frames.get(frame).ok_or("no such frame")?;
@@ -1151,7 +1161,7 @@ pub fn frame_scores_with(
                 orientation: j as u32,
                 probability: 1.,
             }];
-            let scale = problem.scale(&data, &posterior);
+            let scale = scale.unwrap_or_else(|| problem.scale(&data, &posterior));
             if !outlier {
                 return (problem.log_score(&data, scale, j, 0.), scale);
             }

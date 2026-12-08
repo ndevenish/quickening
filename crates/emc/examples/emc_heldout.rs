@@ -8,7 +8,7 @@
 //!               [--shape | --template T.h5]
 //!               [--state-frames list.txt] [--search N [--top-cache top.bin]
 //!               [--likelihood poisson|cap:T|outlier:ε] [--screen-clip K]
-//!               [--recall-only]]]
+//!               [--recall-only] [--fixed-scale initial|poisson|capped]]]
 //!               <emc.json>
 //!
 //! `test_images.txt` lists 1-based image numbers. Bragg photons are the summed
@@ -31,7 +31,9 @@
 //! depend on the likelihood). `--likelihood` rescores under a robust per-pixel term
 //! ([`Likelihood`]): the Poisson term capped at T nats, or a Poisson-outlier mixture.
 //! `--screen-clip` clips counts in the screen's sums; `--recall-only` reports only how
-//! many frames' picks include an orientation near DIALS.
+//! many frames' picks include an orientation near DIALS. `--fixed-scale` scores every
+//! rotation of a frame at one scale, as the EMC does: the initial estimate from its
+//! peaks, or the fit at the DIALS orientation under Poisson or the capped likelihood.
 
 use quicken_emc::{
     prior::indexed_orientations_for,
@@ -66,6 +68,7 @@ fn run() -> Result<(), String> {
     let mut likelihood = Likelihood::Poisson;
     let mut screen_clip = f32::INFINITY;
     let mut recall_only = false;
+    let mut fixed_scale = None;
     let path = |v: Option<String>| v.map(PathBuf::from);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -88,6 +91,7 @@ fn run() -> Result<(), String> {
             "--top-cache" => top_cache = path(args.next()),
             "--screen-clip" => screen_clip = floats(args.next())[0] as f32,
             "--recall-only" => recall_only = true,
+            "--fixed-scale" => fixed_scale = args.next(),
             "--likelihood" => {
                 let v = args.next().unwrap_or_default();
                 let number = |s: &str| s.parse::<f64>().map_err(|e| e.to_string());
@@ -298,10 +302,18 @@ fn run() -> Result<(), String> {
                 likelihood,
                 screen_clip,
                 recall_only,
+                fixed_scale.as_deref(),
             )?;
             #[cfg(not(feature = "cuda"))]
             {
-                let _ = (search_tsv, top_cache, likelihood, screen_clip, recall_only);
+                let _ = (
+                    search_tsv,
+                    top_cache,
+                    likelihood,
+                    screen_clip,
+                    recall_only,
+                    fixed_scale,
+                );
                 return Err(format!("--search {order} needs a CUDA build"));
             }
         }
@@ -369,6 +381,7 @@ fn global_search(
     likelihood: Likelihood,
     screen_clip: f32,
     recall_only: bool,
+    fixed_scale: Option<&str>,
 ) -> Result<(), String> {
     let mut lines = vec![
         "image\tbragg\tmisorientation_mrad\tdials_wins\tmap_w\tmap_x\tmap_y\tmap_z\tscore_dials\tscore_map\tscale_dials\tscale_map".to_string(),
@@ -458,8 +471,29 @@ fn global_search(
             .collect();
         // The DIALS orientation last, for comparison.
         rotations.push(matrix(*q));
+        let fit_at_dials = |l| {
+            quicken_emc::reference::frame_scores_with(
+                model,
+                &subset,
+                k,
+                &[matrix(*q)],
+                d_min,
+                l,
+                None,
+            )
+            .map(|s| Some(s[0].1))
+        };
+        let scale = match fixed_scale {
+            None => None,
+            Some("initial") => {
+                Some(quicken_emc::reference::FrameFit::initial(&subset.frames[k]).scale)
+            }
+            Some("poisson") => fit_at_dials(Likelihood::Poisson)?,
+            Some("capped") => fit_at_dials(likelihood)?,
+            Some(other) => return Err(format!("unknown fixed scale {other}")),
+        };
         let scores = quicken_emc::reference::frame_scores_with(
-            model, &subset, k, &rotations, d_min, likelihood,
+            model, &subset, k, &rotations, d_min, likelihood, scale,
         )?;
         let near = |j: u32| {
             group
@@ -505,9 +539,10 @@ fn global_search(
     }
     println!();
     println!(
-        "Global search at order {order} ({} samples, δθ = {:.1} mrad), {likelihood:?}: GPU screen top 1000 in {screen:.0} s, exact rescoring in {:.0} s; {recalled} frames have a pick within 37.8 mrad",
+        "Global search at order {order} ({} samples, δθ = {:.1} mrad), {likelihood:?}, scale {}: GPU screen top 1000 in {screen:.0} s, exact rescoring in {:.0} s; {recalled} frames have a pick within 37.8 mrad",
         sampling.len(),
         dt * 1e3,
+        fixed_scale.unwrap_or("fitted per rotation"),
         started.elapsed().as_secs_f64() - screen
     );
     println!();
