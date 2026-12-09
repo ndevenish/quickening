@@ -8,12 +8,10 @@ Writes:
       fields are 2 x cb_op().c_inv().r() (row-major; the factor of 2 makes the
       entries integral). The rots are the ordered Laue-group rotations (the
       sgtbx smx coset followed by its negatives).
-  crates/index/tests/data/scale_asu_oracle.npy
-      Shape (n_settings, 343, 3) int8: the non-anomalous ASU representative for
-      the fixed probe grid h,k,l in [-3, 3].
   crates/index/tests/data/scale_asu_oracle.raw
-      The same array as flat int8 bytes; the form the scale_asu unit test reads
-      with include_bytes!.
+      Flat int8 bytes of an (n_settings, 343, 3) array: the non-anomalous ASU
+      representative for the fixed probe grid h,k,l in [-3, 3]. The scale_asu
+      unit test reads it with include_bytes!.
 """
 
 import sys
@@ -26,7 +24,6 @@ from dials.array_family import flex
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / "crates/index/src/data/spacegroups.txt"
 OUT_TXT = ROOT / "crates/index/src/data/scale_asu.txt"
-OUT_NPY = ROOT / "crates/index/tests/data/scale_asu_oracle.npy"
 OUT_RAW = ROOT / "crates/index/tests/data/scale_asu_oracle.raw"
 
 # The 10 distinct reference-ASU predicates, keyed by their as_string() text.
@@ -126,11 +123,10 @@ def main():
         lines.append(f"{hall}|{pred}|{centric}|{cb_flat}|{len(rots)}|{rot_flat}")
     OUT_TXT.write_text("\n".join(lines) + "\n")
     oracle = np.stack(oracles).astype(np.int8)
-    np.save(OUT_NPY, oracle)
     oracle.tofile(OUT_RAW)
     print(
         f"{len(halls)} settings -> {OUT_TXT}\n"
-        f"{len(halls)}x{len(grid)}x3 -> {OUT_NPY} and {OUT_RAW}"
+        f"{len(halls)}x{len(grid)}x3 -> {OUT_RAW}"
     )
 
 

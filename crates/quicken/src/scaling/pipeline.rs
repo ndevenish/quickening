@@ -30,13 +30,18 @@ use std::collections::HashMap;
 use super::{Observation, Prepared, SourceRow, error_model, groups, objective, outlier, refinery};
 use crate::reference::ReferenceTable;
 
-/// The error-model settings quicken implements (the dials.ssx_scale defaults).
+/// The values of the error-model parameters quicken implements (the
+/// dials.ssx_scale defaults). `validate()` refuses any other PHIL value; the
+/// pipeline itself reads `ErrorModelSettings`, built from the validated params.
 pub const MIN_PARTIALITY: f64 = 0.25;
 pub const ERROR_MODEL_MIN_ISIGMA: f64 = 2.0;
 pub const ERROR_MODEL_MIN_MULTIPLICITY: usize = 4;
 pub const ERROR_MODEL_MIN_IH: f64 = 25.0;
 pub const ERROR_MODEL_N_BINS: usize = 10;
-/// The basic error model DIALS starts from (`reset_error_model=True`).
+/// The basic error model DIALS starts from: `BasicErrorModel` hard-codes
+/// a=1.0, b=0.02 when the PHIL `a`/`b` are unset (they are refused if set), and
+/// `ErrorModelRegressionRefiner` hard-codes `[1.0, 0.02]` for its failed-fit reset. No PHIL
+/// starting-value parameter backs either, so this stays a constant.
 pub const DEFAULT_ERROR_MODEL: (f64, f64) = (1.0, 0.02);
 
 /// How the cold-start outlier pass is applied to cold datasets.
@@ -48,6 +53,29 @@ pub enum ColdStart {
     Joint,
 }
 
+/// The error-model selection and binning parameters
+/// (`reflection_selection.min_partiality`, `weighting.error_model.basic.*`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ErrorModelSettings {
+    pub min_partiality: f64,
+    pub n_bins: usize,
+    pub min_isigma: f64,
+    pub min_multiplicity: usize,
+    pub min_ih: f64,
+}
+
+impl Default for ErrorModelSettings {
+    fn default() -> Self {
+        ErrorModelSettings {
+            min_partiality: MIN_PARTIALITY,
+            n_bins: ERROR_MODEL_N_BINS,
+            min_isigma: ERROR_MODEL_MIN_ISIGMA,
+            min_multiplicity: ERROR_MODEL_MIN_MULTIPLICITY,
+            min_ih: ERROR_MODEL_MIN_IH,
+        }
+    }
+}
+
 /// The algorithm settings the pipeline reads.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -57,6 +85,7 @@ pub struct Settings {
     pub ih_blocks: usize,
     pub zmax: f64,
     pub emax: f64,
+    pub error_model: ErrorModelSettings,
     pub cold_start: ColdStart,
 }
 
@@ -461,6 +490,7 @@ impl Run<'_> {
             &self.groups,
             &flats,
             fitted,
+            &self.settings.error_model,
             seed,
         );
         let outcome = error_model::fit_error_model(&input);
@@ -882,6 +912,7 @@ fn error_model_input(
     groups: &groups::Groups,
     suitable: &[usize],
     fitted: &[(f64, f64)],
+    em: &ErrorModelSettings,
     (initial_a, initial_b): (f64, f64),
 ) -> error_model::InputData {
     let group_of = &groups.anomalous_group;
@@ -908,12 +939,12 @@ fn error_model_input(
     let mut input = error_model::InputData {
         n_rows: n,
         n_groups,
-        min_partiality: MIN_PARTIALITY,
+        min_partiality: em.min_partiality,
         use_stills_filtering: true,
-        n_bins: ERROR_MODEL_N_BINS,
-        min_isigma: ERROR_MODEL_MIN_ISIGMA,
-        min_multiplicity: ERROR_MODEL_MIN_MULTIPLICITY,
-        min_ih: ERROR_MODEL_MIN_IH,
+        n_bins: em.n_bins,
+        min_isigma: em.min_isigma,
+        min_multiplicity: em.min_multiplicity,
+        min_ih: em.min_ih,
         initial_a,
         initial_b,
         key_pair: Vec::with_capacity(n),
@@ -998,6 +1029,7 @@ mod tests {
             ih_blocks: 2,
             zmax: 4.0,
             emax: 10.0,
+            error_model: ErrorModelSettings::default(),
             cold_start: ColdStart::Dataset,
         }
     }

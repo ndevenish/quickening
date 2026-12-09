@@ -735,6 +735,13 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         },
         zmax: params.scaling_options.outlier_zmax,
         emax: params.scaling_options.emax,
+        error_model: pipeline::ErrorModelSettings {
+            min_partiality: params.reflection_selection.min_partiality,
+            n_bins: params.weighting.error_model.basic.n_bins,
+            min_isigma: params.weighting.error_model.basic.stills.min_isigma,
+            min_multiplicity: params.weighting.error_model.basic.stills.min_multiplicity,
+            min_ih: params.weighting.error_model.basic.min_ih,
+        },
         cold_start: match params.cold_start_mode.as_str() {
             "dataset" => pipeline::ColdStart::Dataset,
             "joint" => pipeline::ColdStart::Joint,

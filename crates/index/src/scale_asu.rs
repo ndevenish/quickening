@@ -1,7 +1,7 @@
 //! Map Miller indices to the asymmetric unit, matching DIALS' `miller.set.map_to_asu`.
 //!
 //! The per-setting parameters ([`data/scale_asu.txt`]) and the oracle
-//! (`tests/data/scale_asu_oracle.{npy,raw}`) are captured from DIALS' cctbx by
+//! (`tests/data/scale_asu_oracle.raw`) are captured from DIALS' cctbx by
 //! `tools/parity/gen_scale_asu.py`. The mapping follows cctbx's `reciprocal_space_asu`:
 //! an orbit search over the Laue-group rotations, testing each transformed index
 //! against the setting's reference-ASU inequality after the change-of-basis.

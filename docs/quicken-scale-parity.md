@@ -26,14 +26,7 @@ The reference path is `xia2.Modules.SSX.data_reduction_programs.scale_on_batches
 - `scaling_options.full_matrix=False`, `outlier_rejection=simple`, `outlier_zmax=4`, `emax=10`. Refinement uses concurrent `SimpleLBFGS`, `rmsd_tolerance=0.0001`, and `max_iterations=None`.
 - `weighting.weighting_scheme=invvar`, basic combined error model with reset enabled. Fit by `individual` minimisation, with 10 bins, minimum Ih 25, stills minimum I/σ 2 and minimum multiplicity 4. `output.additional_stats=True`.
 
-The generated `effective.phil` records the expanded PHIL before runtime resolutions such as `small_scale_cutoff`. The generated `scale.phil` is the narrower diff used to replay it. Settle the Quickening CLI on the repo's existing PHIL convention, with algorithm settings and named outputs as PHIL arguments and `--nproc` for the worker cap. A Quickening input pair is at the boundary described above. The future command form is:
-
-```bash
-quicken scale input-0.expt input-0.refl input-1.expt input-1.refl \
-  output.experiments=scaled.expt output.reflections=scaled.refl
-```
-
-Accept repeated pairs in argument order and a PHIL file for overrides. Validate identifier maps and reject unsupported scaling choices clearly. For the first milestone, use the supported settings above by default.
+The generated `effective.phil` records the expanded PHIL before runtime resolutions such as `small_scale_cutoff`. The generated `scale.phil` is the narrower diff used to replay it.
 
 ## Capture and replay
 
@@ -108,17 +101,16 @@ Require exact row and HKL membership, identifier sets, counts, masks, and determ
 - Prepared double columns: `rtol=1e-12, atol=1e-12`. Objective, gradient and block reductions at fixed vectors: `rtol=1e-9, atol=1e-8`, also record the gradient norm. Use the same objective convention and parameter order.
 - Fitted per-row predictions, error parameters, adjusted variances and final scaled columns: `rtol=1e-5, atol=1e-7`. MTZ intensities and uncertainties: `rtol=1e-5, atol=1e-5`. Headline merging statistics: `atol=1e-4` in their reported units before table formatting. Report threshold-adjacent rows if a discrete decision differs.
 - Treat timestamps, report timings and container bytes as metadata. Compare MTZ columns and numeric values, and reflection columns after source-row sorting.
-- Proposed full Quickening worker targets on a PAL 20-CPU worker, measured from boundary input load through scaled-file writing: **Helsinki ≤45 min / 64 GiB peak RSS**, **CcP ≤15 min / 24 GiB peak RSS**. Phase 7 should also run DIALS merge and time it separately. These targets are provisional. The original jobs requested 20 CPUs and 250G memory. Their scheduler logs show roughly 141 GiB (Helsinki) and 25 GiB (CcP) sampled RSS during final scaling. Full numerical acceptance uses completed subset baselines until the full joint DIALS jobs produce scaled outputs.
+- Proposed full Quickening worker targets on a PAL 20-CPU worker, measured from boundary input load through scaled-file writing: **Helsinki ≤45 min / 64 GiB peak RSS**, **CcP ≤15 min / 24 GiB peak RSS**. Phase 7 should also run DIALS merge and time it separately. The packet 7 full runs meet both (below). The original jobs requested 20 CPUs and 250G memory. Their scheduler logs show roughly 141 GiB (Helsinki) and 25 GiB (CcP) sampled RSS during final scaling. Full numerical acceptance uses completed subset baselines until the full joint DIALS jobs produce scaled outputs.
 
 ## Packet 2 verification
 
-`quicken::scaling::prepare_pairs` reads the scale-boundary pairs in order and
-returns the compact observations and starting KB parameters. An observation's
-row offset is relative to the paired reflection file. The checker translates that
-offset through `parity_source_row` for the subset fixtures. For combined partials,
-the first contributing row is the representative and the dataset records the
-additional source offsets. The API uses the PAL cut and fit settings above and
-reports an error for crystals that would require E² normalisation.
+`quicken::scaling::prepare_pairs` returns the compact observations and starting
+KB parameters. An observation's row offset is relative to the paired reflection
+file; the checker translates it through `parity_source_row` for the subset
+fixtures. For combined partials the first contributing row is the representative.
+The API uses the PAL cut and fit settings above and reports an error for crystals
+that would require E² normalisation.
 
 Build the checkpoint example in the Rust build environment and compare the saved 64- and 192-crystal cases:
 
@@ -165,28 +157,14 @@ parameters (reference-ASU predicate, centricity, the doubled
 tabulated in `crates/index/src/data/scale_asu.txt` for all 564 settings and
 captured by `tools/parity/gen_scale_asu.py`. The `scale_asu` unit test compares
 every setting's mapping against the captured oracle
-(`crates/index/tests/data/scale_asu_oracle.{npy,raw}`) on a (−3..=3)³ probe
+(`crates/index/tests/data/scale_asu_oracle.raw`) on a (−3..=3)³ probe
 grid, so the mapping is verified against DIALS on all 564 settings, not just
 the fixture space groups.
 
-`quicken::scaling::groups::build` groups the prepared observations by their ASU
-Miller index, once per run. The global table spans every suitable observation;
-the fit table spans the fit observations (`selected && !outlier`). A group's id
-is its position in the sorted unique ASU index of the suitable set, and the
-suitable set never changes, so the ids hold for the whole run. Each pass takes
-its rows as a subset and renumbers the groups it uses in id order
-(`groups::compact`), which is that subset's own sorted ASU order:
-
-- the fit table (`KbObjective::from_groups`), each fit pass, from each
-  dataset's suitable rows presorted by group (the stable ASU sort DIALS'
-  `IhTable` does), with the blocks split by group id;
-- the cold-start round of one dataset (`pipeline::Run::dataset_round`);
-- the joint outlier rounds, which use the global ids directly;
-- the error-model input, from the anomalous ids built alongside
-  (`anomalous_group`), as DIALS' error-model Ih table is always anomalous.
-
-`Counts` reports the file, crystal, observation, suitable, fit, group, and
-fit-group numbers at construction.
+`quicken::scaling::groups::build` groups the prepared observations by ASU Miller
+index once per run (module docs describe the ids and per-pass subsets). The
+error-model input uses the anomalous groups, as DIALS' error-model Ih table is
+always anomalous.
 
 Because the DIALS constructor runs a group-based outlier pass on cold inputs
 before the first fit, `groups-fit.npy` omits the rejected rows while Quickening
@@ -264,11 +242,12 @@ pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
 root="$pal/scratch/nickd/quicken-scale-parity-v1"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+scratch=$(mktemp -d)
 pixi run cargo test -p quicken --lib scaling::objective
 pixi run cargo build -p quicken --example scale_objective
 for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
   f="$root/$dataset"
-  mask="/tmp/$dataset-cold-mask.txt"
+  mask="$scratch/$dataset-cold-mask.txt"
   "$bin/cctbx.python" tools/parity/cold_mask.py "$f" --out "$mask"
   for tag in initial perturbed; do
     extra=()
@@ -316,16 +295,12 @@ so the comparator fits the gauge `c = exp(mean(log k_quicken − log k_dials))`
 across datasets and compares `k/(c·k_dials)` against 1, B directly, and the
 per-row gauge-corrected `g` against 1.
 
-The DIALS checkpoint's per-step parameter vectors needed a capture fix: the
-multi-dataset APM's `set_param_vals` stores the refinery's live `x` flex by
-reference, so the journal's `parameter_vector` cell aliased the live vector and
-every saved row held the final vector (the immutable objective and rmsd cells
-were unaffected). The capture now snapshots `x` inside
-`callback_after_step`, which fires once per journal row, in order, at the
-accepted point, and asserts one snapshot per row. With the fixed capture, a
-live instrumented DIALS run of the CcP case reproduced the refinery's exact
-trajectory — every step's objective and parameter vector, 16 steps, agreeing
-to ~1e-6.
+The capture snapshots the parameter vector inside `callback_after_step`
+(once per journal row, in order, at the accepted point) because the
+multi-dataset APM's `set_param_vals` aliases the refinery's live `x`, so the
+journal's own `parameter_vector` cells all hold the final vector. A live
+instrumented DIALS run of the CcP case reproduced the refinery's trajectory
+(16 steps, every objective and parameter vector, to ~1e-6).
 
 Build the checkpoint example in the Rust build environment and compare the
 saved 64- and 192-crystal cases:
@@ -336,13 +311,15 @@ pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
 root="$pal/scratch/nickd/quicken-scale-parity-v1"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+scratch=$(mktemp -d)   # the 4a cold masks, if rerunning only this step
 pixi run cargo test -p quicken-index lbfgs
 pixi run cargo test -p quicken --lib scaling::refinery
 pixi run cargo build -p quicken --example scale_refine
 for dataset in ccp helsinki ccp-error-fit helsinki-error-fit; do
   f="$root/$dataset"
   extra=()
-  [ -s "/tmp/$dataset-cold-mask.txt" ] && extra+=(--drop-mask "/tmp/$dataset-cold-mask.txt")
+  "$bin/cctbx.python" tools/parity/cold_mask.py "$f" --out "$scratch/$dataset-cold-mask.txt"
+  [ -s "$scratch/$dataset-cold-mask.txt" ] && extra+=(--drop-mask "$scratch/$dataset-cold-mask.txt")
   target/debug/examples/scale_refine \
     "$f"/input-{0.expt,0.refl,1.expt,1.refl} "$f"/run-1/initial-models.json "${extra[@]}" |
     "$bin/cctbx.python" tools/parity/compare_scale_refine.py "$f" "$f/run-1" -
@@ -369,25 +346,15 @@ and the stop reason in every case was
 ## Packet 5a verification (norm-dev and E² rejection)
 
 `quicken::scaling::outlier` ports the "simple" normalised-deviation rejection
-— `SimpleNormDevOutlierRejection` (outlier_rejection.py:289) and its
-weight-clamp helper `limit_outlier_weights` (scaling_helper.h:130). All three
-entry points operate on the rows of an Ih-table-like table (`intensity`,
-`g` the model scale, `weight`), with the symmetry groups given as a CSR whose
-members are row indices in ascending order — the order DIALS accumulates the
-group sums in.
-
-`build_row_csr` builds that CSR from a row-to-group map, emitting each group's
-members in ascending row order. `limit_outlier_weights` clamps each group's
-member weights to `10.0 *` the group median, where the median is the scitbx
-order statistic (the central value for odd group size, the mean of the two
-central values for even) and the comparison is strict (`>`).
-`norm_dev_outliers` runs the "simple" pass: per group it sums `w·g·I` and
-`w·g²` over **all** members including the test row (this is what distinguishes
-"simple" from the leave-one-out "standard" method), then per row computes
-`(I − g·ΣwgI/Σwg²) / √(1/w + (g/Σwg²)²)`, sets it to 1000 where `Σwg²` is zero,
-and marks a row an outlier when `|·| > zmax`. The six unit tests cover the
-CSR member order, even/odd medians, per-group strict clamping, the lone-member
-case, and an obvious deviant.
+(`SimpleNormDevOutlierRejection`, outlier_rejection.py:289, and
+`limit_outlier_weights`, scaling_helper.h:130) over an Ih-table-like table
+(`intensity`, `g`, `weight`) with the groups as a CSR of ascending row indices,
+the order DIALS accumulates the group sums in. `limit_outlier_weights` clamps
+each group's weights to `10.0 *` the group median (scitbx order statistic, strict
+`>`). The pass sums `w·g·I` and `w·g²` over **all** members including the test row
+(this distinguishes "simple" from the leave-one-out "standard" method), then per
+row computes `(I − g·ΣwgI/Σwg²) / √(1/w + (g/Σwg²)²)`, sets it to 1000 where
+`Σwg²` is zero, and flags `|·| > zmax`.
 
 The cold-start pass applies per cold dataset (`cold_start_mode=dataset`, the
 default): one pass per cold dataset over that dataset's own suitable rows, with
@@ -395,8 +362,7 @@ that dataset's own unit cell and ASU entry — DIALS' `SingleScaler` semantics. 
 E² failure for a dataset keeps that dataset's norm-dev mask rather than
 aborting the run (mirroring `determine_Esq_outlier_index_arrays`). The
 alternative, `cold_start_mode=joint`, runs one pass over all suitable rows
-(quicken's previous behaviour, all-cold input only); it exists as the A/B
-vehicle for the two cold-start modes (issue #2). Warm datasets get no
+(all-cold input only), kept as the A/B vehicle for the two modes (issue #2). Warm datasets get no
 cold-start pass either way (and start with no outliers; see the end-to-end
 section).
 
@@ -410,11 +376,17 @@ active and groups-emptied masks to `outlier-pass-N.json`. The comparison runs
 the `scale_outlier` example on each input and set-compares the emitted mask
 against the DIALS mask.
 
-This subdivision reproduces the **norm-dev** component. The per-pass
-outlier mask DIALS records is the **union** of the norm-dev and the E²
-(`emax`) rejections; the E² component and the derived active/groups-emptied
-masks were the remaining 5a work, and are now done (see "Remaining
-work" below).
+The per-pass outlier mask DIALS records is the **union** of the norm-dev and the
+E² (`emax`) rejections; the E² component is below. For the Helsinki cases the
+norm-dev pass rejects nothing: every outlier is an E² rejection. Captured per-pass
+totals:
+
+| Fixture | norm-dev | E² | union |
+| --- | ---: | ---: | ---: |
+| CcP | 3 | 6 | 9 |
+| Helsinki | 0 | 18 | 18 |
+| CcP error-fit | 20 | 24 | 41 |
+| Helsinki error-fit | 0 | 44 | 44 |
 
 Build the checkpoint example in the Rust build environment and compare the
 saved 64- and 192-crystal cases:
@@ -445,11 +417,131 @@ four fixtures:
 | CcP error-fit subset | 195 | 195 | 195 | 195 | 195 | 195 | 195 |
 | Helsinki error-fit subset | 3 | 3 | 3 | 3 | 3 | 3 | 3 |
 
-One implementation note: the E² path builds the miller array from the
-**unscaled** Ih-table intensities — `as_miller_array` divides the table
-`intensity` by the model scale (`inverse_scale_factor`), so the Rust
-`e2` entry point takes `intensity / g` per row, exactly as
-`Ih_table._reflection_table_to_iobs` does (Ih_table.py:851).
+### E² (`emax`) rejection: porting reference
+
+The E² path is DIALS' `determine_Esq_outlier_index_arrays`
+(outlier_rejection.py:80): `as_miller_array(unit_cell)` →
+`quasi_normalisation` → reject rows where the quasi-normalised E² `> emax²`
+(strictly; emax=10 → 100). The full chain below was reimplemented in Python
+and compared **bit-exactly** (==, not ≈) against compiled cctbx-base 2026.10
+with 0 mismatches (the ULP checklist at the end is the porting reference).
+
+- **Unit cell (the hard part).** `as_miller_array`
+  (Ih_table.py:836, `_reflection_table_to_iobs`) builds a `miller.set` from
+  the table's **`asu_miller_index` column** (the packet-3 ASU map — the same
+  one `quicken_index::scale_asu` reproduces) with
+  `anomalous_flag=False`, under
+  `crystal.symmetry(unit_cell, space_group,
+  assert_is_compatible_unit_cell=False)`. `crystal.symmetry` is a Python
+  class whose default `force_compatible_unit_cell=True` replaces the cell
+  with `space_group().average_unit_cell(unit_cell)` — the
+  **symmetry-averaged** cell, *not* the input cell (e.g. an orthorhombic
+  group averages the angle cosines to exactly 0). Every downstream
+  `d_star_sq` — the bin limits' padded range *and* the interpolation x —
+  uses this averaged cell, so the Rust needs the **per-crystal unit cell**
+  (from the expt) and the space group, and must reproduce the averaging
+  chain (bit-exact):
+  `G_avg = Σ_{op in smx_ order} tensor_transpose_transform(G, R)` (R the exact
+  ±1/0 rotation; each of the 9 `ctt` terms a left-to-right 3-term dot) then a
+  single `/n_ops`; `a=sqrt(G[0])`…, `alpha = acos((G[5]/b)/c)/pi_180` (note
+  the `(G[5]/b)/c` division order); the **reciprocal** metric is built from
+  reciprocal **parameters** (Kleber) with `r_cos = cos(acos(raw))` applied to
+  the radian value (not `rad_as_deg`); `pi_180 = atan(1.)/45`,
+  `rad_as_deg = x/pi_180`. Then
+  `d_star_sq(h,k,l) = h²r[0]+k²r[1]+l²r[2]+2hk·r[3]+2hl·r[4]+2kl·r[5]`
+  (left-to-right; = 1/d²).
+- **`quasi_normalisation`** (dials/util/normalisation.py:7):
+  `work = intensities.deep_copy()`; `work.data[work.data<0] = 0`;
+  `n_refl_shells` = 20 if size>20000, 15 if >15000, else 10;
+  `q = work.d_star_sq().data()` (from the averaged cell);
+  `qmax,qmin = max,min`; `span=qmax-qmin`; `qmax += span*1e-6`;
+  `qmin -= span*1e-6`; `step=(qmax-qmin)/n_refl_shells`;
+  `setup_binner_d_star_sq_step(d_min=d_star_sq_as_d(qmin),
+  d_max=d_star_sq_as_d(qmax), step, auto_binning=False)`;
+  `N = intensity_quasi_normalisations()`; return `intensities.data()/N` —
+  the division is on the **original** intensities, not `work`;
+  `d_star_sq_as_d(q) = 1/sqrt(q)`.
+- **binning** (cctbx/miller/bins.cpp:90): `qmin = 1/(d_max²)`,
+  `qmax = 1/(d_min²)` (with `d_min/d_max` the padded d-values); limits are
+  `qmin + k*step` for `k = 0,1,2,…` (recomputed per k, not accumulated) until
+  `>= qmax`. A limit is `1/(d*d)` with `d = 1/sqrt(padded_q)`, so it can be
+  **1 ULP off** from the padded q. A reflection with value q goes to bin 0 if
+  `q < limits[0]`, else the smallest `i≥1` with `q < limits[i]`, else
+  overflow; the 1e-6 padding guarantees 0 overflow.
+- **`intensity_quasi_normalisations`** (cctbx/miller/__init__.py:3986, power 1):
+  `epsilons = space_group().epsilon(indices)` — a **pure integer** count
+  (sgtbx/miller.cpp:132) over the smx_ table: `1 + #{i ≥ 1 : op_i maps
+  h→h, or (centric) h→−h}`. Two traps: (1) the C++ applies
+  `miller_index * smx_[i].r()` with the index a **row vector**, i.e. the
+  operation applied to `h` is **Rᵀ** — `hr[j] = Σ_k h[k]·R[k][j]`; for
+  groups whose rotations are all symmetric (P1, D2, D2h) this coincides
+  with R, but for e.g. hexagonal groups it differs (R3₂ (100): the row
+  convention gives 1, the naive R convention gives 2); (2) the smx_ table
+  holds the **representative** rotation matrices (`n_smx =
+  order_z/(n_ltr·f_inv)` — for centric groups one of each Friedel pair,
+  which is why the centric `h→−h` branch exists); Python's `sg.smx()` is
+  exactly that table. For each real bin `i` in `1..n_bins_used`
+  **inclusive** (empty or not): `v[i] = mean(I[i]/epsilons[i])` where
+  `flex.mean(x) = (x[0]+…+x[n-1]) * (1.0/n)` (sequential sum, then
+  **multiply by the reciprocal**, not divide), and `0.0` for an empty bin;
+  then `N = binner().interpolate(v, 1)`.
+- **`interpolate`** (cctbx/miller/bins.h:193, power 1) — **in `sqrt(q) = 1/d`
+  space, not q-space** (`d_star_to_the(q,1) = sqrt(q)`). It runs over the
+  **binner's own** `miller_indices_` (the set's ASU indices) and
+  `unit_cell_` (the averaged cell): `x = sqrt(d_star_sq(unit_cell_,
+  miller_indices_[i]))`; `i_bin` is the **precomputed** `bin_indices_[i]`
+  (bins.cpp:144: built at setup by `get_i_bin` on the set's own d_star_sq —
+  *not* an on-demand re-binning of the raw hkl); `c = centre[i_bin-1]`
+  (0-based); `l_bin = max(i_bin-1, 1) if x < c else i_bin`; `s_bin =
+  min(l_bin+1, n_bins_used)`; `l_bin = s_bin-1`; `N[i] =
+  linear_interpolation(x, ctr[l_bin-1], ctr[s_bin-1], v[l_bin-1],
+  v[s_bin-1])`. Bin centres: `a = sqrt(limits[0])`; per bin `b =
+  sqrt(limits[i])`, `centre = a + (b-a)/2` (**`a+(b-a)/2`, not `(a+b)/2`**),
+  then `a = b`.
+- **`linear_interpolation(x,x1,x2,y1,y2)`** (scitbx/math/linear_interpolation.h:11):
+  `dx = x2-x1; dy = y2-y1; return y1 + dy*(x-x1)/dx`.
+
+**Threshold note.** The outlier decision is a **strict `> 100.0`** boolean,
+and 100 is not tight on these fixtures, so the Rust does not need bit-exact E²
+values — it needs them close enough that no reflection's decision flips. cos/sin
+go through the same libm, so on a given machine `f64::cos`/`f64::sin` are
+bit-identical to cctbx. Aim for the full chain above; if a shortcut is taken,
+record any threshold-adjacent rows.
+
+**Platform note (1 ULP).** The chain is bit-exact **on the machine the goldens
+were verified on** (x86_64, compiled cctbx-base 2026.10) — `f64::cos`/`sin`/
+`atan` and FMA codegen differ across machines, so elsewhere the same chain
+differs by ~1 ULP in the near-zero reciprocal-metric components (the
+decision-relevant components are bit-identical). The Rust
+`e2_unit_cell_averaging_chain_is_bit_exact` test therefore asserts `==` on
+x86_64 and a tolerance of 64 ULPs of the largest component elsewhere (never a
+silent pass — a real regression still fails). The outlier masks themselves are
+compared as sets (packet 5a), which is insensitive to this.
+
+**Verification (vs compiled cctbx-base 2026.10):** the Python reference
+reimplementations live in `tools/parity/e2spec/` (one script per stage; each
+exits non-zero on any mismatch or if nothing was verified; run them with the
+DIALS conda python, see that dir's README). As of this writing all report 0
+mismatches: unit-cell averaging — 0 across P1, P2₁2₁2₁, P2₁/c, P4, P4₂2,
+I4₁32, including a genuine ULP accumulation artifact; epsilons — 0 over 17
+space groups × 14 reflections (the hexagonal cases are what catch the
+row-vector convention); bin limits, `get_i_bin`, `bin_indices` and
+`interpolate` — 0 (281 reflections + boundary probes); the full
+`quasi_normalisation` reimplementation — 0 (P2₁2₁2₁/P1/P2₁/c × 400 random
+reflections), with the `d_star_sq` polynomial bit-exact vs
+`unit_cell.d_star_sq`. The cited C++ is the cctbx/cctbx_project tag
+v2026.10 source.
+
+Rust: the per-crystal unit cell (from the expt's `real_space_a/b/c`, matching
+dxtbx's `set_unit_cell` bit-for-bit) and the space group are on `Prepared`; the
+averaging chain is in `crates/index::scale_asu`; `quasi_normalisation` is the
+`e2` entry point in `crates/quicken/src/scaling/outlier.rs`. The miller array has
+**one row per Ih row** (`miller.set` preserves the duplicate ASU indices), so the
+per-bin means sum `I/ε` over all rows and the E² value is per row, constant within
+a group. `Ih_table.as_miller_array` divides the table `intensity` by the model
+scale (`Ih_table._reflection_table_to_iobs`, Ih_table.py:851), so `e2` takes
+`intensity / g` per row (the example computes that division; the input JSON
+carries the raw scaled values and `g`).
 
 ## Packet 5b verification (error model)
 
@@ -512,12 +604,6 @@ echoed outlier-after flags are reported informationally — the output-side
 masks are not reconstructed by the example (they are compared exactly in
 packet 5a).
 
-Two capture-side bugs were fixed while landing this packet: `_record_pass`
-indexed the input keys with the filtered table's `loc_indices` — which are
-per-dataset local indices, not block-row positions — so the recorded keys for
-non-first-dataset rows were wrong; and the comparator read sortedx/sortedy —
-which live in the per-pass npz, not the pass JSON — from the wrong source.
-
 Build the checkpoint example in the Rust build environment and compare the saved
 64- and 192-crystal cases:
 
@@ -527,10 +613,9 @@ pal=/pal/data/dls/ue_261126_SFX
 bin="$pal/software/dials/experimental/dialsbin"
 pixi run cargo test -p quicken --lib scaling::error_model
 pixi run cargo build -p quicken --example scale_error
-for cap in /tmp/cap5b-ccp /tmp/cap5b-helsinki \
-           /tmp/cap5b-ccp-error-fit-fixed2 /tmp/cap5b-helsinki-error-fit-fixed2; do
+for c in ccp helsinki ccp-error-fit-fixed2 helsinki-error-fit-fixed2; do
   "$bin/cctbx.python" tools/parity/compare_scale_error_model.py \
-    "$cap" target/debug/examples/scale_error
+    "$QUICKEN_PARITY_ROOT/captures/cap5b-$c" target/debug/examples/scale_error
 done
 ```
 
@@ -614,22 +699,18 @@ What DIALS writes, and quicken now matches:
   quicken only rewrites `flags`, `id`, `imageset_id`, `original_index` and the
   scaled columns. A `shoebox` column is not copied.
 
-Two pipeline faults surfaced in this check. Neither shows up in the
-per-packet comparators, because those feed each packet DIALS' own inputs.
+Two DIALS behaviours the per-packet comparators cannot show, because they feed
+each packet DIALS' own inputs:
 
-- **Warm input outlier flags.** DIALS' `prepare_input` (algorithm.py:148)
-  unsets `bad_for_scaling`, including `outlier_in_scaling`, on every input row,
-  so a scaled (warm) model starts with no outliers. Commit `ed08561` had made
-  quicken keep the input flags. That dropped 6 Helsinki rows (14 in the
-  error-fit fixture) from the first fit, broke the packet 2 and 4b Helsinki
-  checks, and caused the error-fit inverse-scale gap of up to 1.8e-4 that was
-  earlier put down to summation order.
-- **Third-round weights after a failed error fit.** DIALS reweights the global
-  Ih table with the scaling model's error model even when the fit fails
-  (then it is the reset default, a=1, b=0.02). quicken used inverse-variance
-  weights. CcP and Helsinki fail the fit and have the same masks either way.
-  The `pipeline` unit test
-  `third_round_uses_default_error_model_after_a_failed_fit` pins it.
+- **Warm input outlier flags.** DIALS' `prepare_input` (algorithm.py:148) unsets
+  `bad_for_scaling`, including `outlier_in_scaling`, on every input row, so a
+  scaled (warm) model starts with no outliers. Keeping the input flags drops 6
+  Helsinki rows (14 in the error-fit fixture) from the first fit.
+- **Third-round weights after a failed error fit.** DIALS reweights the global Ih
+  table with the scaling model's error model even when the fit fails (then the
+  default a=1, b=0.02; see [plan](quicken-scale-plan.md), review follow-up 1). The
+  `pipeline` unit test `third_round_uses_default_error_model_after_a_failed_fit`
+  pins it.
 
 ## Packet 6 verification (outputs and merge)
 
@@ -858,176 +939,6 @@ Version note: cctbx interpolates the F_calc exponent table linearly only since
 commit 64044c9514 (2026-11-19). Older cctbx builds use the nearest table entry and
 differ from quicken by about 1e-5 in F_calc.
 
-## Remaining work
-
-The norm-dev, E² (emax) rejections and the error model above are complete
-and verified. What is **not** yet done, in dependency order.
-
-### 5a — E² (`emax`) rejection (done)
-
-The per-pass mask DIALS records is the **union** of the norm-dev and the E²
-rejections. Across the four fixtures the captured per-pass totals are:
-
-| Fixture | norm-dev | E² | union |
-| --- | ---: | ---: | ---: |
-| CcP | 3 | 6 | 9 |
-| Helsinki | 0 | 18 | 18 |
-| CcP error-fit | 20 | 24 | 41 |
-| Helsinki error-fit | 0 | 44 | 44 |
-
-For the Helsinki cases the norm-dev pass rejects **nothing** — every outlier
-is an E² rejection. Both components are now reproduced and match DIALS
-exactly (see the Packet 5a table above).
-
-The E² path is DIALS' `determine_Esq_outlier_index_arrays`
-(outlier_rejection.py:80): `as_miller_array(unit_cell)` →
-`quasi_normalisation` → reject rows where the quasi-normalised E² `> emax²`
-(strictly; emax=10 → 100). The full chain below was reimplemented in Python
-and compared **bit-exactly** (==, not ≈) against compiled cctbx-base 2026.10
-with 0 mismatches (the ULP checklist at the end is the porting reference).
-
-- **Unit cell (the hard part).** `as_miller_array`
-  (Ih_table.py:836, `_reflection_table_to_iobs`) builds a `miller.set` from
-  the table's **`asu_miller_index` column** (the packet-3 ASU map — the same
-  one `quicken_index::scale_asu` reproduces) with
-  `anomalous_flag=False`, under
-  `crystal.symmetry(unit_cell, space_group,
-  assert_is_compatible_unit_cell=False)`. `crystal.symmetry` is a Python
-  class whose default `force_compatible_unit_cell=True` replaces the cell
-  with `space_group().average_unit_cell(unit_cell)` — the
-  **symmetry-averaged** cell, *not* the input cell (e.g. an orthorhombic
-  group averages the angle cosines to exactly 0). Every downstream
-  `d_star_sq` — the bin limits' padded range *and* the interpolation x —
-  uses this averaged cell, so the Rust needs the **per-crystal unit cell**
-  (from the expt) and the space group, and must reproduce the averaging
-  chain (bit-exact):
-  `G_avg = Σ_{op in smx_ order} tensor_transpose_transform(G, R)` (R the exact
-  ±1/0 rotation; each of the 9 `ctt` terms a left-to-right 3-term dot) then a
-  single `/n_ops`; `a=sqrt(G[0])`…, `alpha = acos((G[5]/b)/c)/pi_180` (note
-  the `(G[5]/b)/c` division order); the **reciprocal** metric is built from
-  reciprocal **parameters** (Kleber) with `r_cos = cos(acos(raw))` applied to
-  the radian value (not `rad_as_deg`); `pi_180 = atan(1.)/45`,
-  `rad_as_deg = x/pi_180`. Then
-  `d_star_sq(h,k,l) = h²r[0]+k²r[1]+l²r[2]+2hk·r[3]+2hl·r[4]+2kl·r[5]`
-  (left-to-right; = 1/d²).
-- **`quasi_normalisation`** (dials/util/normalisation.py:7):
-  `work = intensities.deep_copy()`; `work.data[work.data<0] = 0`;
-  `n_refl_shells` = 20 if size>20000, 15 if >15000, else 10;
-  `q = work.d_star_sq().data()` (from the averaged cell);
-  `qmax,qmin = max,min`; `span=qmax-qmin`; `qmax += span*1e-6`;
-  `qmin -= span*1e-6`; `step=(qmax-qmin)/n_refl_shells`;
-  `setup_binner_d_star_sq_step(d_min=d_star_sq_as_d(qmin),
-  d_max=d_star_sq_as_d(qmax), step, auto_binning=False)`;
-  `N = intensity_quasi_normalisations()`; return `intensities.data()/N` —
-  the division is on the **original** intensities, not `work`;
-  `d_star_sq_as_d(q) = 1/sqrt(q)`.
-- **binning** (cctbx/miller/bins.cpp:90): `qmin = 1/(d_max²)`,
-  `qmax = 1/(d_min²)` (with `d_min/d_max` the padded d-values); limits are
-  `qmin + k*step` for `k = 0,1,2,…` (recomputed per k, not accumulated) until
-  `>= qmax`. A limit is `1/(d*d)` with `d = 1/sqrt(padded_q)`, so it can be
-  **1 ULP off** from the padded q. A reflection with value q goes to bin 0 if
-  `q < limits[0]`, else the smallest `i≥1` with `q < limits[i]`, else
-  overflow; the 1e-6 padding guarantees 0 overflow.
-- **`intensity_quasi_normalisations`** (cctbx/miller/__init__.py:3986, power 1):
-  `epsilons = space_group().epsilon(indices)` — a **pure integer** count
-  (sgtbx/miller.cpp:132) over the smx_ table: `1 + #{i ≥ 1 : op_i maps
-  h→h, or (centric) h→−h}`. Two traps: (1) the C++ applies
-  `miller_index * smx_[i].r()` with the index a **row vector**, i.e. the
-  operation applied to `h` is **Rᵀ** — `hr[j] = Σ_k h[k]·R[k][j]`; for
-  groups whose rotations are all symmetric (P1, D2, D2h) this coincides
-  with R, but for e.g. hexagonal groups it differs (R3₂ (100): the row
-  convention gives 1, the naive R convention gives 2); (2) the smx_ table
-  holds the **representative** rotation matrices (`n_smx =
-  order_z/(n_ltr·f_inv)` — for centric groups one of each Friedel pair,
-  which is why the centric `h→−h` branch exists); Python's `sg.smx()` is
-  exactly that table. For each real bin `i` in `1..n_bins_used`
-  **inclusive** (empty or not): `v[i] = mean(I[i]/epsilons[i])` where
-  `flex.mean(x) = (x[0]+…+x[n-1]) * (1.0/n)` (sequential sum, then
-  **multiply by the reciprocal**, not divide), and `0.0` for an empty bin;
-  then `N = binner().interpolate(v, 1)`.
-- **`interpolate`** (cctbx/miller/bins.h:193, power 1) — **in `sqrt(q) = 1/d`
-  space, not q-space** (`d_star_to_the(q,1) = sqrt(q)`). It runs over the
-  **binner's own** `miller_indices_` (the set's ASU indices) and
-  `unit_cell_` (the averaged cell): `x = sqrt(d_star_sq(unit_cell_,
-  miller_indices_[i]))`; `i_bin` is the **precomputed** `bin_indices_[i]`
-  (bins.cpp:144: built at setup by `get_i_bin` on the set's own d_star_sq —
-  *not* an on-demand re-binning of the raw hkl); `c = centre[i_bin-1]`
-  (0-based); `l_bin = max(i_bin-1, 1) if x < c else i_bin`; `s_bin =
-  min(l_bin+1, n_bins_used)`; `l_bin = s_bin-1`; `N[i] =
-  linear_interpolation(x, ctr[l_bin-1], ctr[s_bin-1], v[l_bin-1],
-  v[s_bin-1])`. Bin centres: `a = sqrt(limits[0])`; per bin `b =
-  sqrt(limits[i])`, `centre = a + (b-a)/2` (**`a+(b-a)/2`, not `(a+b)/2`**),
-  then `a = b`.
-- **`linear_interpolation(x,x1,x2,y1,y2)`** (scitbx/math/linear_interpolation.h:11):
-  `dx = x2-x1; dy = y2-y1; return y1 + dy*(x-x1)/dx`.
-
-**Threshold note.** The outlier decision is a **strict `> 100.0`** boolean,
-and 100 is not tight on these fixtures, so the Rust does not need bit-exact E²
-values — it needs them close enough that no reflection's decision flips. cos/sin
-go through the same libm, so on a given machine `f64::cos`/`f64::sin` are
-bit-identical to cctbx. Aim for the full chain above; if a shortcut is taken,
-record any threshold-adjacent rows.
-
-**Platform note (1 ULP).** The chain is bit-exact **on the machine the goldens
-were verified on** (x86_64, compiled cctbx-base 2026.10) — `f64::cos`/`sin`/
-`atan` and FMA codegen differ across machines, so elsewhere the same chain
-differs by ~1 ULP in the near-zero reciprocal-metric components (the
-decision-relevant components are bit-identical). The Rust
-`e2_unit_cell_averaging_chain_is_bit_exact` test therefore asserts `==` on
-x86_64 and a tolerance of 64 ULPs of the largest component elsewhere (never a
-silent pass — a real regression still fails). The outlier masks themselves are
-compared as sets (packet 5a), which is insensitive to this.
-
-**Verification (vs compiled cctbx-base 2026.10):** the Python reference
-reimplementations live in `tools/parity/e2spec/` (one script per stage; each
-exits non-zero on any mismatch or if nothing was verified; run them with the
-DIALS conda python, see that dir's README). As of this writing all report 0
-mismatches: unit-cell averaging — 0 across P1, P2₁2₁2₁, P2₁/c, P4, P4₂2,
-I4₁32, including a genuine ULP accumulation artifact; epsilons — 0 over 17
-space groups × 14 reflections (the hexagonal cases are what catch the
-row-vector convention); bin limits, `get_i_bin`, `bin_indices` and
-`interpolate` — 0 (281 reflections + boundary probes); the full
-`quasi_normalisation` reimplementation — 0 (P2₁2₁2₁/P1/P2₁/c × 400 random
-reflections), with the `d_star_sq` polynomial bit-exact vs
-`unit_cell.d_star_sq`. The cited C++ is the cctbx/cctbx_project tag
-v2026.10 source (a scratch copy is at `/tmp/e2src/dl/cctbx_project-2026.10`).
-
-Rust work (done): the **unit cell** (per-crystal, from the expt — reconstructed
-from the crystal's `real_space_a/b/c` vectors, matching dxtbx's
-`set_unit_cell` bit-for-bit) and the space group are on `Prepared`; the
-symmetry-averaging chain (averaged cell, G-matrix averaging, reciprocal metric
-rebuild) is reproduced in `crates/index::scale_asu`; `quasi_normalisation`
-(binning, integer epsilons, per-bin `mean(I/ε)`, the `1/d`-space interpolation)
-is the `e2` entry point in `crates/quicken/src/scaling/outlier.rs`. The example
-(`scale_outlier.rs`) emits `e2` and `union = norm_dev | e2`, plus the derived
-`active` (`subset ∩ ¬union`) and `groups_emptied`; `compare_scale_outlier.py`
-set-compares all six masks against the capture. The miller array has
-**one row per Ih row** — `miller.set` preserves the duplicate ASU indices (one
-per row, the group's ASU index), so the per-bin means sum `I/ε` over **all**
-rows (each group member contributes its own intensity with the group's ε), and
-the E² value is per row, constant within a group; the `> 100` selection maps
-back to Ih rows (loc_indices) directly. One detail the spec does not spell
-out and that is easy to miss: the E² path builds the miller array from the
-**unscaled** Ih-table intensities — `Ih_table.as_miller_array` divides the
-table `intensity` by the model scale (`inverse_scale_factor`), so the Rust
-`e2` entry point consumes `intensity / g` per row (the example computes that
-division; the input JSON still carries the raw scaled values and `g`).
-
-### 5b — error model (done)
-
-`do_error_analysis` → `perform_error_optimisation` (the a/b combined-error
-fit, binned per the parity table) plus the
-`prepare_reflection_tables_for_output` variance/weight updates, reusing the
-groups as the weights change. This completes the joint pass sequence:
-fit → expand/reject → reselect → fit → expand/reject → error-fit/reselect →
-fit → expand/reject → final error fit → output. Compare the fitted a/b, the
-adjusted variances/weights, and the final scaled intensities against the
-baseline. Verified — see the Packet 5b verification section above. The
-final scaled intensities themselves are verified end-to-end by the Packet 6
-verification above (usable, not bit-exact — see the variance/ISF rows there
-and the crystal-serialization note for the Helsinki merged-table diffs; the
-scaling itself is bit-exact where the error model does not bite).
-
 ## Timing and memory
 
 `quicken scale` writes an optional JSON timing report — `output.timing=<file>`
@@ -1090,22 +1001,17 @@ observations (CcP→Helsinki ≈ 2×, Helsinki→error-fit cases ≈ 2–3×).
 `scaling::PREPARE_COLUMNS` of each `.refl`, one pair at a time. The output
 re-reads one pair at a time, decoding only the kept columns, and appends its
 rows to `refl::TableWriter`, which writes chunk by chunk. No input table and no
-whole output table is held in memory. The outputs are column-for-column
-identical to the earlier whole-table writer. Peak RSS (`/usr/bin/time`),
-release build, same machine:
+whole output table is held in memory. Peak RSS (`/usr/bin/time`), release
+build, same machine:
 
-| Fixture | Before | After |
-| --- | ---: | ---: |
-| CcP | 63 MB | 45 MB |
-| Helsinki | 126 MB | 81 MB |
-| CcP error-fit | 180 MB | 107 MB |
-| Helsinki error-fit | 381 MB | 180 MB |
+| Fixture | Peak RSS |
+| --- | ---: |
+| CcP | 45 MB |
+| Helsinki | 81 MB |
+| CcP error-fit | 107 MB |
+| Helsinki error-fit | 180 MB |
 
-Wall time on Helsinki error-fit fell from 1.22 s to 0.86 s (median of three).
-
-Across the fixtures the marginal cost falls from about 1,340 to about 520 bytes
-per observation. These fixtures have two pairs, so one pair is half the data
-and per-pair buffers are still a large share of that figure. With the 72
-Helsinki or 305 CcP pairs, the per-pair share becomes small. Measure the real
-figure in packet 7 (done: see "Packet 7: full Helsinki (PAL)").
-
+Helsinki error-fit takes 0.86 s wall (median of three). The marginal cost is about
+520 bytes per observation on these two-pair fixtures, where per-pair buffers are
+a large share; the full runs reach 251 B (Helsinki) and 265 B (CcP) per
+observation (packet 7).

@@ -103,16 +103,18 @@ result at that level. The merges inherit it (parity doc, "Packet 7: full CcP (PA
    not a line-search error. The filter's traditional test now uses the last evaluated
    gradient, which after a step at the lower bound is a trial point's. Both are pinned
    by `lbfgs` unit tests.
-9. **Parameters versus constants.** The pipeline reads `DEFAULT_*` constants rather than
-   `Params`; `validate()` keeps that safe, but read the validated values from `Params`
-   so the two can't drift.
-10. **Small fixes.** ~~Rename `Observation::initial_outlier`~~ (now `outlier`) and
-    ~~the misleading "using fallback [1.0, 0.02]" message~~ (done with the pipeline move).
-    Remaining: drop one of the duplicate `scale_asu_oracle.{npy,raw}` test files.
-11. **Docs.** `docs/quicken-scale-parity.md` has grown into a lab notebook with stale states
-    ("(re-run needed)", TEMP debug prints, `/tmp/cap5b-*` paths) and repeated facts.
-    Reduce it to the contract, commands and current results, and move history to git.
-    (`CLAUDE.md` now lists the scaling docs.)
+9. ~~**Parameters versus constants.**~~ Done: `pipeline::Settings` carries an
+   `ErrorModelSettings` (min partiality, bins, min I/σ, min multiplicity, min Ih) built from
+   the validated `Params`; the constants remain only as the values `validate()` accepts.
+   `DEFAULT_ERROR_MODEL` stays a constant: DIALS hard-codes `[1.0, 0.02]` both for unset
+   `a`/`b` and for the failed-fit reset in `ErrorModelRegressionRefiner`, with no PHIL
+   parameter behind either.
+10. ~~**Small fixes.**~~ Done: `Observation::initial_outlier` is now `outlier`, the
+    misleading "using fallback [1.0, 0.02]" message is fixed, and the duplicate
+    `scale_asu_oracle.npy` is deleted (only `.raw` is read; `gen_scale_asu.py` writes only it).
+11. ~~**Docs.**~~ Done: `docs/quicken-scale-parity.md` is cut to the contract, reproduce
+    commands and current results; history, the "Remaining work" sections and scratch paths
+    are gone (`CLAUDE.md` lists the scaling docs).
 12. **Output column layout.** Two independent parts:
     - ~~**Vector chunks.**~~ Done 2026-12-07: vector columns are chunked `(R, 1)`, one
       component per chunk, as DIALS writes them (they were `(R, 3)`, components
