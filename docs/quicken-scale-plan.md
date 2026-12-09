@@ -115,20 +115,13 @@ result at that level. The merges inherit it (parity doc, "Packet 7: full CcP (PA
 11. ~~**Docs.**~~ Done: `docs/quicken-scale-parity.md` is cut to the contract, one
     `verify_all.sh` recipe and the current results (1,111 → 473 lines); the E² porting
     spec moved beside its verifiers in `tools/parity/e2spec/README.md`.
-12. ~~**Output column layout.**~~ Two independent parts:
-    - ~~**Vector chunks.**~~ Done 2026-12-07: vector columns are chunked `(R, 1)`, one
-      component per chunk, as DIALS writes them (they were `(R, 3)`, components
-      interleaved). All of the size gap was this: on Helsinki the vector columns were
-      5.17 GB larger and the scalar ones the same. Full CcP: `scaled.refl` 4.91 → 4.09 GB
-      (DIALS' 4.09 GB), every column and attribute identical, output writing unchanged
-      (57.8 → 59.3 s, so it is not limited by bytes written). Disk only: the merge reads
-      one vector column, `miller_index`, and it was 0.05 GB of the gap.
-    - ~~**Contiguous columns.**~~ Not doing it (decided before 2026-12-09). Each column
-      is stored in one run per input pair, interleaved with the others, where DIALS writes
-      each column contiguously. A cold 20-thread read of the merge columns from Lustre on
-      the same OST is 2× slower for it (merge parity doc, packet 8), but that never shows
-      up as a real-world time gain, and spooling the compressed chunks to write each
-      column contiguously makes scaling ~40 s slower.
+12. ~~**Output vector chunks.**~~ Done 2026-12-07: vector columns are chunked `(R, 1)`,
+    one component per chunk, as DIALS writes them (they were `(R, 3)`, components
+    interleaved). All of the size gap was this: on Helsinki the vector columns were
+    5.17 GB larger and the scalar ones the same. Full CcP: `scaled.refl` 4.91 → 4.09 GB
+    (DIALS' 4.09 GB), every column and attribute identical, output writing unchanged
+    (57.8 → 59.3 s, so it is not limited by bytes written). Disk only: the merge reads
+    one vector column, `miller_index`, and it was 0.05 GB of the gap.
 
 ## Packet 8: scaling against a reference
 
