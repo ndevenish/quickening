@@ -31,7 +31,7 @@ Give each model one packet or one subdivision. Commit the code, tests, and verif
 | **5b. Fit the error model** | Implement the supported error-model passes and variance updates, reusing the groups as weights change. Complete the joint scaling pass sequence. | Compare fitted error parameters, adjusted variances, and final scaled intensities against the baseline. Report the first mismatching pass if parity fails. |
 | **6. Write outputs and verify merging** | Write scaled `.expt` and `.refl` files with experiment IDs, scaling models, flags, inverse scales, scaled intensities, and variances in the format DIALS expects. | Load the files with DIALS and merge them with its existing tooling. Compare experiment and reflection identities, scaled columns, merged intensities and uncertainties, and headline merging statistics. |
 | **7. Run full PAL acceptance tests** | Replay Helsinki and CcP. Report elapsed time, counts, and memory during loading, grouping, each fit and error-model pass, and output writing. Capture peak RSS across the whole process and keep the commands and logs. | Both full replays complete within the agreed worker budgets and merge with DIALS. Where a full DIALS baseline is unavailable, use the matched subsets for numerical parity and the full runs for completion and resource checks. |
-| **8. Add fixed-reference MTZ scaling** | Read target intensities from a reference MTZ and fit each crystal against its matched target observations. Reuse observation preparation, symmetry mapping, the KB model, and output writing. | Compare against DIALS using the same MTZ and input. Include missing target reflections and crystals with insufficient matches. Re-run the joint scaling fixtures. PDB-derived references are a later milestone. |
+| **8. Scale against a reference** (MTZ data or PDB model; decided 2026-12-09 to include models, [plan](#packet-8-scaling-against-a-reference)) | Read target intensities from a reference MTZ, or compute them from a PDB model as DIALS does (mmtbx `fmodel`), and fit each crystal against its matched target observations. Reuse observation preparation, symmetry mapping, the KB model, the error model and output writing. | Compare against DIALS using the same reference and input. Include missing target reflections and crystals with insufficient matches. Re-run the joint scaling fixtures. |
 
 ## Review follow-ups (2026-12-05)
 
@@ -129,6 +129,64 @@ result at that level. The merges inherit it (parity doc, "Packet 7: full CcP (PA
       recompression) and copy them into the file column by column at the end. The
       cost is one more write and read of the compressed output (~4 GB for CcP,
       ~24 GB for Helsinki).
+
+## Packet 8: scaling against a reference
+
+Decided 2026-12-09: the packet covers model references (PDB) as well as data (MTZ),
+because xia2's targeted CcP jobs give `reference=…/CcP.pdb`. mmCIF references (data
+or model) are refused clearly and left for later.
+
+**What DIALS does** (`ScalingAlgorithm` with `scaling_options.reference`, the
+`TargetScaler`; [reduction §4](dials-reduction.md)): the reference becomes one extra,
+fixed dataset (`create_datastructures_for_reference_file`). Each crystal is fitted alone
+against the reference's Ih (`ScalingTargetFixedIH`: no shared Ih, so no Ih derivative),
+after dropping its rows whose ASU index the reference lacks or whose reference Ih is 0.
+The pass sequence is the joint one (the cold-start round, three fits, three outlier
+rounds, two error-model fits), with two differences: each fit is one L-BFGS per crystal,
+and the norm-dev outlier test is against the reference,
+`(I − g·Ih_ref)/√(σ² + g²·σ²_ref)` (`TargetedOutlierRejection`; E² and the error model
+are the joint ones, over the data crystals only). `cut_data.small_scale_cutoff=Auto`
+becomes `round(1e-5 / (⟨I_ref⟩/⟨I_sum⟩), 12)`. xia2 does not set
+`scaling_options.nproc` here, so DIALS uses one block per fit.
+
+**The reference intensities.** From an MTZ: the first of `I(±)`, `I`, `IMEAN`, `IOBS`,
+then `F(±)`, `F`, `FOBS` (as I = F²), merged to non-anomalous if `anomalous=False`, rows
+with σ ≤ 0 dropped. From a PDB: mmtbx `fmodel` at the data's mean wavelength and minimum
+d: n-Gaussian form factors at that d, Sasaki f′/f″ at the wavelength, F_calc by cctbx's
+FFT algorithm, a flat bulk-solvent model (k_sol 0.35, b_sol 46) on mmtbx's solvent mask
+(non-zero only at d ≥ 3 Å), then I = |F_model|².
+
+**F_calc must be cctbx's FFT, not exact.** mmtbx's FFT F_calc differs from direct
+summation by a median 0.55% in intensity (99th percentile 6%) on the CcP fixture. Fed
+to DIALS' scaling instead of the FFT values, direct-summation intensities move the final
+k by a median 0.35% (one crystal 62%) and flip 43–165 outlier flags per round. So quicken
+ports the FFT path (sampled model density with its exponent table, wing cutoff and
+u_base, the FFT, the u_base correction) rather than computing exact structure factors.
+
+**Steps** (each with its check against `tools/parity/scale_reference.py` captures):
+
+- *8a. Baselines* (done 2026-12-09): `scale_reference.py capture` runs DIALS with xia2's
+  reference settings and records the reference table, the cutoff, every per-crystal fit,
+  every outlier round, the error models and the scaled files. Fixtures, under
+  `$QUICKEN_PARITY_ROOT/fixtures/<case>/reference/`: `ccp` against the merged MTZ and its
+  `imean`, `f` and `anomalous` reductions and against `2cyp-reset.pdb` (PDB 2CYP, resting
+  CcP, re-set to the fixture's axes); `ccp-error-fit` against its merged MTZ and the PDB
+  (the error-model fits succeed there); `helsinki` and `helsinki-error-fit` (warm models)
+  against their merged MTZs. `scale_reference.py intensities` records mmtbx's F_calc (FFT
+  and direct), F_mask, k_mask and the scatterer table.
+- *8b. Data references and the targeted pass sequence.* MTZ reader, reference table,
+  per-crystal fixed-Ih fits, targeted outlier rounds. Reference table exact; flags exact;
+  fitted values within the joint budget (rtol 1e-5).
+- *8c. Model references.* PDB reader (`xray_structure_simple`), the element tables
+  (n-Gaussian, Sasaki, van der Waals radii), the complete Miller set, the FFT F_calc, the
+  solvent mask and F_mask, F_model. Checked part by part against mmtbx, then the whole
+  run against DIALS with the same budgets as 8b.
+- *8d. Interface.* `scaling_options.reference`, `reference_model.k_sol/b_sol`;
+  `reflection_selection.best_unit_cell`, which xia2 passes, is accepted (without
+  resolution cuts it changes nothing in the scaled output); `scaling_options.nproc=Auto`
+  is DIALS' block count, 8 for joint scaling as xia2 sets it and 1 against a reference.
+  The per-crystal fits are independent, so they run on `nproc` threads with
+  bit-identical results.
 
 ## Next: `quicken merge`
 

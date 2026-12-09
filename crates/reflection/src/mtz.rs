@@ -26,6 +26,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+pub mod read;
 mod stb;
 use stb::fixed;
 
