@@ -978,8 +978,8 @@ so each column lies in one run per pair (74 runs on Helsinki, 144–190 on CcP),
 across the file. Copies of the two CcP `scaled.refl` files on the same OST (OST 5),
 evicted before each read, three rounds: DIALS' layout 1.3–1.9 s, quicken's 2.8–3.3 s at 20
 threads, and 5.9 s against 6.3 s on one thread. The page cache afterwards holds only the
-merge columns' bytes in both, so the cost is the access pattern, not extra data. This is
-a scale-writer item (scale plan, item 12).
+merge columns' bytes in both, so the cost is the access pattern, not extra data. It is left as it is
+(scale plan, item 12).
 
 ### Results: full CcP (PAL, 2026-12-07)
 
