@@ -246,9 +246,11 @@ pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<P
             let group = crystal["space_group_hall_symbol"]
                 .as_str()
                 .ok_or_else(|| format!("{name}: missing crystal space group"))?;
-            if space_group.get_or_insert_with(|| group.to_owned()) != group {
+            let first: &String = space_group.get_or_insert_with(|| group.to_owned());
+            if first != group && !same_hall_group(first, group)? {
                 return Err(format!("{name}: inconsistent crystal space group"));
             }
+            let group = first.clone();
             let unit_cell = unit_cell_parameters(crystal).map_err(|e| format!("{name}: {e}"))?;
             let (k, b, warm) = match experiment.scaling_model {
                 Some(i) => {
@@ -275,7 +277,7 @@ pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<P
                 k,
                 b,
                 warm,
-                space_group_hall_symbol: group.to_owned(),
+                space_group_hall_symbol: group,
                 unit_cell,
                 observations: Vec::new(),
                 combined_partials: HashMap::new(),
@@ -293,6 +295,17 @@ pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<P
     prepared.space_group_hall_symbol =
         space_group.ok_or("scaling requires at least one crystal")?;
     Ok(prepared)
+}
+
+/// Whether two Hall symbols name the same group in the same setting, e.g. DIALS'
+/// `" P 2ac 2ab"` and `"P 2ac 2ab"`.
+fn same_hall_group(a: &str, b: &str) -> Result<bool, String> {
+    let ops = |hall: &str| {
+        quicken_index::symmetry::SpaceGroup::from_name(&format!("hall:{hall}"))
+            .map(|g| g.ops)
+            .map_err(|e| format!("invalid crystal space group {hall:?}: {e}"))
+    };
+    Ok(ops(a)? == ops(b)?)
 }
 
 struct Input<'a> {
@@ -470,6 +483,13 @@ impl<'a> Input<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hall_symbols_compare_as_groups() {
+        assert!(same_hall_group(" P 2ac 2ab", "P 2ac 2ab").unwrap());
+        assert!(!same_hall_group("P 2ac 2ab", "P 2 2").unwrap());
+        assert!(same_hall_group("P 2ac 2ab", "not a group").is_err());
+    }
 
     #[test]
     fn dxtbx_cell_follows_the_platform() {

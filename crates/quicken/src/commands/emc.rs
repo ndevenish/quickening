@@ -447,7 +447,13 @@ fn write_outputs(
             let [table] = tables.as_slice() else {
                 return Err("input.strong needs one reflection table".into());
             };
-            let indexed = oriented::assign_strong(source, &experiments, table, group, 0.3)?;
+            let indexed = oriented::assign_strong(
+                source,
+                &experiments,
+                table,
+                group,
+                params.output.hkl_tolerance,
+            )?;
             refl::write(out, &[indexed]).map_err(|e| e.to_string())?;
         }
         dx2rs::serialize::write(&mut experiments, path, "quicken.emc", crate::VERSION)

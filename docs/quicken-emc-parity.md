@@ -1686,11 +1686,11 @@ survive its stills refinement and outlier rejection; EMC's assignment keeps ever
 within 0.3, about 30 % more, and integration fits wider profiles to them (1390–1450
 reflections per crystal against 1080). Within 0.1 the merge matches the original's
 CC½, at the cost of crystals that fall under the 10 spots profile refinement needs.
-The filter is applied outside quicken for now (`~/data/emc_p9/filter_refl.py`);
-`assign_strong` should take the tolerance as a parameter, or reject outliers by a
-refinement as indexing does. Separately, `quicken scale` rejects mixed inputs whose
-Hall symbols differ only by DIALS' leading space (`' P 2ac 2ab'` against EMC's
-`'P 2ac 2ab'`); it should compare the parsed groups.
+These runs filtered outside quicken (`~/data/emc_p9/filter_refl.py`); the tolerance
+is now `output.hkl_tolerance`, default 0.1 (rejecting outliers by a refinement, as
+indexing does, remains an option). `quicken scale` rejected mixed inputs whose Hall
+symbols differ only by DIALS' leading space (`' P 2ac 2ab'` against EMC's
+`'P 2ac 2ab'`); it now compares the parsed groups.
 
 Queued after the hits + weak run (`weak_conv.sh 0.1 0.15`): the weak frames' MAP
 crystals alone, spots within 0.1 and 0.15, integrated, then scaled and merged with the

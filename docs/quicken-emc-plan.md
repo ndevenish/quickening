@@ -50,8 +50,9 @@ quicken emc imported.expt frames=selected.txt \
     writer (EMC packet 7);
   - per-frame MAP orientations as a `.expt`, for frames whose posterior is sharp
     enough to integrate conventionally. Supply `input.strong` (source strong spots with
-    shoeboxes) and `output.refl` to assign HKLs using the MAP orientations, then run
-    `quicken integrate`, scale and merge;
+    shoeboxes) and `output.refl` to assign HKLs using the MAP orientations (spots
+    within `output.hkl_tolerance`, default 0.1: the packet 9 study in the parity
+    record), then run `quicken integrate`, scale and merge;
   - a state file (model grid, sparse posteriors, schedule position) to resume or
     refine;
   - a diagnostics JSON (ΔW, I(K,Ω|W) and log-likelihood per iteration, half-map CC½

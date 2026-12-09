@@ -95,6 +95,11 @@ output {
   refl = None
     .type = path
     .help = "Write strong spots indexed using exported MAP orientations."
+  hkl_tolerance = 0.1
+    .type = float(value_min=0, value_max=0.5)
+    .help = "Fractional-hkl distance within which a strong spot is assigned to a"
+            "MAP crystal for output.refl. Wider tolerances keep spots that quicken"
+            "index's outlier rejection would drop and broaden integration profiles."
   diagnostics = emc.json
     .type = path
   min_probability = 0.9

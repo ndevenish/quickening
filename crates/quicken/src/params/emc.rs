@@ -71,6 +71,7 @@ pub struct Output {
     pub mtz: Option<PathBuf>,
     pub expt: Option<PathBuf>,
     pub refl: Option<PathBuf>,
+    pub hkl_tolerance: f64,
     pub diagnostics: Option<PathBuf>,
     pub min_probability: f32,
     pub axes: Option<[f64; 3]>,
