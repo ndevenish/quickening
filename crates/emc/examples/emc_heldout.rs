@@ -369,6 +369,7 @@ fn run() -> Result<(), String> {
                     screen_clip,
                     recall_only,
                     fixed_scale,
+                    calibration,
                 );
                 return Err(format!("--search {order} needs a CUDA build"));
             }
