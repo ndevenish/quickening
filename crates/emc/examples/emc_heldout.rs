@@ -442,7 +442,7 @@ fn global_search(
     calibration: f32,
 ) -> Result<(), String> {
     let mut lines = vec![
-        "image\tbragg\tmisorientation_mrad\tdials_wins\tmap_w\tmap_x\tmap_y\tmap_z\tscore_dials\tscore_map\tscale_dials\tscale_map".to_string(),
+        "image\tbragg\tmisorientation_mrad\tdials_wins\tmap_w\tmap_x\tmap_y\tmap_z\tscore_dials\tscore_map\tscale_dials\tscale_map\tscore_rival".to_string(),
     ];
     let images: std::collections::BTreeSet<u32> = cases.iter().map(|c| c.0).collect();
     let mut subset = store.clone();
@@ -587,6 +587,24 @@ fn global_search(
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .ok_or("empty screen")?;
         let dials_wins = scores[scores.len() - 1].0 > best_score;
+        // The best pick more than 37.8 mrad from the MAP (modulo the Laue group).
+        let rival = top[k]
+            .iter()
+            .zip(&scores)
+            .filter(|&(&j, _)| {
+                group
+                    .iter()
+                    .map(|&g| {
+                        angle(
+                            sampling.quats[best as usize],
+                            mul(g, sampling.quats[j as usize]),
+                        )
+                    })
+                    .fold(f64::INFINITY, f64::min)
+                    > 0.0378
+            })
+            .map(|(_, s)| s.0)
+            .fold(f64::NEG_INFINITY, f64::max);
         let error = group
             .iter()
             .map(|&g| angle(*q, mul(g, sampling.quats[best as usize])))
@@ -596,7 +614,7 @@ fn global_search(
         let d = scores[scores.len() - 1];
         let map = scores[top[k].iter().position(|&j| j == best).unwrap_or(0)];
         lines.push(format!(
-            "{}\t{:.0}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}",
+            "{}\t{:.0}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{:.3}",
             image + 1,
             row.0,
             error * 1e3,
@@ -608,7 +626,8 @@ fn global_search(
             d.0,
             map.0,
             d.1,
-            map.1
+            map.1,
+            rival
         ));
     }
     if let Some(path) = tsv {

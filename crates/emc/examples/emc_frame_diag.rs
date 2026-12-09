@@ -161,6 +161,11 @@ fn run() -> Result<(), String> {
     type Summary = (f64, f64, f64, f64, f64, f64, f64, f64);
     let mut summary: Vec<Summary> = Vec::new();
     let mut flips = [0usize; 5];
+    // Per frame: photon excess over background, and pixels, in the MAP's patches outside
+    // DIALS', in DIALS' outside the MAP's, and in a control rotation's (the MAP turned
+    // 90° about x, not a symmetry here) outside DIALS'. A second lattice puts real
+    // excess in the first; a spurious MAP puts about as much as the control.
+    let mut exclusive: Vec<(u32, f64, [(f64, usize); 3])> = Vec::new();
     for (n, &(image, bragg, error, map, scores, scales)) in failing.iter().enumerate() {
         let dials = *truth.get(&image).ok_or("no DIALS orientation")?;
         let r_dials = matrix(dials);
@@ -217,6 +222,11 @@ fn run() -> Result<(), String> {
         let caps = [1f64, 2., 5., 10., 20.];
         let mut capped = [[0f64; 5]; 2];
         let mut top: Vec<(f64, usize, f64, f64, f64)> = Vec::new();
+        let turn = [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]];
+        let r_control: quicken_emc::quaternion::M3 = std::array::from_fn(|a| {
+            std::array::from_fn(|b| (0..3).map(|k| r_map[a][k] * turn[k][b]).sum())
+        });
+        let mut excl = [(0f64, 0usize); 3];
         for i in 0..pixels {
             if frame.masked.binary_search(&(i as u32)).is_ok() {
                 continue;
@@ -224,6 +234,18 @@ fn run() -> Result<(), String> {
             let c = table.correction[i];
             let bg = store.background_at(frame, i as u32).max(1e-12);
             let k = counts[i];
+            let lit = |r: &quicken_emc::quaternion::M3| model.sample(mat_vec(r, table.q[i])) > 0.;
+            let (on_dials, on_map, on_control) = (lit(&r_dials), lit(&r_map), lit(&r_control));
+            for (slot, on) in excl.iter_mut().zip([
+                on_map && !on_dials,
+                on_dials && !on_map,
+                on_control && !on_dials,
+            ]) {
+                if on {
+                    slot.0 += k - c * bg;
+                    slot.1 += 1;
+                }
+            }
             for (which, (s, (r, phi))) in split
                 .iter_mut()
                 .zip([(&r_dials, scales.0), (&r_map, scales.1)])
@@ -247,6 +269,7 @@ fn run() -> Result<(), String> {
             }
         }
         top.sort_by(|a, b| b.0.total_cmp(&a.0));
+        exclusive.push((image, bragg, excl));
         let net = |s: &Split| s.gain - s.penalty;
         for t in 0..caps.len() {
             flips[t] += usize::from(capped[0][t] > capped[1][t]);
@@ -329,6 +352,24 @@ fn run() -> Result<(), String> {
     );
     for (t, cap) in [1, 2, 5, 10, 20].iter().enumerate() {
         println!("  T = {cap:>2}: {}/{} frames", flips[t], summary.len());
+    }
+    println!();
+    println!(
+        "Photon excess (pixels) in the MAP's patches outside DIALS', DIALS' outside the MAP's, and a control rotation's outside DIALS':"
+    );
+    println!("| image | Bragg photons | MAP only | DIALS only | control |");
+    println!("|---|---|---|---|---|");
+    for (image, bragg, e) in &exclusive {
+        println!(
+            "| {} | {bragg:.0} | {:.0} ({}) | {:.0} ({}) | {:.0} ({}) |",
+            image + 1,
+            e[0].0,
+            e[0].1,
+            e[1].0,
+            e[1].1,
+            e[2].0,
+            e[2].1
+        );
     }
     Ok(())
 }

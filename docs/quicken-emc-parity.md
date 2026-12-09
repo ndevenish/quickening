@@ -1543,6 +1543,38 @@ once, before the first iteration: ratios 0.027 (map) and 0.012 (score) on the ra
 seed. The full EMC matches the held-out rescoring (233), and keeping the Poisson scale
 for the map update leaves the map as good as before.
 
+**Pilot with weak and blank frames** (as above, plus 1500 weak frames, neither hits
+nor blanks, and 500 blank frames (at most 2 spots), evenly spaced; 5343 frames from
+`all_6A.h5`; 1 h 37 min, 190 GB peak memory, mostly the full store's read). The test
+frames orient as before (233/300 within 2δθ) and the map CC is 0.728. Each frame's log
+evidence against background only (`Diagnostics::evidence`, the final iteration):
+
+| Group | Frames | Evidence p10 | p50 | p90 | MAP probability p50 |
+|---|---|---|---|---|---|
+| test, MAP within 18.9 mrad | 233 | 102 | 410 | 1207 | 1.000 |
+| test, MAP beyond 37.8 mrad | 66 | 54 | 308 | 904 | 1.000 |
+| weak | 1500 | −1.2 | 3.1 | 190 | 0.58 |
+| blank | 500 | −1.4 | −0.6 | 1.9 | 0.28 |
+
+No blank exceeds 2, and 90 % of the test frames exceed 100, so evidence separates a
+crystal from no crystal. 240 of the 1500 weak frames (16 %) exceed 100. It barely
+separates a right MAP from a wrong one, and neither does the MAP probability (1.000 for
+both). The score gap to the best pick beyond 37.8 mrad of the MAP, as a share of the
+MAP's score, separates them only partly: above 0.22 it keeps 196 of 231 right and 33
+of 67 wrong frames (held-out rescoring, cap 5, clip 10).
+
+**Most wrong MAPs are second lattices** (`emc_frame_diag`, the 56 test frames whose MAP
+is beyond 37.8 mrad and outscores DIALS under the cap). Photon excess over background
+in the MAP's patches outside DIALS' patches, against a control rotation (the MAP turned
+90° about x) outside DIALS' patches, each over about 48 000 pixels: the control's
+excess has median 593 (p90 1935). On 46 of the 56 frames the MAP's own excess exceeds
+1000 and twice the control's, and on 32 it exceeds the excess in DIALS' patches
+outside the MAP's. These frames hold a second crystal that DIALS did not index, often
+the brighter one, and EMC found it. Counting those, EMC places a real lattice on about
+279 of the 300 test frames. A MAP away from DIALS is therefore no measure of error on
+multi-lattice serial data. Per-frame lattice counts, or [Lan18]'s multi-crystal
+criterion on the converged posterior, are needed before merging EMC's frames.
+
 Three findings:
 
 1. **Sampling.** At order 25 a sharp map's spots fall outside their patches for the
