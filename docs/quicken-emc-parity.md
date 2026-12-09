@@ -1527,6 +1527,22 @@ order 100): the exact score is sharp, and a sample up to δθ = 19 mrad off scor
 below a wrong orientation. A coarse pass needs local refinement before the exact
 score, as the schedule's hierarchical levels give.
 
+**The held-out EMC with the cap** (`quicken emc`, all 3343 frames, the 3043 training
+frames fixed at DIALS, the 300 test frames free; patch map, blank template, a random
+seed; one stage at 6 Å with a global search at order 100 screened to 1000, 4
+iterations, the scale held for the first; `emc_heldout` on the result):
+
+| Run | Test MAP within δθ (9.4 mrad) | within 2δθ | median misorientation (mrad) | map CC with DIALS' IMEAN | wall |
+|---|---|---|---|---|---|
+| Poisson | 122 | 152 | 17.4 | 0.731 | 18 min 35 s |
+| cap 5, screen clip 10, two scales | **185** | **231** | 7.8 | 0.737 | 19 min 18 s |
+
+By Bragg photons the capped run orients 3/8 test frames at 300–1000, 51/76 at
+1000–3000, 119/153 at 3000–10 000 and 58/62 above (within 2δθ). The calibration ran
+once, before the first iteration: ratios 0.027 (map) and 0.012 (score) on the random
+seed. The full EMC matches the held-out rescoring (233), and keeping the Poisson scale
+for the map update leaves the map as good as before.
+
 Three findings:
 
 1. **Sampling.** At order 25 a sharp map's spots fall outside their patches for the
