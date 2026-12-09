@@ -11,8 +11,8 @@
 //!
 //! Also the E² (`emax`) rejection (`determine_Esq_outlier_index_arrays`,
 //! outlier_rejection.py:80) and its `quasi_normalisation` pipeline
-//! (dials/util/normalisation.py:7), following the corrected spec in
-//! `docs/quicken-scale-parity.md`: epsilon uses the row-vector convention
+//! (dials/util/normalisation.py:7), following the spec in
+//! `tools/parity/e2spec/README.md`: epsilon uses the row-vector convention
 //! (`hr[j] = sum_k h[k]*R[k][j]`) over the representative smx_ table; all
 //! d_star_sq come from the symmetry-averaged cell (the bit-exact chain
 //! `average_unit_cell` → `parameters_from_metrical_matrix` → `rebuild`);

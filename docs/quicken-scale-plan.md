@@ -112,9 +112,9 @@ result at that level. The merges inherit it (parity doc, "Packet 7: full CcP (PA
 10. ~~**Small fixes.**~~ Done: `Observation::initial_outlier` is now `outlier`, the
     misleading "using fallback [1.0, 0.02]" message is fixed, and the duplicate
     `scale_asu_oracle.npy` is deleted (only `.raw` is read; `gen_scale_asu.py` writes only it).
-11. ~~**Docs.**~~ Done: `docs/quicken-scale-parity.md` is cut to the contract, reproduce
-    commands and current results; history, the "Remaining work" sections and scratch paths
-    are gone (`CLAUDE.md` lists the scaling docs).
+11. ~~**Docs.**~~ Done: `docs/quicken-scale-parity.md` is cut to the contract, one
+    `verify_all.sh` recipe and the current results (1,111 → 473 lines); the E² porting
+    spec moved beside its verifiers in `tools/parity/e2spec/README.md`.
 12. **Output column layout.** Two independent parts:
     - ~~**Vector chunks.**~~ Done 2026-12-07: vector columns are chunked `(R, 1)`, one
       component per chunk, as DIALS writes them (they were `(R, 3)`, components

@@ -142,7 +142,7 @@ suggested limit, as with `dials.merge`. CcP (`proc/reduce/nproc20-experimental-v
 - The scaled output of both quicken runs is bit-identical, in every column, to the
   standalone replay of scale packet 7 on the same job. Its differences from DIALS' scale,
   and those of its merges from DIALS' merges, are therefore the rounding-level ones
-  recorded there ([scale parity](quicken-scale-parity.md), "Packet 7: full CcP (PAL)").
+  recorded there ([scale parity](quicken-scale-parity.md), "Packet 7: full CcP").
 - On that one scale, `quicken merge` in xia2 and in-process `dials.merge` agree:
   119/119 checks at the full range and 119/119 at the 1.59 Å cut. Only the
   split-dependent statistics differ, as in
