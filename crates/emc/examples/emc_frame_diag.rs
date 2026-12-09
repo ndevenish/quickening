@@ -165,7 +165,8 @@ fn run() -> Result<(), String> {
     // DIALS', in DIALS' outside the MAP's, and in a control rotation's (the MAP turned
     // 90° about x, not a symmetry here) outside DIALS'. A second lattice puts real
     // excess in the first; a spurious MAP puts about as much as the control.
-    let mut exclusive: Vec<(u32, f64, [(f64, usize); 3])> = Vec::new();
+    type Exclusive = (u32, f64, [(f64, usize); 3]);
+    let mut exclusive: Vec<Exclusive> = Vec::new();
     for (n, &(image, bragg, error, map, scores, scales)) in failing.iter().enumerate() {
         let dials = *truth.get(&image).ok_or("no DIALS orientation")?;
         let r_dials = matrix(dials);
