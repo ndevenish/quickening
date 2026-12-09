@@ -313,6 +313,91 @@ impl KbObjective {
     }
 }
 
+/// One crystal's KB objective against fixed reference intensities: DIALS'
+/// `ScalingTargetFixedIH` on a `TargetScaler` Ih table. The residual is
+/// `I − g·Ih` with `Ih` the reference's, so the gradient has no `∂Ih/∂p` term:
+/// `grad[p] = Σ_r (−2w(I − Ih·g)·Ih)·∂g_r/∂p`. The rows are summed per block
+/// (DIALS' `scaling_options.nproc` blocks of the crystal's ASU indices), and the
+/// blocks in order.
+#[derive(Debug)]
+pub struct FixedIhObjective {
+    /// The source row of each fit row, in Ih-table order.
+    pub source: Vec<SourceRow>,
+    pub intensity: Vec<f64>,
+    pub variance: Vec<f64>,
+    pub weight: Vec<f64>,
+    /// The reference `Ih` of each row.
+    pub ih: Vec<f64>,
+    d2: Vec<f64>,
+    /// Row ranges of the blocks: block `b` is `block_starts[b]..block_starts[b + 1]`.
+    block_starts: Vec<usize>,
+}
+
+impl FixedIhObjective {
+    /// The fit table from rows in Ih-table order, with the block boundaries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        source: Vec<SourceRow>,
+        intensity: Vec<f64>,
+        variance: Vec<f64>,
+        weight: Vec<f64>,
+        ih: Vec<f64>,
+        d: &[f64],
+        block_starts: Vec<usize>,
+    ) -> Self {
+        let n = source.len();
+        assert!(
+            [
+                intensity.len(),
+                variance.len(),
+                weight.len(),
+                ih.len(),
+                d.len()
+            ]
+            .iter()
+            .all(|&m| m == n)
+        );
+        assert_eq!(block_starts.last(), Some(&n));
+        Self {
+            source,
+            intensity,
+            variance,
+            weight,
+            ih,
+            d2: d.iter().map(|d| d * d).collect(),
+            block_starts,
+        }
+    }
+
+    pub fn n_rows(&self) -> usize {
+        self.source.len()
+    }
+
+    /// The objective and gradient at `[k, B]`.
+    pub fn evaluate(&mut self, x: &[f64]) -> (f64, Vec<f64>) {
+        assert_eq!(x.len(), 2, "expected one k and one B");
+        let (k, b) = (x[0], x[1]);
+        let mut f = 0.0f64;
+        let mut grad = vec![0.0f64; 2];
+        for w in self.block_starts.windows(2) {
+            let (mut fb, mut gk, mut gb) = (0.0f64, 0.0f64, 0.0f64);
+            for r in w[0]..w[1] {
+                let sd = (b / (2.0 * self.d2[r])).exp();
+                let g = k * sd;
+                let resid = self.intensity[r] - self.ih[r] * g;
+                fb += (resid * resid) * self.weight[r];
+                let pref = -2.0 * resid * self.weight[r] * self.ih[r];
+                gk += pref * sd;
+                gb += pref * ((sd / (2.0 * self.d2[r])) * k);
+            }
+            f += fb;
+            grad[0] += gk;
+            grad[1] += gb;
+        }
+        (f, grad)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -386,6 +471,7 @@ mod tests {
                 },
             ],
             dropped: Vec::new(),
+            sum_intensity_means: Vec::new(),
         }
     }
 
@@ -458,6 +544,7 @@ mod tests {
                 },
             ],
             dropped: Vec::new(),
+            sum_intensity_means: Vec::new(),
         };
         let mut obj = KbObjective::build(&prepared, false, 8).unwrap();
         let x = [c * k_true[0], b_true[0], c * k_true[1], b_true[1]];

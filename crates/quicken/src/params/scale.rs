@@ -17,7 +17,7 @@ pub struct Params {
     #[serde(rename = "KB")]
     pub kb: Kb,
     pub output: Output,
-    /// Worker threads; not used yet (quicken scale warns).
+    /// Worker threads (overridden by the command-line `--nproc`).
     pub nproc: Option<Auto<usize>>,
     pub anomalous: bool,
     pub overwrite_existing_models: bool,
@@ -54,6 +54,8 @@ pub struct ReflectionSelection {
     #[serde(rename = "Isigma_range")]
     pub isigma_range: [f64; 2],
     pub min_partiality: f64,
+    /// Accepted, unused (no resolution cut in KB scaling).
+    pub best_unit_cell: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -97,11 +99,19 @@ pub struct CutData {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ScalingOptions {
-    pub nproc: usize,
+    pub nproc: Option<Auto<usize>>,
+    pub reference: Option<String>,
+    pub reference_model: ReferenceModel,
     pub full_matrix: bool,
     pub outlier_rejection: String,
     pub outlier_zmax: f64,
     pub emax: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ReferenceModel {
+    pub k_sol: f64,
+    pub b_sol: f64,
 }
 
 impl Params {
@@ -147,7 +157,11 @@ mod tests {
         assert_eq!(p.cut_data.partiality_cutoff, 0.25);
         assert_eq!(p.cut_data.min_isigi, -5.0);
         assert_eq!(p.cut_data.small_scale_cutoff, Some(Auto::Auto));
-        assert_eq!(p.scaling_options.nproc, 8);
+        assert_eq!(p.scaling_options.nproc, Some(Auto::Auto));
+        assert_eq!(p.scaling_options.reference, None);
+        assert_eq!(p.scaling_options.reference_model.k_sol, 0.35);
+        assert_eq!(p.scaling_options.reference_model.b_sol, 46.0);
+        assert_eq!(p.reflection_selection.best_unit_cell, None);
         assert!(!p.scaling_options.full_matrix);
         assert_eq!(p.scaling_options.outlier_rejection, "simple");
         assert_eq!(p.scaling_options.outlier_zmax, 4.0);
@@ -179,7 +193,7 @@ mod tests {
         assert_eq!(p.reflection_selection.e2_range, [0.5, 4.0]);
         // nproc is the top-level thread count, not scaling_options.nproc
         assert_eq!(p.nproc, Some(Auto::Value(20)));
-        assert_eq!(p.scaling_options.nproc, 4);
+        assert_eq!(p.scaling_options.nproc, Some(Auto::Value(4)));
         assert_eq!(p.scaling_options.outlier_zmax, 3.5);
         assert_eq!(p.cold_start_mode, "joint");
         assert_eq!(p.output.experiments, "out.expt");

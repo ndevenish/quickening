@@ -1,19 +1,23 @@
 //! `output.checkpoints`: the per-pass state of a `quicken scale` run as JSON,
 //! for `tools/parity/compare_scale_pipeline.py` to compare against the DIALS
-//! captures (`scale_pal.py capturefits` and `capture5a`).
+//! captures (`scale_pal.py capturefits` and `capture5a`), and against a
+//! reference for `tools/parity/compare_scale_reference.py` (`scale_reference.py
+//! capture`).
 //!
 //! Rows are keyed by `(pair, row)`: the input pair ordinal and the row of the
 //! pair's reflection file. Files:
 //!
-//! - `fit-N.json`: the weight policy, starting and final parameter vectors,
-//!   the refinery journal and stop reason, and the fit rows in Ih-table order
-//!   (`pair`, `row`, `intensity`, `variance`, `weight`).
-//! - `outlier-N.json`: the round scope (`joint`, or `dataset` with its
-//!   identifier), the weight policy and per row `pair`, `row`, `intensity`,
+//! - `fit-N.json`: the weight policy, the crystal (against a reference; null
+//!   for a joint fit), starting and final parameter vectors, the refinery
+//!   journal and stop reason, and the fit rows in Ih-table order (`pair`,
+//!   `row`, `intensity`, `variance`, `weight`, and the reference `ih`).
+//! - `outlier-N.json`: the round scope (`joint`, `target` against a reference,
+//!   or `dataset` with its identifier), the weight policy and per row `pair`, `row`, `intensity`,
 //!   `g`, `weight` and the round's `outlier` mask, in input order.
 //! - `error-N.json`: the seed, status, message, fitted `(a, b)`, the cycle
 //!   count and whether `a` converged.
-//! - `checkpoints.json`: the file counts.
+//! - `checkpoints.json`: the file counts, and the resolved `small_scale_cutoff`
+//!   against a reference.
 
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -44,7 +48,14 @@ fn save(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
 }
 
 /// Write the trace to `dir` (created if missing).
-pub fn write(dir: &Path, prepared: &Prepared, trace: &Trace) -> Result<(), String> {
+/// `small_scale_cutoff` is recorded in `checkpoints.json` when scaling against a
+/// reference (where Auto resolves from the data).
+pub fn write(
+    dir: &Path,
+    prepared: &Prepared,
+    trace: &Trace,
+    small_scale_cutoff: Option<f64>,
+) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (n, fit) in trace.fits.iter().enumerate() {
         let r = &fit.refinement;
@@ -68,6 +79,7 @@ pub fn write(dir: &Path, prepared: &Prepared, trace: &Trace) -> Result<(), Strin
             &format!("fit-{n}.json"),
             &json!({
                 "policy": policy(fit.policy),
+                "dataset": fit.dataset.map(|j| prepared.datasets[j].identifier.clone()),
                 "initial_param": fit.initial,
                 "final_param": r.x,
                 "n_steps": r.journal.len(),
@@ -79,6 +91,7 @@ pub fn write(dir: &Path, prepared: &Prepared, trace: &Trace) -> Result<(), Strin
                     "intensity": fit.intensity,
                     "variance": fit.variance,
                     "weight": fit.weight,
+                    "ih": fit.ih,
                 },
             }),
         )?;
@@ -86,6 +99,7 @@ pub fn write(dir: &Path, prepared: &Prepared, trace: &Trace) -> Result<(), Strin
     for (n, round) in trace.outliers.iter().enumerate() {
         let (scope, dataset) = match round.scope {
             OutlierScope::Joint => ("joint", Value::Null),
+            OutlierScope::Target => ("target", Value::Null),
             OutlierScope::Dataset(d) => ("dataset", json!(prepared.datasets[d].identifier)),
         };
         let (pair, row) = keys(&round.source);
@@ -128,6 +142,7 @@ pub fn write(dir: &Path, prepared: &Prepared, trace: &Trace) -> Result<(), Strin
             "n_fits": trace.fits.len(),
             "n_outlier_rounds": trace.outliers.len(),
             "n_error_fits": trace.error_fits.len(),
+            "small_scale_cutoff": small_scale_cutoff,
         }),
     )
 }

@@ -11,7 +11,32 @@
 
 use quicken_index::lbfgs::{self, Settings, StopReason};
 
-use super::objective::KbObjective;
+use super::objective::{FixedIhObjective, KbObjective};
+
+/// An objective the refinery minimises: its fit-table size (for the rmsd) and
+/// its value and gradient at a parameter vector.
+pub trait Objective {
+    fn n_rows(&self) -> usize;
+    fn evaluate(&mut self, x: &[f64]) -> (f64, Vec<f64>);
+}
+
+impl Objective for KbObjective {
+    fn n_rows(&self) -> usize {
+        self.n_rows
+    }
+    fn evaluate(&mut self, x: &[f64]) -> (f64, Vec<f64>) {
+        KbObjective::evaluate(self, x)
+    }
+}
+
+impl Objective for FixedIhObjective {
+    fn n_rows(&self) -> usize {
+        self.n_rows()
+    }
+    fn evaluate(&mut self, x: &[f64]) -> (f64, Vec<f64>) {
+        FixedIhObjective::evaluate(self, x)
+    }
+}
 
 /// The DIALS `rmsd_tolerance` default.
 pub const RMSD_TOLERANCE: f64 = 0.0001;
@@ -40,13 +65,13 @@ pub struct Refinement {
     pub function_calls: usize,
 }
 
-/// Refine the joint KB model with the DIALS stopping rules.
+/// Refine a KB model with the DIALS stopping rules.
 pub fn refine(
-    obj: &mut KbObjective,
+    obj: &mut impl Objective,
     x0: &[f64],
     rmsd_tolerance: f64,
 ) -> Result<Refinement, lbfgs::Error> {
-    let n = obj.n_rows;
+    let n = obj.n_rows();
     let mut journal: Vec<JournalRow> = Vec::new();
     let mut fg = |x: &[f64]| -> Result<(f64, Vec<f64>), lbfgs::Error> { Ok(obj.evaluate(x)) };
     // The DIALS `callback_after_step`: journal the accepted point, then

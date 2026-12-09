@@ -141,6 +141,10 @@ pub struct Prepared {
     pub files: usize,
     pub datasets: Vec<Dataset>,
     pub dropped: Vec<String>,
+    /// Every input experiment's mean `intensity.sum.value` over its
+    /// `integrated_sum` rows and its row count, in input order (dropped ones
+    /// included): DIALS' input to `small_scale_cutoff=Auto` against a reference.
+    pub sum_intensity_means: Vec<(f64, usize)>,
 }
 
 /// The reflection columns preparation reads; the rest are not decoded.
@@ -179,6 +183,23 @@ pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<P
 /// reading one reflection file at a time and only [`PREPARE_COLUMNS`]. Numeric
 /// reflection IDs are local to the pair.
 pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<Prepared, String> {
+    prepare_inputs(lists, refls, false)
+}
+
+/// [`prepare`] for scaling against a reference, where scaled (warm) and
+/// unscaled (cold) KB models may be mixed: each crystal is fitted alone.
+pub fn prepare_for_reference(
+    lists: &[ExperimentList],
+    refls: &[impl AsRef<Path>],
+) -> Result<Prepared, String> {
+    prepare_inputs(lists, refls, true)
+}
+
+fn prepare_inputs(
+    lists: &[ExperimentList],
+    refls: &[impl AsRef<Path>],
+    allow_mixed: bool,
+) -> Result<Prepared, String> {
     if lists.is_empty() {
         return Err("scaling requires at least one input pair".into());
     }
@@ -267,7 +288,7 @@ pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<P
                 }
                 None => (1.0, 0.0, false),
             };
-            if *warm_state.get_or_insert(warm) != warm {
+            if !allow_mixed && *warm_state.get_or_insert(warm) != warm {
                 return Err("mixed scaled and unscaled KB inputs require targeted scaling".into());
             }
             let mut dataset = Dataset {
@@ -280,8 +301,12 @@ pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<P
                 observations: Vec::new(),
                 combined_partials: HashMap::new(),
             };
+            let rows = rows.remove(id).unwrap_or_default();
+            prepared
+                .sum_intensity_means
+                .push(columns.sum_intensity_mean(&rows));
             columns
-                .prepare(pair, rows.remove(id).unwrap_or_default(), &mut dataset)
+                .prepare(pair, rows, &mut dataset)
                 .map_err(|e| format!("{name}: {e}"))?;
             if dataset.observations.iter().any(Observation::fit) {
                 prepared.datasets.push(dataset);
@@ -351,6 +376,20 @@ impl<'a> Input<'a> {
             scale_var: optional!(Double, "intensity.scale.variance"),
             inverse_scale: optional!(Double, "inverse_scale_factor"),
         })
+    }
+
+    /// `flex.mean` of `intensity.sum.value` over the `integrated_sum` rows (NaN
+    /// if there are none), and the row count.
+    fn sum_intensity_mean(&self, rows: &[usize]) -> (f64, usize) {
+        let mut sum = 0.0;
+        let mut n = 0usize;
+        for &row in rows {
+            if self.flags[row] & flags::INTEGRATED_SUM != 0 {
+                sum += self.intensity[row];
+                n += 1;
+            }
+        }
+        (if n == 0 { f64::NAN } else { sum / n as f64 }, rows.len())
     }
 
     fn prepare(&self, pair: usize, rows: Vec<usize>, dataset: &mut Dataset) -> Result<(), String> {

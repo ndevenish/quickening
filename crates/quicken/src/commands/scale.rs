@@ -32,6 +32,10 @@ const BAD_FOR_SCALING: u64 =
 
 /// Rows with an inverse scale below this are excluded for scaling.
 const SMALL_SCALE_CUTOFF: f64 = 0.001;
+/// `scaling_options.nproc=Auto` (the refinement block count) for joint scaling
+/// and against a reference, as xia2 runs them (it sets 8 for joint scaling only).
+const JOINT_IH_BLOCKS: usize = 8;
+const REFERENCE_IH_BLOCKS: usize = 1;
 
 /// The `cut_data.min_isigi` quicken implements (the dials.ssx_scale default).
 const DEFAULT_MIN_ISINGI: f64 = -5.0;
@@ -209,6 +213,9 @@ fn validate(params: &Params) -> Result<(), String> {
     if cut.small_scale_cutoff != Some(Auto::Auto) {
         return Err("cut_data.small_scale_cutoff: quicken implements the Auto default only".into());
     }
+    if let Some(Auto::Value(0)) = params.scaling_options.nproc {
+        return Err("scaling_options.nproc must be at least 1".into());
+    }
     let so = &params.scaling_options;
     if so.full_matrix {
         return Err(
@@ -237,12 +244,12 @@ fn validate(params: &Params) -> Result<(), String> {
 /// with the OUTLIER bit re-set from the current mask, the EXCLUDED_FOR_SCALING
 /// bit set when the inverse scale is below the cutoff (and the SCALED bit
 /// unset for any bad row).
-fn scaled_flags(obs_flags: u64, suitable: bool, outlier: bool, isf: f64) -> u64 {
+fn scaled_flags(obs_flags: u64, suitable: bool, outlier: bool, isf: f64, cutoff: f64) -> u64 {
     let mut f = obs_flags & !flags::OUTLIER_IN_SCALING;
     if suitable && outlier {
         f |= flags::OUTLIER_IN_SCALING;
     }
-    if isf < SMALL_SCALE_CUTOFF {
+    if isf < cutoff {
         f |= flags::EXCLUDED_FOR_SCALING;
     }
     f &= !flags::SCALED;
@@ -503,6 +510,7 @@ fn experiment_row_ranks(
 /// when present, the profile-weighted `intensity.prf.*`; the absorbed rows are
 /// not written. `original_index` is the row's position among its experiment's
 /// input rows, absorbed rows included (DIALS sets it before combining).
+#[allow(clippy::too_many_arguments)]
 fn write_refl(
     path: &Path,
     refls: &[PathBuf],
@@ -511,6 +519,7 @@ fn write_refl(
     per_dataset_imageset: &[usize],
     fitted: &[(f64, f64)],
     (error_a, error_b): (f64, f64),
+    cutoff: f64,
 ) -> Result<usize, String> {
     let identifiers: BTreeMap<u64, String> = prepared
         .datasets
@@ -578,7 +587,13 @@ fn write_refl(
             imageset_id.push(per_dataset_imageset[dataset] as i32);
             original_index.push(experiment_rows[&(dataset, obs.source.row)] as u64);
             inverse_scale.push(isf);
-            flags_v.push(scaled_flags(obs.flags, obs.suitable(), obs.outlier, isf));
+            flags_v.push(scaled_flags(
+                obs.flags,
+                obs.suitable(),
+                obs.outlier,
+                isf,
+                cutoff,
+            ));
         }
         let adjusted = error_model::output_adjusted_variance(
             error_a,
@@ -612,14 +627,24 @@ fn write_refl(
 }
 
 /// The `quicken scale` command.
-pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
+pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
+    let nproc = nproc.or(match params.nproc {
+        Some(Auto::Value(n)) => Some(n),
+        _ => None,
+    });
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(nproc.unwrap_or(0))
+        .build()
+        .map_err(|e| e.to_string())?;
+    pool.install(|| run_in_pool(params, inputs))
+}
+
+fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     let started = std::time::Instant::now();
     let timing_file = &params.output.timing;
     let mut tally = Tally::new(!timing_file.is_empty());
     validate(params)?;
-    if let Some(Auto::Value(n)) = params.nproc {
-        warn!("nproc={n} is not used yet: quicken scale runs on one thread");
-    }
+    let reference = params.scaling_options.reference.as_deref().map(Path::new);
     let pairs = load_pairs(inputs)?;
 
     let lists: Vec<ExperimentList> = pairs
@@ -630,7 +655,10 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         .collect::<Result<_, _>>()?;
     tally.stage("load");
     let refls: Vec<PathBuf> = pairs.iter().map(|(_, refl)| refl.clone()).collect();
-    let mut prepared = quicken::scaling::prepare(&lists, &refls)?;
+    let mut prepared = match reference {
+        None => quicken::scaling::prepare(&lists, &refls)?,
+        Some(_) => quicken::scaling::prepare_for_reference(&lists, &refls)?,
+    };
     let n_datasets = prepared.datasets.len();
     let total: usize = prepared.datasets.iter().map(|d| d.observations.len()).sum();
     info!(
@@ -646,12 +674,38 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         );
     }
 
-    let layout = Layout::new(&prepared);
     tally.stage("prepare");
+
+    let reference_target = match reference {
+        None => None,
+        Some(path) => {
+            let table = quicken::reference::reference_table(path, params.anomalous)?;
+            info!(
+                "Scale: {} reference intensities from {}",
+                table.len(),
+                path.display()
+            );
+            let target = pipeline::Target::build(
+                &table,
+                &prepared.space_group_hall_symbol,
+                params.anomalous,
+            )?;
+            let cutoff = pipeline::reference_small_scale_cutoff(&table, &prepared);
+            tally.stage("reference");
+            Some((target, cutoff))
+        }
+    };
+    let cutoff = reference_target
+        .as_ref()
+        .map_or(SMALL_SCALE_CUTOFF, |r| r.1);
 
     let settings = pipeline::Settings {
         anomalous: params.anomalous,
-        ih_blocks: params.scaling_options.nproc,
+        ih_blocks: match params.scaling_options.nproc {
+            Some(Auto::Value(n)) => n,
+            _ if reference.is_some() => REFERENCE_IH_BLOCKS,
+            _ => JOINT_IH_BLOCKS,
+        },
         zmax: params.scaling_options.outlier_zmax,
         emax: params.scaling_options.emax,
         cold_start: match params.cold_start_mode.as_str() {
@@ -662,14 +716,40 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     };
     let checkpoints = &params.output.checkpoints;
     let mut trace = (!checkpoints.is_empty()).then(pipeline::Trace::default);
-    let scaled = pipeline::scale(&mut prepared, &settings, trace.as_mut(), &mut |name| {
-        tally.stage(name)
-    })?;
+    let scaled = match &reference_target {
+        None => pipeline::scale(&mut prepared, &settings, trace.as_mut(), &mut |name| {
+            tally.stage(name)
+        })?,
+        Some((target, _)) => pipeline::scale_against_reference(
+            &mut prepared,
+            &settings,
+            target,
+            trace.as_mut(),
+            &mut |name| tally.stage(name),
+        )?,
+    };
     if let Some(trace) = &trace {
-        checkpoint::write(Path::new(checkpoints), &prepared, trace)?;
+        checkpoint::write(
+            Path::new(checkpoints),
+            &prepared,
+            trace,
+            reference_target.as_ref().map(|r| r.1),
+        )?;
         info!("Scale: wrote checkpoints to {checkpoints}");
     }
-    let fitted3 = scaled.fitted;
+    let mut fitted3 = scaled.fitted;
+    // Crystals removed during scaling leave the output, as DIALS removes them.
+    for &j in scaled.removed.iter().rev() {
+        let dataset = prepared.datasets.remove(j);
+        fitted3.remove(j);
+        warn!(
+            "removed {} during scaling: no reflections left",
+            dataset.identifier
+        );
+        prepared.dropped.push(dataset.identifier);
+    }
+    let n_datasets = prepared.datasets.len();
+    let layout = Layout::new(&prepared);
     let (af, bf) = scaled.error_model;
 
     // The output .refl.
@@ -710,15 +790,13 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
             obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
         if !prep_excluded && !(obs.suitable() && obs.outlier) {
             let isf = kb_scale(obs.d, fitted3[layout.dataset_of[flat]]);
-            if isf < SMALL_SCALE_CUTOFF {
+            if isf < cutoff {
                 newly_excluded += 1;
             }
         }
     }
     if newly_excluded > 0 {
-        warn!(
-            "{newly_excluded} row(s) excluded for scaling below inverse_scale_factor {SMALL_SCALE_CUTOFF}"
-        );
+        warn!("{newly_excluded} row(s) excluded for scaling below inverse_scale_factor {cutoff}");
     }
     tally.stage("output-build");
 
@@ -732,6 +810,7 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         &per_dataset_imageset,
         &fitted3,
         (af, bf),
+        cutoff,
     )
     .map_err(|e| format!("{}: {e}", out_refl_path.display()))?;
     let file = std::fs::File::create(&out_expt_path)
@@ -934,7 +1013,7 @@ mod tests {
     #[test]
     fn scaled_flags_set_scaled_on_unbad() {
         let is = flags::INTEGRATED_SUM;
-        let f = scaled_flags(is, true, false, 1.0);
+        let f = scaled_flags(is, true, false, 1.0, SMALL_SCALE_CUTOFF);
         assert_eq!(f & flags::SCALED, flags::SCALED);
         assert_eq!(f & flags::OUTLIER_IN_SCALING, 0);
     }
@@ -942,7 +1021,7 @@ mod tests {
     #[test]
     fn scaled_flags_set_outlier_and_unset_scaled() {
         let is = flags::INTEGRATED_SUM;
-        let f = scaled_flags(is, true, true, 1.0);
+        let f = scaled_flags(is, true, true, 1.0, SMALL_SCALE_CUTOFF);
         assert_eq!(f & flags::OUTLIER_IN_SCALING, flags::OUTLIER_IN_SCALING);
         assert_eq!(f & flags::SCALED, 0);
     }
@@ -951,11 +1030,17 @@ mod tests {
     fn scaled_flags_excludes_and_keeps_scaled_bit_off() {
         // isf below the cutoff → EXCLUDED_FOR_SCALING, no SCALED.
         let is = flags::INTEGRATED_SUM;
-        let f = scaled_flags(is, true, false, 0.0001);
+        let f = scaled_flags(is, true, false, 0.0001, SMALL_SCALE_CUTOFF);
         assert_eq!(f & flags::EXCLUDED_FOR_SCALING, flags::EXCLUDED_FOR_SCALING);
         assert_eq!(f & flags::SCALED, 0);
         // An already-excluded row keeps its EX bit and gets no SCALED.
-        let f = scaled_flags(is | flags::EXCLUDED_FOR_SCALING, false, false, 1.0);
+        let f = scaled_flags(
+            is | flags::EXCLUDED_FOR_SCALING,
+            false,
+            false,
+            1.0,
+            SMALL_SCALE_CUTOFF,
+        );
         assert_eq!(f & flags::EXCLUDED_FOR_SCALING, flags::EXCLUDED_FOR_SCALING);
         assert_eq!(f & flags::SCALED, 0);
     }

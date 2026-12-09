@@ -25,7 +25,10 @@
 //! The caller writes the outputs from the returned fits, error model and the
 //! updated outlier masks on the prepared observations.
 
+use std::collections::HashMap;
+
 use super::{Observation, Prepared, SourceRow, error_model, groups, objective, outlier, refinery};
+use crate::reference::ReferenceTable;
 
 /// The error-model settings quicken implements (the dials.ssx_scale defaults).
 pub const MIN_PARTIALITY: f64 = 0.25;
@@ -140,6 +143,8 @@ fn flat_params(fitted: &[(f64, f64)]) -> Vec<f64> {
 /// One refinement pass, recorded for parity checks.
 #[derive(Debug)]
 pub struct FitTrace {
+    /// The crystal of a per-crystal fit against a reference; `None` for a joint fit.
+    pub dataset: Option<usize>,
     pub policy: WeightPolicy,
     pub initial: Vec<f64>,
     /// The fit rows in DIALS Ih-table (block) order.
@@ -147,6 +152,8 @@ pub struct FitTrace {
     pub intensity: Vec<f64>,
     pub variance: Vec<f64>,
     pub weight: Vec<f64>,
+    /// The fixed reference `Ih` of each row (against a reference only).
+    pub ih: Vec<f64>,
     pub refinement: refinery::Refinement,
 }
 
@@ -157,6 +164,8 @@ pub enum OutlierScope {
     Dataset(usize),
     /// A joint round over every suitable row.
     Joint,
+    /// A round against the reference over every active crystal's suitable rows.
+    Target,
 }
 
 /// One outlier round, recorded for parity checks.
@@ -196,6 +205,9 @@ pub struct Scaled {
     pub fitted: Vec<(f64, f64)>,
     /// The final error model `(a, b)`.
     pub error_model: (f64, f64),
+    /// Datasets removed during scaling (no rows left to fit), ascending; the
+    /// caller drops them from the output.
+    pub removed: Vec<usize>,
 }
 
 /// The scoped rows of one outlier round.
@@ -276,6 +288,8 @@ struct Run<'a> {
     groups: groups::Groups,
     settings: &'a Settings,
     trace: Option<&'a mut Trace>,
+    /// Whether each dataset is still being scaled (all, for joint scaling).
+    active: Vec<bool>,
 }
 
 impl Run<'_> {
@@ -421,12 +435,14 @@ impl Run<'_> {
             .collect();
         if let Some(trace) = self.trace.as_deref_mut() {
             trace.fits.push(FitTrace {
+                dataset: None,
                 policy,
                 initial: initial.to_vec(),
                 source: obj.source,
                 intensity: obj.intensity,
                 variance: obj.variance,
                 weight: obj.weight,
+                ih: Vec::new(),
                 refinement: refined,
             });
         }
@@ -438,7 +454,15 @@ impl Run<'_> {
     /// DIALS' `perform_error_optimisation` builds it. On failure the seed is
     /// kept, as DIALS leaves the scaling model's error model unchanged.
     fn error_fit(&mut self, fitted: &[(f64, f64)], seed: (f64, f64)) -> Result<(f64, f64), String> {
-        let input = error_model_input(self.prepared, &self.layout, &self.groups, fitted, seed);
+        let flats = self.active_suitable();
+        let input = error_model_input(
+            self.prepared,
+            &self.layout,
+            &self.groups,
+            &flats,
+            fitted,
+            seed,
+        );
         let outcome = error_model::fit_error_model(&input);
         let result = (outcome.final_a, outcome.final_b);
         tracing::info!(
@@ -467,6 +491,313 @@ impl Run<'_> {
     }
 }
 
+/// The reference as DIALS' target Ih table holds it, by ASU index: the
+/// weighted (inverse-variance) mean `Ih` of the reference rows with that index,
+/// and the variance of the last of them in table order, which is what
+/// `TargetedOutlierRejection`'s dictionary keeps.
+#[derive(Debug)]
+pub struct Target {
+    by_asu: HashMap<[i32; 3], (f64, f64)>,
+}
+
+impl Target {
+    /// Map the reference rows to the data's ASU (in the data's space group and
+    /// anomalous setting) and merge each group as `IhTable.calc_Ih` does with
+    /// unit scales: `Σ(1·I)·w / Σ(1·1)·w`, `w = 1/σ²` (σ² = 1 for a model).
+    pub fn build(reference: &ReferenceTable, hall: &str, anomalous: bool) -> Result<Self, String> {
+        let asu = quicken_index::scale_asu::entry(hall)
+            .ok_or_else(|| format!("no asymmetric unit for {hall}"))?;
+        let mapped: Vec<[i32; 3]> = reference
+            .hkl
+            .iter()
+            .map(|&h| asu.map(h, anomalous))
+            .collect();
+        let mut order: Vec<usize> = (0..mapped.len()).collect();
+        order.sort_by_key(|&i| mapped[i]);
+        let mut by_asu = HashMap::with_capacity(order.len());
+        let mut start = 0;
+        while start < order.len() {
+            let h = mapped[order[start]];
+            let end = start + order[start..].partition_point(|&i| mapped[i] == h);
+            let (mut sum_gi, mut sum_gsq) = (0.0f64, 0.0f64);
+            for &i in &order[start..end] {
+                let w = 1.0 / reference.variance_of(i);
+                sum_gi += (1.0 * reference.intensity[i]) * w;
+                sum_gsq += (1.0 * 1.0) * w;
+            }
+            by_asu.insert(h, (sum_gi / sum_gsq, reference.variance_of(order[end - 1])));
+            start = end;
+        }
+        Ok(Self { by_asu })
+    }
+
+    /// The reference `Ih` and variance for an ASU index, if the reference has
+    /// it with a non-zero `Ih` (DIALS drops rows whose `Ih` is 0).
+    pub fn get(&self, asu: [i32; 3]) -> Option<(f64, f64)> {
+        self.by_asu.get(&asu).copied().filter(|(ih, _)| *ih != 0.0)
+    }
+}
+
+/// DIALS' `small_scale_cutoff=Auto` against a reference:
+/// `round(1e-5 / (⟨I_ref⟩ / ⟨I_data⟩), 12)`, `⟨I_ref⟩` the plain mean of the
+/// reference intensities and `⟨I_data⟩` the row-count-weighted mean of each
+/// input experiment's mean `intensity.sum.value`.
+pub fn reference_small_scale_cutoff(reference: &ReferenceTable, prepared: &Prepared) -> f64 {
+    let mut sum_ref = 0.0;
+    for &i in &reference.intensity {
+        sum_ref += i;
+    }
+    let mean_ref = sum_ref / reference.intensity.len() as f64;
+    let (mut num, mut den) = (0.0f64, 0usize);
+    for &(mean, n) in &prepared.sum_intensity_means {
+        num += n as f64 * mean;
+        den += n;
+    }
+    let ratio = mean_ref / (num / den as f64);
+    // Python's round(x, 12): the correctly rounded 12-decimal value.
+    format!("{:.12}", 1e-5 / ratio).parse().unwrap()
+}
+
+impl Run<'_> {
+    /// The suitable rows of the active datasets, in input order.
+    fn active_suitable(&self) -> Vec<usize> {
+        self.layout
+            .suitable
+            .iter()
+            .copied()
+            .filter(|&f| self.active[self.layout.dataset_of[f]])
+            .collect()
+    }
+
+    /// DIALS' `make_ready_for_scaling`: a dataset with no rows to fit is removed.
+    fn remove_empty(&mut self) {
+        for (j, dataset) in self.prepared.datasets.iter().enumerate() {
+            if self.active[j] && !dataset.observations.iter().any(Observation::fit) {
+                tracing::info!(
+                    "removing {}: no reflections left to fit",
+                    dataset.identifier
+                );
+                self.active[j] = false;
+            }
+        }
+    }
+
+    /// One round against the reference (`TargetedOutlierRejection`): each
+    /// suitable row of an active crystal whose ASU index the reference has is an
+    /// outlier if `|I − g·Ih| / √(σ² + g²·σ²_ref) > zmax`; then the joint E²
+    /// test, on the first active crystal's cell.
+    fn target_round(&mut self, target: &Target, fitted: &[(f64, f64)]) -> Result<(), String> {
+        let flats = self.active_suitable();
+        if flats.is_empty() {
+            return Ok(());
+        }
+        let asu_entry = Self::asu_entry(&self.prepared.space_group_hall_symbol)?;
+        let first = (0..self.active.len()).find(|&j| self.active[j]).unwrap();
+        let unit_cell = self.prepared.datasets[first].unit_cell;
+        let group_of = flats.iter().map(|&f| self.groups.obs_group[f]).collect();
+        let asu: Vec<[i32; 3]> = flats.iter().map(|&f| self.groups.obs_asu[f]).collect();
+        let data = PassData::build(
+            self.prepared,
+            &self.layout,
+            flats,
+            group_of,
+            asu,
+            fitted,
+            WeightPolicy::InvVar,
+        );
+        let zmax = self.settings.zmax;
+        let mut mask: Vec<bool> = (0..data.flats.len())
+            .map(|r| match target.get(data.asu[r]) {
+                None => false,
+                Some((ih, var_ref)) => {
+                    let obs = self.layout.obs(self.prepared, data.flats[r]);
+                    let g = data.g[r];
+                    let norm_dev =
+                        (obs.intensity - g * ih) / (obs.variance + (g * g) * var_ref).sqrt();
+                    norm_dev.abs() > zmax
+                }
+            })
+            .collect();
+        let e2 = data.e2(self.settings.emax, unit_cell, asu_entry)?;
+        for (m, e) in mask.iter_mut().zip(&e2) {
+            *m |= *e;
+        }
+        self.apply(OutlierScope::Target, WeightPolicy::InvVar, data, mask);
+        Ok(())
+    }
+
+    /// One fixed-Ih L-BFGS fit per active crystal (DIALS' `TargetScaler.perform_scaling`),
+    /// from `previous`. The crystals are independent, so they run in parallel;
+    /// each result does not depend on the thread count.
+    fn fit_targeted(
+        &mut self,
+        target: &Target,
+        previous: &[(f64, f64)],
+        policy: WeightPolicy,
+    ) -> Result<Vec<(f64, f64)>, String> {
+        use rayon::prelude::*;
+        let blocks = self.settings.ih_blocks.max(1);
+        let this = &*self;
+        let results: Vec<Result<Option<FitTrace>, String>> = (0..this.prepared.datasets.len())
+            .into_par_iter()
+            .map(|j| {
+                if !this.active[j] {
+                    return Ok(None);
+                }
+                let dataset = &this.prepared.datasets[j];
+                let start: usize = this.prepared.datasets[..j]
+                    .iter()
+                    .map(|d| d.observations.len())
+                    .sum();
+                // The crystal's fit rows in ASU order (block order for one dataset).
+                let rows: Vec<usize> = this
+                    .groups
+                    .dataset_sorted(j)
+                    .iter()
+                    .map(|&f| f as usize)
+                    .filter(|&f| dataset.observations[f - start].fit())
+                    .collect();
+                // Blocks split the crystal's ASU indices before the reference match.
+                let groups: Vec<u32> = rows.iter().map(|&f| this.groups.obs_group[f]).collect();
+                let unique = groups::compact(groups.iter().copied());
+                let n_blocks = blocks.min(unique.len().max(1));
+                let bound = |b: usize| (b as u64 * unique.len() as u64 / n_blocks as u64) as usize;
+                let (mut source, mut intensity, mut variance, mut weight, mut ih, mut d) =
+                    (vec![], vec![], vec![], vec![], vec![], vec![]);
+                let mut block_starts = vec![0];
+                let mut r = 0;
+                for b in 0..n_blocks {
+                    let end_group = if b + 1 == n_blocks {
+                        u32::MAX
+                    } else {
+                        unique[bound(b + 1)]
+                    };
+                    while r < rows.len() && groups[r] < end_group {
+                        let f = rows[r];
+                        r += 1;
+                        let Some((ih_ref, _)) = target.get(this.groups.obs_asu[f]) else {
+                            continue;
+                        };
+                        let obs = &dataset.observations[f - start];
+                        source.push(obs.source);
+                        intensity.push(obs.intensity);
+                        variance.push(obs.variance);
+                        weight.push(policy.row_weight(obs.intensity, obs.variance));
+                        ih.push(ih_ref);
+                        d.push(obs.d);
+                    }
+                    block_starts.push(source.len());
+                }
+                let initial = [previous[j].0, previous[j].1];
+                if source.is_empty() {
+                    tracing::warn!(
+                        "{}: no fit reflections match the reference; keeping k = {}, B = {}",
+                        dataset.identifier,
+                        initial[0],
+                        initial[1]
+                    );
+                    return Ok(None);
+                }
+                let mut obj = objective::FixedIhObjective::new(
+                    source,
+                    intensity,
+                    variance,
+                    weight,
+                    ih,
+                    &d,
+                    block_starts,
+                );
+                let refined = refinery::refine(&mut obj, &initial, refinery::RMSD_TOLERANCE)
+                    .map_err(|e| {
+                        format!("{}: scaling refinement failed: {e}", dataset.identifier)
+                    })?;
+                Ok(Some(FitTrace {
+                    dataset: Some(j),
+                    policy,
+                    initial: initial.to_vec(),
+                    source: obj.source,
+                    intensity: obj.intensity,
+                    variance: obj.variance,
+                    weight: obj.weight,
+                    ih: obj.ih,
+                    refinement: refined,
+                }))
+            })
+            .collect();
+        let mut fitted = previous.to_vec();
+        for result in results {
+            let Some(fit) = result? else { continue };
+            let j = fit.dataset.unwrap();
+            fitted[j] = (fit.refinement.x[0], fit.refinement.x[1]);
+            if let Some(trace) = self.trace.as_deref_mut() {
+                trace.fits.push(fit);
+            }
+        }
+        Ok(fitted)
+    }
+}
+
+/// The pass sequence against a reference (DIALS' `TargetScaler` with
+/// `targeted_scaling_algorithm`, entered through `ScalingAlgorithm.scale`):
+/// the cold-start rounds, then fit, reject, fit, reject, error model, fit,
+/// reject, error model, where every fit is one fixed-Ih fit per crystal and
+/// every outlier round is against the reference. Crystals left with no rows to
+/// fit are removed (reported in [`Scaled::removed`]).
+pub fn scale_against_reference(
+    prepared: &mut Prepared,
+    settings: &Settings,
+    target: &Target,
+    trace: Option<&mut Trace>,
+    stage: &mut dyn FnMut(&str),
+) -> Result<Scaled, String> {
+    if prepared.datasets.is_empty() {
+        return Err("no crystals with observations to scale".into());
+    }
+    let layout = Layout::new(prepared);
+    let groups = groups::build(prepared, settings.anomalous)?;
+    let n = prepared.datasets.len();
+    let mut run = Run {
+        prepared,
+        layout,
+        groups,
+        settings,
+        trace,
+        active: vec![true; n],
+    };
+    let null_model = vec![(1.0, 0.0); n];
+    for j in 0..n {
+        if !run.prepared.datasets[j].warm {
+            run.dataset_round(j, &null_model, WeightPolicy::BASIC)?;
+        }
+    }
+    stage("cold-start");
+    let initial: Vec<(f64, f64)> = run.prepared.datasets.iter().map(|d| (d.k, d.b)).collect();
+    let fitted1 = run.fit_targeted(target, &initial, WeightPolicy::BASIC)?;
+    stage("pass 1");
+    run.target_round(target, &fitted1)?;
+    run.remove_empty();
+    stage("outliers 1");
+    let fitted2 = run.fit_targeted(target, &fitted1, WeightPolicy::BASIC)?;
+    stage("pass 2");
+    run.target_round(target, &fitted2)?;
+    stage("outliers 2");
+    let (a1, b1) = run.error_fit(&fitted2, DEFAULT_ERROR_MODEL)?;
+    run.remove_empty();
+    stage("error-fit 1");
+    let fitted3 = run.fit_targeted(target, &fitted2, WeightPolicy::ErrorModel(a1, b1))?;
+    stage("pass 3");
+    run.target_round(target, &fitted3)?;
+    stage("outliers 3");
+    let error_model = run.error_fit(&fitted3, (a1, b1))?;
+    stage("error-fit 2");
+    let removed = (0..n).filter(|&j| !run.active[j]).collect();
+    Ok(Scaled {
+        fitted: fitted3,
+        error_model,
+        removed,
+    })
+}
+
 /// Run the pass sequence. `stage` is called after each named stage.
 pub fn scale(
     prepared: &mut Prepared,
@@ -485,8 +816,10 @@ pub fn scale(
         groups,
         settings,
         trace,
+        active: Vec::new(),
     };
     let n = run.prepared.datasets.len();
+    run.active = vec![true; n];
 
     // Cold-start round(s) at the null model, basic error-model weights.
     let null_model = vec![(1.0, 0.0); n];
@@ -536,6 +869,7 @@ pub fn scale(
     Ok(Scaled {
         fitted: fitted3,
         error_model,
+        removed: Vec::new(),
     })
 }
 
@@ -546,12 +880,12 @@ fn error_model_input(
     prepared: &Prepared,
     layout: &Layout,
     groups: &groups::Groups,
+    suitable: &[usize],
     fitted: &[(f64, f64)],
     (initial_a, initial_b): (f64, f64),
 ) -> error_model::InputData {
     let group_of = &groups.anomalous_group;
-    let population: Vec<usize> = layout
-        .suitable
+    let population: Vec<usize> = suitable
         .iter()
         .copied()
         .filter(|&f| !layout.obs(prepared, f).outlier)
@@ -653,6 +987,7 @@ mod tests {
             files: 1,
             datasets,
             dropped: vec![],
+            sum_intensity_means: vec![],
         }
     }
 
@@ -683,6 +1018,7 @@ mod tests {
             prepared: &mut prepared,
             settings: &s,
             trace: Some(&mut trace),
+            active: vec![true; 2],
         };
         run.dataset_round(0, &[(1.0, 0.0); 2], WeightPolicy::BASIC)
             .unwrap();
@@ -705,6 +1041,7 @@ mod tests {
             prepared: &mut prepared,
             settings: &s,
             trace: Some(&mut trace),
+            active: vec![true; 2],
         };
         run.dataset_round(0, &[(1.0, 0.0); 2], WeightPolicy::BASIC)
             .unwrap();

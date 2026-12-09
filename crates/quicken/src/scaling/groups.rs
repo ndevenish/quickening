@@ -251,6 +251,7 @@ mod tests {
                 combined_partials: Default::default(),
             }],
             dropped: vec![],
+            sum_intensity_means: vec![],
         }
     }
 

@@ -1,8 +1,9 @@
 # quicken scale master parameters (copied from dials.ssx_scale where they exist
 # there, with quicken overrides: model = KB, reflection_selection.method =
 # intensity_ranges, intensity_choice = sum, weighting.error_model.reset_error_model =
-# True, scaling_options.full_matrix = False, outlier_rejection = simple, nproc = 8,
-# additional_stats = True).
+# True, scaling_options.full_matrix = False, outlier_rejection = simple,
+# additional_stats = True; scaling_options.nproc = Auto, 8 for joint scaling and 1
+# against a reference, as xia2 runs them).
 #
 # Only stills with a KB model are implemented. Datasets, datasets selected other
 # than the still default settings reject any options quicken does not implement.
@@ -50,8 +51,9 @@ output {
 nproc = Auto
   .type = int(value_min=1, allow_none=True)
   .help = "The number of worker threads (quicken; not in dials.ssx_scale, whose"
-          " scaling_options.nproc is the refinement block count). Not used yet:"
-          " quicken scale warns and runs on one thread."
+          " scaling_options.nproc is the refinement block count). Against a"
+          " reference the crystals are fitted in parallel; results do not"
+          " depend on it. Auto = every core."
 
 anomalous = False
   .type = bool
@@ -98,6 +100,12 @@ reflection_selection {
     .help = "Minimum partiality to use when selecting reflections to use"
             " to determine the scaling model and error model."
     .expert_level = 2
+  best_unit_cell = None
+    .type = unit_cell
+    .help = "Best unit cell value, to use when performing resolution cutting"
+            " and merging statistics. Accepted for parity with DIALS: KB"
+            " scaling without a resolution cut does not use it."
+    .expert_level = 1
 }
 
 weighting {
@@ -177,15 +185,33 @@ cut_data {
   small_scale_cutoff = Auto
     .type = float
     .help = "After scaling, remove reflections with scale factors below this"
-            " value. Defaults to 0.001 for joint analysis (resolved from"
-            " Auto)."
+            " value. Auto is 0.001 for joint analysis and, against a"
+            " reference, 1e-5 divided by the ratio of the mean reference"
+            " intensity to the mean data intensity."
     .expert_level = 3
 }
 
 scaling_options {
-  nproc = 8
-    .type = int
-    .help = "The number of blocks in the refinement (DIALS' scaling_options.nproc)"
+  nproc = Auto
+    .type = int(value_min=1, allow_none=True)
+    .help = "The number of blocks in the refinement (DIALS' scaling_options.nproc)."
+            " Auto is 8 for joint scaling and 1 against a reference, as xia2 sets"
+            " them."
+  reference = None
+    .type = path
+    .help = "A file of reference intensities to scale against: a merged MTZ"
+            " (I, IMEAN, IOBS or F columns) or a PDB model. Each crystal is"
+            " then scaled to the reference alone. mmCIF is not implemented."
+  reference_model {
+    k_sol = 0.35
+      .type = float
+      .help = "Bulk solvent scale for structure factors from a model."
+      .expert_level = 2
+    b_sol = 46.0
+      .type = float
+      .help = "Bulk solvent B factor for structure factors from a model."
+      .expert_level = 2
+  }
   full_matrix = False
     .type = bool
     .help = "Perform full-matrix refinement of the parameters. quicken"

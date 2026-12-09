@@ -375,7 +375,7 @@ fn main() -> ExitCode {
             .and_then(|p| commands::bench::run(&p, &classified.inputs, common.nproc)),
         Command::Scale(_) => params::scale::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
-            .and_then(|p| commands::scale::run(&p, &classified.inputs)),
+            .and_then(|p| commands::scale::run(&p, &classified.inputs, common.nproc)),
         Command::Merge(_) => params::merge::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::merge::run(&p, &classified.inputs, common.nproc)),
