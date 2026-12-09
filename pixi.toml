@@ -1,6 +1,6 @@
-# Build tools for a statically linked HDF5 (the `static-hdf5` feature), without a
-# system HDF5 or a global HDF5_DIR. Rust itself comes from rustup.
-#   pixi run build | test | clippy       (or `pixi shell`, then cargo ... --features ...)
+# Build tools for the default statically linked HDF5 (built from source when HDF5_DIR
+# is unset): cmake >= 3.26 and a C compiler. Rust itself comes from rustup.
+#   pixi run build | test | clippy       (or `pixi shell`, then cargo ...)
 [workspace]
 name = "quicken"
 channels = ["conda-forge"]
@@ -31,6 +31,6 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = "gcc"
 CC = "clang"
 
 [tasks]
-build = "cargo build --features quicken-h5io/static-hdf5"
-test = "cargo test --features quicken-h5io/static-hdf5"
-clippy = "cargo clippy --all-targets --features quicken-h5io/static-hdf5"
+build = "cargo build"
+test = "cargo test"
+clippy = "cargo clippy --all-targets"

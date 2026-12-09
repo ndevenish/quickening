@@ -1,6 +1,7 @@
 //! A port of scitbx's L-BFGS (`scitbx/lbfgs.h`, `scitbx.lbfgs.run`): Nocedal's limited
-//! memory BFGS with Moré and Thuente's line search (`mcsrch`, `mcstep`), and the
-//! traditional and drop convergence tests.
+//! memory BFGS with Moré and Thuente's line search (`mcsrch`, `mcstep`), the
+//! traditional and drop convergence tests, and the post-step `callback_after_step`
+//! hook DIALS' scaling refinery uses.
 //!
 //! The DIALS stills outlier passes depend on where this minimiser stops, not only on
 //! the minimum: rstbx fits the Rayleigh σ of Sauter–Poon with an L1 functional but an
@@ -59,7 +60,48 @@ impl Default for Settings {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error(pub String);
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Why the minimisation stopped.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StopReason {
+    /// The per-step callback reported convergence (DIALS' `callback_after_step`).
+    Callback,
+    /// `||g|| ≤ eps · max(1, ||x||)` (`traditional_convergence_test`).
+    Traditional,
+    /// A plateau in `f` (`drop_convergence_test`).
+    Drop,
+    /// The completed-step count reached `max_iterations`.
+    MaxIterations,
+    /// The function-call count passed `max_calls`.
+    MaxCalls,
+    /// A line-search failure scitbx surfaced (and the caller did not raise).
+    LineSearch(String),
+    /// The starting gradient is zero and no post-step test stopped the run
+    /// (the traditional test passes at a zero gradient, so only with the drop
+    /// test or `min_iterations` > 0).
+    ZeroGradient,
+}
+
+/// The fitted point, the stop reason, and the work actually done.
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub x: Vec<f64>,
+    pub stop: StopReason,
+    /// Completed steps; the failing step (if any) is not counted.
+    pub iterations: usize,
+    /// `fg` evaluations, including the initial one.
+    pub function_calls: usize,
+}
+
 const FTOL: f64 = 1e-4;
+const NOT_DESCENT: &str = "The search direction is not a descent direction.";
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
@@ -116,11 +158,13 @@ enum Failure {
     Other(String),
 }
 
-/// The best point seen over all evaluations (`x_min`, restored on an error).
+/// The best point seen over all evaluations (`x_min`, restored on an error),
+/// and the last gradient evaluated (scitbx's `g` when it filters an error).
 struct Tracker<F> {
     fg: F,
     f_min: f64,
     x_min: Vec<f64>,
+    g_last: Vec<f64>,
 }
 
 impl<F: FnMut(&[f64]) -> Result<(f64, Vec<f64>), Error>> Tracker<F> {
@@ -130,6 +174,7 @@ impl<F: FnMut(&[f64]) -> Result<(f64, Vec<f64>), Error>> Tracker<F> {
             self.f_min = f;
             self.x_min = x.to_vec();
         }
+        self.g_last.clone_from(&g);
         Ok((f, g))
     }
 }
@@ -293,9 +338,7 @@ fn mcsrch<F: FnMut(&[f64]) -> Result<(f64, Vec<f64>), Error>>(
 ) -> Result<Result<LineResult, Failure>, Error> {
     let dginit = dot(g0, s);
     if dginit >= 0.0 {
-        return Ok(Err(Failure::Other(
-            "The search direction is not a descent direction.".into(),
-        )));
+        return Ok(Err(Failure::Other(NOT_DESCENT.into())));
     }
     let (mut brackt, mut stage1, mut nfev, mut infoc) = (false, true, 0usize, 1);
     let finit = f0;
@@ -395,17 +438,93 @@ fn mcsrch<F: FnMut(&[f64]) -> Result<(f64, Vec<f64>), Error>>(
     }
 }
 
-/// Minimise from `x0`; `fg` returns `f` and its gradient. Returns the final `x`, or on
-/// a line-search failure scitbx ignores, the best `x` seen.
-pub fn minimize<F>(x0: &[f64], fg: F, cfg: &Settings) -> Result<Vec<f64>, Error>
+/// scitbx's `exception_handling_parameters.filter` with its defaults, which
+/// every `scitbx.lbfgs.run` caller in DIALS and rstbx uses: a line-search
+/// failure either stops the run at the best point seen or is an error. `g` is
+/// the last gradient evaluated, a line-search trial point's after a step at
+/// the lower bound, not the best point's.
+/// Rounding errors always stop. A step at the lower bound, or a search
+/// direction that is not a descent direction, stops if the traditional test
+/// (eps 1e-5) passes at the best point; the lower bound also stops when
+/// `ignore_step_at_lower_bound` is set. Everything else is an error.
+fn classify(
+    failure: Failure,
+    x_min: &[f64],
+    g: &[f64],
+    cfg: &Settings,
+) -> Result<StopReason, Error> {
+    const LOWER_BOUND: &str = "The step is at the lower bound stpmin()";
+    Ok(match failure {
+        Failure::Rounding => {
+            StopReason::LineSearch("Rounding errors prevent further progress.".into())
+        }
+        Failure::LowerBound if traditional(x_min, g, 1e-5) || cfg.ignore_step_at_lower_bound => {
+            StopReason::LineSearch(LOWER_BOUND.into())
+        }
+        Failure::LowerBound => {
+            return Err(Error("line search: step at the lower bound".into()));
+        }
+        Failure::Other(m) if m.contains(NOT_DESCENT) && traditional(x_min, g, 1e-5) => {
+            StopReason::LineSearch(NOT_DESCENT.into())
+        }
+        Failure::Other(m) => return Err(Error(format!("line search: {m}"))),
+    })
+}
+
+/// scitbx's post-step tests, in `run_c_plus_plus` order: the callback, then
+/// the traditional or drop test, then `max_iterations`, then `max_calls`.
+#[allow(clippy::too_many_arguments)]
+fn post_step<C: FnMut(&[f64], f64, &[f64]) -> bool>(
+    x: &[f64],
+    f: f64,
+    g: &[f64],
+    iter: usize,
+    nfun: usize,
+    cfg: &Settings,
+    drop: &mut Option<DropTest>,
+    on_step: &mut C,
+) -> Option<StopReason> {
+    if on_step(x, f, g) {
+        return Some(StopReason::Callback);
+    }
+    let converged = match (drop, cfg.termination) {
+        (_, Termination::Traditional { eps }) => {
+            iter >= cfg.min_iterations && traditional(x, g, eps)
+        }
+        (Some(d), _) => d.check(f),
+        (None, _) => false,
+    };
+    if converged {
+        return Some(match cfg.termination {
+            Termination::Traditional { .. } => StopReason::Traditional,
+            Termination::Drop { .. } => StopReason::Drop,
+        });
+    }
+    if cfg.max_iterations.is_some_and(|m| iter >= m) {
+        return Some(StopReason::MaxIterations);
+    }
+    if cfg.max_calls.is_some_and(|m| nfun > m) {
+        return Some(StopReason::MaxCalls);
+    }
+    None
+}
+
+/// Minimise from `x0`; `fg` returns `f` and its gradient. After each completed step
+/// `on_step(x, f, g)` is called with the accepted point, exactly where scitbx's
+/// `run_c_plus_plus` fires `callback_after_step`; returning `true` stops the run. On
+/// a line-search failure scitbx surfaces, the result is the best `x` seen and the
+/// `LineSearch` reason.
+pub fn minimise<F, C>(x0: &[f64], fg: F, cfg: &Settings, mut on_step: C) -> Result<Outcome, Error>
 where
     F: FnMut(&[f64]) -> Result<(f64, Vec<f64>), Error>,
+    C: FnMut(&[f64], f64, &[f64]) -> bool,
 {
     let n = x0.len();
     let mut t = Tracker {
         fg,
         f_min: f64::INFINITY,
         x_min: x0.to_vec(),
+        g_last: Vec::new(),
     };
     let mut x = x0.to_vec();
     let (mut f, mut g) = t.eval(&x)?;
@@ -430,7 +549,18 @@ where
     };
     let gnorm = dot(&g, &g).sqrt();
     if gnorm == 0.0 {
-        return Ok(x);
+        // scitbx's `minimizer.run` returns false here without raising, so
+        // `run_c_plus_plus` goes on to the post-step hooks at iteration 0: the
+        // callback, then the convergence tests. If none stops it, the next
+        // `run` returns false again and the loop ends.
+        let stop = post_step(&x, f, &g, 0, 1, cfg, &mut drop, &mut on_step)
+            .unwrap_or(StopReason::ZeroGradient);
+        return Ok(Outcome {
+            x,
+            stop,
+            iterations: 0,
+            function_calls: 1,
+        });
     }
     let stp1 = 1.0 / gnorm;
     let mut pairs: std::collections::VecDeque<(Vec<f64>, Vec<f64>)> = Default::default();
@@ -473,31 +603,33 @@ where
             }
             Err(failure) => {
                 let x_min = t.x_min.clone();
-                return match failure {
-                    Failure::Rounding => Ok(x_min),
-                    Failure::LowerBound if cfg.ignore_step_at_lower_bound => Ok(x_min),
-                    Failure::LowerBound if traditional(&x_min, &g, 1e-5) => Ok(x_min),
-                    Failure::LowerBound => {
-                        Err(Error("line search: step at the lower bound".into()))
-                    }
-                    Failure::Other(m) => Err(Error(format!("line search: {m}"))),
-                };
+                let stop = classify(failure, &x_min, &t.g_last, cfg)?;
+                return Ok(Outcome {
+                    x: x_min,
+                    stop,
+                    iterations: iter.saturating_sub(1),
+                    function_calls: nfun,
+                });
             }
         }
-        let converged = match (&mut drop, cfg.termination) {
-            (_, Termination::Traditional { eps }) => {
-                iter >= cfg.min_iterations && traditional(&x, &g, eps)
-            }
-            (Some(d), _) => d.check(f),
-            (None, _) => false,
-        };
-        if converged
-            || cfg.max_iterations.is_some_and(|m| iter >= m)
-            || cfg.max_calls.is_some_and(|m| nfun > m)
-        {
-            return Ok(x);
+        if let Some(stop) = post_step(&x, f, &g, iter, nfun, cfg, &mut drop, &mut on_step) {
+            return Ok(Outcome {
+                x,
+                stop,
+                iterations: iter,
+                function_calls: nfun,
+            });
         }
     }
+}
+
+/// Minimise from `x0`; `fg` returns `f` and its gradient. Returns the final `x`, or on
+/// a line-search failure scitbx ignores, the best `x` seen.
+pub fn minimize<F>(x0: &[f64], fg: F, cfg: &Settings) -> Result<Vec<f64>, Error>
+where
+    F: FnMut(&[f64]) -> Result<(f64, Vec<f64>), Error>,
+{
+    minimise(x0, fg, cfg, |_, _, _| false).map(|o| o.x)
 }
 
 #[cfg(test)]
@@ -520,5 +652,87 @@ mod tests {
             (x[0] - 1.0).abs() < 1e-4 && (x[1] - 1.0).abs() < 1e-4,
             "{x:?}"
         );
+    }
+
+    #[test]
+    fn callback_sees_the_accepted_point_and_can_stop() {
+        let fg = |x: &[f64]| Ok((x[0] * x[0], vec![2.0 * x[0]]));
+        let mut calls = 0usize;
+        let o = minimise(&[2.0], fg, &Settings::default(), |x, f, g| {
+            calls += 1;
+            // The accepted point of the first step, not the starting point.
+            assert!(x[0].abs() < 2.0);
+            assert!(f < 4.0);
+            assert_eq!(g[0], 2.0 * x[0]);
+            true
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(o.stop, StopReason::Callback);
+        assert_eq!(o.iterations, 1);
+        assert!(o.x[0].abs() < 2.0);
+    }
+
+    #[test]
+    fn zero_starting_gradient_runs_the_post_step_tests() {
+        // As scitbx: no line-search error; the callback sees the start point,
+        // then the traditional test stops the run.
+        let fg = |x: &[f64]| Ok(((x[0] - 1.0).powi(2), vec![2.0 * (x[0] - 1.0)]));
+        let mut seen = Vec::new();
+        let o = minimise(&[1.0], fg, &Settings::default(), |x, f, _| {
+            seen.push((x[0], f));
+            false
+        })
+        .unwrap();
+        assert_eq!(seen, [(1.0, 0.0)]);
+        assert_eq!(o.stop, StopReason::Traditional);
+        assert_eq!((o.x, o.iterations, o.function_calls), (vec![1.0], 0, 1));
+
+        let cfg = Settings {
+            min_iterations: 1,
+            ..Settings::default()
+        };
+        let o = minimise(&[1.0], fg, &cfg, |_, _, _| false).unwrap();
+        assert_eq!(o.stop, StopReason::ZeroGradient);
+        let o = minimise(&[1.0], fg, &cfg, |_, _, _| true).unwrap();
+        assert_eq!(o.stop, StopReason::Callback);
+    }
+
+    #[test]
+    fn line_search_failures_follow_the_scitbx_filter() {
+        let cfg = Settings::default();
+        let converged = ([10.0], [1e-5]);
+        let not_converged = ([10.0], [1e-3]);
+        let descent = || Failure::Other(NOT_DESCENT.into());
+        assert_eq!(
+            classify(descent(), &converged.0, &converged.1, &cfg),
+            Ok(StopReason::LineSearch(NOT_DESCENT.into()))
+        );
+        assert!(classify(descent(), &not_converged.0, &not_converged.1, &cfg).is_err());
+        assert!(
+            classify(
+                Failure::LowerBound,
+                &not_converged.0,
+                &not_converged.1,
+                &cfg
+            )
+            .is_err()
+        );
+        let ignoring = Settings {
+            ignore_step_at_lower_bound: true,
+            ..Settings::default()
+        };
+        assert!(
+            classify(
+                Failure::LowerBound,
+                &not_converged.0,
+                &not_converged.1,
+                &ignoring
+            )
+            .is_ok()
+        );
+        assert!(classify(Failure::Rounding, &not_converged.0, &not_converged.1, &cfg).is_ok());
+        let other = Failure::Other("Number of function evaluations has reached maxfev().".into());
+        assert!(classify(other, &converged.0, &converged.1, &cfg).is_err());
     }
 }

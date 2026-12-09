@@ -476,7 +476,7 @@ Each item: what it does, its size in DIALS, and an assessment.
    cycle, not O(N²). Then the cut, and rescaling in a loop. **Easy to moderate**, once 6
    and 8 exist.
 
-8. **`quicken merge`** — §6. It needs:
+8. **`quicken merge`** — §6 (work packets: [merge plan](quicken-merge-plan.md)). It needs:
    - the merge-input stage (§3.6 step 3: trim, d from the best cell, filter): small;
    - merging equivalents, normal and anomalous: small, given the ASU of item 6;
    - iotbx merging statistics: equal-volume binning, the complete set per bin
@@ -505,13 +505,11 @@ Each item: what it does, its size in DIALS, and an assessment.
    of the run (§7.1). The time goes to recomputing statistics through cctbx several
    times over, and to the report.
 
-   A port would work differently:
-   - Sort the observations once into ASU groups.
-   - Accumulate per-group sums, with the two half-datasets as extra sums.
-   - Derive every binned statistic from those sums in one pass, and parallelise over
-     bins.
-   - Treat the re-merge at the suggested limit as a selection on the merged groups,
-     not a second job.
+   A port would work differently: stream the observations into sums per unique
+   reflection, holding none of them, and derive every statistic (the cut at the
+   suggested limit included) from those sums. It chooses its own half split, so the
+   random-half CC½ agrees with DIALS statistically, not numerically. The design is in
+   the [merge plan](quicken-merge-plan.md#design).
 
 9. **cosym** (deferred) — `dials.cosym` per batch, `BatchCosym` across batches, and
    reindexing against a reference. It needs pairwise correlations between all crystals ×
@@ -571,7 +569,9 @@ Each item: what it does, its size in DIALS, and an assessment.
    DIALS cosym first) and dtpb (no cosym), and by merging both scalings with
    `quicken merge`.
 3. The xia2 back end (`reduction.backend=quicken`): both call sites, plus the d_min
-   summary.
+   summary. Both call sites done 2026-12-07, as `scaling.backend` and `merging.backend`
+   ([validation](validation.md), "Reduction backends"). The CC½ d_min summary
+   from scaling, and scaling against a reference, are not done.
 4. A streaming `cosym_reindex` (item 9, second part): xia2-side or as a quicken step. It
    addresses the memory failures, which matter more than its time.
 5. Then by demand: ΔCC½ (7), the reference path from a data file (10), clustering (3),

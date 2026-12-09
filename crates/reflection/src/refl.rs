@@ -12,7 +12,7 @@ use std::path::Path;
 
 use quicken_codecs::bslz4;
 use quicken_h5io::chunk::{
-    ElemType, chunk_dims, dcpl_with_filter, elem_type, filters, read_chunk, write_chunk,
+    ChunkIndex, ElemType, chunk_dims, dcpl_with_filter, elem_type, filters, read_chunk, write_chunk,
 };
 use quicken_h5io::hdf5::plist::group_create::LinkCreationOrder;
 use quicken_h5io::hdf5::types::{H5Type, VarLenUnicode};
@@ -242,118 +242,301 @@ impl Scalar for bool {
     }
 }
 
-/// Write rows of `W` scalars as an `(N,)` (`W = 1`) or `(N, W)` dataset, chunked by
-/// whole rows and compressed with bitshuffle/LZ4.
+/// Write rows of `W` scalars as an `(N,)` (`W = 1`) or `(N, W)` dataset, compressed
+/// with bitshuffle/LZ4. An `(N, W)` dataset is chunked `(R, 1)`, one component per
+/// chunk, as DIALS writes it: the components compress better apart than interleaved.
 fn write_column<T: Scalar, const W: usize>(
     group: &Group,
     name: &str,
     rows: impl ExactSizeIterator<Item = [T; W]>,
 ) -> Result<()> {
-    let h = (format!("{}/{name}", group.name())).to_string();
-    let n = rows.len();
-    let shape: Vec<usize> = if W == 1 { vec![n] } else { vec![n, W] };
-    if n == 0 {
-        // A chunk may not exceed a fixed empty extent: store it contiguous.
-        group.new_dataset::<T>().shape(shape).create(name).ctx(&h)?;
-        return Ok(());
+    let mut sink = ColumnSink::create::<T, W>(group, name, rows.len())?;
+    sink.push(rows)?;
+    sink.finish()
+}
+
+/// One column dataset being written chunk by chunk: rows are buffered until a
+/// whole chunk row is ready (`chunk_rows` rows, one chunk per component), and the
+/// last (edge) chunks are padded and written by [`ColumnSink::finish`]. The
+/// dataset's extent, `n` rows, is fixed at creation.
+struct ColumnSink {
+    /// `None` for an empty column (stored contiguous, nothing to write).
+    ds: Option<Dataset>,
+    h: String,
+    width: usize,
+    elem_size: usize,
+    chunk_rows: usize,
+    n: usize,
+    /// Rows written to the file or buffered.
+    rows: usize,
+    /// The first row of the buffered chunk.
+    start: usize,
+    buf: Vec<u8>,
+}
+
+impl ColumnSink {
+    fn create<T: Scalar, const W: usize>(group: &Group, name: &str, n: usize) -> Result<Self> {
+        let h = (format!("{}/{name}", group.name())).to_string();
+        let shape: Vec<usize> = if W == 1 { vec![n] } else { vec![n, W] };
+        let row_bytes = W * T::SIZE;
+        // Each chunk holds one component: CHUNK_BYTES of it.
+        let chunk_rows = (CHUNK_BYTES / T::SIZE).clamp(1, n.max(1));
+        let ds = if n == 0 {
+            // A chunk may not exceed a fixed empty extent: store it contiguous.
+            group.new_dataset::<T>().shape(shape).create(name).ctx(&h)?;
+            None
+        } else {
+            let chunk: Vec<usize> = if W == 1 {
+                vec![chunk_rows]
+            } else {
+                vec![chunk_rows, 1]
+            };
+            let dcpl = dcpl_with_filter(
+                bslz4::FILTER_ID as i32,
+                &[0, 4, T::SIZE as u32, 0, bslz4::COMPRESS_LZ4],
+            )
+            .ctx(&h)?;
+            Some(
+                group
+                    .new_dataset::<T>()
+                    .set_dcpl(&dcpl)
+                    .shape(shape)
+                    .chunk(chunk)
+                    .create(name)
+                    .ctx(&h)?,
+            )
+        };
+        Ok(Self {
+            ds,
+            h,
+            width: W,
+            elem_size: T::SIZE,
+            chunk_rows,
+            n,
+            rows: 0,
+            start: 0,
+            buf: Vec::with_capacity(if n == 0 { 0 } else { chunk_rows * row_bytes }),
+        })
     }
-    let row_bytes = W * T::SIZE;
-    let chunk_rows = (CHUNK_BYTES / row_bytes).clamp(1, n);
-    let chunk: Vec<usize> = if W == 1 {
-        vec![chunk_rows]
-    } else {
-        vec![chunk_rows, W]
-    };
-    let dcpl = dcpl_with_filter(
-        bslz4::FILTER_ID as i32,
-        &[0, 4, T::SIZE as u32, 0, bslz4::COMPRESS_LZ4],
-    )
-    .ctx(&h)?;
-    let ds = group
-        .new_dataset::<T>()
-        .set_dcpl(&dcpl)
-        .shape(shape)
-        .chunk(chunk)
-        .create(name)
-        .ctx(&h)?;
-    let mut rows = rows.peekable();
-    let mut buf = Vec::with_capacity(chunk_rows * row_bytes);
-    let mut start = 0;
-    while rows.peek().is_some() {
-        buf.clear();
-        for row in rows.by_ref().take(chunk_rows) {
+
+    fn push<T: Scalar, const W: usize>(
+        &mut self,
+        rows: impl Iterator<Item = [T; W]>,
+    ) -> Result<()> {
+        debug_assert_eq!((W, T::SIZE), (self.width, self.elem_size));
+        for row in rows {
+            if self.rows == self.n {
+                return Err(e(
+                    &self.h,
+                    format!("more than the {} rows declared", self.n),
+                ));
+            }
             for x in row {
-                x.put(&mut buf);
+                x.put(&mut self.buf);
+            }
+            self.rows += 1;
+            if self.rows - self.start == self.chunk_rows {
+                self.flush()?;
             }
         }
-        // Edge chunks are written whole.
-        buf.resize(chunk_rows * row_bytes, 0);
-        let offset: Vec<u64> = if W == 1 {
-            vec![start as u64]
-        } else {
-            vec![start as u64, 0]
-        };
-        write_chunk(&ds, &offset, 0, &bslz4::encode(&buf, T::SIZE, 0)).ctx(&h)?;
-        start += chunk_rows;
+        Ok(())
     }
-    Ok(())
+
+    fn flush(&mut self) -> Result<()> {
+        let Some(ds) = &self.ds else {
+            return Ok(());
+        };
+        // Edge chunks are written whole.
+        self.buf
+            .resize(self.chunk_rows * self.width * self.elem_size, 0);
+        if self.width == 1 {
+            let offset = [self.start as u64];
+            write_chunk(ds, &offset, 0, &bslz4::encode(&self.buf, self.elem_size, 0))
+                .ctx(&self.h)?;
+        } else {
+            // The buffer is row-major; each chunk is one component's column.
+            let (w, size) = (self.width, self.elem_size);
+            let mut component = Vec::with_capacity(self.chunk_rows * size);
+            for c in 0..w {
+                component.clear();
+                for row in self.buf.chunks_exact(w * size) {
+                    component.extend_from_slice(&row[c * size..(c + 1) * size]);
+                }
+                let offset = [self.start as u64, c as u64];
+                write_chunk(ds, &offset, 0, &bslz4::encode(&component, size, 0)).ctx(&self.h)?;
+            }
+        }
+        self.start += self.chunk_rows;
+        self.buf.clear();
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        if self.rows != self.n {
+            return Err(e(
+                &self.h,
+                format!("{} rows written of the {} declared", self.rows, self.n),
+            ));
+        }
+        if self.rows > self.start {
+            self.flush()?;
+        }
+        Ok(())
+    }
+}
+
+/// Write one reflection table to a new `.refl` file in pieces, so the whole table
+/// need not be in memory: declare the row count and identifiers up front, then
+/// [`TableWriter::append`] tables whose rows follow on, then [`TableWriter::finish`].
+/// The first appended table fixes the column names and types; every later one must
+/// have the same. The file is the same as [`write`] gives for the concatenated table.
+/// Shoebox columns are not supported.
+pub struct TableWriter {
+    file: hdf5::File,
+    group: Group,
+    path: String,
+    nrows: usize,
+    written: usize,
+    /// Column name, its type name, and its sink; empty until the first append.
+    columns: Vec<(String, &'static str, ColumnSink)>,
+}
+
+impl std::fmt::Debug for TableWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TableWriter")
+            .field("path", &self.path)
+            .field("nrows", &self.nrows)
+            .field("written", &self.written)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TableWriter {
+    /// Create `path` (replacing any file there) for a table of `nrows` rows.
+    pub fn create(
+        path: &Path,
+        nrows: usize,
+        identifiers: &std::collections::BTreeMap<u64, String>,
+    ) -> Result<Self> {
+        let h = path.display().to_string();
+        let file = hdf5::File::with_options()
+            .with_fapl(|p| {
+                p.libver_bounds(
+                    hdf5::file::LibraryVersion::V110,
+                    hdf5::file::LibraryVersion::latest(),
+                )
+            })
+            .create(path)
+            .ctx(&h)?;
+        let mut header = ReflectionTable::new();
+        header.identifiers = identifiers.clone();
+        // The format attributes, groups and identifiers, with no columns yet.
+        encode(&file, &[header])?;
+        let group = file.group("dials/processing/group_0").ctx(&h)?;
+        Ok(Self {
+            file,
+            group,
+            path: h,
+            nrows,
+            written: 0,
+            columns: Vec::new(),
+        })
+    }
+
+    /// Append the rows of `table`.
+    pub fn append(&mut self, table: &ReflectionTable) -> Result<()> {
+        if self.columns.is_empty() {
+            for (name, column) in table.columns() {
+                let n = self.nrows;
+                let g = &self.group;
+                let sink = match column {
+                    Column::Int(_) => ColumnSink::create::<i32, 1>(g, name, n)?,
+                    Column::SizeT(_) => ColumnSink::create::<u64, 1>(g, name, n)?,
+                    Column::Double(_) => ColumnSink::create::<f64, 1>(g, name, n)?,
+                    Column::Vec3Double(_) => ColumnSink::create::<f64, 3>(g, name, n)?,
+                    Column::Int6(_) => ColumnSink::create::<i32, 6>(g, name, n)?,
+                    Column::MillerIndex(_) => ColumnSink::create::<i32, 3>(g, name, n)?,
+                    Column::Bool(_) => ColumnSink::create::<bool, 1>(g, name, n)?,
+                    Column::Shoebox(_) => {
+                        return Err(e(&self.path, "TableWriter cannot write shoeboxes"));
+                    }
+                };
+                self.columns
+                    .push((name.to_owned(), column.type_name(), sink));
+            }
+        }
+        let names: Vec<&str> = table.columns().map(|(n, _)| n).collect();
+        if names.len() != self.columns.len()
+            || names.iter().zip(&self.columns).any(|(a, (b, _, _))| a != b)
+        {
+            return Err(e(
+                &self.path,
+                format!("appended columns {names:?} differ from the first table's"),
+            ));
+        }
+        for ((_, type_name, sink), (name, column)) in self.columns.iter_mut().zip(table.columns()) {
+            if column.type_name() != *type_name {
+                return Err(e(
+                    &self.path,
+                    format!(
+                        "column {name} is {}, expected {type_name}",
+                        column.type_name()
+                    ),
+                ));
+            }
+            match column {
+                Column::Int(v) => sink.push(v.iter().map(|&x| [x]))?,
+                Column::SizeT(v) => sink.push(v.iter().map(|&x| [x]))?,
+                Column::Double(v) => sink.push(v.iter().map(|&x| [x]))?,
+                Column::Vec3Double(v) => sink.push(v.iter().copied())?,
+                Column::Int6(v) => sink.push(v.iter().copied())?,
+                Column::MillerIndex(v) => sink.push(v.iter().copied())?,
+                Column::Bool(v) => sink.push(v.iter().map(|&x| [x]))?,
+                Column::Shoebox(_) => unreachable!("rejected when the columns were created"),
+            }
+        }
+        self.written += table.nrows();
+        Ok(())
+    }
+
+    /// Flush the edge chunks and close the file; every declared row must be written.
+    pub fn finish(self) -> Result<()> {
+        if self.written != self.nrows {
+            return Err(e(
+                &self.path,
+                format!(
+                    "{} rows written of the {} declared",
+                    self.written, self.nrows
+                ),
+            ));
+        }
+        for (_, _, sink) in self.columns {
+            sink.finish()?;
+        }
+        drop(self.group);
+        self.file.close().ctx(&self.path)
+    }
 }
 
 /// Read every table of a `.refl` file (the groups of the last group under `/dials`).
 pub fn read(path: &Path) -> Result<Vec<ReflectionTable>> {
-    let h = (path.display()).to_string();
-    let file = hdf5::File::open(path).ctx(&h)?;
-    let root: &Group = &file;
-    let file_type = quicken_h5io::attr_string(root, "file_type").ctx(&h)?;
-    if file_type.as_deref() != Some("dials_processed_data") {
-        return Err(e(path.display(), "not a DIALS reflection file"));
-    }
-    let version = root
-        .attr("file_version")
-        .and_then(|a| a.read_scalar::<i64>())
-        .ctx(&h)?;
-    if version != 1 {
-        return Err(e(
-            path.display(),
-            format!("file_version {version} is not supported (only 1)"),
-        ));
-    }
-    let dials = root.group("dials").ctx(&h)?;
-    let names = dials.member_names().ctx(&h)?;
-    let last = names
-        .last()
-        .ok_or_else(|| e(path.display(), "no groups under /dials"))?;
-    let processing = dials.group(last).ctx(&h)?;
-    let mut groups = processing.member_names().ctx(&h)?;
-    // group_0, group_1, … in numeric order.
-    groups.sort_by_key(|g| {
-        g.strip_prefix("group_")
-            .and_then(|n| n.parse::<u64>().ok())
-            .unwrap_or(u64::MAX)
-    });
-    groups
-        .iter()
-        .map(|g| decode_table(&processing.group(g).ctx(&h)?))
-        .collect()
+    read_columns(path, |_| true)
 }
 
-fn decode_table(group: &Group) -> Result<ReflectionTable> {
+/// As [`read`], decoding only the columns whose names `wanted` accepts.
+pub fn read_columns(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Vec<ReflectionTable>> {
+    let (_file, groups) = open_tables(path)?;
+    groups.iter().map(|g| decode_table(g, &wanted)).collect()
+}
+
+fn decode_table(group: &Group, wanted: &impl Fn(&str) -> bool) -> Result<ReflectionTable> {
     let h = (group.name()).to_string();
     let mut table = ReflectionTable::new();
-    let ids: Vec<u64> = group
-        .attr("experiment_ids")
-        .and_then(|a| a.read_raw())
-        .ctx(&h)?;
-    let names: Vec<VarLenUnicode> = group
-        .attr("identifiers")
-        .and_then(|a| a.read_raw())
-        .ctx(&h)?;
-    table.identifiers = ids
-        .into_iter()
-        .zip(names)
-        .map(|(i, s)| (i, s.as_str().to_owned()))
-        .collect();
+    table.identifiers = read_identifiers(group)?;
     for name in group.member_names().ctx(&h)? {
+        if !wanted(&name) {
+            continue;
+        }
         let Ok(ds) = group.dataset(&name) else {
             let g = group.group(&name).ctx(&h)?;
             if quicken_h5io::exists(&g, "num_frames") {
@@ -459,13 +642,294 @@ fn read_bytes(ds: &Dataset, elem: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// One table of a `.refl` file opened for reading row ranges of its columns, so
+/// a file larger than memory can be read block by block and from several threads
+/// at once. Only the chunks that cover a range are read, by positional reads of the
+/// file from each column's chunk index (built on the column's first read), and
+/// decompressed by the caller's thread: no HDF5 call, so no HDF5 lock, per chunk.
+///
+/// Columns stored without a filter (DIALS and quicken compress every non-empty
+/// column) are read whole on first use and kept.
+pub struct TableReader {
+    path: String,
+    nrows: usize,
+    /// The table's `experiment_ids` → `identifiers` map.
+    pub identifiers: std::collections::BTreeMap<u64, String>,
+    columns: std::collections::BTreeMap<String, ColumnReader>,
+    // Keeps the file open for the datasets.
+    _file: hdf5::File,
+}
+
+/// The file a [`TableReader`] reads chunks from, opened for positional reads.
+type RawFile = std::sync::Arc<std::fs::File>;
+
+impl std::fmt::Debug for TableReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TableReader")
+            .field("path", &self.path)
+            .field("nrows", &self.nrows)
+            .field("columns", &self.columns.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+struct ColumnReader {
+    ds: Dataset,
+    h: String,
+    /// The file, for chunk reads outside HDF5.
+    raw: RawFile,
+    /// Where the column's chunks are in `raw`; built on first read.
+    index: std::sync::OnceLock<ChunkIndex>,
+    elem: ElemType,
+    /// Elements per row: 1 for an `(N,)` dataset.
+    cols: usize,
+    /// The second dimension of an `(N, W)` dataset.
+    width: Option<usize>,
+    /// Chunk rows and columns; `None` for an unfiltered dataset.
+    chunk: Option<(usize, usize)>,
+    whole: std::sync::OnceLock<Vec<u8>>,
+}
+
+impl TableReader {
+    /// Open the single table of `path`, with the columns whose names `wanted`
+    /// accepts (shoebox groups are skipped). Fails if the file holds more than
+    /// one table.
+    pub fn open(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Self> {
+        let h = path.display().to_string();
+        let (file, mut groups) = open_tables(path)?;
+        let raw: RawFile = std::sync::Arc::new(std::fs::File::open(path).ctx(&h)?);
+        if groups.len() != 1 {
+            return Err(e(
+                &h,
+                format!("{} reflection tables, expected one", groups.len()),
+            ));
+        }
+        let group = groups.pop().expect("one group");
+        let identifiers = read_identifiers(&group)?;
+        let mut columns = std::collections::BTreeMap::new();
+        let mut nrows = None;
+        for name in group.member_names().ctx(&h)? {
+            if !wanted(&name) {
+                continue;
+            }
+            let Ok(ds) = group.dataset(&name) else {
+                continue;
+            };
+            let column = ColumnReader::new(ds, raw.clone())?;
+            let rows = column.ds.shape().first().copied().unwrap_or(0);
+            if *nrows.get_or_insert(rows) != rows {
+                return Err(e(&column.h, "columns differ in length"));
+            }
+            columns.insert(name, column);
+        }
+        Ok(Self {
+            path: h,
+            nrows: nrows.unwrap_or(0),
+            identifiers,
+            columns,
+            _file: file,
+        })
+    }
+
+    /// The file's path, for messages.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The number of rows (0 if none of the wanted columns exist).
+    pub fn nrows(&self) -> usize {
+        self.nrows
+    }
+
+    /// Whether the table has column `name` (among those wanted at [`Self::open`]).
+    pub fn has(&self, name: &str) -> bool {
+        self.columns.contains_key(name)
+    }
+
+    /// Rows `rows` of column `name`.
+    pub fn read(&self, name: &str, rows: std::ops::Range<usize>) -> Result<Column> {
+        let column = self
+            .columns
+            .get(name)
+            .ok_or_else(|| e(&self.path, format!("no column {name}")))?;
+        if rows.start > rows.end || rows.end > self.nrows {
+            return Err(e(
+                &column.h,
+                format!("rows {rows:?} outside the table's {}", self.nrows),
+            ));
+        }
+        let bytes = column.read_rows(rows)?;
+        typed_column(&column.h, column.elem, column.width, &bytes)
+    }
+}
+
+impl ColumnReader {
+    fn new(ds: Dataset, raw: RawFile) -> Result<Self> {
+        let h = ds.name();
+        let elem = elem_type(&ds).map_err(|err| e(&h, err))?;
+        let shape = ds.shape();
+        let width = match shape.len() {
+            1 => None,
+            2 => Some(shape[1]),
+            d => return Err(e(&h, format!("{d}-dimensional columns are not supported"))),
+        };
+        let fl = filters(&ds).ctx(&h)?;
+        let chunk = if fl.is_empty() || shape.iter().product::<usize>() == 0 {
+            None
+        } else {
+            if fl.len() != 1 || fl[0].id != bslz4::FILTER_ID as i32 {
+                return Err(e(
+                    &h,
+                    format!(
+                        "unsupported filters {:?}",
+                        fl.iter().map(|f| &f.name).collect::<Vec<_>>()
+                    ),
+                ));
+            }
+            let cdims = chunk_dims(&ds).ctx(&h)?;
+            Some((cdims[0], cdims.get(1).copied().unwrap_or(1)))
+        };
+        Ok(Self {
+            ds,
+            h,
+            elem,
+            cols: width.unwrap_or(1),
+            width,
+            chunk,
+            raw,
+            index: std::sync::OnceLock::new(),
+            whole: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The little-endian bytes of `rows`, row-major.
+    fn read_rows(&self, rows: std::ops::Range<usize>) -> Result<Vec<u8>> {
+        let elem = self.elem.size();
+        let row_bytes = self.cols * elem;
+        let Some((crows, ccols)) = self.chunk else {
+            if self.whole.get().is_none() {
+                // A racing thread reads the same bytes; the first to finish is kept.
+                let _ = self.whole.set(read_bytes(&self.ds, elem)?);
+            }
+            let whole = self.whole.get().expect("just set");
+            return Ok(whole[rows.start * row_bytes..rows.end * row_bytes].to_vec());
+        };
+        if self.index.get().is_none() {
+            // A racing thread builds the same index; the first to finish is kept.
+            let _ = self.index.set(ChunkIndex::of(&self.ds).ctx(&self.h)?);
+        }
+        let index = self.index.get().expect("just set");
+        let mut out = vec![0u8; rows.len() * row_bytes];
+        let mut raw = Vec::new();
+        let mut dec = vec![0u8; crows * ccols * elem];
+        let mut r0 = rows.start / crows * crows;
+        while r0 < rows.end {
+            // The rows of this chunk row that are wanted.
+            let first = rows.start.max(r0);
+            let last = rows.end.min(r0 + crows);
+            for c0 in (0..self.cols).step_by(ccols) {
+                let offset: Vec<u64> = if self.width.is_none() {
+                    vec![r0 as u64]
+                } else {
+                    vec![r0 as u64, c0 as u64]
+                };
+                let mask = index
+                    .read(&self.raw, &self.h, &offset, &mut raw)
+                    .ctx(&self.h)?;
+                let chunk: &[u8] = if mask & 1 != 0 {
+                    &raw
+                } else {
+                    bslz4::decode(&raw, elem, &mut dec).ctx(&self.h)?;
+                    &dec
+                };
+                let n = ccols.min(self.cols - c0);
+                if chunk.len() < crows * ccols * elem {
+                    return Err(e(&self.h, format!("short chunk at {offset:?}")));
+                }
+                for r in first..last {
+                    let src = ((r - r0) * ccols) * elem;
+                    let dst = ((r - rows.start) * self.cols + c0) * elem;
+                    out[dst..dst + n * elem].copy_from_slice(&chunk[src..src + n * elem]);
+                }
+            }
+            r0 += crows;
+        }
+        Ok(out)
+    }
+}
+
+/// Open `path` and return its table groups (the groups of the last group under
+/// `/dials`, in numeric order).
+fn open_tables(path: &Path) -> Result<(hdf5::File, Vec<Group>)> {
+    let h = (path.display()).to_string();
+    let file = hdf5::File::open(path).ctx(&h)?;
+    let root: &Group = &file;
+    let file_type = quicken_h5io::attr_string(root, "file_type").ctx(&h)?;
+    if file_type.as_deref() != Some("dials_processed_data") {
+        return Err(e(path.display(), "not a DIALS reflection file"));
+    }
+    let version = root
+        .attr("file_version")
+        .and_then(|a| a.read_scalar::<i64>())
+        .ctx(&h)?;
+    if version != 1 {
+        return Err(e(
+            path.display(),
+            format!("file_version {version} is not supported (only 1)"),
+        ));
+    }
+    let dials = root.group("dials").ctx(&h)?;
+    let names = dials.member_names().ctx(&h)?;
+    let last = names
+        .last()
+        .ok_or_else(|| e(path.display(), "no groups under /dials"))?;
+    let processing = dials.group(last).ctx(&h)?;
+    let mut groups = processing.member_names().ctx(&h)?;
+    // group_0, group_1, … in numeric order.
+    groups.sort_by_key(|g| {
+        g.strip_prefix("group_")
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(u64::MAX)
+    });
+    let groups = groups
+        .iter()
+        .map(|g| processing.group(g).ctx(&h))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((file, groups))
+}
+
+/// A table group's `experiment_ids` → `identifiers` map.
+fn read_identifiers(group: &Group) -> Result<std::collections::BTreeMap<u64, String>> {
+    let h = (group.name()).to_string();
+    let ids: Vec<u64> = group
+        .attr("experiment_ids")
+        .and_then(|a| a.read_raw())
+        .ctx(&h)?;
+    let names = group.attr("identifiers").ctx(&h)?;
+    if names.size() == 0 {
+        // h5py stores an empty list as float64, which does not read as strings
+        // (xia2's group tables have no identifiers).
+        return Ok(Default::default());
+    }
+    let names: Vec<VarLenUnicode> = names.read_raw().ctx(&h)?;
+    Ok(ids
+        .into_iter()
+        .zip(names)
+        .map(|(i, s)| (i, s.as_str().to_owned()))
+        .collect())
+}
+
 fn decode_column(ds: &Dataset) -> Result<Column> {
     let t = elem_type(ds).map_err(|err| e(ds.name(), err))?;
     let shape = ds.shape();
     let bytes = read_bytes(ds, t.size())?;
+    typed_column(&ds.name(), t, shape.get(1).copied(), &bytes)
+}
+
+/// Little-endian `bytes` as a column of element type `t`, `(N,)` or `(N, width)`.
+fn typed_column(h: &str, t: ElemType, width: Option<usize>, bytes: &[u8]) -> Result<Column> {
     let words4 = || bytes.as_chunks::<4>().0.iter().copied();
     let words8 = || bytes.as_chunks::<8>().0.iter().copied();
-    let width = shape.get(1).copied();
     Ok(match (t, width) {
         (ElemType::Signed(4), None) => Column::Int(words4().map(i32::from_le_bytes).collect()),
         (ElemType::Unsigned(8), None) => Column::SizeT(words8().map(u64::from_le_bytes).collect()),
@@ -485,8 +949,8 @@ fn decode_column(ds: &Dataset) -> Result<Column> {
         }
         _ => {
             return Err(e(
-                ds.name(),
-                format!("unsupported column type {t} with shape {shape:?}"),
+                h,
+                format!("unsupported column type {t} with row width {width:?}"),
             ));
         }
     })
@@ -556,6 +1020,126 @@ mod tests {
         .unwrap();
         t.identifiers = [(0, "a".to_owned()), (1, "b".into()), (2, "ü".into())].into();
         t
+    }
+
+    /// `table(n)` without the shoebox column, its rows split at `cuts`.
+    fn pieces(n: usize, cuts: &[usize]) -> (ReflectionTable, Vec<ReflectionTable>) {
+        let mut whole = table(n);
+        whole.remove("shoebox");
+        let mut bounds = vec![0];
+        bounds.extend_from_slice(cuts);
+        bounds.push(n);
+        let parts = bounds
+            .windows(2)
+            .map(|w| {
+                let rows: Vec<usize> = (w[0]..w[1]).collect();
+                let mut part = ReflectionTable::new();
+                for (name, column) in whole.columns() {
+                    part.insert(name, column.select(&rows)).unwrap();
+                }
+                part
+            })
+            .collect();
+        (whole, parts)
+    }
+
+    #[test]
+    fn table_writer_matches_a_single_write() {
+        // Pieces that straddle chunk boundaries (131072 rows of 8 bytes), an empty
+        // piece, and a whole table in one piece.
+        for (n, cuts) in [
+            (300_001, vec![1, 131_071, 131_072, 131_072, 200_000]),
+            (7, vec![]),
+            (0, vec![]),
+        ] {
+            let (whole, parts) = pieces(n, &cuts);
+            let one = tmp(&format!("w{n}.refl"));
+            write(&one, std::slice::from_ref(&whole)).unwrap();
+            let streamed = tmp(&format!("s{n}.refl"));
+            let mut w = TableWriter::create(&streamed, n, &whole.identifiers).unwrap();
+            for part in &parts {
+                w.append(part).unwrap();
+            }
+            w.finish().unwrap();
+            let mut back = read(&streamed).unwrap();
+            assert_eq!(back.len(), 1);
+            let back = back.pop().unwrap();
+            assert_eq!(back.identifiers, whole.identifiers, "{n} rows");
+            if n > 0 {
+                assert_eq!(back, whole, "{n} rows");
+                assert_eq!(read(&one).unwrap(), vec![whole], "{n} rows");
+            }
+        }
+    }
+
+    #[test]
+    fn table_writer_rejects_mismatches() {
+        let (whole, parts) = pieces(10, &[4]);
+        // Too few rows.
+        let mut w = TableWriter::create(&tmp("few.refl"), 10, &whole.identifiers).unwrap();
+        w.append(&parts[0]).unwrap();
+        assert!(w.finish().is_err());
+        // Too many rows.
+        let mut w = TableWriter::create(&tmp("many.refl"), 5, &whole.identifiers).unwrap();
+        assert!(w.append(&parts[1]).is_err());
+        // A different column set.
+        let mut w = TableWriter::create(&tmp("cols-differ.refl"), 10, &whole.identifiers).unwrap();
+        w.append(&parts[0]).unwrap();
+        let mut other = parts[1].clone();
+        other.remove("entering");
+        assert!(w.append(&other).is_err());
+    }
+
+    #[test]
+    fn read_columns_decodes_only_the_wanted_columns() {
+        let path = tmp("cols.refl");
+        write(&path, &[table(5)]).unwrap();
+        let back = read_columns(&path, |n| n == "id" || n == "miller_index").unwrap();
+        let names: Vec<&str> = back[0].columns().map(|(n, _)| n).collect();
+        assert_eq!(names, ["id", "miller_index"]);
+        assert_eq!(back[0].get("id"), table(5).get("id"));
+        assert_eq!(back[0].identifiers, table(5).identifiers);
+    }
+
+    #[test]
+    fn table_reader_reads_row_ranges() {
+        // Ranges inside one chunk, across chunk boundaries (131072 rows of 8 bytes,
+        // fewer for the wider columns), empty, and the whole table.
+        let n = 300_001;
+        let (whole, _) = pieces(n, &[]);
+        let path = tmp("ranges.refl");
+        write(&path, std::slice::from_ref(&whole)).unwrap();
+        let reader = TableReader::open(&path, |name| name != "bbox").unwrap();
+        assert_eq!(reader.nrows(), n);
+        assert_eq!(reader.identifiers, whole.identifiers);
+        assert!(reader.has("miller_index") && !reader.has("bbox"));
+        for range in [
+            0..1,
+            5..5,
+            131_070..131_075,
+            43_000..262_200,
+            299_990..n,
+            0..n,
+        ] {
+            let rows: Vec<usize> = range.clone().collect();
+            for (name, column) in whole.columns().filter(|(name, _)| *name != "bbox") {
+                let got = reader.read(name, range.clone()).unwrap();
+                assert_eq!(got, column.select(&rows), "{name} {range:?}");
+            }
+        }
+        assert!(reader.read("id", 0..n + 1).is_err());
+        assert!(reader.read("bbox", 0..1).is_err());
+        // An empty table: columns are stored unfiltered.
+        let (empty, _) = pieces(0, &[]);
+        let path = tmp("ranges-empty.refl");
+        write(&path, &[empty]).unwrap();
+        let reader = TableReader::open(&path, |_| true).unwrap();
+        assert_eq!(reader.nrows(), 0);
+        assert_eq!(reader.read("id", 0..0).unwrap(), Column::Int(vec![]));
+        // Two tables in one file are refused.
+        let path = tmp("ranges-two.refl");
+        write(&path, &[table(2), table(2)]).unwrap();
+        assert!(TableReader::open(&path, |_| true).is_err());
     }
 
     #[test]

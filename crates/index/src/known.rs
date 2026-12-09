@@ -75,7 +75,7 @@ fn gcd(a: i32, b: i32) -> i32 {
 
 /// cctbx's change of coordinates from a centred (conventional) setting to its primitive
 /// setting, `x_p = Z · x_z` (`lattice_tr::conventional_z2p_matrices`).
-fn z2p(centring: char) -> Option<IM3> {
+pub fn z2p(centring: char) -> Option<IM3> {
     Some(match centring {
         'P' => I_IDENTITY,
         'A' => [[-1, 0, 0], [0, -1, 1], [0, 1, 1]],

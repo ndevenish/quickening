@@ -342,6 +342,7 @@ read:
 | `screen` | `table` | `output.table` as `.json` | `quicken-screen-table.v1.schema.json` |
 | `find_spots` | `hits`, `spots` | `output.hits`, `output.spots` as `.json` ([spotfinding §2](spotfinding.md#2-hit-finding-outputs)) | `quicken-find_spots-{hits,spots}.v1.schema.json` |
 | `bench` | `results` | the results file ([validation §4](validation.md#4-benchmarks)) | `quicken-bench-results.v1.schema.json` |
+| `scale` | `timing` | `output.timing`, the timing report of `quicken scale` ([scale parity §Timing and memory](quicken-scale-parity.md#timing-and-memory)) | `quicken-scale-timing.v1.schema.json` |
 
 - **`$id`** is `https://github.com/ndevenish/quickening/schemas/<file name>`. The file
   name carries the version (`.v1.`), bumped on an incompatible change; adding a field is
@@ -359,3 +360,37 @@ read:
   write them) with the `jsonschema` crate, and
   `QUICKEN_VALIDATE=<command>:<output>:<file> cargo test -p quicken validate_given_file`
   validates a real file. All six validated on PAL run 283/293 outputs (2026-11-28); `beam_centre`, added later, too.
+
+---
+
+## 7. MTZ (merged), written by `quicken merge`
+
+Decided 2026-12-06 (merge plan, packet 3). quicken writes merged MTZ files only, through
+`quicken_reflection::mtz`, and reads none. DIALS writes its merged MTZ with gemmi
+(`MergedMTZCreator` in `dials/algorithms/merging/merge.py`), so the writer reproduces
+gemmi 0.7.5's `Mtz::write_to_stream`: the same values give the same bytes, checked on
+every DIALS `merged.mtz` of the merge captures ([merge parity, packet 3](quicken-merge-parity.md#packet-3-mtz-writer-2026-12-06)).
+
+- **Layout.** An 80-byte head (`MTZ `, the header's 1-based word offset as `i32`, or -1
+  and an `i64` at byte 12 past 2³¹ words; machine stamp `44 41 00 00`, little-endian
+  IEEE), the rows as `f32` in the order given (`SORT 0 0 0 0 0`), then 80-character
+  header records, `MTZHIST` lines after `END`, and `MTZENDOFHEADERS`. No batches.
+- **What DIALS puts in it.** Title `From <dispatcher>`, one history line
+  (`From DIALS <version>, run on <date>`), dataset 0 `HKL_base` with `H K L` and
+  `FreeR_flag`, dataset 1 `AUTOMATIC`/`XTAL`/`NATIVE` at the wavelength with the other
+  columns, every `DCELL` equal to `CELL`; missing values NaN (`VALM NAN`).
+  The 27 columns and types: [reduction §6](dials-reduction.md#6-merging-merge--merge_scaled_array_to_mtz_with_report_collection).
+- **What quicken puts in it** (packet 7). The same, except the title `From quicken
+  merge` and the history line `From quicken <version>, run on <date> at <time> GMT`;
+  the names come from `output.project_name`, `output.crystal_names` and
+  `output.dataset_names` (DIALS' defaults). Rows in increasing (h, k, l), as DIALS'
+  rows come out. The wavelength is the crystals' common one, or their plain mean
+  (`dials.merge` weights each crystal by its reflections, xia2 does not).
+- **Symmetry.** `SYMINF` and `SYMM` describe the first setting in gemmi's table with the
+  space group's operations (`find_spacegroup_by_ops`), its operations in gemmi's
+  generation order. `quicken-index`'s settings table carries gemmi's CCP4 number, point
+  group and that order (`tools/gen_spacegroups.py`; `SpaceGroup::ccp4_symmetry`).
+- **Numbers.** gemmi formats header numbers with its bundled `stb_sprintf`, which rounds
+  ties up and prints `NaN`/`Inf` (`mtz/stb.rs`, a port checked against the C). `RESO`
+  is computed from the full-precision cell, so a writer given the cell from a `CELL`
+  record (4 decimals) writes a different `RESO`.

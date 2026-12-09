@@ -104,6 +104,11 @@ impl Column {
 
 /// Reflection flags (`flex.reflection_table.flags`).
 pub mod flags {
+    pub const INTEGRATED_SUM: u64 = 1 << 8;
+    pub const USER_EXCLUDED_IN_SCALING: u64 = 1 << 22;
+    pub const OUTLIER_IN_SCALING: u64 = 1 << 23;
+    pub const EXCLUDED_FOR_SCALING: u64 = 1 << 24;
+    pub const SCALED: u64 = 1 << 26;
     /// `strong`: found by spotfinding.
     pub const STRONG: u64 = 1 << 5;
     /// `predicted`.

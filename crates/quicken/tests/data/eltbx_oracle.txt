@@ -1,0 +1,4398 @@
+stdlabels H D T Hiso He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf H1- D1- T1- Li1+ Be2+ Cval O1- O2- F1- Na1+ Mg2+ Al3+ Sival Si4+ Cl1- K1+ Ca2+ Sc3+ Ti2+ Ti3+ Ti4+ V2+ V3+ V5+ Cr2+ Cr3+ Mn2+ Mn3+ Mn4+ Fe2+ Fe3+ Co2+ Co3+ Ni2+ Ni3+ Cu1+ Cu2+ Zn2+ Ga3+ Ge4+ Br1- Rb1+ Sr2+ Y3+ Zr4+ Nb3+ Nb5+ Mo3+ Mo5+ Mo6+ Ru3+ Ru4+ Rh3+ Rh4+ Pd2+ Pd4+ Ag1+ Ag2+ Cd2+ In3+ Sn2+ Sn4+ Sb3+ Sb5+ I1- Cs1+ Ba2+ La3+ Ce3+ Ce4+ Pr3+ Pr4+ Nd3+ Pm3+ Sm3+ Eu2+ Eu3+ Gd3+ Tb3+ Dy3+ Ho3+ Er3+ Tm3+ Yb2+ Yb3+ Lu3+ Hf4+ Ta5+ W6+ Os4+ Ir3+ Ir4+ Pt2+ Pt4+ Au1+ Au3+ Hg1+ Hg2+ Tl1+ Tl3+ Pb2+ Pb4+ Bi3+ Bi5+ Ra2+ Ac3+ Th4+ U3+ U4+ U6+ Np3+ Np4+ Np6+ Pu3+ Pu4+ Pu6+
+ng H 0.0 6 575b8add081a8027
+ng H -1.0 6 575b8add081a8027
+ng H 0.05 ERR
+ng H 0.1 6 575b8add081a8027
+ng H 0.25 6 575b8add081a8027
+ng H 0.5 5 dcb269e631b88924
+ng H 0.75 3 8b60e6a38ffa6707
+ng H 1.0 3 8b60e6a38ffa6707
+ng H 1.3 2 f880c142b204f17c
+ng H 1.6 2 f880c142b204f17c
+ng H 2.0 2 f880c142b204f17c
+ng H 3.0 1 220e2844b4d36ce1
+ng H 5.0 1 220e2844b4d36ce1
+ng Hiso 0.0 6 40d9dd04dab87acc
+ng Hiso -1.0 6 40d9dd04dab87acc
+ng Hiso 0.05 ERR
+ng Hiso 0.1 6 40d9dd04dab87acc
+ng Hiso 0.25 6 40d9dd04dab87acc
+ng Hiso 0.5 4 02532b0edc6271f7
+ng Hiso 0.75 3 81832b993c29dd95
+ng Hiso 1.0 3 81832b993c29dd95
+ng Hiso 1.3 2 118515facef9482e
+ng Hiso 1.6 2 118515facef9482e
+ng Hiso 2.0 2 118515facef9482e
+ng Hiso 3.0 1 7a95955d6dea31c4
+ng Hiso 5.0 1 7a95955d6dea31c4
+ng He 0.0 6 53910a76300cfdf8
+ng He -1.0 6 53910a76300cfdf8
+ng He 0.05 ERR
+ng He 0.1 6 53910a76300cfdf8
+ng He 0.25 5 11c095a82d3c4427
+ng He 0.5 3 0ec17ac5afed379e
+ng He 0.75 2 6fa0484c5891db0f
+ng He 1.0 2 6fa0484c5891db0f
+ng He 1.3 2 6fa0484c5891db0f
+ng He 1.6 2 6fa0484c5891db0f
+ng He 2.0 2 6fa0484c5891db0f
+ng He 3.0 1 d26d18e6cfe45a94
+ng He 5.0 1 d26d18e6cfe45a94
+ng Li 0.0 6 1601364c400394a0
+ng Li -1.0 6 1601364c400394a0
+ng Li 0.05 ERR
+ng Li 0.1 6 1601364c400394a0
+ng Li 0.25 4 4cab3a2832690120
+ng Li 0.5 3 f904211034f5f498
+ng Li 0.75 3 f904211034f5f498
+ng Li 1.0 2 59218986e5690a03
+ng Li 1.3 2 59218986e5690a03
+ng Li 1.6 2 59218986e5690a03
+ng Li 2.0 2 59218986e5690a03
+ng Li 3.0 2 59218986e5690a03
+ng Li 5.0 2 59218986e5690a03
+ng Be 0.0 6 26769a7bad30a33b
+ng Be -1.0 6 26769a7bad30a33b
+ng Be 0.05 ERR
+ng Be 0.1 6 26769a7bad30a33b
+ng Be 0.25 5 c59bf78ebf474296
+ng Be 0.5 3 8e4524172cd35212
+ng Be 0.75 3 8e4524172cd35212
+ng Be 1.0 2 bfb6969d8f7f3504
+ng Be 1.3 2 bfb6969d8f7f3504
+ng Be 1.6 2 bfb6969d8f7f3504
+ng Be 2.0 2 bfb6969d8f7f3504
+ng Be 3.0 2 bfb6969d8f7f3504
+ng Be 5.0 1 054a233c6e65ee48
+ng B 0.0 6 f7e573988a635410
+ng B -1.0 6 f7e573988a635410
+ng B 0.05 ERR
+ng B 0.1 5 a548bcd5949726de
+ng B 0.25 4 5434f4377aaa3a09
+ng B 0.5 3 c3eb463802ad3702
+ng B 0.75 3 c3eb463802ad3702
+ng B 1.0 3 c3eb463802ad3702
+ng B 1.3 2 4673e8f427859554
+ng B 1.6 2 4673e8f427859554
+ng B 2.0 2 4673e8f427859554
+ng B 3.0 2 4673e8f427859554
+ng B 5.0 1 d1c6af1691dbeddb
+ng C 0.0 6 977ff2933e5fa9e8
+ng C -1.0 6 977ff2933e5fa9e8
+ng C 0.05 ERR
+ng C 0.1 5 d0b813aa2108b90b
+ng C 0.25 4 4003275be458a9a3
+ng C 0.5 3 3bbb781a9a6170f8
+ng C 0.75 3 3bbb781a9a6170f8
+ng C 1.0 2 081bd24467fd4b4f
+ng C 1.3 2 081bd24467fd4b4f
+ng C 1.6 2 081bd24467fd4b4f
+ng C 2.0 2 081bd24467fd4b4f
+ng C 3.0 2 081bd24467fd4b4f
+ng C 5.0 1 494771ff23c69183
+ng N 0.0 6 117a126b2cc7b8de
+ng N -1.0 6 117a126b2cc7b8de
+ng N 0.05 ERR
+ng N 0.1 5 099fbc4bf13259b2
+ng N 0.25 4 1ee3a6d5347d08b7
+ng N 0.5 3 322c6fb470448077
+ng N 0.75 3 322c6fb470448077
+ng N 1.0 2 5346dcb9166e4a77
+ng N 1.3 2 5346dcb9166e4a77
+ng N 1.6 2 5346dcb9166e4a77
+ng N 2.0 2 5346dcb9166e4a77
+ng N 3.0 1 06673ec88297fb6d
+ng N 5.0 1 06673ec88297fb6d
+ng O 0.0 6 c3580cd7a9935a96
+ng O -1.0 6 c3580cd7a9935a96
+ng O 0.05 ERR
+ng O 0.1 6 c3580cd7a9935a96
+ng O 0.25 4 5b88925314aa72fe
+ng O 0.5 3 cb0da417fa7a571d
+ng O 0.75 3 cb0da417fa7a571d
+ng O 1.0 2 2a11b2830e52351b
+ng O 1.3 2 2a11b2830e52351b
+ng O 1.6 2 2a11b2830e52351b
+ng O 2.0 2 2a11b2830e52351b
+ng O 3.0 1 3c12f534623f041c
+ng O 5.0 1 3c12f534623f041c
+ng F 0.0 6 e630d9a1b963be55
+ng F -1.0 6 e630d9a1b963be55
+ng F 0.05 ERR
+ng F 0.1 6 e630d9a1b963be55
+ng F 0.25 3 e1143db1435236e0
+ng F 0.5 3 e1143db1435236e0
+ng F 0.75 3 e1143db1435236e0
+ng F 1.0 2 3d463d520f99dcc9
+ng F 1.3 2 3d463d520f99dcc9
+ng F 1.6 2 3d463d520f99dcc9
+ng F 2.0 2 3d463d520f99dcc9
+ng F 3.0 1 23c27d62089a1b75
+ng F 5.0 1 23c27d62089a1b75
+ng Ne 0.0 6 55807bf985d3e951
+ng Ne -1.0 6 55807bf985d3e951
+ng Ne 0.05 ERR
+ng Ne 0.1 6 55807bf985d3e951
+ng Ne 0.25 3 951bfecaee7ca1b4
+ng Ne 0.5 3 951bfecaee7ca1b4
+ng Ne 0.75 3 951bfecaee7ca1b4
+ng Ne 1.0 2 603d7068502b99b2
+ng Ne 1.3 2 603d7068502b99b2
+ng Ne 1.6 2 603d7068502b99b2
+ng Ne 2.0 2 603d7068502b99b2
+ng Ne 3.0 1 cc795dab04f193d5
+ng Ne 5.0 1 cc795dab04f193d5
+ng Na 0.0 6 53319d149cb407f2
+ng Na -1.0 6 53319d149cb407f2
+ng Na 0.05 ERR
+ng Na 0.1 5 dbdb72ded0b0cef3
+ng Na 0.25 4 236f60c3c5cbb3cd
+ng Na 0.5 3 1ba13ac70167e5d4
+ng Na 0.75 3 1ba13ac70167e5d4
+ng Na 1.0 3 1ba13ac70167e5d4
+ng Na 1.3 2 e26df2c0e614bc92
+ng Na 1.6 2 e26df2c0e614bc92
+ng Na 2.0 2 e26df2c0e614bc92
+ng Na 3.0 2 e26df2c0e614bc92
+ng Na 5.0 1 c0fc49c9a9710ad2
+ng Mg 0.0 6 b64deef58d1d1934
+ng Mg -1.0 6 b64deef58d1d1934
+ng Mg 0.05 ERR
+ng Mg 0.1 5 6e89ea0362ff236e
+ng Mg 0.25 4 7efc9d665677c79e
+ng Mg 0.5 3 f5f5a842d11d53f3
+ng Mg 0.75 3 f5f5a842d11d53f3
+ng Mg 1.0 3 f5f5a842d11d53f3
+ng Mg 1.3 2 be8ca4ddd0f60ce3
+ng Mg 1.6 2 be8ca4ddd0f60ce3
+ng Mg 2.0 2 be8ca4ddd0f60ce3
+ng Mg 3.0 2 be8ca4ddd0f60ce3
+ng Mg 5.0 1 f0160b0820e30e2e
+ng Al 0.0 6 6353aa621605bc11
+ng Al -1.0 6 6353aa621605bc11
+ng Al 0.05 ERR
+ng Al 0.1 5 728e1e9029e9d191
+ng Al 0.25 4 3a7dea59be57de40
+ng Al 0.5 3 d497eb8b4c2d0851
+ng Al 0.75 3 d497eb8b4c2d0851
+ng Al 1.0 2 dee41e1ea8e8d021
+ng Al 1.3 2 dee41e1ea8e8d021
+ng Al 1.6 2 dee41e1ea8e8d021
+ng Al 2.0 2 dee41e1ea8e8d021
+ng Al 3.0 2 dee41e1ea8e8d021
+ng Al 5.0 1 64ff8db60fec6f1d
+ng Si 0.0 6 731466517e9f5bc6
+ng Si -1.0 6 731466517e9f5bc6
+ng Si 0.05 ERR
+ng Si 0.1 6 731466517e9f5bc6
+ng Si 0.25 4 4383e05c04e2b40a
+ng Si 0.5 3 1fa029f85706ddcf
+ng Si 0.75 3 1fa029f85706ddcf
+ng Si 1.0 2 17ab124ddb1cb91e
+ng Si 1.3 2 17ab124ddb1cb91e
+ng Si 1.6 2 17ab124ddb1cb91e
+ng Si 2.0 2 17ab124ddb1cb91e
+ng Si 3.0 2 17ab124ddb1cb91e
+ng Si 5.0 1 a7284caa9a308f20
+ng P 0.0 6 1965ec968ae33d47
+ng P -1.0 6 1965ec968ae33d47
+ng P 0.05 ERR
+ng P 0.1 6 1965ec968ae33d47
+ng P 0.25 4 ba8586a0b85da517
+ng P 0.5 3 4ab78149322bca66
+ng P 0.75 3 4ab78149322bca66
+ng P 1.0 2 56d1548d00e94916
+ng P 1.3 2 56d1548d00e94916
+ng P 1.6 2 56d1548d00e94916
+ng P 2.0 2 56d1548d00e94916
+ng P 3.0 2 56d1548d00e94916
+ng P 5.0 1 334a6970aeaa44c6
+ng S 0.0 6 c2e4bce4f890527c
+ng S -1.0 6 c2e4bce4f890527c
+ng S 0.05 ERR
+ng S 0.1 5 8c56f398bf95a514
+ng S 0.25 4 76494d5550d3b0d5
+ng S 0.5 3 b5110f6bf02a287a
+ng S 0.75 3 b5110f6bf02a287a
+ng S 1.0 2 ae7140f66c613764
+ng S 1.3 2 ae7140f66c613764
+ng S 1.6 2 ae7140f66c613764
+ng S 2.0 2 ae7140f66c613764
+ng S 3.0 2 ae7140f66c613764
+ng S 5.0 1 6d796c6a21f8e22f
+ng Cl 0.0 6 c9cb4117e0cffa7f
+ng Cl -1.0 6 c9cb4117e0cffa7f
+ng Cl 0.05 ERR
+ng Cl 0.1 5 89160f248fdb232e
+ng Cl 0.25 4 c6c425e08511d62a
+ng Cl 0.5 3 791a953f7572d036
+ng Cl 0.75 3 791a953f7572d036
+ng Cl 1.0 2 cb4828cdd92f7c25
+ng Cl 1.3 2 cb4828cdd92f7c25
+ng Cl 1.6 2 cb4828cdd92f7c25
+ng Cl 2.0 2 cb4828cdd92f7c25
+ng Cl 3.0 2 cb4828cdd92f7c25
+ng Cl 5.0 1 bde67f6c84dcb9a2
+ng Ar 0.0 6 c0bc832fdf8674bd
+ng Ar -1.0 6 c0bc832fdf8674bd
+ng Ar 0.05 ERR
+ng Ar 0.1 5 d2c4fae8c7371ed4
+ng Ar 0.25 4 5f713aeae8def1db
+ng Ar 0.5 3 d588059edc52e872
+ng Ar 0.75 3 d588059edc52e872
+ng Ar 1.0 2 2a94bc717efb8d92
+ng Ar 1.3 2 2a94bc717efb8d92
+ng Ar 1.6 2 2a94bc717efb8d92
+ng Ar 2.0 2 2a94bc717efb8d92
+ng Ar 3.0 1 e36edd1f2fa0e81b
+ng Ar 5.0 1 e36edd1f2fa0e81b
+ng K 0.0 6 1fdd66f06614ce6c
+ng K -1.0 6 1fdd66f06614ce6c
+ng K 0.05 ERR
+ng K 0.1 5 7a3729f946392306
+ng K 0.25 4 319830a1c48d3f3e
+ng K 0.5 3 7ea399547036fd23
+ng K 0.75 3 7ea399547036fd23
+ng K 1.0 3 7ea399547036fd23
+ng K 1.3 3 7ea399547036fd23
+ng K 1.6 3 7ea399547036fd23
+ng K 2.0 2 ca00bd7087420b80
+ng K 3.0 2 ca00bd7087420b80
+ng K 5.0 1 2ffa0136bad2c9b0
+ng Ca 0.0 6 b6da11901d186228
+ng Ca -1.0 6 b6da11901d186228
+ng Ca 0.05 ERR
+ng Ca 0.1 4 ffd1f8c53e8c27a6
+ng Ca 0.25 4 ffd1f8c53e8c27a6
+ng Ca 0.5 3 223550b87977b420
+ng Ca 0.75 3 223550b87977b420
+ng Ca 1.0 3 223550b87977b420
+ng Ca 1.3 3 223550b87977b420
+ng Ca 1.6 2 256da6119153dc0b
+ng Ca 2.0 2 256da6119153dc0b
+ng Ca 3.0 2 256da6119153dc0b
+ng Ca 5.0 1 b190502ff7e48ebd
+ng Sc 0.0 6 e69bab920c5694cf
+ng Sc -1.0 6 e69bab920c5694cf
+ng Sc 0.05 ERR
+ng Sc 0.1 4 27263420e393c083
+ng Sc 0.25 4 27263420e393c083
+ng Sc 0.5 3 85f4f135ccaed9d1
+ng Sc 0.75 3 85f4f135ccaed9d1
+ng Sc 1.0 3 85f4f135ccaed9d1
+ng Sc 1.3 3 85f4f135ccaed9d1
+ng Sc 1.6 2 d559f7fcc6893988
+ng Sc 2.0 2 d559f7fcc6893988
+ng Sc 3.0 2 d559f7fcc6893988
+ng Sc 5.0 1 0b8cf6ecc98bdc95
+ng Ti 0.0 6 e030f3bae5f195cb
+ng Ti -1.0 6 e030f3bae5f195cb
+ng Ti 0.05 ERR
+ng Ti 0.1 4 213bf6b63457aeae
+ng Ti 0.25 4 213bf6b63457aeae
+ng Ti 0.5 3 7cc7dfd3ac1b59c3
+ng Ti 0.75 3 7cc7dfd3ac1b59c3
+ng Ti 1.0 3 7cc7dfd3ac1b59c3
+ng Ti 1.3 3 7cc7dfd3ac1b59c3
+ng Ti 1.6 2 a4769aaa9b3041a1
+ng Ti 2.0 2 a4769aaa9b3041a1
+ng Ti 3.0 2 a4769aaa9b3041a1
+ng Ti 5.0 1 284a8804e9b6124a
+ng V 0.0 6 ed16525092ffe15c
+ng V -1.0 6 ed16525092ffe15c
+ng V 0.05 ERR
+ng V 0.1 4 84b995d955262038
+ng V 0.25 4 84b995d955262038
+ng V 0.5 3 2b05387f25ac4f4d
+ng V 0.75 3 2b05387f25ac4f4d
+ng V 1.0 3 2b05387f25ac4f4d
+ng V 1.3 3 2b05387f25ac4f4d
+ng V 1.6 2 1d26792f906c9054
+ng V 2.0 2 1d26792f906c9054
+ng V 3.0 2 1d26792f906c9054
+ng V 5.0 1 b1005c6f4e303373
+ng Cr 0.0 6 a41e9e4aeea8c201
+ng Cr -1.0 6 a41e9e4aeea8c201
+ng Cr 0.05 ERR
+ng Cr 0.1 5 604c59d3ab6e9a89
+ng Cr 0.25 4 bf65d49fbf605f88
+ng Cr 0.5 3 c71fbccd8e279ada
+ng Cr 0.75 3 c71fbccd8e279ada
+ng Cr 1.0 3 c71fbccd8e279ada
+ng Cr 1.3 2 43fcdf452c833863
+ng Cr 1.6 2 43fcdf452c833863
+ng Cr 2.0 2 43fcdf452c833863
+ng Cr 3.0 2 43fcdf452c833863
+ng Cr 5.0 1 9d0c00111e405b21
+ng Mn 0.0 6 206ae4ae46a80fe6
+ng Mn -1.0 6 206ae4ae46a80fe6
+ng Mn 0.05 ERR
+ng Mn 0.1 5 16f29afa4753f6b3
+ng Mn 0.25 4 ad1216706ad33dc0
+ng Mn 0.5 3 1a370074a6e989b0
+ng Mn 0.75 3 1a370074a6e989b0
+ng Mn 1.0 3 1a370074a6e989b0
+ng Mn 1.3 2 7015db32194ec79f
+ng Mn 1.6 2 7015db32194ec79f
+ng Mn 2.0 2 7015db32194ec79f
+ng Mn 3.0 2 7015db32194ec79f
+ng Mn 5.0 1 b7a4daadf8b8cb98
+ng Fe 0.0 6 7d76a50c1eb26e55
+ng Fe -1.0 6 7d76a50c1eb26e55
+ng Fe 0.05 ERR
+ng Fe 0.1 5 93ac5bae7df4fb78
+ng Fe 0.25 4 17d4e15b829ef656
+ng Fe 0.5 3 7ba3e56696da3c30
+ng Fe 0.75 3 7ba3e56696da3c30
+ng Fe 1.0 3 7ba3e56696da3c30
+ng Fe 1.3 2 fc4c21f0f0cace51
+ng Fe 1.6 2 fc4c21f0f0cace51
+ng Fe 2.0 2 fc4c21f0f0cace51
+ng Fe 3.0 2 fc4c21f0f0cace51
+ng Fe 5.0 1 d77f76612f95a027
+ng Co 0.0 6 f4b5a016d5c93b8a
+ng Co -1.0 6 f4b5a016d5c93b8a
+ng Co 0.05 ERR
+ng Co 0.1 5 60d3ce6b1e640cce
+ng Co 0.25 4 523f807457ae030c
+ng Co 0.5 3 4e612de986af6f05
+ng Co 0.75 3 4e612de986af6f05
+ng Co 1.0 3 4e612de986af6f05
+ng Co 1.3 2 1cc1859f7961a0ed
+ng Co 1.6 2 1cc1859f7961a0ed
+ng Co 2.0 2 1cc1859f7961a0ed
+ng Co 3.0 2 1cc1859f7961a0ed
+ng Co 5.0 1 907d002612d29ea1
+ng Ni 0.0 6 94efd607cf58e4b4
+ng Ni -1.0 6 94efd607cf58e4b4
+ng Ni 0.05 ERR
+ng Ni 0.1 5 4519596ccb8ad671
+ng Ni 0.25 4 64fca4e8ed8d951a
+ng Ni 0.5 3 4acbd65901ccf45b
+ng Ni 0.75 3 4acbd65901ccf45b
+ng Ni 1.0 3 4acbd65901ccf45b
+ng Ni 1.3 2 f273ab32839498d4
+ng Ni 1.6 2 f273ab32839498d4
+ng Ni 2.0 2 f273ab32839498d4
+ng Ni 3.0 2 f273ab32839498d4
+ng Ni 5.0 1 f6ef39c00d4cdf5d
+ng Cu 0.0 6 61e26060de0fb3b2
+ng Cu -1.0 6 61e26060de0fb3b2
+ng Cu 0.05 ERR
+ng Cu 0.1 5 d9bfa6c13f2fc6f4
+ng Cu 0.25 4 1898c8bf39e496b4
+ng Cu 0.5 3 544735279bf47432
+ng Cu 0.75 3 544735279bf47432
+ng Cu 1.0 2 f9a642f86dbd0891
+ng Cu 1.3 2 f9a642f86dbd0891
+ng Cu 1.6 2 f9a642f86dbd0891
+ng Cu 2.0 2 f9a642f86dbd0891
+ng Cu 3.0 1 05169bd19a9bcb8b
+ng Cu 5.0 1 05169bd19a9bcb8b
+ng Zn 0.0 6 72224d7992adfe2f
+ng Zn -1.0 6 72224d7992adfe2f
+ng Zn 0.05 ERR
+ng Zn 0.1 5 27405fbe0de427cc
+ng Zn 0.25 4 005edc2bd2969db0
+ng Zn 0.5 3 134e997dc4528ee5
+ng Zn 0.75 3 134e997dc4528ee5
+ng Zn 1.0 2 ec25b954f4111af9
+ng Zn 1.3 2 ec25b954f4111af9
+ng Zn 1.6 2 ec25b954f4111af9
+ng Zn 2.0 2 ec25b954f4111af9
+ng Zn 3.0 1 d5c2f1c09ce22fe7
+ng Zn 5.0 1 d5c2f1c09ce22fe7
+ng Ga 0.0 6 1b52427df1a525ef
+ng Ga -1.0 6 1b52427df1a525ef
+ng Ga 0.05 ERR
+ng Ga 0.1 5 189e055f3fe9c502
+ng Ga 0.25 4 a5b3cbb0c866b330
+ng Ga 0.5 3 7fa4ab9765584d28
+ng Ga 0.75 3 7fa4ab9765584d28
+ng Ga 1.0 2 eff840f95ad70eb9
+ng Ga 1.3 2 eff840f95ad70eb9
+ng Ga 1.6 2 eff840f95ad70eb9
+ng Ga 2.0 2 eff840f95ad70eb9
+ng Ga 3.0 2 eff840f95ad70eb9
+ng Ga 5.0 1 d4b7033af29fca66
+ng Ge 0.0 6 6c7e1d93d949d3f2
+ng Ge -1.0 6 6c7e1d93d949d3f2
+ng Ge 0.05 ERR
+ng Ge 0.1 5 79be5a3c5b0edf94
+ng Ge 0.25 4 3bd794d84ac123cf
+ng Ge 0.5 3 47a92695bcc5616d
+ng Ge 0.75 3 47a92695bcc5616d
+ng Ge 1.0 2 e9cba7f9b712e77f
+ng Ge 1.3 2 e9cba7f9b712e77f
+ng Ge 1.6 2 e9cba7f9b712e77f
+ng Ge 2.0 2 e9cba7f9b712e77f
+ng Ge 3.0 2 e9cba7f9b712e77f
+ng Ge 5.0 1 20973f8e416d5dc2
+ng As 0.0 6 66ba5fa23c7a36a2
+ng As -1.0 6 66ba5fa23c7a36a2
+ng As 0.05 ERR
+ng As 0.1 5 9a8c0bcbd99a371c
+ng As 0.25 4 500f2608a787f29e
+ng As 0.5 3 ca4445a5dd2e9604
+ng As 0.75 3 ca4445a5dd2e9604
+ng As 1.0 2 54bf27801871a8ce
+ng As 1.3 2 54bf27801871a8ce
+ng As 1.6 2 54bf27801871a8ce
+ng As 2.0 2 54bf27801871a8ce
+ng As 3.0 2 54bf27801871a8ce
+ng As 5.0 1 6aedeced0aa04857
+ng Se 0.0 6 c8ad99fc7ea86ce4
+ng Se -1.0 6 c8ad99fc7ea86ce4
+ng Se 0.05 ERR
+ng Se 0.1 5 5f878944a3fa8dae
+ng Se 0.25 4 78a081ab49dae5ed
+ng Se 0.5 3 bfa8de970ac2257f
+ng Se 0.75 3 bfa8de970ac2257f
+ng Se 1.0 2 b41b6cca77719132
+ng Se 1.3 2 b41b6cca77719132
+ng Se 1.6 2 b41b6cca77719132
+ng Se 2.0 2 b41b6cca77719132
+ng Se 3.0 1 ad634754aec69b5e
+ng Se 5.0 1 ad634754aec69b5e
+ng Br 0.0 6 921fa285206232d9
+ng Br -1.0 6 921fa285206232d9
+ng Br 0.05 ERR
+ng Br 0.1 5 61984a18fd42a4f7
+ng Br 0.25 4 21037ff345dbad05
+ng Br 0.5 3 4f8c8c1d11c452c4
+ng Br 0.75 3 4f8c8c1d11c452c4
+ng Br 1.0 2 278577c0b0f34f8f
+ng Br 1.3 2 278577c0b0f34f8f
+ng Br 1.6 2 278577c0b0f34f8f
+ng Br 2.0 2 278577c0b0f34f8f
+ng Br 3.0 1 302298486b9e1268
+ng Br 5.0 1 302298486b9e1268
+ng Kr 0.0 6 9b02ced45a279ed6
+ng Kr -1.0 6 9b02ced45a279ed6
+ng Kr 0.05 ERR
+ng Kr 0.1 5 b6accff33e0f3189
+ng Kr 0.25 4 45c1ab7e9df3b6c5
+ng Kr 0.5 3 f37a73c36ad7d5de
+ng Kr 0.75 3 f37a73c36ad7d5de
+ng Kr 1.0 2 66ed0b315e903f35
+ng Kr 1.3 2 66ed0b315e903f35
+ng Kr 1.6 2 66ed0b315e903f35
+ng Kr 2.0 2 66ed0b315e903f35
+ng Kr 3.0 1 c5a1d9bc5da6de76
+ng Kr 5.0 1 c5a1d9bc5da6de76
+ng Rb 0.0 6 90ffbfde37b9c798
+ng Rb -1.0 6 90ffbfde37b9c798
+ng Rb 0.05 ERR
+ng Rb 0.1 5 7370e558c74909b8
+ng Rb 0.25 4 40a0ece6cf7110b2
+ng Rb 0.5 4 40a0ece6cf7110b2
+ng Rb 0.75 3 17d5e5f351a219f8
+ng Rb 1.0 3 17d5e5f351a219f8
+ng Rb 1.3 2 e45b30b8334802f9
+ng Rb 1.6 2 e45b30b8334802f9
+ng Rb 2.0 2 e45b30b8334802f9
+ng Rb 3.0 2 e45b30b8334802f9
+ng Rb 5.0 1 9dbcc44af04c1f13
+ng Sr 0.0 6 38ee084726a3ec1e
+ng Sr -1.0 6 38ee084726a3ec1e
+ng Sr 0.05 ERR
+ng Sr 0.1 5 17d153db636a93d2
+ng Sr 0.25 4 24cb18e9cb74ba57
+ng Sr 0.5 4 24cb18e9cb74ba57
+ng Sr 0.75 3 63c49e21212da5b9
+ng Sr 1.0 3 63c49e21212da5b9
+ng Sr 1.3 3 63c49e21212da5b9
+ng Sr 1.6 2 47d925fb00ec02b9
+ng Sr 2.0 2 47d925fb00ec02b9
+ng Sr 3.0 2 47d925fb00ec02b9
+ng Sr 5.0 1 db60d3748efd29b9
+ng Y 0.0 6 1c4207f887758e7f
+ng Y -1.0 6 1c4207f887758e7f
+ng Y 0.05 ERR
+ng Y 0.1 5 8e84df004ce88d30
+ng Y 0.25 4 db83c5f684525983
+ng Y 0.5 4 db83c5f684525983
+ng Y 0.75 3 361fd0f19a34e832
+ng Y 1.0 3 361fd0f19a34e832
+ng Y 1.3 2 72aab1a325afaf38
+ng Y 1.6 2 72aab1a325afaf38
+ng Y 2.0 2 72aab1a325afaf38
+ng Y 3.0 2 72aab1a325afaf38
+ng Y 5.0 1 a2199d277e0e0150
+ng Zr 0.0 6 18d5c736bd341291
+ng Zr -1.0 6 18d5c736bd341291
+ng Zr 0.05 ERR
+ng Zr 0.1 6 18d5c736bd341291
+ng Zr 0.25 4 19e59969ade02d31
+ng Zr 0.5 3 47b8eff09d29fd21
+ng Zr 0.75 3 47b8eff09d29fd21
+ng Zr 1.0 3 47b8eff09d29fd21
+ng Zr 1.3 2 04bdeda211423d1a
+ng Zr 1.6 2 04bdeda211423d1a
+ng Zr 2.0 2 04bdeda211423d1a
+ng Zr 3.0 2 04bdeda211423d1a
+ng Zr 5.0 1 167208020c9bc708
+ng Nb 0.0 6 b858f37f1e48149f
+ng Nb -1.0 6 b858f37f1e48149f
+ng Nb 0.05 ERR
+ng Nb 0.1 6 b858f37f1e48149f
+ng Nb 0.25 4 e1d69f08920b0035
+ng Nb 0.5 3 373dcc6d3df27501
+ng Nb 0.75 3 373dcc6d3df27501
+ng Nb 1.0 3 373dcc6d3df27501
+ng Nb 1.3 2 0e6112e41b1f6008
+ng Nb 1.6 2 0e6112e41b1f6008
+ng Nb 2.0 2 0e6112e41b1f6008
+ng Nb 3.0 2 0e6112e41b1f6008
+ng Nb 5.0 1 beccf8bb2d8a0349
+ng Mo 0.0 6 8533f0b31f4456aa
+ng Mo -1.0 6 8533f0b31f4456aa
+ng Mo 0.05 ERR
+ng Mo 0.1 6 8533f0b31f4456aa
+ng Mo 0.25 4 c0582789fcca3460
+ng Mo 0.5 3 d9ca4132f36dbe26
+ng Mo 0.75 3 d9ca4132f36dbe26
+ng Mo 1.0 3 d9ca4132f36dbe26
+ng Mo 1.3 2 2e6659ab194117f2
+ng Mo 1.6 2 2e6659ab194117f2
+ng Mo 2.0 2 2e6659ab194117f2
+ng Mo 3.0 2 2e6659ab194117f2
+ng Mo 5.0 1 a38eb8ec6e13b254
+ng Tc 0.0 6 5f7da356dc1a2072
+ng Tc -1.0 6 5f7da356dc1a2072
+ng Tc 0.05 ERR
+ng Tc 0.1 6 5f7da356dc1a2072
+ng Tc 0.25 4 184d663338863952
+ng Tc 0.5 3 47d17398e487b2bf
+ng Tc 0.75 3 47d17398e487b2bf
+ng Tc 1.0 3 47d17398e487b2bf
+ng Tc 1.3 2 0124d9456a5151f2
+ng Tc 1.6 2 0124d9456a5151f2
+ng Tc 2.0 2 0124d9456a5151f2
+ng Tc 3.0 2 0124d9456a5151f2
+ng Tc 5.0 1 d67891675a225ad2
+ng Ru 0.0 6 86e318bf96f5665e
+ng Ru -1.0 6 86e318bf96f5665e
+ng Ru 0.05 ERR
+ng Ru 0.1 6 86e318bf96f5665e
+ng Ru 0.25 4 d09b6ae3e0db5bb5
+ng Ru 0.5 3 62a3a85cbe46e5d9
+ng Ru 0.75 3 62a3a85cbe46e5d9
+ng Ru 1.0 2 4ee70cfbc038fc9c
+ng Ru 1.3 2 4ee70cfbc038fc9c
+ng Ru 1.6 2 4ee70cfbc038fc9c
+ng Ru 2.0 2 4ee70cfbc038fc9c
+ng Ru 3.0 1 79156746bcecf1f0
+ng Ru 5.0 1 79156746bcecf1f0
+ng Rh 0.0 6 c743d7a9bc4b3d17
+ng Rh -1.0 6 c743d7a9bc4b3d17
+ng Rh 0.05 ERR
+ng Rh 0.1 6 c743d7a9bc4b3d17
+ng Rh 0.25 4 9d3df07c2dd4fad3
+ng Rh 0.5 3 e94b239f17bb2569
+ng Rh 0.75 3 e94b239f17bb2569
+ng Rh 1.0 2 9418e9f0386c024d
+ng Rh 1.3 2 9418e9f0386c024d
+ng Rh 1.6 2 9418e9f0386c024d
+ng Rh 2.0 2 9418e9f0386c024d
+ng Rh 3.0 1 a3961547722326d5
+ng Rh 5.0 1 a3961547722326d5
+ng Pd 0.0 6 2e8f8f79c4505453
+ng Pd -1.0 6 2e8f8f79c4505453
+ng Pd 0.05 ERR
+ng Pd 0.1 6 2e8f8f79c4505453
+ng Pd 0.25 4 f7b2cbdd72cd6024
+ng Pd 0.5 3 6ca6e239b7b67286
+ng Pd 0.75 3 6ca6e239b7b67286
+ng Pd 1.0 2 fa59629df9af65df
+ng Pd 1.3 2 fa59629df9af65df
+ng Pd 1.6 2 fa59629df9af65df
+ng Pd 2.0 2 fa59629df9af65df
+ng Pd 3.0 1 950399521956ba71
+ng Pd 5.0 1 950399521956ba71
+ng Ag 0.0 6 daf3ff6ab02561fa
+ng Ag -1.0 6 daf3ff6ab02561fa
+ng Ag 0.05 ERR
+ng Ag 0.1 6 daf3ff6ab02561fa
+ng Ag 0.25 4 d114c28d7533d0a0
+ng Ag 0.5 3 6775a9cfd8c55075
+ng Ag 0.75 3 6775a9cfd8c55075
+ng Ag 1.0 2 93214ea0f41db5a8
+ng Ag 1.3 2 93214ea0f41db5a8
+ng Ag 1.6 2 93214ea0f41db5a8
+ng Ag 2.0 2 93214ea0f41db5a8
+ng Ag 3.0 1 7f07e7b6fbf3d2b6
+ng Ag 5.0 1 7f07e7b6fbf3d2b6
+ng Cd 0.0 6 4960303f29a43108
+ng Cd -1.0 6 4960303f29a43108
+ng Cd 0.05 ERR
+ng Cd 0.1 5 25cb481f58a61ba4
+ng Cd 0.25 4 9ff06d800a574fc5
+ng Cd 0.5 3 198ac87f804043eb
+ng Cd 0.75 3 198ac87f804043eb
+ng Cd 1.0 2 a1f00ebb70dfce70
+ng Cd 1.3 2 a1f00ebb70dfce70
+ng Cd 1.6 2 a1f00ebb70dfce70
+ng Cd 2.0 2 a1f00ebb70dfce70
+ng Cd 3.0 1 e58b7255b6be80ee
+ng Cd 5.0 1 e58b7255b6be80ee
+ng In 0.0 6 e88eb9415bc557b5
+ng In -1.0 6 e88eb9415bc557b5
+ng In 0.05 ERR
+ng In 0.1 4 3d863e5cc04882f7
+ng In 0.25 4 3d863e5cc04882f7
+ng In 0.5 3 6ce4da922cffffea
+ng In 0.75 3 6ce4da922cffffea
+ng In 1.0 3 6ce4da922cffffea
+ng In 1.3 2 a094ea9a19687233
+ng In 1.6 2 a094ea9a19687233
+ng In 2.0 2 a094ea9a19687233
+ng In 3.0 1 61285d046a64a592
+ng In 5.0 1 61285d046a64a592
+ng Sn 0.0 6 dd50b6d5d04258b0
+ng Sn -1.0 6 dd50b6d5d04258b0
+ng Sn 0.05 ERR
+ng Sn 0.1 5 9dd3cb73c0f8a829
+ng Sn 0.25 4 9a95b4d7ad5782de
+ng Sn 0.5 3 60c44625b9816abe
+ng Sn 0.75 3 60c44625b9816abe
+ng Sn 1.0 3 60c44625b9816abe
+ng Sn 1.3 2 9ab55854c85cbe61
+ng Sn 1.6 2 9ab55854c85cbe61
+ng Sn 2.0 2 9ab55854c85cbe61
+ng Sn 3.0 2 9ab55854c85cbe61
+ng Sn 5.0 1 bac1d42d133d94d0
+ng Sb 0.0 6 6f1822fd9875953d
+ng Sb -1.0 6 6f1822fd9875953d
+ng Sb 0.05 ERR
+ng Sb 0.1 5 2d6b2fbe37c920d5
+ng Sb 0.25 4 f97b0dc32da690c1
+ng Sb 0.5 3 f094771dad4788aa
+ng Sb 0.75 3 f094771dad4788aa
+ng Sb 1.0 2 0e9c01243b613449
+ng Sb 1.3 2 0e9c01243b613449
+ng Sb 1.6 2 0e9c01243b613449
+ng Sb 2.0 2 0e9c01243b613449
+ng Sb 3.0 2 0e9c01243b613449
+ng Sb 5.0 1 24cab31431e564c6
+ng Te 0.0 6 b817e824d2bbf3c3
+ng Te -1.0 6 b817e824d2bbf3c3
+ng Te 0.05 ERR
+ng Te 0.1 5 87c56a7c2e72dcb8
+ng Te 0.25 4 164dd8a3d8cdc727
+ng Te 0.5 3 bcee58a9a9391a1a
+ng Te 0.75 3 bcee58a9a9391a1a
+ng Te 1.0 2 c679bfd89b26c74e
+ng Te 1.3 2 c679bfd89b26c74e
+ng Te 1.6 2 c679bfd89b26c74e
+ng Te 2.0 2 c679bfd89b26c74e
+ng Te 3.0 1 8f5940a61995125b
+ng Te 5.0 1 8f5940a61995125b
+ng I 0.0 6 4ce2d2311e179bb3
+ng I -1.0 6 4ce2d2311e179bb3
+ng I 0.05 ERR
+ng I 0.1 5 433ded9379cb04b9
+ng I 0.25 4 1f27045493bc6c71
+ng I 0.5 3 7ae80d8f3bc1a825
+ng I 0.75 3 7ae80d8f3bc1a825
+ng I 1.0 2 b82fc33c0a21c785
+ng I 1.3 2 b82fc33c0a21c785
+ng I 1.6 2 b82fc33c0a21c785
+ng I 2.0 2 b82fc33c0a21c785
+ng I 3.0 1 1886c5e95f6107e5
+ng I 5.0 1 1886c5e95f6107e5
+ng Xe 0.0 6 68b5ac8f3b1b0d60
+ng Xe -1.0 6 68b5ac8f3b1b0d60
+ng Xe 0.05 ERR
+ng Xe 0.1 5 34478dd0c32a435a
+ng Xe 0.25 4 426847da806fee08
+ng Xe 0.5 3 374c18b6bc3937d5
+ng Xe 0.75 3 374c18b6bc3937d5
+ng Xe 1.0 2 c980ebe53987047f
+ng Xe 1.3 2 c980ebe53987047f
+ng Xe 1.6 2 c980ebe53987047f
+ng Xe 2.0 2 c980ebe53987047f
+ng Xe 3.0 1 94a9e19680c9bbd4
+ng Xe 5.0 1 94a9e19680c9bbd4
+ng Cs 0.0 6 d5e3aa185427bd10
+ng Cs -1.0 6 d5e3aa185427bd10
+ng Cs 0.05 ERR
+ng Cs 0.1 5 df3edae63c239e80
+ng Cs 0.25 4 f614424c4da6b763
+ng Cs 0.5 3 39cb0905937d3768
+ng Cs 0.75 3 39cb0905937d3768
+ng Cs 1.0 2 1841e9c6810832d3
+ng Cs 1.3 2 1841e9c6810832d3
+ng Cs 1.6 2 1841e9c6810832d3
+ng Cs 2.0 2 1841e9c6810832d3
+ng Cs 3.0 2 1841e9c6810832d3
+ng Cs 5.0 1 a9fa22567386adae
+ng Ba 0.0 6 ebf910f9f23c7d74
+ng Ba -1.0 6 ebf910f9f23c7d74
+ng Ba 0.05 ERR
+ng Ba 0.1 6 ebf910f9f23c7d74
+ng Ba 0.25 4 abd0c8bfd54faca8
+ng Ba 0.5 4 abd0c8bfd54faca8
+ng Ba 0.75 3 f434d651f57708e0
+ng Ba 1.0 3 f434d651f57708e0
+ng Ba 1.3 2 44f0e30ac9f878a8
+ng Ba 1.6 2 44f0e30ac9f878a8
+ng Ba 2.0 2 44f0e30ac9f878a8
+ng Ba 3.0 2 44f0e30ac9f878a8
+ng Ba 5.0 1 d822bde132592d30
+ng La 0.0 6 6fe610a338947248
+ng La -1.0 6 6fe610a338947248
+ng La 0.05 ERR
+ng La 0.1 6 6fe610a338947248
+ng La 0.25 4 3a40541245a82b6b
+ng La 0.5 4 3a40541245a82b6b
+ng La 0.75 3 0458e68c9af620b2
+ng La 1.0 3 0458e68c9af620b2
+ng La 1.3 2 7d88e0a05eade3e9
+ng La 1.6 2 7d88e0a05eade3e9
+ng La 2.0 2 7d88e0a05eade3e9
+ng La 3.0 2 7d88e0a05eade3e9
+ng La 5.0 1 95cd114d96973872
+ng Ce 0.0 6 5f1857e85c9011fc
+ng Ce -1.0 6 5f1857e85c9011fc
+ng Ce 0.05 ERR
+ng Ce 0.1 6 5f1857e85c9011fc
+ng Ce 0.25 4 ed16acff2b37a4d3
+ng Ce 0.5 4 ed16acff2b37a4d3
+ng Ce 0.75 3 f2c47c840920fe72
+ng Ce 1.0 3 f2c47c840920fe72
+ng Ce 1.3 2 0bcd88dc1b2d0b33
+ng Ce 1.6 2 0bcd88dc1b2d0b33
+ng Ce 2.0 2 0bcd88dc1b2d0b33
+ng Ce 3.0 2 0bcd88dc1b2d0b33
+ng Ce 5.0 1 c85d33a9153c89ac
+ng Pr 0.0 6 f08b5ce4a14dd46c
+ng Pr -1.0 6 f08b5ce4a14dd46c
+ng Pr 0.05 ERR
+ng Pr 0.1 6 f08b5ce4a14dd46c
+ng Pr 0.25 4 1a20cfdeea878e58
+ng Pr 0.5 4 1a20cfdeea878e58
+ng Pr 0.75 3 aafdd5dcef9938ae
+ng Pr 1.0 3 aafdd5dcef9938ae
+ng Pr 1.3 2 87a6fa2730d2ec4d
+ng Pr 1.6 2 87a6fa2730d2ec4d
+ng Pr 2.0 2 87a6fa2730d2ec4d
+ng Pr 3.0 2 87a6fa2730d2ec4d
+ng Pr 5.0 1 7ecc1847d0191e33
+ng Nd 0.0 6 a92fd57ccf15b303
+ng Nd -1.0 6 a92fd57ccf15b303
+ng Nd 0.05 ERR
+ng Nd 0.1 6 a92fd57ccf15b303
+ng Nd 0.25 4 0da7e47e10221ecc
+ng Nd 0.5 4 0da7e47e10221ecc
+ng Nd 0.75 3 3e29c8ad817d6385
+ng Nd 1.0 3 3e29c8ad817d6385
+ng Nd 1.3 2 83974991abb147b1
+ng Nd 1.6 2 83974991abb147b1
+ng Nd 2.0 2 83974991abb147b1
+ng Nd 3.0 2 83974991abb147b1
+ng Nd 5.0 1 69d8f9b7550758f0
+ng Pm 0.0 6 863d116fcd1e53cd
+ng Pm -1.0 6 863d116fcd1e53cd
+ng Pm 0.05 ERR
+ng Pm 0.1 6 863d116fcd1e53cd
+ng Pm 0.25 4 61a878674a7b1078
+ng Pm 0.5 4 61a878674a7b1078
+ng Pm 0.75 3 3c5ffdb622407fbe
+ng Pm 1.0 3 3c5ffdb622407fbe
+ng Pm 1.3 2 f7bd36f90a6495e7
+ng Pm 1.6 2 f7bd36f90a6495e7
+ng Pm 2.0 2 f7bd36f90a6495e7
+ng Pm 3.0 2 f7bd36f90a6495e7
+ng Pm 5.0 1 29459b5537004e81
+ng Sm 0.0 6 ac4655015611a1cc
+ng Sm -1.0 6 ac4655015611a1cc
+ng Sm 0.05 ERR
+ng Sm 0.1 6 ac4655015611a1cc
+ng Sm 0.25 4 44665ac8ae47b755
+ng Sm 0.5 4 44665ac8ae47b755
+ng Sm 0.75 3 1a88b929ff9834d8
+ng Sm 1.0 3 1a88b929ff9834d8
+ng Sm 1.3 2 a056dcc30f1546fc
+ng Sm 1.6 2 a056dcc30f1546fc
+ng Sm 2.0 2 a056dcc30f1546fc
+ng Sm 3.0 2 a056dcc30f1546fc
+ng Sm 5.0 1 7821894d981a206d
+ng Eu 0.0 6 295eef64c468dcac
+ng Eu -1.0 6 295eef64c468dcac
+ng Eu 0.05 ERR
+ng Eu 0.1 6 295eef64c468dcac
+ng Eu 0.25 4 9eacb65381f3d8b0
+ng Eu 0.5 4 9eacb65381f3d8b0
+ng Eu 0.75 3 68ecd3bbc55e26c7
+ng Eu 1.0 3 68ecd3bbc55e26c7
+ng Eu 1.3 2 11ad059f8750a0e0
+ng Eu 1.6 2 11ad059f8750a0e0
+ng Eu 2.0 2 11ad059f8750a0e0
+ng Eu 3.0 2 11ad059f8750a0e0
+ng Eu 5.0 1 0a14e5386d98150a
+ng Gd 0.0 6 6388788e1518fa78
+ng Gd -1.0 6 6388788e1518fa78
+ng Gd 0.05 ERR
+ng Gd 0.1 6 6388788e1518fa78
+ng Gd 0.25 4 ea3342cf6888bfd6
+ng Gd 0.5 4 ea3342cf6888bfd6
+ng Gd 0.75 3 8d10856e38688d42
+ng Gd 1.0 3 8d10856e38688d42
+ng Gd 1.3 2 5cf2690b473e5dc8
+ng Gd 1.6 2 5cf2690b473e5dc8
+ng Gd 2.0 2 5cf2690b473e5dc8
+ng Gd 3.0 2 5cf2690b473e5dc8
+ng Gd 5.0 1 312a2f875521d42b
+ng Tb 0.0 6 33d2ee77c24aa1c4
+ng Tb -1.0 6 33d2ee77c24aa1c4
+ng Tb 0.05 ERR
+ng Tb 0.1 6 33d2ee77c24aa1c4
+ng Tb 0.25 4 4fe84da551fb4544
+ng Tb 0.5 4 4fe84da551fb4544
+ng Tb 0.75 3 0bbe2e7e8c1534b0
+ng Tb 1.0 3 0bbe2e7e8c1534b0
+ng Tb 1.3 2 e3e10999a1a2cddc
+ng Tb 1.6 2 e3e10999a1a2cddc
+ng Tb 2.0 2 e3e10999a1a2cddc
+ng Tb 3.0 2 e3e10999a1a2cddc
+ng Tb 5.0 1 dd3bfcb60463774e
+ng Dy 0.0 6 898a1835feac9fa5
+ng Dy -1.0 6 898a1835feac9fa5
+ng Dy 0.05 ERR
+ng Dy 0.1 6 898a1835feac9fa5
+ng Dy 0.25 4 aa589c730284c834
+ng Dy 0.5 4 aa589c730284c834
+ng Dy 0.75 3 b846ed90b17336e1
+ng Dy 1.0 3 b846ed90b17336e1
+ng Dy 1.3 2 1bc9240147f4e40f
+ng Dy 1.6 2 1bc9240147f4e40f
+ng Dy 2.0 2 1bc9240147f4e40f
+ng Dy 3.0 2 1bc9240147f4e40f
+ng Dy 5.0 1 94a603a33cc75842
+ng Ho 0.0 6 fd1601b79b852919
+ng Ho -1.0 6 fd1601b79b852919
+ng Ho 0.05 ERR
+ng Ho 0.1 6 fd1601b79b852919
+ng Ho 0.25 4 39ee07f290d1644b
+ng Ho 0.5 3 a66e6649c5eb92f3
+ng Ho 0.75 3 a66e6649c5eb92f3
+ng Ho 1.0 3 a66e6649c5eb92f3
+ng Ho 1.3 2 3ef28c93b253f678
+ng Ho 1.6 2 3ef28c93b253f678
+ng Ho 2.0 2 3ef28c93b253f678
+ng Ho 3.0 2 3ef28c93b253f678
+ng Ho 5.0 1 72266e14105b67a0
+ng Er 0.0 6 d9e4a84699ceefc7
+ng Er -1.0 6 d9e4a84699ceefc7
+ng Er 0.05 ERR
+ng Er 0.1 6 d9e4a84699ceefc7
+ng Er 0.25 4 21bafc092929e679
+ng Er 0.5 3 78590660e24d7807
+ng Er 0.75 3 78590660e24d7807
+ng Er 1.0 2 ebca4196e447e845
+ng Er 1.3 2 ebca4196e447e845
+ng Er 1.6 2 ebca4196e447e845
+ng Er 2.0 2 ebca4196e447e845
+ng Er 3.0 1 31c041ee17f184b6
+ng Er 5.0 1 31c041ee17f184b6
+ng Tm 0.0 6 0fb427ee7dd696b3
+ng Tm -1.0 6 0fb427ee7dd696b3
+ng Tm 0.05 ERR
+ng Tm 0.1 6 0fb427ee7dd696b3
+ng Tm 0.25 4 299ee10de62516a7
+ng Tm 0.5 3 f40675e6a2e582c1
+ng Tm 0.75 3 f40675e6a2e582c1
+ng Tm 1.0 2 970fec2404e674e8
+ng Tm 1.3 2 970fec2404e674e8
+ng Tm 1.6 2 970fec2404e674e8
+ng Tm 2.0 2 970fec2404e674e8
+ng Tm 3.0 1 aa9166c43f8deac8
+ng Tm 5.0 1 aa9166c43f8deac8
+ng Yb 0.0 6 9c2afc7d0ccb6097
+ng Yb -1.0 6 9c2afc7d0ccb6097
+ng Yb 0.05 ERR
+ng Yb 0.1 6 9c2afc7d0ccb6097
+ng Yb 0.25 4 f70e7a6b015f68f7
+ng Yb 0.5 3 5ce17773f7a67883
+ng Yb 0.75 3 5ce17773f7a67883
+ng Yb 1.0 2 4ade50160bedd38e
+ng Yb 1.3 2 4ade50160bedd38e
+ng Yb 1.6 2 4ade50160bedd38e
+ng Yb 2.0 2 4ade50160bedd38e
+ng Yb 3.0 1 ffcf78229d74c911
+ng Yb 5.0 1 ffcf78229d74c911
+ng Lu 0.0 6 3e0ec7653c26051e
+ng Lu -1.0 6 3e0ec7653c26051e
+ng Lu 0.05 ERR
+ng Lu 0.1 6 3e0ec7653c26051e
+ng Lu 0.25 4 7f00bed55b91a9f5
+ng Lu 0.5 3 82ea1ecea27a48ba
+ng Lu 0.75 3 82ea1ecea27a48ba
+ng Lu 1.0 2 a0005f20b6c204ea
+ng Lu 1.3 2 a0005f20b6c204ea
+ng Lu 1.6 2 a0005f20b6c204ea
+ng Lu 2.0 2 a0005f20b6c204ea
+ng Lu 3.0 1 64b3f4adf5b7f94a
+ng Lu 5.0 1 64b3f4adf5b7f94a
+ng Hf 0.0 6 b84cbe89a1d138e0
+ng Hf -1.0 6 b84cbe89a1d138e0
+ng Hf 0.05 ERR
+ng Hf 0.1 6 b84cbe89a1d138e0
+ng Hf 0.25 4 7658fe5b4ba65e12
+ng Hf 0.5 3 2e5a6b7396bb45e0
+ng Hf 0.75 3 2e5a6b7396bb45e0
+ng Hf 1.0 2 9589820da93c60dd
+ng Hf 1.3 2 9589820da93c60dd
+ng Hf 1.6 2 9589820da93c60dd
+ng Hf 2.0 2 9589820da93c60dd
+ng Hf 3.0 1 4ab83142d42f6552
+ng Hf 5.0 1 4ab83142d42f6552
+ng Ta 0.0 6 1a90c84a420f7a7d
+ng Ta -1.0 6 1a90c84a420f7a7d
+ng Ta 0.05 ERR
+ng Ta 0.1 6 1a90c84a420f7a7d
+ng Ta 0.25 4 bd8ef74f1223601c
+ng Ta 0.5 3 fb3af1ffef185396
+ng Ta 0.75 3 fb3af1ffef185396
+ng Ta 1.0 2 7e57d0790f499c13
+ng Ta 1.3 2 7e57d0790f499c13
+ng Ta 1.6 2 7e57d0790f499c13
+ng Ta 2.0 2 7e57d0790f499c13
+ng Ta 3.0 1 cf3da86e54c6d51b
+ng Ta 5.0 1 cf3da86e54c6d51b
+ng W 0.0 6 567be854cf0f294a
+ng W -1.0 6 567be854cf0f294a
+ng W 0.05 ERR
+ng W 0.1 6 567be854cf0f294a
+ng W 0.25 4 7bf1c2877dbdc0b0
+ng W 0.5 3 0c20f24d6f379f55
+ng W 0.75 3 0c20f24d6f379f55
+ng W 1.0 2 bfc97ae877f95e9c
+ng W 1.3 2 bfc97ae877f95e9c
+ng W 1.6 2 bfc97ae877f95e9c
+ng W 2.0 2 bfc97ae877f95e9c
+ng W 3.0 1 565d058e507aac4a
+ng W 5.0 1 565d058e507aac4a
+ng Re 0.0 6 bf78ed93c8a7f928
+ng Re -1.0 6 bf78ed93c8a7f928
+ng Re 0.05 ERR
+ng Re 0.1 6 bf78ed93c8a7f928
+ng Re 0.25 4 a8c351cb3c59f3d5
+ng Re 0.5 3 07aaadfc98e2b85b
+ng Re 0.75 3 07aaadfc98e2b85b
+ng Re 1.0 2 727adb5ac0119207
+ng Re 1.3 2 727adb5ac0119207
+ng Re 1.6 2 727adb5ac0119207
+ng Re 2.0 2 727adb5ac0119207
+ng Re 3.0 1 313587eabe544b71
+ng Re 5.0 1 313587eabe544b71
+ng Os 0.0 6 7d6b5fbc3ae6d5c9
+ng Os -1.0 6 7d6b5fbc3ae6d5c9
+ng Os 0.05 ERR
+ng Os 0.1 6 7d6b5fbc3ae6d5c9
+ng Os 0.25 4 5d440dab37e33e3e
+ng Os 0.5 3 f4e2cac519ed09d2
+ng Os 0.75 3 f4e2cac519ed09d2
+ng Os 1.0 2 5a1141a923377524
+ng Os 1.3 2 5a1141a923377524
+ng Os 1.6 2 5a1141a923377524
+ng Os 2.0 2 5a1141a923377524
+ng Os 3.0 1 eb716f94016a16c1
+ng Os 5.0 1 eb716f94016a16c1
+ng Ir 0.0 6 561adb2dc6cd5ae6
+ng Ir -1.0 6 561adb2dc6cd5ae6
+ng Ir 0.05 ERR
+ng Ir 0.1 6 561adb2dc6cd5ae6
+ng Ir 0.25 4 84791a3d41e3eba6
+ng Ir 0.5 3 7d2ca29d659e74b6
+ng Ir 0.75 3 7d2ca29d659e74b6
+ng Ir 1.0 2 63d0abfef91bc352
+ng Ir 1.3 2 63d0abfef91bc352
+ng Ir 1.6 2 63d0abfef91bc352
+ng Ir 2.0 2 63d0abfef91bc352
+ng Ir 3.0 1 37550be234a727ec
+ng Ir 5.0 1 37550be234a727ec
+ng Pt 0.0 6 7e76ed08157271f4
+ng Pt -1.0 6 7e76ed08157271f4
+ng Pt 0.05 ERR
+ng Pt 0.1 6 7e76ed08157271f4
+ng Pt 0.25 4 665f6e5e32bdaab4
+ng Pt 0.5 3 9331cdf7a88b9ee5
+ng Pt 0.75 3 9331cdf7a88b9ee5
+ng Pt 1.0 2 8970af3c84ad7de9
+ng Pt 1.3 2 8970af3c84ad7de9
+ng Pt 1.6 2 8970af3c84ad7de9
+ng Pt 2.0 2 8970af3c84ad7de9
+ng Pt 3.0 1 23da4c603927e2ed
+ng Pt 5.0 1 23da4c603927e2ed
+ng Au 0.0 6 c8a9ab2c22e3c2f9
+ng Au -1.0 6 c8a9ab2c22e3c2f9
+ng Au 0.05 ERR
+ng Au 0.1 6 c8a9ab2c22e3c2f9
+ng Au 0.25 4 ea057b89ff626904
+ng Au 0.5 3 f98faad9ad3b1627
+ng Au 0.75 2 108bb029b63264a6
+ng Au 1.0 2 108bb029b63264a6
+ng Au 1.3 2 108bb029b63264a6
+ng Au 1.6 2 108bb029b63264a6
+ng Au 2.0 2 108bb029b63264a6
+ng Au 3.0 1 0d90a61407b1ed24
+ng Au 5.0 1 0d90a61407b1ed24
+ng Hg 0.0 6 9427279d65c89c8e
+ng Hg -1.0 6 9427279d65c89c8e
+ng Hg 0.05 ERR
+ng Hg 0.1 6 9427279d65c89c8e
+ng Hg 0.25 4 bb7147d23571209a
+ng Hg 0.5 3 53e148b43dfcf0cd
+ng Hg 0.75 3 53e148b43dfcf0cd
+ng Hg 1.0 2 f5ae713d1f793fa0
+ng Hg 1.3 2 f5ae713d1f793fa0
+ng Hg 1.6 2 f5ae713d1f793fa0
+ng Hg 2.0 2 f5ae713d1f793fa0
+ng Hg 3.0 1 804787691b6928ca
+ng Hg 5.0 1 804787691b6928ca
+ng Tl 0.0 6 e69280e554def697
+ng Tl -1.0 6 e69280e554def697
+ng Tl 0.05 ERR
+ng Tl 0.1 6 e69280e554def697
+ng Tl 0.25 4 3d658c587dde73eb
+ng Tl 0.5 3 f9e1efa725a24f6a
+ng Tl 0.75 3 f9e1efa725a24f6a
+ng Tl 1.0 2 104c4953092049c2
+ng Tl 1.3 2 104c4953092049c2
+ng Tl 1.6 2 104c4953092049c2
+ng Tl 2.0 2 104c4953092049c2
+ng Tl 3.0 1 62954b39d059c9a3
+ng Tl 5.0 1 62954b39d059c9a3
+ng Pb 0.0 6 fbab4c4d6beaf14d
+ng Pb -1.0 6 fbab4c4d6beaf14d
+ng Pb 0.05 ERR
+ng Pb 0.1 6 fbab4c4d6beaf14d
+ng Pb 0.25 4 b2682a30a2a53d1e
+ng Pb 0.5 3 68242e5659c0eeb9
+ng Pb 0.75 3 68242e5659c0eeb9
+ng Pb 1.0 2 8cf7929c5f4e862a
+ng Pb 1.3 2 8cf7929c5f4e862a
+ng Pb 1.6 2 8cf7929c5f4e862a
+ng Pb 2.0 2 8cf7929c5f4e862a
+ng Pb 3.0 1 a8a4bc6189c5b28d
+ng Pb 5.0 1 a8a4bc6189c5b28d
+ng Bi 0.0 6 08188ee96f9a2297
+ng Bi -1.0 6 08188ee96f9a2297
+ng Bi 0.05 ERR
+ng Bi 0.1 6 08188ee96f9a2297
+ng Bi 0.25 4 2f01087e7730b961
+ng Bi 0.5 3 b6cd02f330175a25
+ng Bi 0.75 3 b6cd02f330175a25
+ng Bi 1.0 2 319dfa0a609b2719
+ng Bi 1.3 2 319dfa0a609b2719
+ng Bi 1.6 2 319dfa0a609b2719
+ng Bi 2.0 2 319dfa0a609b2719
+ng Bi 3.0 1 8f2149a63a0fc629
+ng Bi 5.0 1 8f2149a63a0fc629
+ng Po 0.0 6 0d85b08011f85307
+ng Po -1.0 6 0d85b08011f85307
+ng Po 0.05 ERR
+ng Po 0.1 6 0d85b08011f85307
+ng Po 0.25 4 1f8fe442b3ae96d3
+ng Po 0.5 3 fcbcabfab34f5067
+ng Po 0.75 3 fcbcabfab34f5067
+ng Po 1.0 2 5cb639e6a1d39dd5
+ng Po 1.3 2 5cb639e6a1d39dd5
+ng Po 1.6 2 5cb639e6a1d39dd5
+ng Po 2.0 2 5cb639e6a1d39dd5
+ng Po 3.0 1 0747d9282433d3e8
+ng Po 5.0 1 0747d9282433d3e8
+ng At 0.0 6 4bc303474c3785f0
+ng At -1.0 6 4bc303474c3785f0
+ng At 0.05 ERR
+ng At 0.1 6 4bc303474c3785f0
+ng At 0.25 4 24a4fb162e76a237
+ng At 0.5 3 303cdf31937538a2
+ng At 0.75 3 303cdf31937538a2
+ng At 1.0 2 48d74b02b007d5f5
+ng At 1.3 2 48d74b02b007d5f5
+ng At 1.6 2 48d74b02b007d5f5
+ng At 2.0 2 48d74b02b007d5f5
+ng At 3.0 1 05a19628d751e1ed
+ng At 5.0 1 05a19628d751e1ed
+ng Rn 0.0 6 d930ea62970d2c9c
+ng Rn -1.0 6 d930ea62970d2c9c
+ng Rn 0.05 ERR
+ng Rn 0.1 6 d930ea62970d2c9c
+ng Rn 0.25 4 416d94694d628577
+ng Rn 0.5 3 5441680f5263d671
+ng Rn 0.75 3 5441680f5263d671
+ng Rn 1.0 2 1d9f17cd9a2e0052
+ng Rn 1.3 2 1d9f17cd9a2e0052
+ng Rn 1.6 2 1d9f17cd9a2e0052
+ng Rn 2.0 2 1d9f17cd9a2e0052
+ng Rn 3.0 1 d4d29e9c7df8af85
+ng Rn 5.0 1 d4d29e9c7df8af85
+ng Fr 0.0 6 c62beb46a7592a19
+ng Fr -1.0 6 c62beb46a7592a19
+ng Fr 0.05 ERR
+ng Fr 0.1 5 bfd52234f3e38111
+ng Fr 0.25 4 e8d4c29d2068162f
+ng Fr 0.5 3 3ad9e5bd4e51aa32
+ng Fr 0.75 3 3ad9e5bd4e51aa32
+ng Fr 1.0 2 9930919c3a2f7bbe
+ng Fr 1.3 2 9930919c3a2f7bbe
+ng Fr 1.6 2 9930919c3a2f7bbe
+ng Fr 2.0 2 9930919c3a2f7bbe
+ng Fr 3.0 1 cd5d2930118032c0
+ng Fr 5.0 1 cd5d2930118032c0
+ng Ra 0.0 6 30c9612b0e43deb8
+ng Ra -1.0 6 30c9612b0e43deb8
+ng Ra 0.05 ERR
+ng Ra 0.1 5 2c6ba2e7e64623ab
+ng Ra 0.25 4 88778313afaa8865
+ng Ra 0.5 3 1edf26fcbc536d35
+ng Ra 0.75 3 1edf26fcbc536d35
+ng Ra 1.0 2 34ef0dcc842c3607
+ng Ra 1.3 2 34ef0dcc842c3607
+ng Ra 1.6 2 34ef0dcc842c3607
+ng Ra 2.0 2 34ef0dcc842c3607
+ng Ra 3.0 2 34ef0dcc842c3607
+ng Ra 5.0 1 0e65636d83996e9f
+ng Ac 0.0 6 a0e3e6270c893ca2
+ng Ac -1.0 6 a0e3e6270c893ca2
+ng Ac 0.05 ERR
+ng Ac 0.1 6 a0e3e6270c893ca2
+ng Ac 0.25 5 4baa300827c207ed
+ng Ac 0.5 3 f5956d3a35fbd685
+ng Ac 0.75 3 f5956d3a35fbd685
+ng Ac 1.0 2 67397848e3cbdb3e
+ng Ac 1.3 2 67397848e3cbdb3e
+ng Ac 1.6 2 67397848e3cbdb3e
+ng Ac 2.0 2 67397848e3cbdb3e
+ng Ac 3.0 2 67397848e3cbdb3e
+ng Ac 5.0 1 9a3e263ecf5549d9
+ng Th 0.0 6 3e454344aa8f3280
+ng Th -1.0 6 3e454344aa8f3280
+ng Th 0.05 ERR
+ng Th 0.1 6 3e454344aa8f3280
+ng Th 0.25 5 b621f6ca00f10f3e
+ng Th 0.5 3 e62322532a00ef9e
+ng Th 0.75 3 e62322532a00ef9e
+ng Th 1.0 2 c94cdb685113e7bb
+ng Th 1.3 2 c94cdb685113e7bb
+ng Th 1.6 2 c94cdb685113e7bb
+ng Th 2.0 2 c94cdb685113e7bb
+ng Th 3.0 2 c94cdb685113e7bb
+ng Th 5.0 1 fa4424414da56811
+ng Pa 0.0 6 dbe3c91cb8e3bd15
+ng Pa -1.0 6 dbe3c91cb8e3bd15
+ng Pa 0.05 ERR
+ng Pa 0.1 6 dbe3c91cb8e3bd15
+ng Pa 0.25 5 0ff7f1e5d4641fc6
+ng Pa 0.5 3 f0e2429dc068b11a
+ng Pa 0.75 3 f0e2429dc068b11a
+ng Pa 1.0 2 9fa4a93b3619de5c
+ng Pa 1.3 2 9fa4a93b3619de5c
+ng Pa 1.6 2 9fa4a93b3619de5c
+ng Pa 2.0 2 9fa4a93b3619de5c
+ng Pa 3.0 2 9fa4a93b3619de5c
+ng Pa 5.0 1 ab9069ee768dd04c
+ng U 0.0 6 4511f6e19e16dfa8
+ng U -1.0 6 4511f6e19e16dfa8
+ng U 0.05 ERR
+ng U 0.1 6 4511f6e19e16dfa8
+ng U 0.25 5 7547012278061d20
+ng U 0.5 3 0417598c03210955
+ng U 0.75 3 0417598c03210955
+ng U 1.0 2 6e288c1b13aee5ca
+ng U 1.3 2 6e288c1b13aee5ca
+ng U 1.6 2 6e288c1b13aee5ca
+ng U 2.0 2 6e288c1b13aee5ca
+ng U 3.0 2 6e288c1b13aee5ca
+ng U 5.0 1 c9bb0602aa6a0360
+ng Np 0.0 6 f44834171a691e73
+ng Np -1.0 6 f44834171a691e73
+ng Np 0.05 ERR
+ng Np 0.1 6 f44834171a691e73
+ng Np 0.25 5 7af74173dc3d8cb0
+ng Np 0.5 3 bac06c0c413f5fc3
+ng Np 0.75 3 bac06c0c413f5fc3
+ng Np 1.0 2 8a6432f6ad3dbd73
+ng Np 1.3 2 8a6432f6ad3dbd73
+ng Np 1.6 2 8a6432f6ad3dbd73
+ng Np 2.0 2 8a6432f6ad3dbd73
+ng Np 3.0 1 25a578824e593078
+ng Np 5.0 1 25a578824e593078
+ng Pu 0.0 6 8fbfd9aefa48c0e8
+ng Pu -1.0 6 8fbfd9aefa48c0e8
+ng Pu 0.05 ERR
+ng Pu 0.1 6 8fbfd9aefa48c0e8
+ng Pu 0.25 5 3eeee03c754a0912
+ng Pu 0.5 3 b93ce8071e66c733
+ng Pu 0.75 3 b93ce8071e66c733
+ng Pu 1.0 2 d4e6992d7228c946
+ng Pu 1.3 2 d4e6992d7228c946
+ng Pu 1.6 2 d4e6992d7228c946
+ng Pu 2.0 2 d4e6992d7228c946
+ng Pu 3.0 1 7febcda0f23b0fda
+ng Pu 5.0 1 7febcda0f23b0fda
+ng Am 0.0 6 c58363ecdcfc75df
+ng Am -1.0 6 c58363ecdcfc75df
+ng Am 0.05 ERR
+ng Am 0.1 6 c58363ecdcfc75df
+ng Am 0.25 5 8b3be7dc541a9488
+ng Am 0.5 3 aeeee5bf8270f9ed
+ng Am 0.75 3 aeeee5bf8270f9ed
+ng Am 1.0 2 1ec5d84cf3560ef7
+ng Am 1.3 2 1ec5d84cf3560ef7
+ng Am 1.6 2 1ec5d84cf3560ef7
+ng Am 2.0 2 1ec5d84cf3560ef7
+ng Am 3.0 1 9507d23cd5cd1423
+ng Am 5.0 1 9507d23cd5cd1423
+ng Cm 0.0 6 cd2a485c267ae746
+ng Cm -1.0 6 cd2a485c267ae746
+ng Cm 0.05 ERR
+ng Cm 0.1 5 17764f1249ed48ea
+ng Cm 0.25 4 03f4845461519b75
+ng Cm 0.5 3 0291cbd02bf19138
+ng Cm 0.75 3 0291cbd02bf19138
+ng Cm 1.0 2 eb94132995349fe7
+ng Cm 1.3 2 eb94132995349fe7
+ng Cm 1.6 2 eb94132995349fe7
+ng Cm 2.0 2 eb94132995349fe7
+ng Cm 3.0 1 d1b9ca9082c7f48c
+ng Cm 5.0 1 d1b9ca9082c7f48c
+ng Bk 0.0 6 3b5a5bc90c78b7fa
+ng Bk -1.0 6 3b5a5bc90c78b7fa
+ng Bk 0.05 ERR
+ng Bk 0.1 6 3b5a5bc90c78b7fa
+ng Bk 0.25 4 ecfe199d81996715
+ng Bk 0.5 3 d9463e83f702e9fc
+ng Bk 0.75 3 d9463e83f702e9fc
+ng Bk 1.0 2 cc962b330fa17a6f
+ng Bk 1.3 2 cc962b330fa17a6f
+ng Bk 1.6 2 cc962b330fa17a6f
+ng Bk 2.0 2 cc962b330fa17a6f
+ng Bk 3.0 1 404c32437e368e92
+ng Bk 5.0 1 404c32437e368e92
+ng Cf 0.0 6 9c8087b0b99c3ee4
+ng Cf -1.0 6 9c8087b0b99c3ee4
+ng Cf 0.05 ERR
+ng Cf 0.1 6 9c8087b0b99c3ee4
+ng Cf 0.25 4 cc451261e7cdd75e
+ng Cf 0.5 3 a92c9643dba5ab4b
+ng Cf 0.75 3 a92c9643dba5ab4b
+ng Cf 1.0 2 4383b36a52df84b3
+ng Cf 1.3 2 4383b36a52df84b3
+ng Cf 1.6 2 4383b36a52df84b3
+ng Cf 2.0 2 4383b36a52df84b3
+ng Cf 3.0 1 7a5da5b25f1127c1
+ng Cf 5.0 1 7a5da5b25f1127c1
+ng H1- 0.0 6 5531ff42b12f2b86
+ng H1- -1.0 6 5531ff42b12f2b86
+ng H1- 0.05 ERR
+ng H1- 0.1 6 5531ff42b12f2b86
+ng H1- 0.25 6 5531ff42b12f2b86
+ng H1- 0.5 5 5d08d561577a4afa
+ng H1- 0.75 4 fcc79f2b222c1b1d
+ng H1- 1.0 3 6b6d0cb3021d48b2
+ng H1- 1.3 3 6b6d0cb3021d48b2
+ng H1- 1.6 3 6b6d0cb3021d48b2
+ng H1- 2.0 3 6b6d0cb3021d48b2
+ng H1- 3.0 2 f0ea83dca0a17cfa
+ng H1- 5.0 2 f0ea83dca0a17cfa
+ng Li1+ 0.0 6 f19fb15751a6122c
+ng Li1+ -1.0 6 f19fb15751a6122c
+ng Li1+ 0.05 ERR
+ng Li1+ 0.1 6 f19fb15751a6122c
+ng Li1+ 0.25 4 c5cd829c2159658f
+ng Li1+ 0.5 2 64b3360a48c83336
+ng Li1+ 0.75 2 64b3360a48c83336
+ng Li1+ 1.0 2 64b3360a48c83336
+ng Li1+ 1.3 1 82470e23e37d3637
+ng Li1+ 1.6 1 82470e23e37d3637
+ng Li1+ 2.0 1 82470e23e37d3637
+ng Li1+ 3.0 1 82470e23e37d3637
+ng Li1+ 5.0 1 82470e23e37d3637
+ng Be2+ 0.0 6 42307b8d9a184dec
+ng Be2+ -1.0 6 42307b8d9a184dec
+ng Be2+ 0.05 ERR
+ng Be2+ 0.1 5 333bde18711e1676
+ng Be2+ 0.25 3 4b73b91ceac7c411
+ng Be2+ 0.5 2 ca0284db506a08db
+ng Be2+ 0.75 2 ca0284db506a08db
+ng Be2+ 1.0 1 c64f09920e270631
+ng Be2+ 1.3 1 c64f09920e270631
+ng Be2+ 1.6 1 c64f09920e270631
+ng Be2+ 2.0 1 c64f09920e270631
+ng Be2+ 3.0 1 c64f09920e270631
+ng Be2+ 5.0 1 c64f09920e270631
+ng Cval 0.0 6 9cc810d4633eeb43
+ng Cval -1.0 6 9cc810d4633eeb43
+ng Cval 0.05 ERR
+ng Cval 0.1 6 9cc810d4633eeb43
+ng Cval 0.25 4 25acd5827e4987c7
+ng Cval 0.5 3 3b59ef662b22cabc
+ng Cval 0.75 3 3b59ef662b22cabc
+ng Cval 1.0 3 3b59ef662b22cabc
+ng Cval 1.3 2 30b75a8bdf58db60
+ng Cval 1.6 2 30b75a8bdf58db60
+ng Cval 2.0 2 30b75a8bdf58db60
+ng Cval 3.0 2 30b75a8bdf58db60
+ng Cval 5.0 1 e50b12b1630d037c
+ng O1- 0.0 6 99495895944a9c11
+ng O1- -1.0 6 99495895944a9c11
+ng O1- 0.05 ERR
+ng O1- 0.1 6 99495895944a9c11
+ng O1- 0.25 4 e319c101adac699f
+ng O1- 0.5 3 9568b85545c53832
+ng O1- 0.75 3 9568b85545c53832
+ng O1- 1.0 3 9568b85545c53832
+ng O1- 1.3 2 744d731716fc808f
+ng O1- 1.6 2 744d731716fc808f
+ng O1- 2.0 2 744d731716fc808f
+ng O1- 3.0 2 744d731716fc808f
+ng O1- 5.0 1 e33200587538805b
+ng O2- 0.0 6 08be76013b4becc2
+ng O2- -1.0 6 08be76013b4becc2
+ng O2- 0.05 ERR
+ng O2- 0.1 6 08be76013b4becc2
+ng O2- 0.25 4 3bd1e5f9d45df08e
+ng O2- 0.5 3 4e89e6451e531727
+ng O2- 0.75 3 4e89e6451e531727
+ng O2- 1.0 3 4e89e6451e531727
+ng O2- 1.3 2 5052467ce9da1033
+ng O2- 1.6 2 5052467ce9da1033
+ng O2- 2.0 2 5052467ce9da1033
+ng O2- 3.0 2 5052467ce9da1033
+ng O2- 5.0 1 78f6d67f516ff403
+ng F1- 0.0 6 24435ae23570c401
+ng F1- -1.0 6 24435ae23570c401
+ng F1- 0.05 ERR
+ng F1- 0.1 6 24435ae23570c401
+ng F1- 0.25 4 6518df13324b0f64
+ng F1- 0.5 3 0c1b6dc2b90a0d8d
+ng F1- 0.75 3 0c1b6dc2b90a0d8d
+ng F1- 1.0 3 0c1b6dc2b90a0d8d
+ng F1- 1.3 2 a6f77707c296fff6
+ng F1- 1.6 2 a6f77707c296fff6
+ng F1- 2.0 2 a6f77707c296fff6
+ng F1- 3.0 1 d80f3931196c2205
+ng F1- 5.0 1 d80f3931196c2205
+ng Na1+ 0.0 6 9cb29a4a9eb9e76e
+ng Na1+ -1.0 6 9cb29a4a9eb9e76e
+ng Na1+ 0.05 ERR
+ng Na1+ 0.1 4 923556713122c939
+ng Na1+ 0.25 3 9c6d03d9c8ebc1ff
+ng Na1+ 0.5 3 9c6d03d9c8ebc1ff
+ng Na1+ 0.75 2 3f1d481fbfdd4903
+ng Na1+ 1.0 2 3f1d481fbfdd4903
+ng Na1+ 1.3 2 3f1d481fbfdd4903
+ng Na1+ 1.6 2 3f1d481fbfdd4903
+ng Na1+ 2.0 1 07244c9bfb1bab49
+ng Na1+ 3.0 1 07244c9bfb1bab49
+ng Na1+ 5.0 1 07244c9bfb1bab49
+ng Mg2+ 0.0 6 9f1a8ea60921333e
+ng Mg2+ -1.0 6 9f1a8ea60921333e
+ng Mg2+ 0.05 ERR
+ng Mg2+ 0.1 4 e0b1100b94a03ce2
+ng Mg2+ 0.25 3 f7a548bb28fac39d
+ng Mg2+ 0.5 3 f7a548bb28fac39d
+ng Mg2+ 0.75 2 69063167b3cc5051
+ng Mg2+ 1.0 2 69063167b3cc5051
+ng Mg2+ 1.3 2 69063167b3cc5051
+ng Mg2+ 1.6 1 2a09c4853df10df7
+ng Mg2+ 2.0 1 2a09c4853df10df7
+ng Mg2+ 3.0 1 2a09c4853df10df7
+ng Mg2+ 5.0 1 2a09c4853df10df7
+ng Al3+ 0.0 6 3b67e3124ca991bb
+ng Al3+ -1.0 6 3b67e3124ca991bb
+ng Al3+ 0.05 ERR
+ng Al3+ 0.1 4 028583ead6526e8b
+ng Al3+ 0.25 3 7e2f55220f330bb3
+ng Al3+ 0.5 2 b9fd089479b690dc
+ng Al3+ 0.75 2 b9fd089479b690dc
+ng Al3+ 1.0 2 b9fd089479b690dc
+ng Al3+ 1.3 1 0f8a1a054f6a7cfc
+ng Al3+ 1.6 1 0f8a1a054f6a7cfc
+ng Al3+ 2.0 1 0f8a1a054f6a7cfc
+ng Al3+ 3.0 1 0f8a1a054f6a7cfc
+ng Al3+ 5.0 1 0f8a1a054f6a7cfc
+ng Sival 0.0 6 af4ff73cdfa27943
+ng Sival -1.0 6 af4ff73cdfa27943
+ng Sival 0.05 ERR
+ng Sival 0.1 6 af4ff73cdfa27943
+ng Sival 0.25 4 cd5f7efc74f064eb
+ng Sival 0.5 3 0c8a50627aac1ddf
+ng Sival 0.75 3 0c8a50627aac1ddf
+ng Sival 1.0 2 44a087cf33620503
+ng Sival 1.3 2 44a087cf33620503
+ng Sival 1.6 2 44a087cf33620503
+ng Sival 2.0 2 44a087cf33620503
+ng Sival 3.0 2 44a087cf33620503
+ng Sival 5.0 1 080dd703e6165dea
+ng Si4+ 0.0 6 69430cd0f1681a8f
+ng Si4+ -1.0 6 69430cd0f1681a8f
+ng Si4+ 0.05 ERR
+ng Si4+ 0.1 4 251c65fb292d4ad2
+ng Si4+ 0.25 3 5c0dcde3a39679ea
+ng Si4+ 0.5 2 3ee7f3380a355996
+ng Si4+ 0.75 2 3ee7f3380a355996
+ng Si4+ 1.0 2 3ee7f3380a355996
+ng Si4+ 1.3 1 b378e4059858ee1a
+ng Si4+ 1.6 1 b378e4059858ee1a
+ng Si4+ 2.0 1 b378e4059858ee1a
+ng Si4+ 3.0 1 b378e4059858ee1a
+ng Si4+ 5.0 1 b378e4059858ee1a
+ng Cl1- 0.0 6 05afcb6da4a106eb
+ng Cl1- -1.0 6 05afcb6da4a106eb
+ng Cl1- 0.05 ERR
+ng Cl1- 0.1 5 d3a6aba773ccc7b5
+ng Cl1- 0.25 4 ec5d74d1e903886d
+ng Cl1- 0.5 3 b057e514f9cad008
+ng Cl1- 0.75 3 b057e514f9cad008
+ng Cl1- 1.0 3 b057e514f9cad008
+ng Cl1- 1.3 2 3b587fd6c26dd64e
+ng Cl1- 1.6 2 3b587fd6c26dd64e
+ng Cl1- 2.0 2 3b587fd6c26dd64e
+ng Cl1- 3.0 2 3b587fd6c26dd64e
+ng Cl1- 5.0 1 e739d335a75a5554
+ng K1+ 0.0 6 ce55a66cbbf9e081
+ng K1+ -1.0 6 ce55a66cbbf9e081
+ng K1+ 0.05 ERR
+ng K1+ 0.1 5 f87475d2cac3f926
+ng K1+ 0.25 4 1ebb78be0e70c341
+ng K1+ 0.5 3 8f348df64ba21870
+ng K1+ 0.75 2 1414b1739dcf89f4
+ng K1+ 1.0 2 1414b1739dcf89f4
+ng K1+ 1.3 2 1414b1739dcf89f4
+ng K1+ 1.6 2 1414b1739dcf89f4
+ng K1+ 2.0 2 1414b1739dcf89f4
+ng K1+ 3.0 1 7391193fee34ebb8
+ng K1+ 5.0 1 7391193fee34ebb8
+ng Ca2+ 0.0 6 bd9b72c41532bab8
+ng Ca2+ -1.0 6 bd9b72c41532bab8
+ng Ca2+ 0.05 ERR
+ng Ca2+ 0.1 4 c6ecd9502a0da12b
+ng Ca2+ 0.25 3 625c02e571c8e562
+ng Ca2+ 0.5 2 23d73310d6d3791f
+ng Ca2+ 0.75 2 23d73310d6d3791f
+ng Ca2+ 1.0 2 23d73310d6d3791f
+ng Ca2+ 1.3 2 23d73310d6d3791f
+ng Ca2+ 1.6 2 23d73310d6d3791f
+ng Ca2+ 2.0 2 23d73310d6d3791f
+ng Ca2+ 3.0 1 9cf6c8d85bf63133
+ng Ca2+ 5.0 1 9cf6c8d85bf63133
+ng Sc3+ 0.0 6 b626066d3c5f0b96
+ng Sc3+ -1.0 6 b626066d3c5f0b96
+ng Sc3+ 0.05 ERR
+ng Sc3+ 0.1 4 23c6c67d7ee5db26
+ng Sc3+ 0.25 3 09066ef5f33639e0
+ng Sc3+ 0.5 2 b4603186120549c2
+ng Sc3+ 0.75 2 b4603186120549c2
+ng Sc3+ 1.0 2 b4603186120549c2
+ng Sc3+ 1.3 2 b4603186120549c2
+ng Sc3+ 1.6 2 b4603186120549c2
+ng Sc3+ 2.0 1 498fdaabde4c2c3a
+ng Sc3+ 3.0 1 498fdaabde4c2c3a
+ng Sc3+ 5.0 1 498fdaabde4c2c3a
+ng Ti2+ 0.0 6 574a1345d7963f98
+ng Ti2+ -1.0 6 574a1345d7963f98
+ng Ti2+ 0.05 ERR
+ng Ti2+ 0.1 4 0a219e775ac39934
+ng Ti2+ 0.25 4 0a219e775ac39934
+ng Ti2+ 0.5 3 0eb64402d2a77107
+ng Ti2+ 0.75 2 a4643b1891bf2b9f
+ng Ti2+ 1.0 2 a4643b1891bf2b9f
+ng Ti2+ 1.3 2 a4643b1891bf2b9f
+ng Ti2+ 1.6 2 a4643b1891bf2b9f
+ng Ti2+ 2.0 2 a4643b1891bf2b9f
+ng Ti2+ 3.0 1 0ba3e79650026d7d
+ng Ti2+ 5.0 1 0ba3e79650026d7d
+ng Ti3+ 0.0 6 7a7ff50ce4222afa
+ng Ti3+ -1.0 6 7a7ff50ce4222afa
+ng Ti3+ 0.05 ERR
+ng Ti3+ 0.1 4 83ea1caf02acd832
+ng Ti3+ 0.25 3 6ffbf8d1ce6a258f
+ng Ti3+ 0.5 2 900fe645dc186e8e
+ng Ti3+ 0.75 2 900fe645dc186e8e
+ng Ti3+ 1.0 2 900fe645dc186e8e
+ng Ti3+ 1.3 2 900fe645dc186e8e
+ng Ti3+ 1.6 2 900fe645dc186e8e
+ng Ti3+ 2.0 1 6ef9b17094313f4f
+ng Ti3+ 3.0 1 6ef9b17094313f4f
+ng Ti3+ 5.0 1 6ef9b17094313f4f
+ng Ti4+ 0.0 6 f4bc3016924a98fa
+ng Ti4+ -1.0 6 f4bc3016924a98fa
+ng Ti4+ 0.05 ERR
+ng Ti4+ 0.1 3 c73ba5dcbca4aaa1
+ng Ti4+ 0.25 3 c73ba5dcbca4aaa1
+ng Ti4+ 0.5 2 77310fdc00522a99
+ng Ti4+ 0.75 2 77310fdc00522a99
+ng Ti4+ 1.0 2 77310fdc00522a99
+ng Ti4+ 1.3 2 77310fdc00522a99
+ng Ti4+ 1.6 2 77310fdc00522a99
+ng Ti4+ 2.0 1 5016f0d3f9ccd98b
+ng Ti4+ 3.0 1 5016f0d3f9ccd98b
+ng Ti4+ 5.0 1 5016f0d3f9ccd98b
+ng V2+ 0.0 6 a89e6675a2a4e2af
+ng V2+ -1.0 6 a89e6675a2a4e2af
+ng V2+ 0.05 ERR
+ng V2+ 0.1 4 7f353118e539d04f
+ng V2+ 0.25 4 7f353118e539d04f
+ng V2+ 0.5 3 4331ee555adb44c9
+ng V2+ 0.75 2 0cdbd36f8b3f5ca6
+ng V2+ 1.0 2 0cdbd36f8b3f5ca6
+ng V2+ 1.3 2 0cdbd36f8b3f5ca6
+ng V2+ 1.6 2 0cdbd36f8b3f5ca6
+ng V2+ 2.0 2 0cdbd36f8b3f5ca6
+ng V2+ 3.0 1 92a8ae3e1e617701
+ng V2+ 5.0 1 92a8ae3e1e617701
+ng V3+ 0.0 6 93bb308ee107f3d8
+ng V3+ -1.0 6 93bb308ee107f3d8
+ng V3+ 0.05 ERR
+ng V3+ 0.1 4 dd11db06cf8a12ba
+ng V3+ 0.25 4 dd11db06cf8a12ba
+ng V3+ 0.5 3 b3341ac4742cc748
+ng V3+ 0.75 2 58ad5914982ada3a
+ng V3+ 1.0 2 58ad5914982ada3a
+ng V3+ 1.3 2 58ad5914982ada3a
+ng V3+ 1.6 2 58ad5914982ada3a
+ng V3+ 2.0 1 1233bde618a6d876
+ng V3+ 3.0 1 1233bde618a6d876
+ng V3+ 5.0 1 1233bde618a6d876
+ng V5+ 0.0 6 5aa7dde91c69d2c6
+ng V5+ -1.0 6 5aa7dde91c69d2c6
+ng V5+ 0.05 ERR
+ng V5+ 0.1 3 da29e853d2719bb4
+ng V5+ 0.25 3 da29e853d2719bb4
+ng V5+ 0.5 2 203b7bef2ec0e291
+ng V5+ 0.75 2 203b7bef2ec0e291
+ng V5+ 1.0 2 203b7bef2ec0e291
+ng V5+ 1.3 2 203b7bef2ec0e291
+ng V5+ 1.6 1 28213e2a933400bf
+ng V5+ 2.0 1 28213e2a933400bf
+ng V5+ 3.0 1 28213e2a933400bf
+ng V5+ 5.0 1 28213e2a933400bf
+ng Cr2+ 0.0 6 100bdced5d649062
+ng Cr2+ -1.0 6 100bdced5d649062
+ng Cr2+ 0.05 ERR
+ng Cr2+ 0.1 4 50906eeeda8b46ab
+ng Cr2+ 0.25 4 50906eeeda8b46ab
+ng Cr2+ 0.5 3 0d0955673c5cf567
+ng Cr2+ 0.75 2 8bc222b0af9bb0b2
+ng Cr2+ 1.0 2 8bc222b0af9bb0b2
+ng Cr2+ 1.3 2 8bc222b0af9bb0b2
+ng Cr2+ 1.6 2 8bc222b0af9bb0b2
+ng Cr2+ 2.0 1 3329ac55c867533c
+ng Cr2+ 3.0 1 3329ac55c867533c
+ng Cr2+ 5.0 1 3329ac55c867533c
+ng Cr3+ 0.0 6 1bd29b0ffe740b6a
+ng Cr3+ -1.0 6 1bd29b0ffe740b6a
+ng Cr3+ 0.05 ERR
+ng Cr3+ 0.1 4 84023c03f21a51e0
+ng Cr3+ 0.25 4 84023c03f21a51e0
+ng Cr3+ 0.5 3 6cad6d6482ccadda
+ng Cr3+ 0.75 2 79177d28a4a521a9
+ng Cr3+ 1.0 2 79177d28a4a521a9
+ng Cr3+ 1.3 2 79177d28a4a521a9
+ng Cr3+ 1.6 2 79177d28a4a521a9
+ng Cr3+ 2.0 1 0501c4dc679f6248
+ng Cr3+ 3.0 1 0501c4dc679f6248
+ng Cr3+ 5.0 1 0501c4dc679f6248
+ng Mn2+ 0.0 6 2f587c6dacd80dfa
+ng Mn2+ -1.0 6 2f587c6dacd80dfa
+ng Mn2+ 0.05 ERR
+ng Mn2+ 0.1 4 7b063fc0262e61ca
+ng Mn2+ 0.25 4 7b063fc0262e61ca
+ng Mn2+ 0.5 3 9dbaf5b6d9efe30a
+ng Mn2+ 0.75 2 81b2ed8e35a597fb
+ng Mn2+ 1.0 2 81b2ed8e35a597fb
+ng Mn2+ 1.3 2 81b2ed8e35a597fb
+ng Mn2+ 1.6 2 81b2ed8e35a597fb
+ng Mn2+ 2.0 1 f880fa22407df249
+ng Mn2+ 3.0 1 f880fa22407df249
+ng Mn2+ 5.0 1 f880fa22407df249
+ng Mn3+ 0.0 6 db40cf4f921d5bbe
+ng Mn3+ -1.0 6 db40cf4f921d5bbe
+ng Mn3+ 0.05 ERR
+ng Mn3+ 0.1 4 8e8afa378241b8c1
+ng Mn3+ 0.25 4 8e8afa378241b8c1
+ng Mn3+ 0.5 3 9972d214dd95f5aa
+ng Mn3+ 0.75 2 8e38e0e86b251262
+ng Mn3+ 1.0 2 8e38e0e86b251262
+ng Mn3+ 1.3 2 8e38e0e86b251262
+ng Mn3+ 1.6 2 8e38e0e86b251262
+ng Mn3+ 2.0 1 a260aebafe457d25
+ng Mn3+ 3.0 1 a260aebafe457d25
+ng Mn3+ 5.0 1 a260aebafe457d25
+ng Mn4+ 0.0 6 9508f23d25da89de
+ng Mn4+ -1.0 6 9508f23d25da89de
+ng Mn4+ 0.05 ERR
+ng Mn4+ 0.1 4 019814576d40ec27
+ng Mn4+ 0.25 4 019814576d40ec27
+ng Mn4+ 0.5 2 d3dc9f6b28a33044
+ng Mn4+ 0.75 2 d3dc9f6b28a33044
+ng Mn4+ 1.0 2 d3dc9f6b28a33044
+ng Mn4+ 1.3 2 d3dc9f6b28a33044
+ng Mn4+ 1.6 2 d3dc9f6b28a33044
+ng Mn4+ 2.0 1 255d519867b12ef1
+ng Mn4+ 3.0 1 255d519867b12ef1
+ng Mn4+ 5.0 1 255d519867b12ef1
+ng Fe2+ 0.0 6 bd0068d65a5e8487
+ng Fe2+ -1.0 6 bd0068d65a5e8487
+ng Fe2+ 0.05 ERR
+ng Fe2+ 0.1 4 a9adb2158e89023f
+ng Fe2+ 0.25 4 a9adb2158e89023f
+ng Fe2+ 0.5 3 319e3c312c05acb7
+ng Fe2+ 0.75 2 a0245e3f9500db8f
+ng Fe2+ 1.0 2 a0245e3f9500db8f
+ng Fe2+ 1.3 2 a0245e3f9500db8f
+ng Fe2+ 1.6 2 a0245e3f9500db8f
+ng Fe2+ 2.0 1 1b5bf9840c023d3f
+ng Fe2+ 3.0 1 1b5bf9840c023d3f
+ng Fe2+ 5.0 1 1b5bf9840c023d3f
+ng Fe3+ 0.0 6 af79ebfa64a0219e
+ng Fe3+ -1.0 6 af79ebfa64a0219e
+ng Fe3+ 0.05 ERR
+ng Fe3+ 0.1 4 6caad23ade40d7bb
+ng Fe3+ 0.25 3 4109c433d450f3ed
+ng Fe3+ 0.5 3 4109c433d450f3ed
+ng Fe3+ 0.75 2 5a153c0de0ae2fac
+ng Fe3+ 1.0 2 5a153c0de0ae2fac
+ng Fe3+ 1.3 2 5a153c0de0ae2fac
+ng Fe3+ 1.6 2 5a153c0de0ae2fac
+ng Fe3+ 2.0 1 31e9f1726ed5e6ee
+ng Fe3+ 3.0 1 31e9f1726ed5e6ee
+ng Fe3+ 5.0 1 31e9f1726ed5e6ee
+ng Co2+ 0.0 6 160b41c61d51810d
+ng Co2+ -1.0 6 160b41c61d51810d
+ng Co2+ 0.05 ERR
+ng Co2+ 0.1 4 9016b3ca93f78249
+ng Co2+ 0.25 3 f0f3645ec80e6d12
+ng Co2+ 0.5 3 f0f3645ec80e6d12
+ng Co2+ 0.75 2 f66167141d3711fc
+ng Co2+ 1.0 2 f66167141d3711fc
+ng Co2+ 1.3 2 f66167141d3711fc
+ng Co2+ 1.6 2 f66167141d3711fc
+ng Co2+ 2.0 1 28e9b1f6c6284768
+ng Co2+ 3.0 1 28e9b1f6c6284768
+ng Co2+ 5.0 1 28e9b1f6c6284768
+ng Co3+ 0.0 6 d3b46ed63e938bca
+ng Co3+ -1.0 6 d3b46ed63e938bca
+ng Co3+ 0.05 ERR
+ng Co3+ 0.1 4 9f847c7e479f62d9
+ng Co3+ 0.25 3 f6d9dfc358c9c5fe
+ng Co3+ 0.5 3 f6d9dfc358c9c5fe
+ng Co3+ 0.75 2 fd88fc6906cf1b2a
+ng Co3+ 1.0 2 fd88fc6906cf1b2a
+ng Co3+ 1.3 2 fd88fc6906cf1b2a
+ng Co3+ 1.6 2 fd88fc6906cf1b2a
+ng Co3+ 2.0 1 5415db4e1fe901ba
+ng Co3+ 3.0 1 5415db4e1fe901ba
+ng Co3+ 5.0 1 5415db4e1fe901ba
+ng Ni2+ 0.0 6 ff714ce19d6090c5
+ng Ni2+ -1.0 6 ff714ce19d6090c5
+ng Ni2+ 0.05 ERR
+ng Ni2+ 0.1 4 e9622d6d2b1eebc1
+ng Ni2+ 0.25 3 92f7c93bd37cb7a2
+ng Ni2+ 0.5 3 92f7c93bd37cb7a2
+ng Ni2+ 0.75 2 8b63cea468b915e8
+ng Ni2+ 1.0 2 8b63cea468b915e8
+ng Ni2+ 1.3 2 8b63cea468b915e8
+ng Ni2+ 1.6 2 8b63cea468b915e8
+ng Ni2+ 2.0 1 f1b3b27bee95e925
+ng Ni2+ 3.0 1 f1b3b27bee95e925
+ng Ni2+ 5.0 1 f1b3b27bee95e925
+ng Ni3+ 0.0 6 5efc9dc90ada9968
+ng Ni3+ -1.0 6 5efc9dc90ada9968
+ng Ni3+ 0.05 ERR
+ng Ni3+ 0.1 4 04a813a2ddc22ca6
+ng Ni3+ 0.25 3 f70e16e679ea8c1f
+ng Ni3+ 0.5 3 f70e16e679ea8c1f
+ng Ni3+ 0.75 2 d7259ca669d8d72d
+ng Ni3+ 1.0 2 d7259ca669d8d72d
+ng Ni3+ 1.3 2 d7259ca669d8d72d
+ng Ni3+ 1.6 2 d7259ca669d8d72d
+ng Ni3+ 2.0 1 705f6fdb907034b6
+ng Ni3+ 3.0 1 705f6fdb907034b6
+ng Ni3+ 5.0 1 705f6fdb907034b6
+ng Cu1+ 0.0 6 4e3c506eedb5d525
+ng Cu1+ -1.0 6 4e3c506eedb5d525
+ng Cu1+ 0.05 ERR
+ng Cu1+ 0.1 4 21a454ace8870afe
+ng Cu1+ 0.25 3 109850cf097d4684
+ng Cu1+ 0.5 3 109850cf097d4684
+ng Cu1+ 0.75 2 5fae542f5088fd3e
+ng Cu1+ 1.0 2 5fae542f5088fd3e
+ng Cu1+ 1.3 2 5fae542f5088fd3e
+ng Cu1+ 1.6 2 5fae542f5088fd3e
+ng Cu1+ 2.0 1 e1447e2e6651402d
+ng Cu1+ 3.0 1 e1447e2e6651402d
+ng Cu1+ 5.0 1 e1447e2e6651402d
+ng Cu2+ 0.0 6 98523dc9fc730678
+ng Cu2+ -1.0 6 98523dc9fc730678
+ng Cu2+ 0.05 ERR
+ng Cu2+ 0.1 4 72f41b6ce8b1d167
+ng Cu2+ 0.25 3 b0f5cb52e22054bd
+ng Cu2+ 0.5 3 b0f5cb52e22054bd
+ng Cu2+ 0.75 2 b16d1c7a2da72f1f
+ng Cu2+ 1.0 2 b16d1c7a2da72f1f
+ng Cu2+ 1.3 2 b16d1c7a2da72f1f
+ng Cu2+ 1.6 2 b16d1c7a2da72f1f
+ng Cu2+ 2.0 1 948b8ea68315afa1
+ng Cu2+ 3.0 1 948b8ea68315afa1
+ng Cu2+ 5.0 1 948b8ea68315afa1
+ng Zn2+ 0.0 6 b9b2f52624c47ad0
+ng Zn2+ -1.0 6 b9b2f52624c47ad0
+ng Zn2+ 0.05 ERR
+ng Zn2+ 0.1 4 eaebd789cc92cdbf
+ng Zn2+ 0.25 3 445977ff602e1211
+ng Zn2+ 0.5 3 445977ff602e1211
+ng Zn2+ 0.75 2 35d50fe28de30bd6
+ng Zn2+ 1.0 2 35d50fe28de30bd6
+ng Zn2+ 1.3 2 35d50fe28de30bd6
+ng Zn2+ 1.6 2 35d50fe28de30bd6
+ng Zn2+ 2.0 1 55834107bbf25a57
+ng Zn2+ 3.0 1 55834107bbf25a57
+ng Zn2+ 5.0 1 55834107bbf25a57
+ng Ga3+ 0.0 6 b6357a13a5d65fa8
+ng Ga3+ -1.0 6 b6357a13a5d65fa8
+ng Ga3+ 0.05 ERR
+ng Ga3+ 0.1 4 bcab7dbcc543c902
+ng Ga3+ 0.25 3 ef370c18ca0049b8
+ng Ga3+ 0.5 3 ef370c18ca0049b8
+ng Ga3+ 0.75 2 b621b694335c8645
+ng Ga3+ 1.0 2 b621b694335c8645
+ng Ga3+ 1.3 2 b621b694335c8645
+ng Ga3+ 1.6 1 cd07fe850a178620
+ng Ga3+ 2.0 1 cd07fe850a178620
+ng Ga3+ 3.0 1 cd07fe850a178620
+ng Ga3+ 5.0 1 cd07fe850a178620
+ng Ge4+ 0.0 6 2a8ebf0a07b4d3ae
+ng Ge4+ -1.0 6 2a8ebf0a07b4d3ae
+ng Ge4+ 0.05 ERR
+ng Ge4+ 0.1 4 04dd6424e38181ad
+ng Ge4+ 0.25 3 4f44a99cfdd4d737
+ng Ge4+ 0.5 2 0ee776872a4036a1
+ng Ge4+ 0.75 2 0ee776872a4036a1
+ng Ge4+ 1.0 2 0ee776872a4036a1
+ng Ge4+ 1.3 2 0ee776872a4036a1
+ng Ge4+ 1.6 1 b045a5858ab2247b
+ng Ge4+ 2.0 1 b045a5858ab2247b
+ng Ge4+ 3.0 1 b045a5858ab2247b
+ng Ge4+ 5.0 1 b045a5858ab2247b
+ng Br1- 0.0 6 29519e1f6971dd18
+ng Br1- -1.0 6 29519e1f6971dd18
+ng Br1- 0.05 ERR
+ng Br1- 0.1 5 f71f0210292f395a
+ng Br1- 0.25 4 b00d022d7cf4f0e5
+ng Br1- 0.5 3 03efe4c974a105b3
+ng Br1- 0.75 3 03efe4c974a105b3
+ng Br1- 1.0 2 ccb3c7a5043a4b53
+ng Br1- 1.3 2 ccb3c7a5043a4b53
+ng Br1- 1.6 2 ccb3c7a5043a4b53
+ng Br1- 2.0 2 ccb3c7a5043a4b53
+ng Br1- 3.0 2 ccb3c7a5043a4b53
+ng Br1- 5.0 1 080f12b5429af620
+ng Rb1+ 0.0 6 a9bd8a4530ec1ea9
+ng Rb1+ -1.0 6 a9bd8a4530ec1ea9
+ng Rb1+ 0.05 ERR
+ng Rb1+ 0.1 4 c2eeebd12e7b4485
+ng Rb1+ 0.25 3 72895810461001f2
+ng Rb1+ 0.5 3 72895810461001f2
+ng Rb1+ 0.75 2 aecb3e10c706a1fa
+ng Rb1+ 1.0 2 aecb3e10c706a1fa
+ng Rb1+ 1.3 2 aecb3e10c706a1fa
+ng Rb1+ 1.6 2 aecb3e10c706a1fa
+ng Rb1+ 2.0 2 aecb3e10c706a1fa
+ng Rb1+ 3.0 1 40740a79b092a44c
+ng Rb1+ 5.0 1 40740a79b092a44c
+ng Sr2+ 0.0 6 06763afdf3aa6264
+ng Sr2+ -1.0 6 06763afdf3aa6264
+ng Sr2+ 0.05 ERR
+ng Sr2+ 0.1 4 ffffec9d19f61a31
+ng Sr2+ 0.25 3 1f9f44b21d598f30
+ng Sr2+ 0.5 3 1f9f44b21d598f30
+ng Sr2+ 0.75 2 3d379538f03219c3
+ng Sr2+ 1.0 2 3d379538f03219c3
+ng Sr2+ 1.3 2 3d379538f03219c3
+ng Sr2+ 1.6 2 3d379538f03219c3
+ng Sr2+ 2.0 2 3d379538f03219c3
+ng Sr2+ 3.0 1 9afb69eaa33699c2
+ng Sr2+ 5.0 1 9afb69eaa33699c2
+ng Y3+ 0.0 6 5f031b8c4b3333aa
+ng Y3+ -1.0 6 5f031b8c4b3333aa
+ng Y3+ 0.05 ERR
+ng Y3+ 0.1 4 fd0e80bbbf6b4186
+ng Y3+ 0.25 3 0c98485fd23e0712
+ng Y3+ 0.5 3 0c98485fd23e0712
+ng Y3+ 0.75 2 6208bff7569b48eb
+ng Y3+ 1.0 2 6208bff7569b48eb
+ng Y3+ 1.3 2 6208bff7569b48eb
+ng Y3+ 1.6 2 6208bff7569b48eb
+ng Y3+ 2.0 1 5d76899a8f4e9f25
+ng Y3+ 3.0 1 5d76899a8f4e9f25
+ng Y3+ 5.0 1 5d76899a8f4e9f25
+ng Zr4+ 0.0 6 70f802e7aa59bcaa
+ng Zr4+ -1.0 6 70f802e7aa59bcaa
+ng Zr4+ 0.05 ERR
+ng Zr4+ 0.1 5 8bbb9054ba14687d
+ng Zr4+ 0.25 3 39792ff6583170d3
+ng Zr4+ 0.5 3 39792ff6583170d3
+ng Zr4+ 0.75 2 4e9832bdb569e52f
+ng Zr4+ 1.0 2 4e9832bdb569e52f
+ng Zr4+ 1.3 2 4e9832bdb569e52f
+ng Zr4+ 1.6 2 4e9832bdb569e52f
+ng Zr4+ 2.0 1 c4928f003767b752
+ng Zr4+ 3.0 1 c4928f003767b752
+ng Zr4+ 5.0 1 c4928f003767b752
+ng Nb3+ 0.0 6 2c44b605ab6fe04b
+ng Nb3+ -1.0 6 2c44b605ab6fe04b
+ng Nb3+ 0.05 ERR
+ng Nb3+ 0.1 6 2c44b605ab6fe04b
+ng Nb3+ 0.25 3 45ba47dda8e04dcc
+ng Nb3+ 0.5 3 45ba47dda8e04dcc
+ng Nb3+ 0.75 2 ca2bc3f859342850
+ng Nb3+ 1.0 2 ca2bc3f859342850
+ng Nb3+ 1.3 2 ca2bc3f859342850
+ng Nb3+ 1.6 2 ca2bc3f859342850
+ng Nb3+ 2.0 2 ca2bc3f859342850
+ng Nb3+ 3.0 1 4b1a07de62cbcc5f
+ng Nb3+ 5.0 1 4b1a07de62cbcc5f
+ng Nb5+ 0.0 6 f5fdf56b158abc10
+ng Nb5+ -1.0 6 f5fdf56b158abc10
+ng Nb5+ 0.05 ERR
+ng Nb5+ 0.1 5 81b3cf0700d0b1e7
+ng Nb5+ 0.25 3 df8ad696bc2271bb
+ng Nb5+ 0.5 2 6e83e7e38d24c936
+ng Nb5+ 0.75 2 6e83e7e38d24c936
+ng Nb5+ 1.0 2 6e83e7e38d24c936
+ng Nb5+ 1.3 2 6e83e7e38d24c936
+ng Nb5+ 1.6 2 6e83e7e38d24c936
+ng Nb5+ 2.0 1 60965580e2b8cb58
+ng Nb5+ 3.0 1 60965580e2b8cb58
+ng Nb5+ 5.0 1 60965580e2b8cb58
+ng Mo3+ 0.0 6 2a3861329f40e035
+ng Mo3+ -1.0 6 2a3861329f40e035
+ng Mo3+ 0.05 ERR
+ng Mo3+ 0.1 4 3d91d68c51bac10e
+ng Mo3+ 0.25 3 b59f52383dc3d81c
+ng Mo3+ 0.5 3 b59f52383dc3d81c
+ng Mo3+ 0.75 2 fdf50e3de3bc1d2e
+ng Mo3+ 1.0 2 fdf50e3de3bc1d2e
+ng Mo3+ 1.3 2 fdf50e3de3bc1d2e
+ng Mo3+ 1.6 2 fdf50e3de3bc1d2e
+ng Mo3+ 2.0 2 fdf50e3de3bc1d2e
+ng Mo3+ 3.0 1 ffd1bfc562ba6c9e
+ng Mo3+ 5.0 1 ffd1bfc562ba6c9e
+ng Mo5+ 0.0 6 bfe71732f6235405
+ng Mo5+ -1.0 6 bfe71732f6235405
+ng Mo5+ 0.05 ERR
+ng Mo5+ 0.1 5 dd3b740ad5704bea
+ng Mo5+ 0.25 3 1b46c7697c652786
+ng Mo5+ 0.5 2 94e475a366826ab1
+ng Mo5+ 0.75 2 94e475a366826ab1
+ng Mo5+ 1.0 2 94e475a366826ab1
+ng Mo5+ 1.3 2 94e475a366826ab1
+ng Mo5+ 1.6 2 94e475a366826ab1
+ng Mo5+ 2.0 1 f684d5344978a66c
+ng Mo5+ 3.0 1 f684d5344978a66c
+ng Mo5+ 5.0 1 f684d5344978a66c
+ng Mo6+ 0.0 6 4f4f125dac7cdfb6
+ng Mo6+ -1.0 6 4f4f125dac7cdfb6
+ng Mo6+ 0.05 ERR
+ng Mo6+ 0.1 5 71f90ed2ace40b60
+ng Mo6+ 0.25 3 ed0bc3b37a2587d6
+ng Mo6+ 0.5 2 6e40a5ae926e810e
+ng Mo6+ 0.75 2 6e40a5ae926e810e
+ng Mo6+ 1.0 2 6e40a5ae926e810e
+ng Mo6+ 1.3 2 6e40a5ae926e810e
+ng Mo6+ 1.6 2 6e40a5ae926e810e
+ng Mo6+ 2.0 1 088aa55cc893fd23
+ng Mo6+ 3.0 1 088aa55cc893fd23
+ng Mo6+ 5.0 1 088aa55cc893fd23
+ng Ru3+ 0.0 6 9caed8e20197e00f
+ng Ru3+ -1.0 6 9caed8e20197e00f
+ng Ru3+ 0.05 ERR
+ng Ru3+ 0.1 4 5056876f6af3978d
+ng Ru3+ 0.25 3 ff1779abea5c10a9
+ng Ru3+ 0.5 3 ff1779abea5c10a9
+ng Ru3+ 0.75 2 e0ff26b55cd2e98e
+ng Ru3+ 1.0 2 e0ff26b55cd2e98e
+ng Ru3+ 1.3 2 e0ff26b55cd2e98e
+ng Ru3+ 1.6 2 e0ff26b55cd2e98e
+ng Ru3+ 2.0 1 30a70090d93dfc9f
+ng Ru3+ 3.0 1 30a70090d93dfc9f
+ng Ru3+ 5.0 1 30a70090d93dfc9f
+ng Ru4+ 0.0 6 b26f3db0fae42c79
+ng Ru4+ -1.0 6 b26f3db0fae42c79
+ng Ru4+ 0.05 ERR
+ng Ru4+ 0.1 5 1991c6cc4e195a62
+ng Ru4+ 0.25 3 3c6a149d382147d5
+ng Ru4+ 0.5 2 bc5c5ce7601892ba
+ng Ru4+ 0.75 2 bc5c5ce7601892ba
+ng Ru4+ 1.0 2 bc5c5ce7601892ba
+ng Ru4+ 1.3 2 bc5c5ce7601892ba
+ng Ru4+ 1.6 2 bc5c5ce7601892ba
+ng Ru4+ 2.0 1 18f5e1afb1992ab4
+ng Ru4+ 3.0 1 18f5e1afb1992ab4
+ng Ru4+ 5.0 1 18f5e1afb1992ab4
+ng Rh3+ 0.0 6 f4a8642119f0be12
+ng Rh3+ -1.0 6 f4a8642119f0be12
+ng Rh3+ 0.05 ERR
+ng Rh3+ 0.1 4 d50c2b68a4bcc206
+ng Rh3+ 0.25 4 d50c2b68a4bcc206
+ng Rh3+ 0.5 3 188d3c68ebf7e2b1
+ng Rh3+ 0.75 2 9d6fe59b3e7f49f7
+ng Rh3+ 1.0 2 9d6fe59b3e7f49f7
+ng Rh3+ 1.3 2 9d6fe59b3e7f49f7
+ng Rh3+ 1.6 2 9d6fe59b3e7f49f7
+ng Rh3+ 2.0 1 7744f2d067a11d9e
+ng Rh3+ 3.0 1 7744f2d067a11d9e
+ng Rh3+ 5.0 1 7744f2d067a11d9e
+ng Rh4+ 0.0 6 d4dc04c1508b00a5
+ng Rh4+ -1.0 6 d4dc04c1508b00a5
+ng Rh4+ 0.05 ERR
+ng Rh4+ 0.1 4 46ba421a320f202c
+ng Rh4+ 0.25 3 ab7bfe581de20bd1
+ng Rh4+ 0.5 2 76354182f124ebc6
+ng Rh4+ 0.75 2 76354182f124ebc6
+ng Rh4+ 1.0 2 76354182f124ebc6
+ng Rh4+ 1.3 2 76354182f124ebc6
+ng Rh4+ 1.6 2 76354182f124ebc6
+ng Rh4+ 2.0 1 28834c0c5971a0b6
+ng Rh4+ 3.0 1 28834c0c5971a0b6
+ng Rh4+ 5.0 1 28834c0c5971a0b6
+ng Pd2+ 0.0 6 c1a36c1236ac0bbd
+ng Pd2+ -1.0 6 c1a36c1236ac0bbd
+ng Pd2+ 0.05 ERR
+ng Pd2+ 0.1 6 c1a36c1236ac0bbd
+ng Pd2+ 0.25 4 22976d58db38c22a
+ng Pd2+ 0.5 3 eac9beb1b2f00026
+ng Pd2+ 0.75 2 b4017b25f66c1cb9
+ng Pd2+ 1.0 2 b4017b25f66c1cb9
+ng Pd2+ 1.3 2 b4017b25f66c1cb9
+ng Pd2+ 1.6 2 b4017b25f66c1cb9
+ng Pd2+ 2.0 2 b4017b25f66c1cb9
+ng Pd2+ 3.0 1 b6dc641b2ba5cacc
+ng Pd2+ 5.0 1 b6dc641b2ba5cacc
+ng Pd4+ 0.0 6 cd1867fb3cbe30cd
+ng Pd4+ -1.0 6 cd1867fb3cbe30cd
+ng Pd4+ 0.05 ERR
+ng Pd4+ 0.1 4 b23ce24001c53f4d
+ng Pd4+ 0.25 3 de07d730e3d69bec
+ng Pd4+ 0.5 2 77d938ca307862d0
+ng Pd4+ 0.75 2 77d938ca307862d0
+ng Pd4+ 1.0 2 77d938ca307862d0
+ng Pd4+ 1.3 2 77d938ca307862d0
+ng Pd4+ 1.6 2 77d938ca307862d0
+ng Pd4+ 2.0 1 5cc7355f17913dda
+ng Pd4+ 3.0 1 5cc7355f17913dda
+ng Pd4+ 5.0 1 5cc7355f17913dda
+ng Ag1+ 0.0 6 e1fba69e6c4cdbeb
+ng Ag1+ -1.0 6 e1fba69e6c4cdbeb
+ng Ag1+ 0.05 ERR
+ng Ag1+ 0.1 6 e1fba69e6c4cdbeb
+ng Ag1+ 0.25 4 bc4b48bd06b09271
+ng Ag1+ 0.5 3 d9f9681a2c045b62
+ng Ag1+ 0.75 2 6255c7117b240fab
+ng Ag1+ 1.0 2 6255c7117b240fab
+ng Ag1+ 1.3 2 6255c7117b240fab
+ng Ag1+ 1.6 2 6255c7117b240fab
+ng Ag1+ 2.0 2 6255c7117b240fab
+ng Ag1+ 3.0 1 e6d61e12b3e49534
+ng Ag1+ 5.0 1 e6d61e12b3e49534
+ng Ag2+ 0.0 6 9646d17eed7ba86e
+ng Ag2+ -1.0 6 9646d17eed7ba86e
+ng Ag2+ 0.05 ERR
+ng Ag2+ 0.1 6 9646d17eed7ba86e
+ng Ag2+ 0.25 4 a4b94ce748cc5c8d
+ng Ag2+ 0.5 3 5ee29b7e951d5897
+ng Ag2+ 0.75 2 3e488d763d36ef3d
+ng Ag2+ 1.0 2 3e488d763d36ef3d
+ng Ag2+ 1.3 2 3e488d763d36ef3d
+ng Ag2+ 1.6 2 3e488d763d36ef3d
+ng Ag2+ 2.0 1 61517e1ea00027e1
+ng Ag2+ 3.0 1 61517e1ea00027e1
+ng Ag2+ 5.0 1 61517e1ea00027e1
+ng Cd2+ 0.0 6 14371f42001da1a3
+ng Cd2+ -1.0 6 14371f42001da1a3
+ng Cd2+ 0.05 ERR
+ng Cd2+ 0.1 5 9ca922dc5274cc2f
+ng Cd2+ 0.25 4 d0dec789ce78d900
+ng Cd2+ 0.5 3 fdce56fc36d9d1c7
+ng Cd2+ 0.75 2 047d223a3db6760c
+ng Cd2+ 1.0 2 047d223a3db6760c
+ng Cd2+ 1.3 2 047d223a3db6760c
+ng Cd2+ 1.6 2 047d223a3db6760c
+ng Cd2+ 2.0 1 8202d7fb54957ce5
+ng Cd2+ 3.0 1 8202d7fb54957ce5
+ng Cd2+ 5.0 1 8202d7fb54957ce5
+ng In3+ 0.0 6 9ae236f79c6f85ea
+ng In3+ -1.0 6 9ae236f79c6f85ea
+ng In3+ 0.05 ERR
+ng In3+ 0.1 5 16ac1bfb51ccd0f8
+ng In3+ 0.25 4 d8220f499633692b
+ng In3+ 0.5 3 3bdee1bc1c83d76b
+ng In3+ 0.75 2 34c0269b715d82f3
+ng In3+ 1.0 2 34c0269b715d82f3
+ng In3+ 1.3 2 34c0269b715d82f3
+ng In3+ 1.6 2 34c0269b715d82f3
+ng In3+ 2.0 1 c2c34a7e258a50be
+ng In3+ 3.0 1 c2c34a7e258a50be
+ng In3+ 5.0 1 c2c34a7e258a50be
+ng Sn2+ 0.0 6 df38629257b72382
+ng Sn2+ -1.0 6 df38629257b72382
+ng Sn2+ 0.05 ERR
+ng Sn2+ 0.1 5 986c546a45f8ce1e
+ng Sn2+ 0.25 4 5ab8ccf936300c0e
+ng Sn2+ 0.5 3 1de3084fe74b186e
+ng Sn2+ 0.75 3 1de3084fe74b186e
+ng Sn2+ 1.0 2 24864435bf6e2bcb
+ng Sn2+ 1.3 2 24864435bf6e2bcb
+ng Sn2+ 1.6 2 24864435bf6e2bcb
+ng Sn2+ 2.0 2 24864435bf6e2bcb
+ng Sn2+ 3.0 1 e28961839d11a675
+ng Sn2+ 5.0 1 e28961839d11a675
+ng Sn4+ 0.0 6 d8d0b33f88982cfa
+ng Sn4+ -1.0 6 d8d0b33f88982cfa
+ng Sn4+ 0.05 ERR
+ng Sn4+ 0.1 3 fffd3ad0b7105c4e
+ng Sn4+ 0.25 3 fffd3ad0b7105c4e
+ng Sn4+ 0.5 2 331717ead9cb49fe
+ng Sn4+ 0.75 2 331717ead9cb49fe
+ng Sn4+ 1.0 2 331717ead9cb49fe
+ng Sn4+ 1.3 2 331717ead9cb49fe
+ng Sn4+ 1.6 2 331717ead9cb49fe
+ng Sn4+ 2.0 1 46a7d3d2142066b4
+ng Sn4+ 3.0 1 46a7d3d2142066b4
+ng Sn4+ 5.0 1 46a7d3d2142066b4
+ng Sb3+ 0.0 6 35fbd9d74ae43cd9
+ng Sb3+ -1.0 6 35fbd9d74ae43cd9
+ng Sb3+ 0.05 ERR
+ng Sb3+ 0.1 5 c60090e628a60627
+ng Sb3+ 0.25 4 5211bf840228b1cd
+ng Sb3+ 0.5 3 6b23c77a4c9f767e
+ng Sb3+ 0.75 2 97213616c09a3e31
+ng Sb3+ 1.0 2 97213616c09a3e31
+ng Sb3+ 1.3 2 97213616c09a3e31
+ng Sb3+ 1.6 2 97213616c09a3e31
+ng Sb3+ 2.0 1 6598914359d90f5e
+ng Sb3+ 3.0 1 6598914359d90f5e
+ng Sb3+ 5.0 1 6598914359d90f5e
+ng Sb5+ 0.0 6 2d233d92e932df91
+ng Sb5+ -1.0 6 2d233d92e932df91
+ng Sb5+ 0.05 ERR
+ng Sb5+ 0.1 3 ca5d3961b3f3efca
+ng Sb5+ 0.25 3 ca5d3961b3f3efca
+ng Sb5+ 0.5 2 e8cd06a76aa50c31
+ng Sb5+ 0.75 2 e8cd06a76aa50c31
+ng Sb5+ 1.0 2 e8cd06a76aa50c31
+ng Sb5+ 1.3 2 e8cd06a76aa50c31
+ng Sb5+ 1.6 1 595c8a05d1fe690c
+ng Sb5+ 2.0 1 595c8a05d1fe690c
+ng Sb5+ 3.0 1 595c8a05d1fe690c
+ng Sb5+ 5.0 1 595c8a05d1fe690c
+ng I1- 0.0 6 d7af4e94cd4b59b9
+ng I1- -1.0 6 d7af4e94cd4b59b9
+ng I1- 0.05 ERR
+ng I1- 0.1 5 c232377cfdbbb084
+ng I1- 0.25 4 dc8e67cab1dca7d2
+ng I1- 0.5 3 7165fe77f3055cd4
+ng I1- 0.75 3 7165fe77f3055cd4
+ng I1- 1.0 2 bbf6ee7bd33a4e72
+ng I1- 1.3 2 bbf6ee7bd33a4e72
+ng I1- 1.6 2 bbf6ee7bd33a4e72
+ng I1- 2.0 2 bbf6ee7bd33a4e72
+ng I1- 3.0 2 bbf6ee7bd33a4e72
+ng I1- 5.0 1 cfcc0723e8e3e8f8
+ng Cs1+ 0.0 6 ea2861d93812fbcf
+ng Cs1+ -1.0 6 ea2861d93812fbcf
+ng Cs1+ 0.05 ERR
+ng Cs1+ 0.1 5 cbe89a6c12705bf9
+ng Cs1+ 0.25 4 d3b0c8242e4ac57b
+ng Cs1+ 0.5 3 a465fee9bd80ec4a
+ng Cs1+ 0.75 3 a465fee9bd80ec4a
+ng Cs1+ 1.0 2 c33242009d2a609b
+ng Cs1+ 1.3 2 c33242009d2a609b
+ng Cs1+ 1.6 2 c33242009d2a609b
+ng Cs1+ 2.0 2 c33242009d2a609b
+ng Cs1+ 3.0 1 61775cd9fa09a298
+ng Cs1+ 5.0 1 61775cd9fa09a298
+ng Ba2+ 0.0 6 b48e6f2788a9cfde
+ng Ba2+ -1.0 6 b48e6f2788a9cfde
+ng Ba2+ 0.05 ERR
+ng Ba2+ 0.1 5 2329a7b81506cccd
+ng Ba2+ 0.25 3 65bd9e779d3eee71
+ng Ba2+ 0.5 3 65bd9e779d3eee71
+ng Ba2+ 0.75 2 ebc8d036edde11e5
+ng Ba2+ 1.0 2 ebc8d036edde11e5
+ng Ba2+ 1.3 2 ebc8d036edde11e5
+ng Ba2+ 1.6 2 ebc8d036edde11e5
+ng Ba2+ 2.0 2 ebc8d036edde11e5
+ng Ba2+ 3.0 1 ef8357e2c3a47335
+ng Ba2+ 5.0 1 ef8357e2c3a47335
+ng La3+ 0.0 6 574eaf8c05052461
+ng La3+ -1.0 6 574eaf8c05052461
+ng La3+ 0.05 ERR
+ng La3+ 0.1 5 1fb899ec9e007b04
+ng La3+ 0.25 3 75bbfcf0b1272da3
+ng La3+ 0.5 3 75bbfcf0b1272da3
+ng La3+ 0.75 2 481bca42194280b0
+ng La3+ 1.0 2 481bca42194280b0
+ng La3+ 1.3 2 481bca42194280b0
+ng La3+ 1.6 2 481bca42194280b0
+ng La3+ 2.0 2 481bca42194280b0
+ng La3+ 3.0 1 ce1d369358b6cd22
+ng La3+ 5.0 1 ce1d369358b6cd22
+ng Ce3+ 0.0 6 63ce3ab0a3e3d68f
+ng Ce3+ -1.0 6 63ce3ab0a3e3d68f
+ng Ce3+ 0.05 ERR
+ng Ce3+ 0.1 5 b40da933ece3eb6f
+ng Ce3+ 0.25 3 b269c7400567e350
+ng Ce3+ 0.5 3 b269c7400567e350
+ng Ce3+ 0.75 2 1eed3ffe40cb4f7c
+ng Ce3+ 1.0 2 1eed3ffe40cb4f7c
+ng Ce3+ 1.3 2 1eed3ffe40cb4f7c
+ng Ce3+ 1.6 2 1eed3ffe40cb4f7c
+ng Ce3+ 2.0 2 1eed3ffe40cb4f7c
+ng Ce3+ 3.0 1 02ed0acee9810ff3
+ng Ce3+ 5.0 1 02ed0acee9810ff3
+ng Ce4+ 0.0 6 f2df3f7f6b15f151
+ng Ce4+ -1.0 6 f2df3f7f6b15f151
+ng Ce4+ 0.05 ERR
+ng Ce4+ 0.1 5 200a3c4f3cc3f1da
+ng Ce4+ 0.25 3 d23948907fbd2459
+ng Ce4+ 0.5 3 d23948907fbd2459
+ng Ce4+ 0.75 2 df4506a91ce0f7d4
+ng Ce4+ 1.0 2 df4506a91ce0f7d4
+ng Ce4+ 1.3 2 df4506a91ce0f7d4
+ng Ce4+ 1.6 2 df4506a91ce0f7d4
+ng Ce4+ 2.0 2 df4506a91ce0f7d4
+ng Ce4+ 3.0 1 ddf09878b0defbca
+ng Ce4+ 5.0 1 ddf09878b0defbca
+ng Pr3+ 0.0 6 7b9ed8ef3c2fb215
+ng Pr3+ -1.0 6 7b9ed8ef3c2fb215
+ng Pr3+ 0.05 ERR
+ng Pr3+ 0.1 5 10ba9374b72413a7
+ng Pr3+ 0.25 3 02205e592da7f4ad
+ng Pr3+ 0.5 3 02205e592da7f4ad
+ng Pr3+ 0.75 2 5edd9c6c591f94f4
+ng Pr3+ 1.0 2 5edd9c6c591f94f4
+ng Pr3+ 1.3 2 5edd9c6c591f94f4
+ng Pr3+ 1.6 2 5edd9c6c591f94f4
+ng Pr3+ 2.0 2 5edd9c6c591f94f4
+ng Pr3+ 3.0 1 685bbcd274b1e146
+ng Pr3+ 5.0 1 685bbcd274b1e146
+ng Pr4+ 0.0 6 613e7f57ea656c21
+ng Pr4+ -1.0 6 613e7f57ea656c21
+ng Pr4+ 0.05 ERR
+ng Pr4+ 0.1 5 c3b8777b861f139c
+ng Pr4+ 0.25 3 28807e9cad31f2c8
+ng Pr4+ 0.5 3 28807e9cad31f2c8
+ng Pr4+ 0.75 2 f242878e67919268
+ng Pr4+ 1.0 2 f242878e67919268
+ng Pr4+ 1.3 2 f242878e67919268
+ng Pr4+ 1.6 2 f242878e67919268
+ng Pr4+ 2.0 1 0d7c7a4fdce64fd4
+ng Pr4+ 3.0 1 0d7c7a4fdce64fd4
+ng Pr4+ 5.0 1 0d7c7a4fdce64fd4
+ng Nd3+ 0.0 6 f99c69441ff64e4c
+ng Nd3+ -1.0 6 f99c69441ff64e4c
+ng Nd3+ 0.05 ERR
+ng Nd3+ 0.1 5 6b00caed4d725d8f
+ng Nd3+ 0.25 3 bd36e3d190df8974
+ng Nd3+ 0.5 3 bd36e3d190df8974
+ng Nd3+ 0.75 2 c04877b61b6dff61
+ng Nd3+ 1.0 2 c04877b61b6dff61
+ng Nd3+ 1.3 2 c04877b61b6dff61
+ng Nd3+ 1.6 2 c04877b61b6dff61
+ng Nd3+ 2.0 2 c04877b61b6dff61
+ng Nd3+ 3.0 1 a963bfe473f242c2
+ng Nd3+ 5.0 1 a963bfe473f242c2
+ng Pm3+ 0.0 6 e2998c55a0fbdc66
+ng Pm3+ -1.0 6 e2998c55a0fbdc66
+ng Pm3+ 0.05 ERR
+ng Pm3+ 0.1 5 b5586d24eb014eb1
+ng Pm3+ 0.25 3 4905a97ad9a72046
+ng Pm3+ 0.5 3 4905a97ad9a72046
+ng Pm3+ 0.75 2 66bdb1b78500214e
+ng Pm3+ 1.0 2 66bdb1b78500214e
+ng Pm3+ 1.3 2 66bdb1b78500214e
+ng Pm3+ 1.6 2 66bdb1b78500214e
+ng Pm3+ 2.0 2 66bdb1b78500214e
+ng Pm3+ 3.0 1 388f3bd3b3239c42
+ng Pm3+ 5.0 1 388f3bd3b3239c42
+ng Sm3+ 0.0 6 f896d9c81d983f22
+ng Sm3+ -1.0 6 f896d9c81d983f22
+ng Sm3+ 0.05 ERR
+ng Sm3+ 0.1 5 66bccda05113f2b2
+ng Sm3+ 0.25 3 5f7a6adb0923b019
+ng Sm3+ 0.5 3 5f7a6adb0923b019
+ng Sm3+ 0.75 2 4915ab2011efd122
+ng Sm3+ 1.0 2 4915ab2011efd122
+ng Sm3+ 1.3 2 4915ab2011efd122
+ng Sm3+ 1.6 2 4915ab2011efd122
+ng Sm3+ 2.0 1 bba1d4aa3f289918
+ng Sm3+ 3.0 1 bba1d4aa3f289918
+ng Sm3+ 5.0 1 bba1d4aa3f289918
+ng Eu2+ 0.0 6 a582273707cb8297
+ng Eu2+ -1.0 6 a582273707cb8297
+ng Eu2+ 0.05 ERR
+ng Eu2+ 0.1 5 771056e754380e2e
+ng Eu2+ 0.25 3 5fb034ab3ef9a7b7
+ng Eu2+ 0.5 3 5fb034ab3ef9a7b7
+ng Eu2+ 0.75 2 981a15d0a9d8a996
+ng Eu2+ 1.0 2 981a15d0a9d8a996
+ng Eu2+ 1.3 2 981a15d0a9d8a996
+ng Eu2+ 1.6 2 981a15d0a9d8a996
+ng Eu2+ 2.0 2 981a15d0a9d8a996
+ng Eu2+ 3.0 1 8a68829ad8b726b6
+ng Eu2+ 5.0 1 8a68829ad8b726b6
+ng Eu3+ 0.0 6 08be29d7af16f9f8
+ng Eu3+ -1.0 6 08be29d7af16f9f8
+ng Eu3+ 0.05 ERR
+ng Eu3+ 0.1 5 5e7dec2e7d1d2b91
+ng Eu3+ 0.25 3 40d9892311405c95
+ng Eu3+ 0.5 3 40d9892311405c95
+ng Eu3+ 0.75 2 f57697e742dc6b7e
+ng Eu3+ 1.0 2 f57697e742dc6b7e
+ng Eu3+ 1.3 2 f57697e742dc6b7e
+ng Eu3+ 1.6 2 f57697e742dc6b7e
+ng Eu3+ 2.0 1 427fcbc4a4d14645
+ng Eu3+ 3.0 1 427fcbc4a4d14645
+ng Eu3+ 5.0 1 427fcbc4a4d14645
+ng Gd3+ 0.0 6 f94ecd8e27fabf91
+ng Gd3+ -1.0 6 f94ecd8e27fabf91
+ng Gd3+ 0.05 ERR
+ng Gd3+ 0.1 5 56734012a2b83141
+ng Gd3+ 0.25 3 2d21dc2c1388922f
+ng Gd3+ 0.5 3 2d21dc2c1388922f
+ng Gd3+ 0.75 2 12dc63215f4f671d
+ng Gd3+ 1.0 2 12dc63215f4f671d
+ng Gd3+ 1.3 2 12dc63215f4f671d
+ng Gd3+ 1.6 2 12dc63215f4f671d
+ng Gd3+ 2.0 1 2e71c745bb521ba3
+ng Gd3+ 3.0 1 2e71c745bb521ba3
+ng Gd3+ 5.0 1 2e71c745bb521ba3
+ng Tb3+ 0.0 6 bfee7d7b377e4040
+ng Tb3+ -1.0 6 bfee7d7b377e4040
+ng Tb3+ 0.05 ERR
+ng Tb3+ 0.1 5 b9ed0f98d5fea033
+ng Tb3+ 0.25 3 e72380eb8a063c89
+ng Tb3+ 0.5 3 e72380eb8a063c89
+ng Tb3+ 0.75 2 faa0e55ad7f856e0
+ng Tb3+ 1.0 2 faa0e55ad7f856e0
+ng Tb3+ 1.3 2 faa0e55ad7f856e0
+ng Tb3+ 1.6 2 faa0e55ad7f856e0
+ng Tb3+ 2.0 1 59f69e4f2c78d86f
+ng Tb3+ 3.0 1 59f69e4f2c78d86f
+ng Tb3+ 5.0 1 59f69e4f2c78d86f
+ng Dy3+ 0.0 6 5de86aed7b86f869
+ng Dy3+ -1.0 6 5de86aed7b86f869
+ng Dy3+ 0.05 ERR
+ng Dy3+ 0.1 6 5de86aed7b86f869
+ng Dy3+ 0.25 3 53ec1932445f8d18
+ng Dy3+ 0.5 3 53ec1932445f8d18
+ng Dy3+ 0.75 2 1d47f18754046592
+ng Dy3+ 1.0 2 1d47f18754046592
+ng Dy3+ 1.3 2 1d47f18754046592
+ng Dy3+ 1.6 2 1d47f18754046592
+ng Dy3+ 2.0 1 cfda4f35321fe5ed
+ng Dy3+ 3.0 1 cfda4f35321fe5ed
+ng Dy3+ 5.0 1 cfda4f35321fe5ed
+ng Ho3+ 0.0 6 d5c07f62b36b8fa2
+ng Ho3+ -1.0 6 d5c07f62b36b8fa2
+ng Ho3+ 0.05 ERR
+ng Ho3+ 0.1 6 d5c07f62b36b8fa2
+ng Ho3+ 0.25 3 5986adaa0ac0a397
+ng Ho3+ 0.5 3 5986adaa0ac0a397
+ng Ho3+ 0.75 2 2456d24e69e87b73
+ng Ho3+ 1.0 2 2456d24e69e87b73
+ng Ho3+ 1.3 2 2456d24e69e87b73
+ng Ho3+ 1.6 2 2456d24e69e87b73
+ng Ho3+ 2.0 1 23194bb1589a7cfe
+ng Ho3+ 3.0 1 23194bb1589a7cfe
+ng Ho3+ 5.0 1 23194bb1589a7cfe
+ng Er3+ 0.0 6 84be2732de068cda
+ng Er3+ -1.0 6 84be2732de068cda
+ng Er3+ 0.05 ERR
+ng Er3+ 0.1 6 84be2732de068cda
+ng Er3+ 0.25 3 04e93b87aa669265
+ng Er3+ 0.5 3 04e93b87aa669265
+ng Er3+ 0.75 2 7c1cd9d9ce564d00
+ng Er3+ 1.0 2 7c1cd9d9ce564d00
+ng Er3+ 1.3 2 7c1cd9d9ce564d00
+ng Er3+ 1.6 2 7c1cd9d9ce564d00
+ng Er3+ 2.0 1 5d41b3d1251e5791
+ng Er3+ 3.0 1 5d41b3d1251e5791
+ng Er3+ 5.0 1 5d41b3d1251e5791
+ng Tm3+ 0.0 6 5df4a21dc85f1d24
+ng Tm3+ -1.0 6 5df4a21dc85f1d24
+ng Tm3+ 0.05 ERR
+ng Tm3+ 0.1 6 5df4a21dc85f1d24
+ng Tm3+ 0.25 3 0a704c4f1022a630
+ng Tm3+ 0.5 3 0a704c4f1022a630
+ng Tm3+ 0.75 2 6fa355a42b395f3f
+ng Tm3+ 1.0 2 6fa355a42b395f3f
+ng Tm3+ 1.3 2 6fa355a42b395f3f
+ng Tm3+ 1.6 2 6fa355a42b395f3f
+ng Tm3+ 2.0 1 e696f494f7faf6e7
+ng Tm3+ 3.0 1 e696f494f7faf6e7
+ng Tm3+ 5.0 1 e696f494f7faf6e7
+ng Yb2+ 0.0 6 530cae82946c713a
+ng Yb2+ -1.0 6 530cae82946c713a
+ng Yb2+ 0.05 ERR
+ng Yb2+ 0.1 6 530cae82946c713a
+ng Yb2+ 0.25 3 3f5325a4892a8e91
+ng Yb2+ 0.5 3 3f5325a4892a8e91
+ng Yb2+ 0.75 2 674cfb4f3d82e033
+ng Yb2+ 1.0 2 674cfb4f3d82e033
+ng Yb2+ 1.3 2 674cfb4f3d82e033
+ng Yb2+ 1.6 2 674cfb4f3d82e033
+ng Yb2+ 2.0 1 6490e7eac009c82a
+ng Yb2+ 3.0 1 6490e7eac009c82a
+ng Yb2+ 5.0 1 6490e7eac009c82a
+ng Yb3+ 0.0 6 cfbbad0ff259ab31
+ng Yb3+ -1.0 6 cfbbad0ff259ab31
+ng Yb3+ 0.05 ERR
+ng Yb3+ 0.1 6 cfbbad0ff259ab31
+ng Yb3+ 0.25 3 805b6955d6579564
+ng Yb3+ 0.5 3 805b6955d6579564
+ng Yb3+ 0.75 2 b2fe796cd87be4b8
+ng Yb3+ 1.0 2 b2fe796cd87be4b8
+ng Yb3+ 1.3 2 b2fe796cd87be4b8
+ng Yb3+ 1.6 2 b2fe796cd87be4b8
+ng Yb3+ 2.0 1 a866dcfce3396638
+ng Yb3+ 3.0 1 a866dcfce3396638
+ng Yb3+ 5.0 1 a866dcfce3396638
+ng Lu3+ 0.0 6 0e66b02f87577604
+ng Lu3+ -1.0 6 0e66b02f87577604
+ng Lu3+ 0.05 ERR
+ng Lu3+ 0.1 5 93fa7a2295afd702
+ng Lu3+ 0.25 3 7dfacf12a85cfc2f
+ng Lu3+ 0.5 3 7dfacf12a85cfc2f
+ng Lu3+ 0.75 2 6fdc496b4790efb0
+ng Lu3+ 1.0 2 6fdc496b4790efb0
+ng Lu3+ 1.3 2 6fdc496b4790efb0
+ng Lu3+ 1.6 2 6fdc496b4790efb0
+ng Lu3+ 2.0 1 9ca1990fcf2ca6ae
+ng Lu3+ 3.0 1 9ca1990fcf2ca6ae
+ng Lu3+ 5.0 1 9ca1990fcf2ca6ae
+ng Hf4+ 0.0 6 426f0f1102d85f2a
+ng Hf4+ -1.0 6 426f0f1102d85f2a
+ng Hf4+ 0.05 ERR
+ng Hf4+ 0.1 5 4da3e8feedab9ab8
+ng Hf4+ 0.25 3 5b333e4afea0152b
+ng Hf4+ 0.5 3 5b333e4afea0152b
+ng Hf4+ 0.75 2 d6b12ca862584e73
+ng Hf4+ 1.0 2 d6b12ca862584e73
+ng Hf4+ 1.3 2 d6b12ca862584e73
+ng Hf4+ 1.6 2 d6b12ca862584e73
+ng Hf4+ 2.0 1 59841e630ca76be4
+ng Hf4+ 3.0 1 59841e630ca76be4
+ng Hf4+ 5.0 1 59841e630ca76be4
+ng Ta5+ 0.0 6 dc1b86a3b782291b
+ng Ta5+ -1.0 6 dc1b86a3b782291b
+ng Ta5+ 0.05 ERR
+ng Ta5+ 0.1 5 2e7e50959eed95c8
+ng Ta5+ 0.25 3 901b5c46df1e55c9
+ng Ta5+ 0.5 2 a9ca1e0092aa3d71
+ng Ta5+ 0.75 2 a9ca1e0092aa3d71
+ng Ta5+ 1.0 2 a9ca1e0092aa3d71
+ng Ta5+ 1.3 2 a9ca1e0092aa3d71
+ng Ta5+ 1.6 1 67f7ec1caa5bc8b6
+ng Ta5+ 2.0 1 67f7ec1caa5bc8b6
+ng Ta5+ 3.0 1 67f7ec1caa5bc8b6
+ng Ta5+ 5.0 1 67f7ec1caa5bc8b6
+ng W6+ 0.0 6 a167f955117ce2b0
+ng W6+ -1.0 6 a167f955117ce2b0
+ng W6+ 0.05 ERR
+ng W6+ 0.1 5 fea71e6bc4c6a9cd
+ng W6+ 0.25 3 ccc1af9a0e1f693e
+ng W6+ 0.5 2 df0e53214a0d5a03
+ng W6+ 0.75 2 df0e53214a0d5a03
+ng W6+ 1.0 2 df0e53214a0d5a03
+ng W6+ 1.3 2 df0e53214a0d5a03
+ng W6+ 1.6 1 37e1167f05d09ea4
+ng W6+ 2.0 1 37e1167f05d09ea4
+ng W6+ 3.0 1 37e1167f05d09ea4
+ng W6+ 5.0 1 37e1167f05d09ea4
+ng Os4+ 0.0 6 e066b850e7481540
+ng Os4+ -1.0 6 e066b850e7481540
+ng Os4+ 0.05 ERR
+ng Os4+ 0.1 6 e066b850e7481540
+ng Os4+ 0.25 3 1beea4b80de6d719
+ng Os4+ 0.5 3 1beea4b80de6d719
+ng Os4+ 0.75 2 e49b2da28e433bee
+ng Os4+ 1.0 2 e49b2da28e433bee
+ng Os4+ 1.3 2 e49b2da28e433bee
+ng Os4+ 1.6 2 e49b2da28e433bee
+ng Os4+ 2.0 1 c4c365fc6c8e5f43
+ng Os4+ 3.0 1 c4c365fc6c8e5f43
+ng Os4+ 5.0 1 c4c365fc6c8e5f43
+ng Ir3+ 0.0 6 c87c515689a51e8a
+ng Ir3+ -1.0 6 c87c515689a51e8a
+ng Ir3+ 0.05 ERR
+ng Ir3+ 0.1 6 c87c515689a51e8a
+ng Ir3+ 0.25 4 096eb76f6a7dd275
+ng Ir3+ 0.5 3 2eeb7c1e300a4cf5
+ng Ir3+ 0.75 2 e441a56382fdf092
+ng Ir3+ 1.0 2 e441a56382fdf092
+ng Ir3+ 1.3 2 e441a56382fdf092
+ng Ir3+ 1.6 2 e441a56382fdf092
+ng Ir3+ 2.0 1 56f40d3e1dbbcb22
+ng Ir3+ 3.0 1 56f40d3e1dbbcb22
+ng Ir3+ 5.0 1 56f40d3e1dbbcb22
+ng Ir4+ 0.0 6 5873617d57fd0b2c
+ng Ir4+ -1.0 6 5873617d57fd0b2c
+ng Ir4+ 0.05 ERR
+ng Ir4+ 0.1 5 8a28ef78f1596522
+ng Ir4+ 0.25 3 76212797dcbe0d89
+ng Ir4+ 0.5 3 76212797dcbe0d89
+ng Ir4+ 0.75 2 dc78d3ab0935c352
+ng Ir4+ 1.0 2 dc78d3ab0935c352
+ng Ir4+ 1.3 2 dc78d3ab0935c352
+ng Ir4+ 1.6 2 dc78d3ab0935c352
+ng Ir4+ 2.0 1 ab8fc96e404cc750
+ng Ir4+ 3.0 1 ab8fc96e404cc750
+ng Ir4+ 5.0 1 ab8fc96e404cc750
+ng Pt2+ 0.0 6 43e8900ce7a15350
+ng Pt2+ -1.0 6 43e8900ce7a15350
+ng Pt2+ 0.05 ERR
+ng Pt2+ 0.1 6 43e8900ce7a15350
+ng Pt2+ 0.25 4 13a764e08584b002
+ng Pt2+ 0.5 3 2a5866b2dcb1fd8d
+ng Pt2+ 0.75 2 a7ed0f89b6436ad6
+ng Pt2+ 1.0 2 a7ed0f89b6436ad6
+ng Pt2+ 1.3 2 a7ed0f89b6436ad6
+ng Pt2+ 1.6 2 a7ed0f89b6436ad6
+ng Pt2+ 2.0 1 a62970db90d987b6
+ng Pt2+ 3.0 1 a62970db90d987b6
+ng Pt2+ 5.0 1 a62970db90d987b6
+ng Pt4+ 0.0 6 a2cae87c373d8dcb
+ng Pt4+ -1.0 6 a2cae87c373d8dcb
+ng Pt4+ 0.05 ERR
+ng Pt4+ 0.1 4 e9d652477faa3dc8
+ng Pt4+ 0.25 3 f2ec9b9fb305afe9
+ng Pt4+ 0.5 3 f2ec9b9fb305afe9
+ng Pt4+ 0.75 2 94cba7fe4f7d4b3b
+ng Pt4+ 1.0 2 94cba7fe4f7d4b3b
+ng Pt4+ 1.3 2 94cba7fe4f7d4b3b
+ng Pt4+ 1.6 2 94cba7fe4f7d4b3b
+ng Pt4+ 2.0 1 09f09566ff8b663c
+ng Pt4+ 3.0 1 09f09566ff8b663c
+ng Pt4+ 5.0 1 09f09566ff8b663c
+ng Au1+ 0.0 6 b843a641ec2821bf
+ng Au1+ -1.0 6 b843a641ec2821bf
+ng Au1+ 0.05 ERR
+ng Au1+ 0.1 5 6c34965c6ee25698
+ng Au1+ 0.25 4 59cbca5c62215a46
+ng Au1+ 0.5 3 fbfef8318bf70766
+ng Au1+ 0.75 2 9c9ef3faa05cde59
+ng Au1+ 1.0 2 9c9ef3faa05cde59
+ng Au1+ 1.3 2 9c9ef3faa05cde59
+ng Au1+ 1.6 2 9c9ef3faa05cde59
+ng Au1+ 2.0 2 9c9ef3faa05cde59
+ng Au1+ 3.0 1 95247232e928dcf3
+ng Au1+ 5.0 1 95247232e928dcf3
+ng Au3+ 0.0 6 5e03481c8fff1815
+ng Au3+ -1.0 6 5e03481c8fff1815
+ng Au3+ 0.05 ERR
+ng Au3+ 0.1 5 e704c25850271f79
+ng Au3+ 0.25 3 b98d7757befdcb66
+ng Au3+ 0.5 3 b98d7757befdcb66
+ng Au3+ 0.75 2 a6a1b486bbbcc2de
+ng Au3+ 1.0 2 a6a1b486bbbcc2de
+ng Au3+ 1.3 2 a6a1b486bbbcc2de
+ng Au3+ 1.6 2 a6a1b486bbbcc2de
+ng Au3+ 2.0 1 4079445680a5a9ee
+ng Au3+ 3.0 1 4079445680a5a9ee
+ng Au3+ 5.0 1 4079445680a5a9ee
+ng Hg1+ 0.0 6 c722695964f110e8
+ng Hg1+ -1.0 6 c722695964f110e8
+ng Hg1+ 0.05 ERR
+ng Hg1+ 0.1 6 c722695964f110e8
+ng Hg1+ 0.25 4 5e83d1e9e2df0ef9
+ng Hg1+ 0.5 3 92d4a3a7790a8f87
+ng Hg1+ 0.75 2 559cb525a64cf051
+ng Hg1+ 1.0 2 559cb525a64cf051
+ng Hg1+ 1.3 2 559cb525a64cf051
+ng Hg1+ 1.6 2 559cb525a64cf051
+ng Hg1+ 2.0 2 559cb525a64cf051
+ng Hg1+ 3.0 1 da7d12cb72cd0105
+ng Hg1+ 5.0 1 da7d12cb72cd0105
+ng Hg2+ 0.0 6 29eccf218e058fca
+ng Hg2+ -1.0 6 29eccf218e058fca
+ng Hg2+ 0.05 ERR
+ng Hg2+ 0.1 6 29eccf218e058fca
+ng Hg2+ 0.25 4 45c5a45f49dabb72
+ng Hg2+ 0.5 3 9b90dcb2f2cffed0
+ng Hg2+ 0.75 2 d6eb1da22413e762
+ng Hg2+ 1.0 2 d6eb1da22413e762
+ng Hg2+ 1.3 2 d6eb1da22413e762
+ng Hg2+ 1.6 2 d6eb1da22413e762
+ng Hg2+ 2.0 1 be279b368f7c7342
+ng Hg2+ 3.0 1 be279b368f7c7342
+ng Hg2+ 5.0 1 be279b368f7c7342
+ng Tl1+ 0.0 6 68429d86f8ec1e34
+ng Tl1+ -1.0 6 68429d86f8ec1e34
+ng Tl1+ 0.05 ERR
+ng Tl1+ 0.1 6 68429d86f8ec1e34
+ng Tl1+ 0.25 4 040efd9884f12811
+ng Tl1+ 0.5 3 a58de5fbf29d32ad
+ng Tl1+ 0.75 2 7facb7e5dbf23798
+ng Tl1+ 1.0 2 7facb7e5dbf23798
+ng Tl1+ 1.3 2 7facb7e5dbf23798
+ng Tl1+ 1.6 2 7facb7e5dbf23798
+ng Tl1+ 2.0 2 7facb7e5dbf23798
+ng Tl1+ 3.0 1 1c4e494382d772ff
+ng Tl1+ 5.0 1 1c4e494382d772ff
+ng Tl3+ 0.0 6 f771cbeaf59887af
+ng Tl3+ -1.0 6 f771cbeaf59887af
+ng Tl3+ 0.05 ERR
+ng Tl3+ 0.1 6 f771cbeaf59887af
+ng Tl3+ 0.25 3 dc9ed508abac9981
+ng Tl3+ 0.5 3 dc9ed508abac9981
+ng Tl3+ 0.75 2 0c3028b7db812ec1
+ng Tl3+ 1.0 2 0c3028b7db812ec1
+ng Tl3+ 1.3 2 0c3028b7db812ec1
+ng Tl3+ 1.6 2 0c3028b7db812ec1
+ng Tl3+ 2.0 1 a4cac5b533469c46
+ng Tl3+ 3.0 1 a4cac5b533469c46
+ng Tl3+ 5.0 1 a4cac5b533469c46
+ng Pb2+ 0.0 6 1f23949eebe76029
+ng Pb2+ -1.0 6 1f23949eebe76029
+ng Pb2+ 0.05 ERR
+ng Pb2+ 0.1 6 1f23949eebe76029
+ng Pb2+ 0.25 4 2bdcc57656e4a886
+ng Pb2+ 0.5 3 61d6f69d27de5684
+ng Pb2+ 0.75 2 f6fb79123afccb5e
+ng Pb2+ 1.0 2 f6fb79123afccb5e
+ng Pb2+ 1.3 2 f6fb79123afccb5e
+ng Pb2+ 1.6 2 f6fb79123afccb5e
+ng Pb2+ 2.0 1 c822175a5a5a0555
+ng Pb2+ 3.0 1 c822175a5a5a0555
+ng Pb2+ 5.0 1 c822175a5a5a0555
+ng Pb4+ 0.0 6 a24bf78a0339e0d1
+ng Pb4+ -1.0 6 a24bf78a0339e0d1
+ng Pb4+ 0.05 ERR
+ng Pb4+ 0.1 4 22aebb9b53e086d9
+ng Pb4+ 0.25 3 a718c3576f454385
+ng Pb4+ 0.5 2 a922eccb38c81f77
+ng Pb4+ 0.75 2 a922eccb38c81f77
+ng Pb4+ 1.0 2 a922eccb38c81f77
+ng Pb4+ 1.3 2 a922eccb38c81f77
+ng Pb4+ 1.6 2 a922eccb38c81f77
+ng Pb4+ 2.0 1 123ba69175908e89
+ng Pb4+ 3.0 1 123ba69175908e89
+ng Pb4+ 5.0 1 123ba69175908e89
+ng Bi3+ 0.0 6 41e0bad524ccc50b
+ng Bi3+ -1.0 6 41e0bad524ccc50b
+ng Bi3+ 0.05 ERR
+ng Bi3+ 0.1 6 41e0bad524ccc50b
+ng Bi3+ 0.25 4 9f4bcaec9c344e6e
+ng Bi3+ 0.5 3 d109ba8914a0e9d4
+ng Bi3+ 0.75 2 74868eff484fcc7c
+ng Bi3+ 1.0 2 74868eff484fcc7c
+ng Bi3+ 1.3 2 74868eff484fcc7c
+ng Bi3+ 1.6 2 74868eff484fcc7c
+ng Bi3+ 2.0 1 60e761d9a851beea
+ng Bi3+ 3.0 1 60e761d9a851beea
+ng Bi3+ 5.0 1 60e761d9a851beea
+ng Bi5+ 0.0 6 771ba83a5bc323fa
+ng Bi5+ -1.0 6 771ba83a5bc323fa
+ng Bi5+ 0.05 ERR
+ng Bi5+ 0.1 4 e6b440f0edf56622
+ng Bi5+ 0.25 3 6d92d535bc60a603
+ng Bi5+ 0.5 2 3f4f6df1964e03a3
+ng Bi5+ 0.75 2 3f4f6df1964e03a3
+ng Bi5+ 1.0 2 3f4f6df1964e03a3
+ng Bi5+ 1.3 2 3f4f6df1964e03a3
+ng Bi5+ 1.6 2 3f4f6df1964e03a3
+ng Bi5+ 2.0 1 40996dbc2218c6e1
+ng Bi5+ 3.0 1 40996dbc2218c6e1
+ng Bi5+ 5.0 1 40996dbc2218c6e1
+ng Ra2+ 0.0 6 36864c7836301512
+ng Ra2+ -1.0 6 36864c7836301512
+ng Ra2+ 0.05 ERR
+ng Ra2+ 0.1 5 7ef42df88c9f99ac
+ng Ra2+ 0.25 4 c582a2edf3445122
+ng Ra2+ 0.5 3 de7c31fffc98d42d
+ng Ra2+ 0.75 2 d5bd9954541d8e1f
+ng Ra2+ 1.0 2 d5bd9954541d8e1f
+ng Ra2+ 1.3 2 d5bd9954541d8e1f
+ng Ra2+ 1.6 2 d5bd9954541d8e1f
+ng Ra2+ 2.0 2 d5bd9954541d8e1f
+ng Ra2+ 3.0 1 45a0f672dc84131f
+ng Ra2+ 5.0 1 45a0f672dc84131f
+ng Ac3+ 0.0 6 97b5836f7f141c5b
+ng Ac3+ -1.0 6 97b5836f7f141c5b
+ng Ac3+ 0.05 ERR
+ng Ac3+ 0.1 5 9f8fe16bc7c4a832
+ng Ac3+ 0.25 4 199289de435fa425
+ng Ac3+ 0.5 3 12c07c34a5d0139c
+ng Ac3+ 0.75 2 0c35fd15e2b7b0d6
+ng Ac3+ 1.0 2 0c35fd15e2b7b0d6
+ng Ac3+ 1.3 2 0c35fd15e2b7b0d6
+ng Ac3+ 1.6 2 0c35fd15e2b7b0d6
+ng Ac3+ 2.0 2 0c35fd15e2b7b0d6
+ng Ac3+ 3.0 1 a4340cb668aeb3d3
+ng Ac3+ 5.0 1 a4340cb668aeb3d3
+ng Th4+ 0.0 6 39cb20f0b928adc8
+ng Th4+ -1.0 6 39cb20f0b928adc8
+ng Th4+ 0.05 ERR
+ng Th4+ 0.1 5 eb336a61f5d73eb7
+ng Th4+ 0.25 4 f1f8a74a57136493
+ng Th4+ 0.5 3 fccfadc91c641e11
+ng Th4+ 0.75 2 a5b9748f5b3c7f57
+ng Th4+ 1.0 2 a5b9748f5b3c7f57
+ng Th4+ 1.3 2 a5b9748f5b3c7f57
+ng Th4+ 1.6 2 a5b9748f5b3c7f57
+ng Th4+ 2.0 1 28b883b8f3d0370c
+ng Th4+ 3.0 1 28b883b8f3d0370c
+ng Th4+ 5.0 1 28b883b8f3d0370c
+ng U3+ 0.0 6 0478dae368deb966
+ng U3+ -1.0 6 0478dae368deb966
+ng U3+ 0.05 ERR
+ng U3+ 0.1 5 09cc7ca9e52e418a
+ng U3+ 0.25 4 5d4af155e6002cd7
+ng U3+ 0.5 3 4820c9fb18eebdd1
+ng U3+ 0.75 2 fbe9a4a1a97e45e9
+ng U3+ 1.0 2 fbe9a4a1a97e45e9
+ng U3+ 1.3 2 fbe9a4a1a97e45e9
+ng U3+ 1.6 2 fbe9a4a1a97e45e9
+ng U3+ 2.0 2 fbe9a4a1a97e45e9
+ng U3+ 3.0 1 d2dbb57167a46e08
+ng U3+ 5.0 1 d2dbb57167a46e08
+ng U4+ 0.0 6 f95b4c5a2c7b1f51
+ng U4+ -1.0 6 f95b4c5a2c7b1f51
+ng U4+ 0.05 ERR
+ng U4+ 0.1 5 cdaf37b8edc58395
+ng U4+ 0.25 4 1971c7a4eb100507
+ng U4+ 0.5 3 d185afa02561a352
+ng U4+ 0.75 2 cd8e658d54e741b5
+ng U4+ 1.0 2 cd8e658d54e741b5
+ng U4+ 1.3 2 cd8e658d54e741b5
+ng U4+ 1.6 2 cd8e658d54e741b5
+ng U4+ 2.0 1 bf8eb68bef7c8b1a
+ng U4+ 3.0 1 bf8eb68bef7c8b1a
+ng U4+ 5.0 1 bf8eb68bef7c8b1a
+ng U6+ 0.0 6 a4a8c9456eee44c2
+ng U6+ -1.0 6 a4a8c9456eee44c2
+ng U6+ 0.05 ERR
+ng U6+ 0.1 5 255f160e65a4d3e7
+ng U6+ 0.25 4 6701a59c1f30aa23
+ng U6+ 0.5 3 9d43d4250d3cbb28
+ng U6+ 0.75 2 9373cb71c0cbe80e
+ng U6+ 1.0 2 9373cb71c0cbe80e
+ng U6+ 1.3 2 9373cb71c0cbe80e
+ng U6+ 1.6 2 9373cb71c0cbe80e
+ng U6+ 2.0 1 3ed8bfc49fab882d
+ng U6+ 3.0 1 3ed8bfc49fab882d
+ng U6+ 5.0 1 3ed8bfc49fab882d
+ng Np3+ 0.0 6 492a147ef58248e7
+ng Np3+ -1.0 6 492a147ef58248e7
+ng Np3+ 0.05 ERR
+ng Np3+ 0.1 5 3fb238a44098ecd5
+ng Np3+ 0.25 4 9377e05fae2fe476
+ng Np3+ 0.5 3 90c685ec1824fd18
+ng Np3+ 0.75 2 19674edca876a266
+ng Np3+ 1.0 2 19674edca876a266
+ng Np3+ 1.3 2 19674edca876a266
+ng Np3+ 1.6 2 19674edca876a266
+ng Np3+ 2.0 1 1858226f50efbae0
+ng Np3+ 3.0 1 1858226f50efbae0
+ng Np3+ 5.0 1 1858226f50efbae0
+ng Np4+ 0.0 6 30d325b91f385140
+ng Np4+ -1.0 6 30d325b91f385140
+ng Np4+ 0.05 ERR
+ng Np4+ 0.1 5 bf130376bab88ccc
+ng Np4+ 0.25 4 6060c9161f019765
+ng Np4+ 0.5 3 9b7248718ee4d305
+ng Np4+ 0.75 2 45af4cc791d19490
+ng Np4+ 1.0 2 45af4cc791d19490
+ng Np4+ 1.3 2 45af4cc791d19490
+ng Np4+ 1.6 2 45af4cc791d19490
+ng Np4+ 2.0 1 f0bc34fae4166946
+ng Np4+ 3.0 1 f0bc34fae4166946
+ng Np4+ 5.0 1 f0bc34fae4166946
+ng Np6+ 0.0 6 b0eec14925910985
+ng Np6+ -1.0 6 b0eec14925910985
+ng Np6+ 0.05 ERR
+ng Np6+ 0.1 5 78337ffe4c3c2be8
+ng Np6+ 0.25 4 4bb0cdc2358cade6
+ng Np6+ 0.5 3 18664c1190ded66a
+ng Np6+ 0.75 2 6bcc8c647899690e
+ng Np6+ 1.0 2 6bcc8c647899690e
+ng Np6+ 1.3 2 6bcc8c647899690e
+ng Np6+ 1.6 2 6bcc8c647899690e
+ng Np6+ 2.0 1 7d28abfb8c28322e
+ng Np6+ 3.0 1 7d28abfb8c28322e
+ng Np6+ 5.0 1 7d28abfb8c28322e
+ng Pu3+ 0.0 6 7527afed1a61f8a2
+ng Pu3+ -1.0 6 7527afed1a61f8a2
+ng Pu3+ 0.05 ERR
+ng Pu3+ 0.1 5 b01defe77a9c624c
+ng Pu3+ 0.25 4 e2a32dfc296961f7
+ng Pu3+ 0.5 3 75efb6f1f6f71d3f
+ng Pu3+ 0.75 2 1811312648b788cb
+ng Pu3+ 1.0 2 1811312648b788cb
+ng Pu3+ 1.3 2 1811312648b788cb
+ng Pu3+ 1.6 2 1811312648b788cb
+ng Pu3+ 2.0 1 5d5c21868688cac7
+ng Pu3+ 3.0 1 5d5c21868688cac7
+ng Pu3+ 5.0 1 5d5c21868688cac7
+ng Pu4+ 0.0 6 065a5f438b60bfb5
+ng Pu4+ -1.0 6 065a5f438b60bfb5
+ng Pu4+ 0.05 ERR
+ng Pu4+ 0.1 5 7ba8fe690758c341
+ng Pu4+ 0.25 4 c9f7dfdf13ac75fa
+ng Pu4+ 0.5 3 bbc96216b9815ab9
+ng Pu4+ 0.75 2 7e32df56d93f744e
+ng Pu4+ 1.0 2 7e32df56d93f744e
+ng Pu4+ 1.3 2 7e32df56d93f744e
+ng Pu4+ 1.6 2 7e32df56d93f744e
+ng Pu4+ 2.0 1 a924563e775a50f6
+ng Pu4+ 3.0 1 a924563e775a50f6
+ng Pu4+ 5.0 1 a924563e775a50f6
+ng Pu6+ 0.0 6 fb6704da588a5508
+ng Pu6+ -1.0 6 fb6704da588a5508
+ng Pu6+ 0.05 ERR
+ng Pu6+ 0.1 5 fa0b29fa538ad86e
+ng Pu6+ 0.25 4 ec48e57d6323cfc4
+ng Pu6+ 0.5 3 2087ee51e7fdcad3
+ng Pu6+ 0.75 2 b72e1a367076e99e
+ng Pu6+ 1.0 2 b72e1a367076e99e
+ng Pu6+ 1.3 2 b72e1a367076e99e
+ng Pu6+ 1.6 2 b72e1a367076e99e
+ng Pu6+ 2.0 1 f6eda4eae5b27605
+ng Pu6+ 3.0 1 f6eda4eae5b27605
+ng Pu6+ 5.0 1 f6eda4eae5b27605
+ngfull C 0.0 6 0.0 2.18188567686 1.77612377639 1.08772011297 0.641460989931 0.207885994451 0.105219184507 13.4533708328 32.5790123523 0.747293264573 0.251251498175 80.9799313275 0.0587297979816
+ngfull C 1.3 2 0.0 3.54355550695 2.42579673735 25.6239838191 1.50364460774
+ngfull C 2.0 2 0.0 3.54355550695 2.42579673735 25.6239838191 1.50364460774
+ngfull N 0.0 6 0.0 2.77545321643 1.37595750403 1.06289560478 1.03805703625 0.625821830249 0.120841771171 15.0644760293 7.17746883597 0.527446769306 37.9622771317 0.187618748878 0.0471843880812
+ngfull N 1.3 2 0.0 4.0103185728 2.96436307327 19.9718879528 1.75589053867
+ngfull N 2.0 2 0.0 4.0103185728 2.96436307327 19.9718879528 1.75589053867
+ngfull O 0.0 6 0.0 2.91262062551 2.58808134565 0.98056775412 0.696629143599 0.685079864349 0.136773884437 14.4846217841 6.03817696541 0.422545666842 0.154463824621 35.5389178226 0.0384134680409
+ngfull O 1.3 2 0.0 4.49882080091 3.47563036365 15.8054240822 1.70748239462
+ngfull O 2.0 2 0.0 4.49882080091 3.47563036365 15.8054240822 1.70748239462
+ngfull S 0.0 6 0.0 6.19471472659 5.16819319919 1.61773530525 1.3650575984 1.34512095473 0.308863001721 1.53178413602 22.1507217003 55.6787080933 0.703821007249 0.0683366362597 0.0118868832735
+ngfull S 1.3 2 0.0 9.55731991435 6.39886637904 1.2373726213 29.1933572566
+ngfull S 2.0 2 0.0 9.55731991435 6.39886637904 1.2373726213 29.1933572566
+ngfull Fe 0.0 6 0.0 12.7417916091 6.97403780812 2.63080832939 1.61365990733 1.55189700453 0.497473200113 5.15201253128 0.351246950794 24.1129518356 0.019173290581 103.10333368 26.5691985821
+ngfull Fe 1.3 2 0.0 20.903269971 4.99816287547 2.55100384374 38.4687019055
+ngfull Fe 2.0 2 0.0 20.903269971 4.99816287547 2.55100384374 38.4687019055
+ngfull Zn2+ 0.0 6 0.0 13.659752149 6.95497061889 6.91367955652 -2.26690452161 1.63251237188 1.10619800601 2.7768937884 0.253798822399 7.32919332873 1.61904466177 0.0146815855964 19.7435649436
+ngfull Zn2+ 1.3 2 0.0 15.3631767605 12.5863578719 0.855037231694 7.08054903791
+ngfull Zn2+ 2.0 1 0.0 27.8752972356 3.31736292715
+ngfull H 0.0 6 0.0 -1.09389877635 0.767521006066 0.442917711399 0.426815007605 0.350065008233 0.106474638445 1.7298482421 2.01966794458 1.47691208171 9.30887772639 20.9666815726 44.6312548375
+ngfull H 1.3 2 0.0 0.513452217998 0.4847206249 24.7312236967 6.32584259074
+ngfull H 2.0 2 0.0 0.513452217998 0.4847206249 24.7312236967 6.32584259074
+ngfull D 0.0 6 0.0 -1.09389877635 0.767521006066 0.442917711399 0.426815007605 0.350065008233 0.106474638445 1.7298482421 2.01966794458 1.47691208171 9.30887772639 20.9666815726 44.6312548375
+ngfull D 1.3 2 0.0 0.513452217998 0.4847206249 24.7312236967 6.32584259074
+ngfull D 2.0 2 0.0 0.513452217998 0.4847206249 24.7312236967 6.32584259074
+ngfull Hg 0.0 6 0.0 39.997811623 20.4948270514 20.445530684 -13.5705745411 6.38874327834 6.20105934498 1.03470984516 7.74711200035 0.166414469182 0.465937997374 37.1597965614 0.0104617321997
+ngfull Hg 1.3 2 0.0 60.5238338897 19.1821602326 0.959702571045 16.4589599983
+ngfull Hg 2.0 2 0.0 60.5238338897 19.1821602326 0.959702571045 16.4589599983
+std H 1 H
+std H 0 H
+nglabel H 2 f880c142b204f17c
+sasakilabel H 0.0 0.0 0
+vdw H 1.2
+std D 1 D
+std D 0 D
+nglabel D 2 f880c142b204f17c
+sasakilabel D 0.0 0.0 0
+vdw D 1.2
+std T 1 T
+std T 0 T
+nglabel T 2 f880c142b204f17c
+sasakilabel T ERR
+vdw T ERR
+std h 1 H
+std h 0 H
+nglabel h 2 f880c142b204f17c
+sasakilabel h ERR
+vdw h 1.2
+std d 1 D
+std d 0 D
+nglabel d 2 f880c142b204f17c
+sasakilabel d ERR
+vdw d 1.2
+std Hiso 1 Hiso
+std Hiso 0 Hiso
+nglabel Hiso 2 118515facef9482e
+sasakilabel Hiso ERR
+vdw Hiso 1.2
+std HISO 1 Hiso
+std HISO 0 Hiso
+nglabel HISO 2 118515facef9482e
+sasakilabel HISO ERR
+vdw HISO 1.2
+std H1- 1 H1-
+std H1- 0 H1-
+nglabel H1- 3 6b6d0cb3021d48b2
+sasakilabel H1- ERR
+vdw H1- 1.2
+std D1- 1 D1-
+std D1- 0 D1-
+nglabel D1- 3 6b6d0cb3021d48b2
+sasakilabel D1- ERR
+vdw D1- 1.2
+std T1- 1 T1-
+std T1- 0 T1-
+nglabel T1- 3 6b6d0cb3021d48b2
+sasakilabel T1- ERR
+vdw T1- ERR
+std C 1 C
+std C 0 C
+nglabel C 2 081bd24467fd4b4f
+sasakilabel C 0.006399999838322401 0.0035000001080334187 1
+vdw C 1.775
+std c 1 C
+std c 0 C
+nglabel c 2 081bd24467fd4b4f
+sasakilabel c 0.006399999838322401 0.0035000001080334187 1
+vdw c 1.775
+std N 1 N
+std N 0 N
+nglabel N 2 5346dcb9166e4a77
+sasakilabel N 0.011599999852478504 0.007000000216066837 1
+vdw N 1.5
+std O 1 O
+std O 0 O
+nglabel O 2 2a11b2830e52351b
+sasakilabel O 0.019700000062584877 0.012799999676644802 1
+vdw O 1.45
+std o 1 O
+std o 0 O
+nglabel o 2 2a11b2830e52351b
+sasakilabel o 0.019700000062584877 0.012799999676644802 1
+vdw o 1.45
+std S 1 S
+std S 0 S
+nglabel S 2 ae7140f66c613764
+sasakilabel S 0.19329999387264252 0.24390000104904175 1
+vdw S 1.8
+std Se 1 Se
+std Se 0 Se
+nglabel Se 2 b41b6cca77719132
+sasakilabel Se -3.466900110244751 0.5184999704360962 1
+vdw Se 1.9
+std SE 1 Se
+std SE 0 Se
+nglabel SE 2 b41b6cca77719132
+sasakilabel SE -3.466900110244751 0.5184999704360962 1
+vdw SE 1.9
+std se 1 Se
+std se 0 Se
+nglabel se 2 b41b6cca77719132
+sasakilabel se -3.466900110244751 0.5184999704360962 1
+vdw se 1.9
+std Fe 1 Fe
+std Fe 0 Fe
+nglabel Fe 2 fc4c21f0f0cace51
+sasakilabel Fe 0.2361000031232834 1.555299997329712 1
+vdw Fe 1.26
+std FE 1 Fe
+std FE 0 Fe
+nglabel FE 2 fc4c21f0f0cace51
+sasakilabel FE 0.2361000031232834 1.555299997329712 1
+vdw FE 1.26
+std fe 1 Fe
+std fe 0 Fe
+nglabel fe 2 fc4c21f0f0cace51
+sasakilabel fe 0.2361000031232834 1.555299997329712 1
+vdw fe 1.26
+std Fe2+ 1 Fe2+
+std Fe2+ 0 Fe2+
+nglabel Fe2+ 2 a0245e3f9500db8f
+sasakilabel Fe2+ 0.2361000031232834 1.555299997329712 1
+vdw Fe2+ 1.26
+std FE2+ 1 Fe2+
+std FE2+ 0 Fe2+
+nglabel FE2+ 2 a0245e3f9500db8f
+sasakilabel FE2+ 0.2361000031232834 1.555299997329712 1
+vdw FE2+ 1.26
+std Fe+2 1 NONE
+std Fe+2 0 Fe
+nglabel Fe+2 NONE
+sasakilabel Fe+2 0.2361000031232834 1.555299997329712 1
+vdw Fe+2 1.26
+std Fe3+ 1 Fe3+
+std Fe3+ 0 Fe3+
+nglabel Fe3+ 2 5a153c0de0ae2fac
+sasakilabel Fe3+ 0.2361000031232834 1.555299997329712 1
+vdw Fe3+ 1.26
+std Fe4+ 1 NONE
+std Fe4+ 0 Fe
+nglabel Fe4+ NONE
+sasakilabel Fe4+ 0.2361000031232834 1.555299997329712 1
+vdw Fe4+ 1.26
+std Fe2- 1 NONE
+std Fe2- 0 Fe
+nglabel Fe2- NONE
+sasakilabel Fe2- 0.2361000031232834 1.555299997329712 1
+vdw Fe2- 1.26
+std Fe2 1 Fe
+std Fe2 0 Fe
+nglabel Fe2 2 fc4c21f0f0cace51
+sasakilabel Fe2 0.2361000031232834 1.555299997329712 1
+vdw Fe2 1.26
+std Fe+ 1 NONE
+std Fe+ 0 Fe
+nglabel Fe+ NONE
+sasakilabel Fe+ 0.2361000031232834 1.555299997329712 1
+vdw Fe+ 1.26
+std O1- 1 O1-
+std O1- 0 O1-
+nglabel O1- 2 744d731716fc808f
+sasakilabel O1- 0.019700000062584877 0.012799999676644802 1
+vdw O1- 1.45
+std O2- 1 O2-
+std O2- 0 O2-
+nglabel O2- 2 5052467ce9da1033
+sasakilabel O2- 0.019700000062584877 0.012799999676644802 1
+vdw O2- 1.45
+std O- 1 O1-
+std O- 0 O1-
+nglabel O- 2 744d731716fc808f
+sasakilabel O- 0.019700000062584877 0.012799999676644802 1
+vdw O- 1.45
+std O-1 1 NONE
+std O-1 0 O1-
+nglabel O-1 NONE
+sasakilabel O-1 0.019700000062584877 0.012799999676644802 1
+vdw O-1 1.45
+std O2+ 1 NONE
+std O2+ 0 O
+nglabel O2+ NONE
+sasakilabel O2+ 0.019700000062584877 0.012799999676644802 1
+vdw O2+ 1.45
+std Zn2+ 1 Zn2+
+std Zn2+ 0 Zn2+
+nglabel Zn2+ 2 35d50fe28de30bd6
+sasakilabel Zn2+ -0.38679999113082886 2.5638999938964844 1
+vdw Zn2+ 1.39
+std ZN2+ 1 Zn2+
+std ZN2+ 0 Zn2+
+nglabel ZN2+ 2 35d50fe28de30bd6
+sasakilabel ZN2+ -0.38679999113082886 2.5638999938964844 1
+vdw ZN2+ 1.39
+std Zn+2 1 NONE
+std Zn+2 0 Zn
+nglabel Zn+2 NONE
+sasakilabel Zn+2 -0.38679999113082886 2.5638999938964844 1
+vdw Zn+2 1.39
+std Zn1+ 1 NONE
+std Zn1+ 0 Zn
+nglabel Zn1+ NONE
+sasakilabel Zn1+ -0.38679999113082886 2.5638999938964844 1
+vdw Zn1+ 1.39
+std Cu1+ 1 Cu1+
+std Cu1+ 0 Cu1+
+nglabel Cu1+ 2 5fae542f5088fd3e
+sasakilabel Cu1+ -0.13330000638961792 2.2820000648498535 1
+vdw Cu1+ 1.4
+std Cu2+ 1 Cu2+
+std Cu2+ 0 Cu2+
+nglabel Cu2+ 2 b16d1c7a2da72f1f
+sasakilabel Cu2+ -0.13330000638961792 2.2820000648498535 1
+vdw Cu2+ 1.4
+std Cu3+ 1 NONE
+std Cu3+ 0 Cu
+nglabel Cu3+ NONE
+sasakilabel Cu3+ -0.13330000638961792 2.2820000648498535 1
+vdw Cu3+ 1.4
+std S2- 1 NONE
+std S2- 0 S
+nglabel S2- NONE
+sasakilabel S2- 0.19329999387264252 0.24390000104904175 1
+vdw S2- 1.8
+std Cl1- 1 Cl1-
+std Cl1- 0 Cl1-
+nglabel Cl1- 2 3b587fd6c26dd64e
+sasakilabel Cl1- 0.22429999709129333 0.31119999289512634 1
+vdw Cl1- 1.75
+std Cl- 1 Cl1-
+std Cl- 0 Cl1-
+nglabel Cl- 2 3b587fd6c26dd64e
+sasakilabel Cl- 0.22429999709129333 0.31119999289512634 1
+vdw Cl- 1.75
+std CL 1 Cl
+std CL 0 Cl
+nglabel CL 2 cb4828cdd92f7c25
+sasakilabel CL 0.22429999709129333 0.31119999289512634 1
+vdw CL 1.75
+std Na1+ 1 Na1+
+std Na1+ 0 Na1+
+nglabel Na1+ 2 3f1d481fbfdd4903
+sasakilabel Na1+ 0.06260000169277191 0.05119999870657921 1
+vdw Na1+ 2.27
+std Na+ 1 Na1+
+std Na+ 0 Na1+
+nglabel Na+ 2 3f1d481fbfdd4903
+sasakilabel Na+ 0.06260000169277191 0.05119999870657921 1
+vdw Na+ 2.27
+std Mg2+ 1 Mg2+
+std Mg2+ 0 Mg2+
+nglabel Mg2+ 2 69063167b3cc5051
+sasakilabel Mg2+ 0.08240000158548355 0.07400000095367432 1
+vdw Mg2+ 1.73
+std K1+ 1 K1+
+std K1+ 0 K1+
+nglabel K1+ 2 1414b1739dcf89f4
+sasakilabel K1+ 0.28189998865127563 0.48190000653266907 1
+vdw K1+ 2.75
+std Ca2+ 1 Ca2+
+std Ca2+ 0 Ca2+
+nglabel Ca2+ 2 23d73310d6d3791f
+sasakilabel Ca2+ 0.3059999942779541 0.5871000289916992 1
+vdw Ca2+ 1.95
+std Mn2+ 1 Mn2+
+std Mn2+ 0 Mn2+
+nglabel Mn2+ 2 81b2ed8e35a597fb
+sasakilabel Mn2+ 0.290800005197525 1.3515000343322754 1
+vdw Mn2+ 1.19
+std Co2+ 1 Co2+
+std Co2+ 0 Co2+
+nglabel Co2+ 2 f66167141d3711fc
+sasakilabel Co2+ 0.1551000028848648 1.777500033378601 1
+vdw Co2+ 1.13
+std Ni2+ 1 Ni2+
+std Ni2+ 0 Ni2+
+nglabel Ni2+ 2 8b63cea468b915e8
+sasakilabel Ni2+ 0.032499998807907104 2.0195999145507812 1
+vdw Ni2+ 1.63
+std Hg 1 Hg
+std Hg 0 Hg
+nglabel Hg 2 f5ae713d1f793fa0
+sasakilabel Hg -12.138400077819824 10.023500442504883 1
+vdw Hg 1.55
+std Hg2+ 1 Hg2+
+std Hg2+ 0 Hg2+
+nglabel Hg2+ 2 d6eb1da22413e762
+sasakilabel Hg2+ -12.138400077819824 10.023500442504883 1
+vdw Hg2+ 1.55
+std Pt 1 Pt
+std Pt 0 Pt
+nglabel Pt 2 8970af3c84ad7de9
+sasakilabel Pt -8.455599784851074 9.050999641418457 1
+vdw Pt 1.72
+std Au 1 Au
+std Au 0 Au
+nglabel Au 2 108bb029b63264a6
+sasakilabel Au -9.280599594116211 9.519700050354004 1
+vdw Au 1.66
+std U 1 U
+std U 0 U
+nglabel U 2 6e288c1b13aee5ca
+sasakilabel U -5.875500202178955 6.8471999168396 1
+vdw U 1.75
+std U6+ 1 U6+
+std U6+ 0 U6+
+nglabel U6+ 2 9373cb71c0cbe80e
+sasakilabel U6+ -5.875500202178955 6.8471999168396 1
+vdw U6+ 1.75
+std Cval 1 Cval
+std Cval 0 Cval
+nglabel Cval 2 30b75a8bdf58db60
+sasakilabel Cval 0.006399999838322401 0.0035000001080334187 1
+vdw Cval 1.775
+std Sival 1 Sival
+std Sival 0 Sival
+nglabel Sival 2 44a087cf33620503
+sasakilabel Sival 0.13279999792575836 0.14110000431537628 1
+vdw Sival 2.1
+std Si4+ 1 Si4+
+std Si4+ 0 Si4+
+nglabel Si4+ 1 b378e4059858ee1a
+sasakilabel Si4+ 0.13279999792575836 0.14110000431537628 1
+vdw Si4+ 2.1
+std X 1 NONE
+std X 0 NONE
+nglabel X NONE
+sasakilabel X ERR
+vdw X ERR
+std Q 1 NONE
+std Q 0 NONE
+nglabel Q NONE
+sasakilabel Q ERR
+vdw Q ERR
+std Es 1 NONE
+std Es 0 NONE
+nglabel Es NONE
+sasakilabel Es ERR
+vdw Es ERR
+std Lr 1 NONE
+std Lr 0 NONE
+nglabel Lr NONE
+sasakilabel Lr ERR
+vdw Lr ERR
+std He 1 He
+std He 0 He
+nglabel He 2 6fa0484c5891db0f
+sasakilabel He ERR
+vdw He 1.4
+std Li 1 Li
+std Li 0 Li
+nglabel Li 2 59218986e5690a03
+sasakilabel Li -0.00039999998989515007 9.999999747378752e-05 1
+vdw Li 1.82
+std Be 1 Be
+std Be 0 Be
+nglabel Be 2 bfb6969d8f7f3504
+sasakilabel Be 0.0010000000474974513 0.0005000000237487257 1
+vdw Be 0.63
+std B 1 B
+std B 0 B
+nglabel B 2 4673e8f427859554
+sasakilabel B 0.00279999990016222 0.001500000013038516 1
+vdw B 1.75
+std Bi 1 Bi
+std Bi 0 Bi
+nglabel Bi 2 319dfa0a609b2719
+sasakilabel Bi -8.123299598693848 4.492300033569336 1
+vdw Bi 1.73
+std Po 1 Po
+std Po 0 Po
+nglabel Po 2 5cb639e6a1d39dd5
+sasakilabel Po 0.16269999742507935 0.1875 1
+vdw Po 1.21
+std Ac 1 Ac
+std Ac 0 Ac
+nglabel Ac 2 67397848e3cbdb3e
+sasakilabel Ac ERR
+vdw Ac 2.12
+std Cf 1 Cf
+std Cf 0 Cf
+nglabel Cf 2 4383b36a52df84b3
+sasakilabel Cf 0.006399999838322401 0.0035000001080334187 1
+vdw Cf 1.63
+std Cm 1 Cm
+std Cm 0 Cm
+nglabel Cm 2 eb94132995349fe7
+sasakilabel Cm 0.006399999838322401 0.0035000001080334187 1
+vdw Cm 1.65
+std Am 1 Am
+std Am 0 Am
+nglabel Am 2 1ec5d84cf3560ef7
+sasakilabel Am ERR
+vdw Am 1.66
+std Pu 1 Pu
+std Pu 0 Pu
+nglabel Pu 2 d4e6992d7228c946
+sasakilabel Pu 0.16269999742507935 0.1875 1
+vdw Pu 1.67
+std Np 1 Np
+std Np 0 Np
+nglabel Np 2 8a6432f6ad3dbd73
+sasakilabel Np 0.011599999852478504 0.007000000216066837 1
+vdw Np 1.71
+std Pa 1 Pa
+std Pa 0 Pa
+nglabel Pa 2 9fa4a93b3619de5c
+sasakilabel Pa 0.16269999742507935 0.1875 1
+vdw Pa 1.6
+std Th 1 Th
+std Th 0 Th
+nglabel Th 2 c94cdb685113e7bb
+sasakilabel Th ERR
+vdw Th 1.84
+std Ra 1 Ra
+std Ra 0 Ra
+nglabel Ra 2 34ef0dcc842c3607
+sasakilabel Ra ERR
+vdw Ra 2.57
+std Fr 1 Fr
+std Fr 0 Fr
+nglabel Fr 2 9930919c3a2f7bbe
+sasakilabel Fr 0.030700000002980232 0.0215000007301569 1
+vdw Fr 3.24
+std At 1 At
+std At 0 At
+nglabel At 2 48d74b02b007d5f5
+sasakilabel At ERR
+vdw At 1.12
+std Rn 1 Rn
+std Rn 0 Rn
+nglabel Rn 2 1d9f17cd9a2e0052
+sasakilabel Rn ERR
+vdw Rn 2.3
+std Xe 1 Xe
+std Xe 0 Xe
+nglabel Xe 2 c980ebe53987047f
+sasakilabel Xe -0.2793000042438507 3.55430006980896 1
+vdw Xe 2.16
+std I1- 1 I1-
+std I1- 0 I1-
+nglabel I1- 2 bbf6ee7bd33a4e72
+sasakilabel I1- -0.2874000072479248 3.2952001094818115 1
+vdw I1- 1.98
+std Br1- 1 Br1-
+std Br1- 0 Br1-
+nglabel Br1- 2 ccb3c7a5043a4b53
+sasakilabel Br1- -2.218600034713745 0.5849000215530396 1
+vdw Br1- 1.85
+std Br 1 Br
+std Br 0 Br
+nglabel Br 2 278577c0b0f34f8f
+sasakilabel Br -2.218600034713745 0.5849000215530396 1
+vdw Br 1.85
+std _Fe 1 Fe
+std _Fe 0 Fe
+nglabel _Fe 2 fc4c21f0f0cace51
+sasakilabel _Fe 0.2361000031232834 1.555299997329712 1
+vdw _Fe 1.26
+std Fe_ 1 Fe
+std Fe_ 0 Fe
+nglabel Fe_ 2 fc4c21f0f0cace51
+sasakilabel Fe_ 0.2361000031232834 1.555299997329712 1
+vdw Fe_ 1.26
+std _Fe2+_ 1 Fe2+
+std _Fe2+_ 0 Fe2+
+nglabel _Fe2+_ 2 a0245e3f9500db8f
+sasakilabel _Fe2+_ 0.2361000031232834 1.555299997329712 1
+vdw _Fe2+_ 1.26
+std  1 NONE
+std  0 NONE
+nglabel  NONE
+sasakilabel  ERR
+vdw  ERR
+std _ 1 NONE
+std _ 0 NONE
+nglabel _ NONE
+sasakilabel _ ERR
+vdw _ ERR
+std 1 1 NONE
+std 1 0 NONE
+nglabel 1 NONE
+sasakilabel 1 ERR
+vdw 1 ERR
+std + 1 NONE
+std + 0 NONE
+nglabel + NONE
+sasakilabel + ERR
+vdw + ERR
+std 2+ 1 NONE
+std 2+ 0 NONE
+nglabel 2+ NONE
+sasakilabel 2+ ERR
+vdw 2+ ERR
+std Ca_2+ 1 Ca
+std Ca_2+ 0 Ca
+nglabel Ca_2+ 3 223550b87977b420
+sasakilabel Ca_2+ 0.3059999942779541 0.5871000289916992 1
+vdw Ca_2+ 1.95
+std SE1 1 Se
+std SE1 0 Se
+nglabel SE1 2 b41b6cca77719132
+sasakilabel SE1 -3.466900110244751 0.5184999704360962 1
+vdw SE1 1.9
+std C1 1 C
+std C1 0 C
+nglabel C1 2 081bd24467fd4b4f
+sasakilabel C1 0.006399999838322401 0.0035000001080334187 1
+vdw C1 1.775
+std C12 1 NONE
+std C12 0 C
+nglabel C12 NONE
+sasakilabel C12 0.006399999838322401 0.0035000001080334187 1
+vdw C12 1.775
+std N1+ 1 NONE
+std N1+ 0 N
+nglabel N1+ NONE
+sasakilabel N1+ 0.011599999852478504 0.007000000216066837 1
+vdw N1+ 1.5
+std Pb 1 Pb
+std Pb 0 Pb
+nglabel Pb 2 8cf7929c5f4e862a
+sasakilabel Pb -8.983400344848633 4.271200180053711 1
+vdw Pb 2.02
+std Pb2+ 1 Pb2+
+std Pb2+ 0 Pb2+
+nglabel Pb2+ 2 f6fb79123afccb5e
+sasakilabel Pb2+ -8.983400344848633 4.271200180053711 1
+vdw Pb2+ 2.02
+std Pb4+ 1 Pb4+
+std Pb4+ 0 Pb4+
+nglabel Pb4+ 2 a922eccb38c81f77
+sasakilabel Pb4+ -8.983400344848633 4.271200180053711 1
+vdw Pb4+ 2.02
+std W 1 W
+std W 0 W
+nglabel W 2 bfc97ae877f95e9c
+sasakilabel W -6.21999979019165 11.863900184631348 1
+vdw W 1.26
+std W6+ 1 W6+
+std W6+ 0 W6+
+nglabel W6+ 2 df0e53214a0d5a03
+sasakilabel W6+ -6.21999979019165 11.863900184631348 1
+vdw W6+ 1.26
+std Ir3+ 1 Ir3+
+std Ir3+ 0 Ir3+
+nglabel Ir3+ 2 e441a56382fdf092
+sasakilabel Ir3+ -8.38700008392334 8.591400146484375 1
+vdw Ir3+ 1.22
+std Yb2+ 1 Yb2+
+std Yb2+ 0 Yb2+
+nglabel Yb2+ 2 674cfb4f3d82e033
+sasakilabel Yb2+ -2.778599977493286 9.691300392150879 1
+vdw Yb2+ 1.54
+std const 1 const
+std const 0 const
+nglabel const ERR
+sasakilabel const 0.1551000028848648 1.777500033378601 1
+vdw const ERR
+std AX 1 AX
+std AX 0 AX
+nglabel AX ERR
+sasakilabel AX ERR
+vdw AX ERR
+std TX 1 TX
+std TX 0 TX
+nglabel TX ERR
+sasakilabel TX ERR
+vdw TX ERR
+std XX 1 XX
+std XX 0 XX
+nglabel XX ERR
+sasakilabel XX ERR
+vdw XX ERR
+std unknown 1 NONE
+std unknown 0 U
+nglabel unknown NONE
+sasakilabel unknown -5.875500202178955 6.8471999168396 1
+vdw unknown 1.75
+vdw H 1.2
+vdw D 1.2
+vdw He 1.4
+vdw Li 1.82
+vdw Be 0.63
+vdw B 1.75
+vdw C 1.775
+vdw N 1.5
+vdw O 1.45
+vdw F 1.47
+vdw Ne 1.54
+vdw Na 2.27
+vdw Mg 1.73
+vdw Al 1.5
+vdw Si 2.1
+vdw P 1.9
+vdw S 1.8
+vdw Cl 1.75
+vdw Ar 1.88
+vdw K 2.75
+vdw Ca 1.95
+vdw Sc 1.32
+vdw Ti 1.95
+vdw V 1.06
+vdw Cr 1.13
+vdw Mn 1.19
+vdw Fe 1.26
+vdw Co 1.13
+vdw Ni 1.63
+vdw Cu 1.4
+vdw Zn 1.39
+vdw Ga 1.87
+vdw Ge 1.48
+vdw As 0.83
+vdw Se 1.9
+vdw Br 1.85
+vdw Kr 2.02
+vdw Rb 2.65
+vdw Sr 2.02
+vdw Y 1.61
+vdw Zr 1.42
+vdw Nb 1.33
+vdw Mo 1.75
+vdw Tc 2.0
+vdw Ru 1.2
+vdw Rh 1.22
+vdw Pd 1.63
+vdw Ag 1.72
+vdw Cd 1.58
+vdw In 1.93
+vdw Sn 2.17
+vdw Sb 1.12
+vdw Te 1.26
+vdw I 1.98
+vdw Xe 2.16
+vdw Cs 3.01
+vdw Ba 2.41
+vdw La 1.83
+vdw Ce 1.86
+vdw Pr 1.62
+vdw Nd 1.79
+vdw Pm 1.76
+vdw Sm 1.74
+vdw Eu 1.96
+vdw Gd 1.69
+vdw Tb 1.66
+vdw Dy 1.63
+vdw Ho 1.61
+vdw Er 1.59
+vdw Tm 1.57
+vdw Yb 1.54
+vdw Lu 1.53
+vdw Hf 1.4
+vdw Ta 1.22
+vdw W 1.26
+vdw Re 1.3
+vdw Os 1.58
+vdw Ir 1.22
+vdw Pt 1.72
+vdw Au 1.66
+vdw Hg 1.55
+vdw Tl 1.96
+vdw Pb 2.02
+vdw Bi 1.73
+vdw Po 1.21
+vdw At 1.12
+vdw Rn 2.3
+vdw Fr 3.24
+vdw Ra 2.57
+vdw Ac 2.12
+vdw Th 1.84
+vdw Pa 1.6
+vdw U 1.75
+vdw Np 1.71
+vdw Pu 1.67
+vdw Am 1.66
+vdw Cm 1.65
+vdw Bk 1.64
+vdw Cf 1.63
+vdw Es ERR
+vdw Fm 1.47
+vdw Md ERR
+vdw No 1.5
+vdw Lr ERR
+sasaki Li 0.5 -0.0007999999797903001 0.0 1
+sasaki Li 0.9762 -0.00039999998989515007 9.999999747378752e-05 1
+sasaki Li 1.0 -0.00039999998989515007 9.999999747378752e-05 1
+sasaki Li 1.3041856288909912 0.0 0.00019999999494757503 1
+sasaki Li 1.54 0.00039999998989515007 0.0003000000142492354 1
+sasaki Li 1.7433 0.0007999999797903001 0.00039999998989515007 1
+sasaki Li 2.0 0.0013000000035390258 0.0006000000284984708 1
+sasaki Li 0.1 -0.0010000000474974513 0.0 1
+sasaki Li 2.89 -9999.0 -9999.0 1
+sasaki Li 3.5 -9999.0 -9999.0 1
+sasaki Be 0.5 -0.00039999998989515007 9.999999747378752e-05 1
+sasaki Be 0.9762 0.0008999999845400453 0.0005000000237487257 1
+sasaki Be 1.0 0.0010000000474974513 0.0005000000237487257 1
+sasaki Be 1.3041856288909912 0.0022418564185500145 0.0008999999845400453 1
+sasaki Be 1.54 0.0034000000450760126 0.0013999996008351445 1
+sasaki Be 1.7433 0.0044999998062849045 0.0017999999690800905 1
+sasaki Be 2.0 0.006000000052154064 0.0024999999441206455 1
+sasaki Be 0.1 -0.0010000000474974513 0.0 1
+sasaki Be 2.89 -9999.0 -9999.0 1
+sasaki Be 3.5 -9999.0 -9999.0 1
+sasaki B 0.5 -0.000699999975040555 0.0003000000142492354 1
+sasaki B 0.9762 0.0025619997177273035 0.00139999995008111 1
+sasaki B 1.0 0.00279999990016222 0.001500000013038516 1
+sasaki B 1.3041856288909912 0.0056418562307953835 0.0027000000700354576 1
+sasaki B 1.54 0.008200000040233135 0.0038999998942017555 1
+sasaki B 1.7433 0.010733000002801418 0.005132999736815691 1
+sasaki B 2.0 0.014100000262260437 0.007000000216066837 1
+sasaki B 0.1 -0.0019000000320374966 0.0 1
+sasaki B 2.89 -9999.0 -9999.0 1
+sasaki B 3.5 -9999.0 -9999.0 1
+sasaki C 0.5 -0.0003000000142492354 0.000699999975040555 1
+sasaki C 0.9762 0.006023999769240618 0.0032619996927678585 1
+sasaki C 1.0 0.006399999838322401 0.0035000001080334187 1
+sasaki C 1.3041856288909912 0.011983713135123253 0.00624185660853982 1
+sasaki C 1.54 0.01679999940097332 0.008999999612569809 1
+sasaki C 1.7433 0.021466000005602837 0.011832999996840954 1
+sasaki C 2.0 0.027699999511241913 0.01590000092983246 1
+sasaki C 0.1 -0.002899999963119626 0.0 1
+sasaki C 2.89 -9999.0 -9999.0 1
+sasaki C 3.5 -9999.0 -9999.0 1
+sasaki N 0.5 -9.999999747378752e-05 0.001500000013038516 1
+sasaki N 0.9762 0.010885999538004398 0.0066619995050132275 1
+sasaki N 1.0 0.011599999852478504 0.007000000216066837 1
+sasaki N 1.3041856288909912 0.02092556841671467 0.012583713047206402 1
+sasaki N 1.54 0.029099998995661736 0.017999999225139618 1
+sasaki N 1.7433 0.036531999707221985 0.02349899895489216 1
+sasaki N 2.0 0.04659999907016754 0.031300000846385956 1
+sasaki N 0.1 -0.004800000227987766 0.0 1
+sasaki N 2.89 -9999.0 -9999.0 1
+sasaki N 3.5 -9999.0 -9999.0 1
+sasaki O 0.5 0.0010000000474974513 0.00279999990016222 1
+sasaki O 0.9762 0.018609998747706413 0.012123999185860157 1
+sasaki O 1.0 0.019700000062584877 0.012799999676644802 1
+sasaki O 1.3041856288909912 0.03400928154587746 0.022667426615953445 1
+sasaki O 1.54 0.04639999568462372 0.03220000118017197 1
+sasaki O 1.7433 0.05759799852967262 0.041764996945858 1
+sasaki O 2.0 0.07249999791383743 0.055399999022483826 1
+sasaki O 0.1 -0.006599999964237213 9.999999747378752e-05 1
+sasaki O 2.89 -9999.0 -9999.0 1
+sasaki O 3.5 -9999.0 -9999.0 1
+sasaki F 0.5 0.0032999999821186066 0.004800000227987766 1
+sasaki F 0.9762 0.029171999543905258 0.020447999238967896 1
+sasaki F 1.0 0.030700000002980232 0.0215000007301569 1
+sasaki F 1.3041856288909912 0.05159299448132515 0.03775113821029663 1
+sasaki F 1.54 0.06909999996423721 0.05329999700188637 1
+sasaki F 1.7433 0.08476399630308151 0.06876399368047714 1
+sasaki F 2.0 0.10520000010728836 0.0908999964594841 1
+sasaki F 0.1 -0.008299999870359898 0.00010000001202570274 1
+sasaki F 2.89 -9999.0 -9999.0 1
+sasaki F 3.5 -9999.0 -9999.0 1
+sasaki Ne 0.5 0.007000000216066837 0.007699999958276749 1
+sasaki Ne 0.9762 0.04335799813270569 0.03233399987220764 1
+sasaki Ne 1.0 0.045499999076128006 0.03400000184774399 1
+sasaki Ne 1.3041856288909912 0.07401856780052185 0.05921856313943863 1
+sasaki Ne 1.54 0.0973999947309494 0.08319999277591705 1
+sasaki Ne 1.7433 0.11822999268770218 0.10689599812030792 1
+sasaki Ne 2.0 0.14489999413490295 0.14069999754428864 1
+sasaki Ne 0.1 -0.009999999776482582 0.00020000000949949026 1
+sasaki Ne 2.89 -9999.0 -9999.0 1
+sasaki Ne 3.5 -9999.0 -9999.0 1
+sasaki Na 0.5 0.010999999940395355 0.011800000444054604 1
+sasaki Na 0.9762 0.0598439984023571 0.04871999844908714 1
+sasaki Na 1.0 0.06260000169277191 0.05119999870657921 1
+sasaki Na 1.3041856288909912 0.09974413365125656 0.08848598599433899 1
+sasaki Na 1.54 0.12960000336170197 0.12379999458789825 1
+sasaki Na 1.7433 0.15559600293636322 0.158393993973732 1
+sasaki Na 2.0 0.1881999969482422 0.20749999582767487 1
+sasaki Na 0.1 -0.01269999984651804 0.00030000004335306585 1
+sasaki Na 2.89 -9999.0 -9999.0 1
+sasaki Na 3.5 -9999.0 -9999.0 1
+sasaki Mg 0.5 0.015799999237060547 0.01730000041425228 1
+sasaki Mg 0.9762 0.07886800169944763 0.07042999565601349 1
+sasaki Mg 1.0 0.08240000158548355 0.07400000095367432 1
+sasaki Mg 1.3041856288909912 0.12846970558166504 0.1270952671766281 1
+sasaki Mg 1.54 0.16459999978542328 0.1769999861717224 1
+sasaki Mg 1.7433 0.19539499282836914 0.22562499344348907 1
+sasaki Mg 2.0 0.23280000686645508 0.29440000653266907 1
+sasaki Mg 0.1 -0.016100000590085983 0.0005000000237487257 1
+sasaki Mg 2.89 -9999.0 -9999.0 1
+sasaki Mg 3.5 -9999.0 -9999.0 1
+sasaki Al 0.5 0.023399999365210533 0.024700000882148743 1
+sasaki Al 0.9762 0.10271599888801575 0.09883999824523926 1
+sasaki Al 1.0 0.10700000077486038 0.10379999876022339 1
+sasaki Al 1.3041856288909912 0.16255341470241547 0.17703011631965637 1
+sasaki Al 1.54 0.2045000046491623 0.24539998173713684 1
+sasaki Al 1.7433 0.2392279952764511 0.3117220103740692 1
+sasaki Al 2.0 0.2784999907016754 0.4047999978065491 1
+sasaki Al 0.1 -0.018400000408291817 0.0007000000332482159 1
+sasaki Al 2.89 -9999.0 -9999.0 1
+sasaki Al 3.5 -9999.0 -9999.0 1
+sasaki Si 0.5 0.030799999833106995 0.03420000150799751 1
+sasaki Si 0.9762 0.127701997756958 0.1344359964132309 1
+sasaki Si 1.0 0.13279999792575836 0.14110000431537628 1
+sasaki Si 1.3041856288909912 0.1973789781332016 0.23900681734085083 1
+sasaki Si 1.54 0.243599995970726 0.32999998331069946 1
+sasaki Si 1.7433 0.2798610031604767 0.41758498549461365 1
+sasaki Si 2.0 0.3197000026702881 0.5397999882698059 1
+sasaki Si 0.1 -0.022600000724196434 0.0010000000474974513 1
+sasaki Si 2.89 -9999.0 -9999.0 1
+sasaki Si 3.5 -9999.0 -9999.0 1
+sasaki P 0.5 0.04129999876022339 0.04600000008940697 1
+sasaki P 0.9762 0.15674999356269836 0.1787319928407669 1
+sasaki P 1.0 0.16269999742507935 0.1875 1
+sasaki P 1.3041856288909912 0.236062690615654 0.3155672550201416 1
+sasaki P 1.54 0.2833999991416931 0.4331999719142914 1
+sasaki P 1.7433 0.3195610046386719 0.5463139414787292 1
+sasaki P 2.0 0.3546999990940094 0.7034000158309937 1
+sasaki P 0.1 -0.025499999523162842 0.00139999995008111 1
+sasaki P 2.89 -9999.0 -9999.0 1
+sasaki P 3.5 -9999.0 -9999.0 1
+sasaki S 0.5 0.05270000174641609 0.06069999933242798 1
+sasaki S 0.9762 0.18663600087165833 0.23261399567127228 1
+sasaki S 1.0 0.19329999387264252 0.24390000104904175 1
+sasaki S 1.3041856288909912 0.26990455389022827 0.40716952085494995 1
+sasaki S 1.54 0.3190000057220459 0.5562999844551086 1
+sasaki S 1.7433 0.35092899203300476 0.6991089582443237 1
+sasaki S 2.0 0.3749000132083893 0.8967000246047974 1
+sasaki S 0.1 -0.02930000051856041 0.0019000001484528184 1
+sasaki S 2.89 -9999.0 -9999.0 1
+sasaki S 3.5 -9999.0 -9999.0 1
+sasaki Cl 0.5 0.06469999998807907 0.07840000092983246 1
+sasaki Cl 0.9762 0.21712200343608856 0.29695799946784973 1
+sasaki Cl 1.0 0.22429999709129333 0.31119999289512634 1
+sasaki Cl 1.3041856288909912 0.30296269059181213 0.5154973268508911 1
+sasaki Cl 1.54 0.3474000096321106 0.7013999223709106 1
+sasaki Cl 1.7433 0.36996400356292725 0.8784700036048889 1
+sasaki Cl 2.0 0.37369999289512634 1.1225999593734741 1
+sasaki Cl 0.1 -0.033799998462200165 0.0024999999441206455 1
+sasaki Cl 2.89 -9999.0 -9999.0 1
+sasaki Cl 3.5 -9999.0 -9999.0 1
+sasaki Ar 0.5 0.0786999985575676 0.09969999641180038 1
+sasaki Ar 0.9762 0.24598398804664612 0.3728259801864624 1
+sasaki Ar 1.0 0.2533999979496002 0.3903000056743622 1
+sasaki Ar 1.3041856288909912 0.3316952884197235 0.6427507996559143 1
+sasaki Ar 1.54 0.3653999865055084 0.8710999488830566 1
+sasaki Ar 1.7433 0.3712010085582733 1.0877629518508911 1
+sasaki Ar 2.0 0.33869999647140503 1.3847999572753906 1
+sasaki Ar 0.1 -0.03799999877810478 0.003200000151991844 1
+sasaki Ar 2.89 -9999.0 -9999.0 1
+sasaki Ar 3.5 -9999.0 -9999.0 1
+sasaki K 0.5 0.09430000185966492 0.12479999661445618 1
+sasaki K 0.9762 0.27458399534225464 0.4605180025100708 1
+sasaki K 1.0 0.28189998865127563 0.48190000653266907 1
+sasaki K 1.3041856288909912 0.3514859676361084 0.7890042066574097 1
+sasaki K 1.54 0.36559998989105225 1.065000057220459 1
+sasaki K 1.7433 0.3425399959087372 1.3255559206008911 1
+sasaki K 2.0 0.2581999897956848 1.6796000003814697 1
+sasaki K 0.1 -0.042100001126527786 0.00419999985024333 1
+sasaki K 2.89 -9999.0 -9999.0 1
+sasaki K 3.5 -9999.0 -9999.0 1
+sasaki Ca 0.5 0.10999999940395355 0.1543000042438507 1
+sasaki Ca 0.9762 0.29905998706817627 0.5613340139389038 1
+sasaki Ca 1.0 0.3059999942779541 0.5871000289916992 1
+sasaki Ca 1.3041856288909912 0.358167439699173 0.9555668830871582 1
+sasaki Ca 1.54 0.3402000069618225 1.2847000360488892 1
+sasaki Ca 1.7433 0.27594801783561707 1.5927479267120361 1
+sasaki Ca 2.0 0.1120000034570694 2.0100998878479004 1
+sasaki Ca 0.1 -0.04690000042319298 0.0052999998442828655 1
+sasaki Ca 2.89 -9999.0 -9999.0 1
+sasaki Ca 3.5 -9999.0 -9999.0 1
+sasaki Sc 0.5 0.12610000371932983 0.188400000333786 1
+sasaki Sc 0.9762 0.3187499940395355 0.6764739751815796 1
+sasaki Sc 1.0 0.3246000111103058 0.707099974155426 1
+sasaki Sc 1.3041856288909912 0.35096514225006104 1.1445714235305786 1
+sasaki Sc 1.54 0.2850000262260437 1.5321998596191406 1
+sasaki Sc 1.7433 0.1593940258026123 1.8931388854980469 1
+sasaki Sc 2.0 -0.12680000066757202 2.380199909210205 1
+sasaki Sc 0.1 -0.052400000393390656 0.006599999964237213 1
+sasaki Sc 2.89 -9999.0 -9999.0 1
+sasaki Sc 3.5 -9999.0 -9999.0 1
+sasaki Ti 0.5 0.14419999718666077 0.227400004863739 1
+sasaki Ti 0.9762 0.33321601152420044 0.8065620064735413 1
+sasaki Ti 1.0 0.33739998936653137 0.8427000045776367 1
+sasaki Ti 1.3041856288909912 0.3159443140029907 1.356017827987671 1
+sasaki Ti 1.54 0.18950003385543823 1.8057998418807983 1
+sasaki Ti 1.7433 -0.025920948013663292 2.223896026611328 1
+sasaki Ti 2.0 -0.5123000144958496 2.785399913787842 1
+sasaki Ti 0.1 -0.05640000104904175 0.008100000210106373 1
+sasaki Ti 2.89 -9999.0 -9999.0 1
+sasaki Ti 3.5 -9999.0 -9999.0 1
+sasaki V 0.5 0.16099999845027924 0.2718000113964081 1
+sasaki V 0.9762 0.3369959890842438 0.9526739716529846 1
+sasaki V 1.0 0.3384999930858612 0.9950000047683716 1
+sasaki V 1.3041856288909912 0.25458860397338867 1.5898897647857666 1
+sasaki V 1.54 0.03580004721879959 2.1085000038146973 1
+sasaki V 1.7433 -0.31965190172195435 2.5883190631866455 1
+sasaki V 2.0 -1.1800999641418457 3.226799964904785 1
+sasaki V 0.1 -0.062300000339746475 0.00989999994635582 1
+sasaki V 2.89 -9999.0 -9999.0 1
+sasaki V 3.5 -9999.0 -9999.0 1
+sasaki Cr 0.5 0.17800000309944153 0.3221000134944916 1
+sasaki Cr 0.9762 0.3283039927482605 1.1161479949951172 1
+sasaki Cr 1.0 0.32580000162124634 1.1651999950408936 1
+sasaki Cr 1.3041856288909912 0.15671436488628387 1.8485873937606812 1
+sasaki Cr 1.54 -0.19959992170333862 2.442500114440918 1
+sasaki Cr 1.7433 -0.7941008806228638 2.98734188079834 1
+sasaki Cr 2.0 -2.742799997329712 3.7228000164031982 1
+sasaki Cr 0.1 -0.06780000030994415 0.012000000104308128 1
+sasaki Cr 2.89 -9999.0 -9999.0 1
+sasaki Cr 3.5 -9999.0 -9999.0 1
+sasaki Mn 0.5 0.19480000436306 0.3783999979496002 1
+sasaki Mn 0.9762 0.29917800426483154 1.2957459688186646 1
+sasaki Mn 1.0 0.290800005197525 1.3515000343322754 1
+sasaki Mn 1.3041856288909912 0.0052611371502280235 2.1301686763763428 1
+sasaki Mn 1.54 -0.5688998699188232 2.8036000728607178 1
+sasaki Mn 1.7433 -1.6641136407852173 3.4144978523254395 1
+sasaki Mn 2.0 -2.710599899291992 0.5087000131607056 1
+sasaki Mn 0.1 -0.0729999989271164 0.014500000514090061 1
+sasaki Mn 2.89 -9999.0 -9999.0 1
+sasaki Mn 3.5 -9999.0 -9999.0 1
+sasaki Fe 0.5 0.20919999480247498 0.44119998812675476 1
+sasaki Fe 0.9762 0.2519560158252716 1.4918298721313477 1
+sasaki Fe 1.0 0.2361000031232834 1.555299997329712 1
+sasaki Fe 1.3041856288909912 -0.21924778819084167 2.4387173652648926 1
+sasaki Fe 1.54 -1.1754997968673706 3.195699691772461 1
+sasaki Fe 1.7433 -9.967609405517578 0.46915552020072937 1
+sasaki Fe 2.0 -1.8773000240325928 0.598800003528595 1
+sasaki Fe 0.1 -0.07980000227689743 0.01720000058412552 1
+sasaki Fe 2.89 -9999.0 -9999.0 1
+sasaki Fe 3.5 -9999.0 -9999.0 1
+sasaki Co 0.5 0.2232999950647354 0.5108000040054321 1
+sasaki Co 0.9762 0.18111401796340942 1.7057379484176636 1
+sasaki Co 1.0 0.1551000028848648 1.777500033378601 1
+sasaki Co 1.3041856288909912 -0.5557681322097778 2.7726659774780273 1
+sasaki Co 1.54 -2.405099630355835 3.611999750137329 1
+sasaki Co 1.7433 -2.3092691898345947 0.5471479892730713 1
+sasaki Co 2.0 -1.4973000288009644 0.6996999979019165 1
+sasaki Co 0.1 -0.0851999968290329 0.0203000009059906 1
+sasaki Co 2.89 -9999.0 -9999.0 1
+sasaki Co 3.5 -9999.0 -9999.0 1
+sasaki Ni 0.5 0.2313999980688095 0.5875999927520752 1
+sasaki Ni 0.9762 0.07254202663898468 1.9388939142227173 1
+sasaki Ni 1.0 0.032499998807907104 2.0195999145507812 1
+sasaki Ni 1.3041856288909912 -1.09554123878479 3.1306564807891846 1
+sasaki Ni 1.54 -3.066100597381592 0.5088000297546387 1
+sasaki Ni 1.7433 -1.7398951053619385 0.636044979095459 1
+sasaki Ni 2.0 -1.2532000541687012 0.8129000067710876 1
+sasaki Ni 0.1 -0.093299999833107 0.02370000071823597 1
+sasaki Ni 2.89 -9999.0 -9999.0 1
+sasaki Ni 3.5 -9999.0 -9999.0 1
+sasaki Cu 0.5 0.24120000004768372 0.6721000075340271 1
+sasaki Cu 0.9762 -0.07359395921230316 2.191711902618408 1
+sasaki Cu 1.0 -0.13330000638961792 2.2820000648498535 1
+sasaki Cu 1.3041856288909912 -2.096351385116577 3.5061633586883545 1
+sasaki Cu 1.54 -2.0255002975463867 0.5885000228881836 1
+sasaki Cu 1.7433 -1.4191970825195312 0.7352079749107361 1
+sasaki Cu 2.0 -1.0546000003814697 0.9391999840736389 1
+sasaki Cu 0.1 -0.0989999994635582 0.027699999511241913 1
+sasaki Cu 2.89 -9999.0 -9999.0 1
+sasaki Cu 3.5 -9999.0 -9999.0 1
+sasaki Zn 0.5 0.2434999942779541 0.7644000053405762 1
+sasaki Zn 0.9762 -0.2921479344367981 2.464077949523926 1
+sasaki Zn 1.0 -0.38679999113082886 2.5638999938964844 1
+sasaki Zn 1.3041856288909912 -3.8137056827545166 0.5008717775344849 1
+sasaki Zn 1.54 -1.6142001152038574 0.6773999333381653 1
+sasaki Zn 1.7433 -1.2114150524139404 0.8457709550857544 1
+sasaki Zn 2.0 -0.9139000177383423 1.0799000263214111 1
+sasaki Zn 0.1 -0.10639999806880951 0.032099999487400055 1
+sasaki Zn 2.89 -9999.0 -9999.0 1
+sasaki Zn 3.5 -9999.0 -9999.0 1
+sasaki Ga 0.5 0.2418999969959259 0.864799976348877 1
+sasaki Ga 0.9762 -0.6067559123039246 2.752633810043335 1
+sasaki Ga 1.0 -0.7441999912261963 2.861999988555908 1
+sasaki Ga 1.3041856288909912 -2.209468364715576 0.5740903615951538 1
+sasaki Ga 1.54 -1.3544001579284668 0.7757999300956726 1
+sasaki Ga 1.7433 -1.0424740314483643 0.9681669473648071 1
+sasaki Ga 2.0 -0.7818999886512756 1.2353999614715576 1
+sasaki Ga 0.1 -0.1136000007390976 0.03700000047683716 1
+sasaki Ga 2.89 -9999.0 -9999.0 1
+sasaki Ga 3.5 -9999.0 -9999.0 1
+sasaki Ge 0.5 0.23399999737739563 0.9735999703407288 1
+sasaki Ge 0.9762 -1.0711638927459717 3.059823989868164 1
+sasaki Ge 1.0 -1.3003000020980835 3.179800033569336 1
+sasaki Ge 1.3041856288909912 -1.7276434898376465 0.6553508043289185 1
+sasaki Ge 1.54 -1.1637001037597656 0.8849999308586121 1
+sasaki Ge 1.7433 -0.9004360437393188 1.1038960218429565 1
+sasaki Ge 2.0 -0.6625000238418579 1.4076999425888062 1
+sasaki Ge 0.1 -0.12139999866485596 0.042500000447034836 1
+sasaki Ge 2.89 -9999.0 -9999.0 1
+sasaki Ge 3.5 -9999.0 -9999.0 1
+sasaki As 0.5 0.21940000355243683 1.0913000106811523 1
+sasaki As 0.9762 -1.8727757930755615 3.386337995529175 1
+sasaki As 1.0 -2.323699951171875 3.524199962615967 1
+sasaki As 1.3041856288909912 -1.4462080001831055 0.7444530725479126 1
+sasaki As 1.54 -1.010699987411499 1.0045000314712524 1
+sasaki As 1.7433 -0.7765000462532043 1.252290964126587 1
+sasaki As 2.0 -0.5559999942779541 1.5954999923706055 1
+sasaki As 0.1 -0.12860000133514404 0.048500001430511475 1
+sasaki As 2.89 -9999.0 -9999.0 1
+sasaki As 3.5 -9999.0 -9999.0 1
+sasaki Se 0.5 0.19529999792575836 1.2178000211715698 1
+sasaki Se 0.9762 -5.237194538116455 3.8167998790740967 1
+sasaki Se 1.0 -3.466900110244751 0.5184999704360962 1
+sasaki Se 1.3041856288909912 -1.2468193769454956 0.8427971601486206 1
+sasaki Se 1.54 -0.8809000849723816 1.1365000009536743 1
+sasaki Se 1.7433 -0.6665310263633728 1.4160518646240234 1
+sasaki Se 2.0 -0.45980000495910645 1.80239999294281 1
+sasaki Se 0.1 -0.1362999975681305 0.054999999701976776 1
+sasaki Se 2.89 -9999.0 -9999.0 1
+sasaki Se 3.5 -9999.0 -9999.0 1
+sasaki Br 0.5 0.16040000319480896 1.3532999753952026 1
+sasaki Br 0.9762 -2.5115301609039307 0.5597100257873535 1
+sasaki Br 1.0 -2.218600034713745 0.5849000215530396 1
+sasaki Br 1.3041856288909912 -1.092700719833374 0.9496669173240662 1
+sasaki Br 1.54 -0.7693000435829163 1.2798000574111938 1
+sasaki Br 1.7433 -0.5680960416793823 1.5932129621505737 1
+sasaki Br 2.0 -0.3720000088214874 2.025399923324585 1
+sasaki Br 0.1 -0.14489999413490295 0.062300004065036774 1
+sasaki Br 2.89 -9999.0 -9999.0 1
+sasaki Br 3.5 -9999.0 -9999.0 1
+sasaki Kr 0.5 0.11429999768733978 1.498900055885315 1
+sasaki Kr 0.9762 -1.9153680801391602 0.6303539872169495 1
+sasaki Kr 1.0 -1.770799994468689 0.6586999893188477 1
+sasaki Kr 1.3041856288909912 -0.9601378440856934 1.0677366256713867 1
+sasaki Kr 1.54 -0.6650000810623169 1.4375998973846436 1
+sasaki Kr 1.7433 -0.47512802481651306 1.788540005683899 1
+sasaki Kr 2.0 -0.28679999709129333 2.271699905395508 1
+sasaki Kr 0.1 -0.15309999883174896 0.07039999961853027 1
+sasaki Kr 2.89 -9999.0 -9999.0 1
+sasaki Kr 3.5 -9999.0 -9999.0 1
+sasaki Rb 0.5 0.051500000059604645 1.6527999639511108 1
+sasaki Rb 0.9762 -1.6032581329345703 0.7060839533805847 1
+sasaki Rb 1.0 -1.506600022315979 0.7376999855041504 1
+sasaki Rb 1.3041856288909912 -0.8470401763916016 1.1945481300354004 1
+sasaki Rb 1.54 -0.5749000310897827 1.6068998575210571 1
+sasaki Rb 1.7433 -0.39439302682876587 1.9971998929977417 1
+sasaki Rb 2.0 -0.21819999814033508 2.53439998626709 1
+sasaki Rb 0.1 -0.16189999878406525 0.07900000363588333 1
+sasaki Rb 2.89 -9999.0 -9999.0 1
+sasaki Rb 3.5 -9999.0 -9999.0 1
+sasaki Sr 0.5 -0.023499999195337296 1.8209999799728394 1
+sasaki Sr 0.9762 -1.376654028892517 0.8028379678726196 1
+sasaki Sr 1.0 -1.3021999597549438 0.838699996471405 1
+sasaki Sr 1.3041856288909912 -0.7281749248504639 1.3549853563308716 1
+sasaki Sr 1.54 -0.4661000370979309 1.8188998699188232 1
+sasaki Sr 1.7433 -0.2912920117378235 2.257924795150757 1
+sasaki Sr 2.0 -0.12600000202655792 2.8615000247955322 1
+sasaki Sr 0.1 -0.17110000550746918 0.08869999647140503 1
+sasaki Sr 2.89 -9999.0 -9999.0 1
+sasaki Sr 3.5 -9999.0 -9999.0 1
+sasaki Y 0.5 -0.125900000333786 1.9955999851226807 1
+sasaki Y 0.9762 -1.214974045753479 0.895691990852356 1
+sasaki Y 1.0 -1.1532000303268433 0.9355999827384949 1
+sasaki Y 1.3041856288909912 -0.6339842677116394 1.5092642307281494 1
+sasaki Y 1.54 -0.3874000310897827 2.023200035095215 1
+sasaki Y 1.7433 -0.222990021109581 2.509516954421997 1
+sasaki Y 2.0 -0.0754999965429306 3.177299976348877 1
+sasaki Y 0.1 -0.18019999563694 0.09889999777078629 1
+sasaki Y 2.89 -9999.0 -9999.0 1
+sasaki Y 3.5 -9999.0 -9999.0 1
+sasaki Zr 0.5 -0.25600001215934753 2.1802000999450684 1
+sasaki Zr 0.9762 -1.0847680568695068 0.9964079856872559 1
+sasaki Zr 1.0 -1.0305999517440796 1.0406999588012695 1
+sasaki Zr 1.3041856288909912 -0.5563772320747375 1.675543189048767 1
+sasaki Zr 1.54 -0.31470003724098206 2.2427000999450684 1
+sasaki Zr 1.7433 -0.16182102262973785 2.7794418334960938 1
+sasaki Zr 2.0 -0.038600001484155655 3.515500068664551 1
+sasaki Zr 0.1 -0.19009999930858612 0.10999999940395355 1
+sasaki Zr 2.89 -9999.0 -9999.0 1
+sasaki Zr 3.5 -9999.0 -9999.0 1
+sasaki Nb 0.5 -0.421999990940094 2.3752999305725098 1
+sasaki Nb 0.9762 -0.9731940031051636 1.1055479049682617 1
+sasaki Nb 1.0 -0.9240000247955322 1.1546000242233276 1
+sasaki Nb 1.3041856288909912 -0.4775865375995636 1.8547059297561646 1
+sasaki Nb 1.54 -0.24790002405643463 2.4802000522613525 1
+sasaki Nb 1.7433 -0.10881602019071579 3.0713658332824707 1
+sasaki Nb 2.0 -0.011800000444054604 3.8808999061584473 1
+sasaki Nb 0.1 -0.1995999962091446 0.12189999967813492 1
+sasaki Nb 2.89 -9999.0 -9999.0 1
+sasaki Nb 3.5 -9999.0 -9999.0 1
+sasaki Mo 0.5 -0.6380000114440918 2.579400062561035 1
+sasaki Mo 0.9762 -0.8773860335350037 1.2225120067596436 1
+sasaki Mo 1.0 -0.8349000215530396 1.2766000032424927 1
+sasaki Mo 1.3041856288909912 -0.40786322951316833 2.045452356338501 1
+sasaki Mo 1.54 -0.19230003654956818 2.732300043106079 1
+sasaki Mo 1.7433 -0.0722150206565857 3.3803229331970215 1
+sasaki Mo 2.0 -0.006500000134110451 4.266600131988525 1
+sasaki Mo 0.1 -0.21070000529289246 0.13439999520778656 1
+sasaki Mo 2.89 -9999.0 -9999.0 1
+sasaki Mo 3.5 -9999.0 -9999.0 1
+sasaki Tc 0.5 -0.9222999811172485 2.7952001094818115 1
+sasaki Tc 0.9762 -0.7945300340652466 1.3478519916534424 1
+sasaki Tc 1.0 -0.7515000104904175 1.4071999788284302 1
+sasaki Tc 1.3041856288909912 -0.34454694390296936 2.2499406337738037 1
+sasaki Tc 1.54 -0.14670002460479736 3.0020997524261475 1
+sasaki Tc 1.7433 -0.048144012689590454 3.7104458808898926 1
+sasaki Tc 2.0 -0.023499999195337296 4.677999973297119 1
+sasaki Tc 0.1 -0.2214999943971634 0.14810000360012054 1
+sasaki Tc 2.89 -9999.0 -9999.0 1
+sasaki Tc 3.5 -9999.0 -9999.0 1
+sasaki Ru 0.5 -1.3202999830245972 3.020900011062622 1
+sasaki Ru 0.9762 -0.7169260382652283 1.4827399253845215 1
+sasaki Ru 1.0 -0.6759999990463257 1.547700047492981 1
+sasaki Ru 1.3041856288909912 -0.2819562256336212 2.4703545570373535 1
+sasaki Ru 1.54 -0.10580002516508102 3.2928998470306396 1
+sasaki Ru 1.7433 -0.031939007341861725 4.066434860229492 1
+sasaki Ru 2.0 -0.05770000070333481 5.121500015258789 1
+sasaki Ru 0.1 -0.23190000653266907 0.16269999742507935 1
+sasaki Ru 2.89 -9999.0 -9999.0 1
+sasaki Ru 3.5 -9999.0 -9999.0 1
+sasaki Rh 0.5 -1.937399983406067 3.2535998821258545 1
+sasaki Rh 0.9762 -0.6481220126152039 1.626389980316162 1
+sasaki Rh 1.0 -0.6089000105857849 1.6971999406814575 1
+sasaki Rh 1.3041856288909912 -0.23174922168254852 2.7051100730895996 1
+sasaki Rh 1.54 -0.0772000178694725 3.60129976272583 1
+sasaki Rh 1.7433 -0.03426600247621536 4.443156719207764 1
+sasaki Rh 2.0 -0.12160000205039978 5.589099884033203 1
+sasaki Rh 0.1 -0.24500000476837158 0.17880000174045563 1
+sasaki Rh 2.89 -9999.0 -9999.0 1
+sasaki Rh 3.5 -9999.0 -9999.0 1
+sasaki Pd 0.5 -3.3143999576568604 3.515500068664551 1
+sasaki Pd 0.9762 -0.5802940130233765 1.7800639867782593 1
+sasaki Pd 1.0 -0.5425000190734863 1.857300043106079 1
+sasaki Pd 1.3041856288909912 -0.18796779215335846 2.955507755279541 1
+sasaki Pd 1.54 -0.05720001086592674 3.9301998615264893 1
+sasaki Pd 1.7433 -0.052491988986730576 4.844677925109863 1
+sasaki Pd 2.0 -0.21469999849796295 6.085899829864502 1
+sasaki Pd 0.1 -0.2574000060558319 0.195700004696846 1
+sasaki Pd 2.89 -9999.0 -9999.0 1
+sasaki Pd 3.5 -9999.0 -9999.0 1
+sasaki Ag 0.5 -3.125200033187866 0.5835000276565552 1
+sasaki Ag 0.9762 -0.520766019821167 1.9432998895645142 1
+sasaki Ag 1.0 -0.48420000076293945 2.027400016784668 1
+sasaki Ag 1.3041856288909912 -0.15358634293079376 3.220872640609741 1
+sasaki Ag 1.54 -0.05740000307559967 4.27839994430542 1
+sasaki Ag 1.7433 -0.09838297963142395 5.268465042114258 1
+sasaki Ag 2.0 -0.34689998626708984 6.60830020904541 1
+sasaki Ag 0.1 -0.27070000767707825 0.2134999930858612 1
+sasaki Ag 2.89 -9999.0 -9999.0 1
+sasaki Ag 3.5 -9999.0 -9999.0 1
+sasaki Cd 0.5 -2.3389999866485596 0.6381000280380249 1
+sasaki Cd 0.9762 -0.4677000343799591 2.117759943008423 1
+sasaki Cd 1.0 -0.4327000081539154 2.209199905395508 1
+sasaki Cd 1.3041856288909912 -0.13151419162750244 3.5040793418884277 1
+sasaki Cd 1.54 -0.07899999618530273 4.649600028991699 1
+sasaki Cd 1.7433 -0.17963796854019165 5.719552040100098 1
+sasaki Cd 2.0 -0.532800018787384 7.164400100708008 1
+sasaki Cd 0.1 -0.2847000062465668 0.23250000178813934 1
+sasaki Cd 2.89 -9999.0 -9999.0 1
+sasaki Cd 3.5 -20.10569953918457 10.746600151062012 1
+sasaki In 0.5 -1.98580002784729 0.6963000297546387 1
+sasaki In 0.9762 -0.42383402585983276 2.302905797958374 1
+sasaki In 1.0 -0.3930000066757202 2.401900053024292 1
+sasaki In 1.3041856288909912 -0.123625747859478 3.8034701347351074 1
+sasaki In 1.54 -0.12619999051094055 5.040999889373779 1
+sasaki In 1.7433 -0.2982909381389618 6.193604946136475 1
+sasaki In 2.0 -0.7803000211715698 7.748499870300293 1
+sasaki In 0.1 -0.2989000082015991 0.25270000100135803 1
+sasaki In 2.89 -9999.0 -9999.0 1
+sasaki In 3.5 -9999.0 -9999.0 1
+sasaki Sn 0.5 -1.7640000581741333 0.758400022983551 1
+sasaki Sn 0.9762 -0.3845920264720917 2.4995899200439453 1
+sasaki Sn 1.0 -0.35370001196861267 2.606600046157837 1
+sasaki Sn 1.3041856288909912 -0.12512101233005524 4.1209025382995605 1
+sasaki Sn 1.54 -0.19359996914863586 5.454800128936768 1
+sasaki Sn 1.7433 -0.4468749463558197 6.694256782531738 1
+sasaki Sn 2.0 -1.0872999429702759 8.364399909973145 1
+sasaki Sn 0.1 -0.31380000710487366 0.27399998903274536 1
+sasaki Sn 2.89 -9999.0 -9999.0 1
+sasaki Sn 3.5 -9999.0 -9999.0 1
+sasaki Sb 0.5 -1.6081000566482544 0.8245000243186951 1
+sasaki Sb 0.9762 -0.3510120213031769 2.707521915435791 1
+sasaki Sb 1.0 -0.32249999046325684 2.822999954223633 1
+sasaki Sb 1.3041856288909912 -0.14442557096481323 4.456060409545898 1
+sasaki Sb 1.54 -0.2879999577999115 5.889599323272705 1
+sasaki Sb 1.7433 -0.6378219127655029 7.219574928283691 1
+sasaki Sb 2.0 -1.4722000360488892 9.009499549865723 1
+sasaki Sb 0.1 -0.3303999900817871 0.2962999939918518 1
+sasaki Sb 2.89 -9999.0 -9999.0 1
+sasaki Sb 3.5 -9999.0 -9999.0 1
+sasaki Te 0.5 -1.493899941444397 0.8949000239372253 1
+sasaki Te 0.9762 -0.32929399609565735 2.9278159141540527 1
+sasaki Te 1.0 -0.3034999966621399 3.0524001121520996 1
+sasaki Te 1.3041856288909912 -0.1875556856393814 4.809760093688965 1
+sasaki Te 1.54 -0.4177999496459961 6.347299575805664 1
+sasaki Te 1.7433 -0.8852318525314331 7.772125720977783 1
+sasaki Te 2.0 -1.9658000469207764 9.686200141906738 1
+sasaki Te 0.1 -0.3490999937057495 0.3199000060558319 1
+sasaki Te 2.89 -9999.0 -9999.0 1
+sasaki Te 3.5 -9999.0 -9999.0 1
+sasaki I 0.5 -1.3982000350952148 0.9696000218391418 1
+sasaki I 0.9762 -0.30986201763153076 3.1610958576202393 1
+sasaki I 1.0 -0.2874000072479248 3.2952001094818115 1
+sasaki I 1.3041856288909912 -0.2464369386434555 5.183459758758545 1
+sasaki I 1.54 -0.5782999396324158 6.829899311065674 1
+sasaki I 1.7433 -1.1891359090805054 8.35407543182373 1
+sasaki I 2.0 -2.5857999324798584 10.397600173950195 1
+sasaki I 0.1 -0.36719998717308044 0.3449000120162964 1
+sasaki I 2.89 -9999.0 -9999.0 1
+sasaki I 3.5 -9999.0 -9999.0 1
+sasaki Xe 0.5 -1.3173999786376953 1.049399971961975 1
+sasaki Xe 0.9762 -0.2972539961338043 3.410061836242676 1
+sasaki Xe 1.0 -0.2793000042438507 3.55430006980896 1
+sasaki Xe 1.3041856288909912 -0.3288949131965637 5.581127166748047 1
+sasaki Xe 1.54 -0.7811998724937439 7.342899322509766 1
+sasaki Xe 1.7433 -1.5706278085708618 8.972824096679688 1
+sasaki Xe 2.0 -3.3982999324798584 11.152199745178223 1
+sasaki Xe 0.1 -0.3849000036716461 0.37119999527931213 1
+sasaki Xe 2.89 -9999.0 -9999.0 1
+sasaki Xe 3.5 -9999.0 -9999.0 1
+sasaki Cs 0.5 -1.2474000453948975 1.1383999586105347 1
+sasaki Cs 0.9762 -0.28787001967430115 3.6829519271850586 1
+sasaki Cs 1.0 -0.27390000224113464 3.838200092315674 1
+sasaki Cs 1.3041856288909912 -0.42146214842796326 6.011861801147461 1
+sasaki Cs 1.54 -1.0195999145507812 7.897799491882324 1
+sasaki Cs 1.7433 -2.0273847579956055 9.63907241821289 1
+sasaki Cs 2.0 -4.443999767303467 11.958999633789062 1
+sasaki Cs 0.1 -0.40470001101493835 0.3993000090122223 1
+sasaki Cs 2.89 -9999.0 -9999.0 1
+sasaki Cs 3.5 -9999.0 -9999.0 1
+sasaki Ba 0.5 -1.1895999908447266 1.2280999422073364 1
+sasaki Ba 0.9762 -0.29543399810791016 3.9581658840179443 1
+sasaki Ba 1.0 -0.2870999872684479 4.1244001388549805 1
+sasaki Ba 1.3041856288909912 -0.553506076335907 6.444538116455078 1
+sasaki Ba 1.54 -1.3305999040603638 8.454400062561035 1
+sasaki Ba 1.7433 -2.6217875480651855 10.305953979492188 1
+sasaki Ba 2.0 -6.03380012512207 12.76729965209961 1
+sasaki Ba 0.1 -0.42579999566078186 0.4284000098705292 1
+sasaki Ba 2.89 -9999.0 -9999.0 1
+sasaki Ba 3.5 -9999.0 -9999.0 1
+sasaki La 0.5 -1.1401000022888184 1.3224999904632568 1
+sasaki La 0.9762 -0.3172079920768738 4.245480060577393 1
+sasaki La 1.0 -0.31869998574256897 4.422900199890137 1
+sasaki La 1.3041856288909912 -0.7200267314910889 6.893115043640137 1
+sasaki La 1.54 -1.7120997905731201 9.029399871826172 1
+sasaki La 1.7433 -3.3723654747009277 10.993570327758789 1
+sasaki La 2.0 -8.314299583435059 11.785200119018555 1
+sasaki La 0.1 -0.44769999384880066 0.45890000462532043 1
+sasaki La 2.89 -9999.0 -9999.0 1
+sasaki La 3.5 -9999.0 -9999.0 1
+sasaki Ce 0.5 -1.0942000150680542 1.4221999645233154 1
+sasaki Ce 0.9762 -0.344105988740921 4.551379680633545 1
+sasaki Ce 1.0 -0.349700003862381 4.740900039672852 1
+sasaki Ce 1.3041856288909912 -0.9070497155189514 7.374042510986328 1
+sasaki Ce 1.54 -2.1624996662139893 9.64840030670166 1
+sasaki Ce 1.7433 -4.337658405303955 11.734416007995605 1
+sasaki Ce 2.0 -11.126999855041504 12.659600257873535 1
+sasaki Ce 0.1 -0.47049999237060547 0.4909999966621399 1
+sasaki Ce 2.89 -9999.0 -9999.0 1
+sasaki Ce 3.5 -9999.0 -9999.0 1
+sasaki Pr 0.5 -1.0537999868392944 1.5268000364303589 1
+sasaki Pr 0.9762 -0.3918379843235016 4.866817951202393 1
+sasaki Pr 1.0 -0.40630000829696655 5.067999839782715 1
+sasaki Pr 1.3041856288909912 -1.1440585851669312 7.865028381347656 1
+sasaki Pr 1.54 -2.7271995544433594 10.276399612426758 1
+sasaki Pr 1.7433 -5.723365783691406 12.475767135620117 1
+sasaki Pr 2.0 -10.60319995880127 9.854999542236328 1
+sasaki Pr 0.1 -0.4934999942779541 0.5248000025749207 1
+sasaki Pr 2.89 -9999.0 -9999.0 1
+sasaki Pr 3.5 -9999.0 -9999.0 1
+sasaki Nd 0.5 -1.0202000141143799 1.6363999843597412 1
+sasaki Nd 0.9762 -0.4516179859638214 5.194104194641113 1
+sasaki Nd 1.0 -0.4814999997615814 5.407899856567383 1
+sasaki Nd 1.3041856288909912 -1.4283628463745117 8.374256134033203 1
+sasaki Nd 1.54 -3.4300994873046875 10.925600051879883 1
+sasaki Nd 1.7433 -8.764705657958984 11.460700035095215 1
+sasaki Nd 2.0 -17.611499786376953 3.5625 1
+sasaki Nd 0.1 -0.5189999938011169 0.5602999925613403 1
+sasaki Nd 2.89 -9999.0 -9999.0 1
+sasaki Nd 3.5 -9999.0 -9999.0 1
+sasaki Pm 0.5 -0.9894000291824341 1.7520999908447266 1
+sasaki Pm 0.9762 -0.5326939821243286 5.537628173828125 1
+sasaki Pm 1.0 -0.5687999725341797 5.763899803161621 1
+sasaki Pm 1.3041856288909912 -1.7738971710205078 8.90925121307373 1
+sasaki Pm 1.54 -4.350899696350098 11.60509967803955 1
+sasaki Pm 1.7433 -9.570686340332031 12.306652069091797 1
+sasaki Pm 2.0 -10.104599952697754 3.818000078201294 1
+sasaki Pm 0.1 -0.545199990272522 0.597599983215332 1
+sasaki Pm 2.89 -9999.0 -9999.0 1
+sasaki Pm 3.5 -9999.0 -9999.0 1
+sasaki Sm 0.5 -0.9635999798774719 1.8736000061035156 1
+sasaki Sm 0.9762 -0.6293799877166748 5.8961615562438965 1
+sasaki Sm 1.0 -0.6787999868392944 6.136099815368652 1
+sasaki Sm 1.3041856288909912 -2.197805881500244 9.465003967285156 1
+sasaki Sm 1.54 -5.661698818206787 12.303099632263184 1
+sasaki Sm 1.7433 -10.037181854248047 9.454996109008789 1
+sasaki Sm 2.0 -8.568699836730957 4.087399959564209 1
+sasaki Sm 0.1 -0.5730999708175659 0.6366999745368958 1
+sasaki Sm 2.89 -9999.0 -9999.0 1
+sasaki Sm 3.5 -9999.0 -9999.0 1
+sasaki Eu 0.5 -0.9409000277519226 2.0009000301361084 1
+sasaki Eu 0.9762 -0.7441619634628296 6.268819808959961 1
+sasaki Eu 1.0 -0.8087000250816345 6.522799968719482 1
+sasaki Eu 1.3041856288909912 -2.7057628631591797 10.039841651916504 1
+sasaki Eu 1.54 -9.892683982849121 11.264900207519531 1
+sasaki Eu 1.7433 -11.518263816833496 10.198163986206055 1
+sasaki Eu 2.0 -7.671899795532227 4.366099834442139 1
+sasaki Eu 0.1 -0.6028000116348267 0.6776000261306763 1
+sasaki Eu 2.89 -9999.0 -9999.0 1
+sasaki Eu 3.5 -9999.0 -9999.0 1
+sasaki Gd 0.5 -0.9246000051498413 2.134000062942505 1
+sasaki Gd 0.9762 -0.8938879370689392 6.653639793395996 1
+sasaki Gd 1.0 -0.9767000079154968 6.921899795532227 1
+sasaki Gd 1.3041856288909912 -3.3481709957122803 10.631004333496094 1
+sasaki Gd 1.54 -9.238597869873047 11.98029899597168 1
+sasaki Gd 1.7433 -11.711627006530762 3.739684820175171 1
+sasaki Gd 2.0 -7.069900035858154 4.657400131225586 1
+sasaki Gd 0.1 -0.6347000002861023 0.7206000089645386 1
+sasaki Gd 2.89 -9999.0 -9999.0 1
+sasaki Gd 3.5 -9999.0 -9999.0 1
+sasaki Tb 0.5 -0.90829998254776 2.2750000953674316 1
+sasaki Tb 0.9762 -1.056496024131775 7.065107822418213 1
+sasaki Tb 1.0 -1.159999966621399 7.348999977111816 1
+sasaki Tb 1.3041856288909912 -4.14976692199707 11.267560005187988 1
+sasaki Tb 1.54 -9.651200294494629 9.226699829101562 1
+sasaki Tb 1.7433 -9.260902404785156 3.9946439266204834 1
+sasaki Tb 2.0 -6.586699962615967 4.973299980163574 1
+sasaki Tb 0.1 -0.6679999828338623 0.7653999924659729 1
+sasaki Tb 2.89 -9999.0 -9999.0 1
+sasaki Tb 3.5 -9999.0 -9999.0 1
+sasaki Dy 0.5 -0.8966000080108643 2.4205000400543213 1
+sasaki Dy 0.9762 -1.2487479448318481 7.482999801635742 1
+sasaki Dy 1.0 -1.3765000104904175 7.782299995422363 1
+sasaki Dy 1.3041856288909912 -5.229848861694336 11.892394065856934 1
+sasaki Dy 1.54 -10.201699256896973 9.846098899841309 1
+sasaki Dy 1.7433 -8.119477272033691 4.2483696937561035 1
+sasaki Dy 2.0 -6.173799991607666 5.286600112915039 1
+sasaki Dy 0.1 -0.7035999894142151 0.8122000098228455 1
+sasaki Dy 2.89 -9999.0 -9999.0 1
+sasaki Dy 3.5 -9999.0 -9999.0 1
+sasaki Ho 0.5 -0.8895000219345093 2.5732998847961426 1
+sasaki Ho 0.9762 -1.4821398258209229 7.9197916984558105 1
+sasaki Ho 1.0 -1.6390000581741333 8.235199928283691 1
+sasaki Ho 1.3041856288909912 -7.089698314666748 12.545846939086914 1
+sasaki Ho 1.54 -15.688720703125 3.7012996673583984 1
+sasaki Ho 1.7433 -7.37711763381958 4.517662048339844 1
+sasaki Ho 2.0 -5.842199802398682 5.619200229644775 1
+sasaki Ho 0.1 -0.7405999898910522 0.8610000014305115 1
+sasaki Ho 2.89 -9999.0 -9999.0 1
+sasaki Ho 3.5 -9999.0 -9999.0 1
+sasaki Er 0.5 -0.8873999714851379 2.733099937438965 1
+sasaki Er 0.9762 -1.7600778341293335 8.373332023620605 1
+sasaki Er 1.0 -1.9526000022888184 8.705100059509277 1
+sasaki Er 1.3041856288909912 -8.261184692382812 11.53669548034668 1
+sasaki Er 1.54 -9.919801712036133 3.934499740600586 1
+sasaki Er 1.7433 -6.843713283538818 4.800086975097656 1
+sasaki Er 2.0 -5.581500053405762 5.967899799346924 1
+sasaki Er 0.1 -0.781000018119812 0.911899983882904 1
+sasaki Er 2.89 -9999.0 -9999.0 1
+sasaki Er 3.5 -9999.0 -9999.0 1
+sasaki Tm 0.5 -0.8910999894142151 2.8996999263763428 1
+sasaki Tm 0.9762 -2.0929977893829346 8.842771530151367 1
+sasaki Tm 1.0 -2.3336000442504883 9.190999984741211 1
+sasaki Tm 1.3041856288909912 -9.71423053741455 8.778460502624512 1
+sasaki Tm 1.54 -8.53230094909668 4.178199768066406 1
+sasaki Tm 1.7433 -6.435634136199951 5.095178127288818 1
+sasaki Tm 2.0 -5.369699954986572 6.331399917602539 1
+sasaki Tm 0.1 -0.8241999745368958 0.9649999737739563 1
+sasaki Tm 2.89 -9999.0 -9999.0 1
+sasaki Tm 3.5 -9999.0 -9999.0 1
+sasaki Yb 0.5 -0.9014000296592712 3.0729000568389893 1
+sasaki Yb 0.9762 -2.4891176223754883 9.326288223266602 1
+sasaki Yb 1.0 -2.778599977493286 9.691300392150879 1
+sasaki Yb 1.3041856288909912 -9.124090194702148 9.290139198303223 1
+sasaki Yb 1.54 -7.718100547790527 4.428699970245361 1
+sasaki Yb 1.7433 -6.110702037811279 5.398335933685303 1
+sasaki Yb 2.0 -5.190100193023682 6.7042999267578125 1
+sasaki Yb 0.1 -0.8702999949455261 1.0202000141143799 1
+sasaki Yb 2.89 -9999.0 -9999.0 1
+sasaki Yb 3.5 -9999.0 -9999.0 1
+sasaki Lu 0.5 -0.916700005531311 3.252700090408325 1
+sasaki Lu 0.9762 -2.963543653488159 9.818227767944336 1
+sasaki Lu 1.0 -3.323699951171875 10.199999809265137 1
+sasaki Lu 1.3041856288909912 -10.19254207611084 9.900678634643555 1
+sasaki Lu 1.54 -7.141300678253174 4.6890997886657715 1
+sasaki Lu 1.7433 -5.841337203979492 5.712026596069336 1
+sasaki Lu 2.0 -5.04040002822876 7.088099956512451 1
+sasaki Lu 0.1 -0.9337000250816345 1.0759999752044678 1
+sasaki Lu 2.89 -9999.0 -9999.0 1
+sasaki Lu 3.5 -9999.0 -9999.0 1
+sasaki Hf 0.5 -0.9395999908447266 3.4423999786376953 1
+sasaki Hf 0.9762 -3.5578837394714355 10.341763496398926 1
+sasaki Hf 1.0 -4.0208001136779785 10.74209976196289 1
+sasaki Hf 1.3041856288909912 -13.688352584838867 3.8020424842834473 1
+sasaki Hf 1.54 -6.7198004722595215 4.972599983215332 1
+sasaki Hf 1.7433 -5.647723197937012 6.0548834800720215 1
+sasaki Hf 2.0 -4.958600044250488 7.51039981842041 1
+sasaki Hf 0.1 -0.9855999946594238 1.1328999996185303 1
+sasaki Hf 2.89 -9999.0 -9999.0 1
+sasaki Hf 3.5 -9999.0 -9999.0 1
+sasaki Ta 0.5 -0.9656000137329102 3.6393001079559326 1
+sasaki Ta 0.9762 -4.285493850708008 10.88029956817627 1
+sasaki Ta 1.0 -4.905600070953369 11.299300193786621 1
+sasaki Ta 1.3041856288909912 -9.719801902770996 4.030053615570068 1
+sasaki Ta 1.54 -6.354100704193115 5.26639986038208 1
+sasaki Ta 1.7433 -5.438107967376709 6.409506797790527 1
+sasaki Ta 2.0 -4.834400177001953 7.946700096130371 1
+sasaki Ta 0.1 -1.0418000221252441 1.1917999982833862 1
+sasaki Ta 2.89 -9999.0 -9999.0 1
+sasaki Ta 3.5 -9999.0 -9999.0 1
+sasaki W 0.5 -0.998199999332428 3.843899965286255 1
+sasaki W 0.9762 -5.259983539581299 11.432064056396484 1
+sasaki W 1.0 -6.21999979019165 11.863900184631348 1
+sasaki W 1.3041856288909912 -8.4569673538208 4.266625881195068 1
+sasaki W 1.54 -6.051300048828125 5.571700096130371 1
+sasaki W 1.7433 -5.253662109375 6.777695655822754 1
+sasaki W 2.0 -4.7245001792907715 8.399200439453125 1
+sasaki W 0.1 -1.1015000343322754 1.2524000406265259 1
+sasaki W 2.89 -9999.0 -9999.0 1
+sasaki W 3.5 -9999.0 -9999.0 1
+sasaki Re 0.5 -1.0401999950408936 4.0553998947143555 1
+sasaki Re 0.9762 -6.833798885345459 11.991700172424316 1
+sasaki Re 1.0 -7.888999938964844 10.776000022888184 1
+sasaki Re 1.3041856288909912 -7.702236652374268 4.510739326477051 1
+sasaki Re 1.54 -5.80649995803833 5.886000156402588 1
+sasaki Re 1.7433 -5.106083869934082 7.156351566314697 1
+sasaki Re 2.0 -4.647900104522705 8.86359977722168 1
+sasaki Re 0.1 -1.1647000312805176 1.3149000406265259 1
+sasaki Re 2.89 -9999.0 -9999.0 1
+sasaki Re 3.5 -9999.0 -9999.0 1
+sasaki Os 0.5 -1.0886000394821167 4.275400161743164 1
+sasaki Os 0.9762 -8.079681396484375 10.906147956848145 1
+sasaki Os 1.0 -11.43340015411377 11.363100051879883 1
+sasaki Os 1.3041856288909912 -7.15986967086792 4.765495300292969 1
+sasaki Os 1.54 -5.597599983215332 6.214699745178223 1
+sasaki Os 1.7433 -4.979907035827637 7.552273750305176 1
+sasaki Os 2.0 -4.589700222015381 9.349200248718262 1
+sasaki Os 0.1 -1.232100009918213 1.3795000314712524 1
+sasaki Os 2.89 -9999.0 -9999.0 1
+sasaki Os 3.5 -9999.0 -9999.0 1
+sasaki Ir 0.5 -1.1448999643325806 4.503900051116943 1
+sasaki Ir 0.9762 -9.227702140808105 8.241299629211426 1
+sasaki Ir 1.0 -8.38700008392334 8.591400146484375 1
+sasaki Ir 1.3041856288909912 -6.732894420623779 5.033076286315918 1
+sasaki Ir 1.54 -5.4079999923706055 6.559199333190918 1
+sasaki Ir 1.7433 -4.8611979484558105 7.967628479003906 1
+sasaki Ir 2.0 -4.53849983215332 9.85890007019043 1
+sasaki Ir 0.1 -1.3034000396728516 1.4460999965667725 1
+sasaki Ir 2.89 -9999.0 -9999.0 1
+sasaki Ir 3.5 -9999.0 -9999.0 1
+sasaki Pt 0.5 -1.2108999490737915 4.741099834442139 1
+sasaki Pt 0.9762 -8.268467903137207 8.683207511901855 1
+sasaki Pt 1.0 -8.455599784851074 9.050999641418457 1
+sasaki Pt 1.3041856288909912 -6.407273292541504 5.312273979187012 1
+sasaki Pt 1.54 -5.250699996948242 6.918399333953857 1
+sasaki Pt 1.7433 -4.768089294433594 8.40078353881836 1
+sasaki Pt 2.0 -4.515699863433838 10.390199661254883 1
+sasaki Pt 0.1 -1.381600022315979 1.5154000520706177 1
+sasaki Pt 2.89 -9999.0 -9999.0 1
+sasaki Pt 3.5 -9999.0 -9999.0 1
+sasaki Au 0.5 -1.2718000411987305 4.986000061035156 1
+sasaki Au 0.9762 -8.519617080688477 9.131648063659668 1
+sasaki Au 1.0 -9.280599594116211 9.519700050354004 1
+sasaki Au 1.3041856288909912 -6.116334915161133 5.600597381591797 1
+sasaki Au 1.54 -5.097400188446045 7.289599418640137 1
+sasaki Au 1.7433 -4.675046920776367 8.848036766052246 1
+sasaki Au 2.0 -4.502699851989746 10.937000274658203 1
+sasaki Au 0.1 -0.9372017979621887 1.5877000093460083 1
+sasaki Au 2.89 -9999.0 -9999.0 1
+sasaki Au 3.5 -9999.0 -9999.0 1
+sasaki Hg 0.5 -1.3600000143051147 5.240900039672852 1
+sasaki Hg 0.9762 -9.593539237976074 9.61224365234375 1
+sasaki Hg 1.0 -12.138400077819824 10.023500442504883 1
+sasaki Hg 1.3041856288909912 -5.888293266296387 5.902562141418457 1
+sasaki Hg 1.54 -4.990699768066406 7.678199291229248 1
+sasaki Hg 1.7433 -4.630988121032715 9.315557479858398 1
+sasaki Hg 2.0 -4.532100200653076 11.506199836730957 1
+sasaki Hg 0.1 -0.08950082212686539 1.6617000102996826 1
+sasaki Hg 2.89 -9999.0 -9999.0 1
+sasaki Hg 3.5 -9999.0 -9999.0 1
+sasaki Tl 0.5 -1.4592000246047974 5.503699779510498 1
+sasaki Tl 0.9762 -14.143190383911133 10.093899726867676 1
+sasaki Tl 1.0 -10.677000045776367 4.054900169372559 1
+sasaki Tl 1.3041856288909912 -5.676980972290039 6.215352535247803 1
+sasaki Tl 1.54 -4.882500171661377 8.081100463867188 1
+sasaki Tl 1.7433 -4.586760997772217 9.800209045410156 1
+sasaki Tl 2.0 -4.560500144958496 12.097800254821777 1
+sasaki Tl 0.1 2.7604990005493164 1.7373000383377075 1
+sasaki Tl 2.89 -9999.0 -9999.0 1
+sasaki Tl 3.5 -9999.0 -9999.0 1
+sasaki Pb 0.5 -1.5741000175476074 5.775000095367432 1
+sasaki Pb 0.9762 -10.262104988098145 4.10815954208374 1
+sasaki Pb 1.0 -8.983400344848633 4.271200180053711 1
+sasaki Pb 1.3041856288909912 -5.514466762542725 6.539201259613037 1
+sasaki Pb 1.54 -4.818999767303467 8.496999740600586 1
+sasaki Pb 1.7433 -4.587800979614258 10.298962593078613 1
+sasaki Pb 2.0 -4.646500110626221 12.704999923706055 1
+sasaki Pb 0.1 -36.497596740722656 1.815000057220459 1
+sasaki Pb 2.89 -9999.0 -9999.0 1
+sasaki Pb 3.5 -9999.0 -9999.0 1
+sasaki Bi 0.5 -1.7064000368118286 6.053699970245361 1
+sasaki Bi 0.9762 -8.813264846801758 4.321268081665039 1
+sasaki Bi 1.0 -8.123299598693848 4.492300033569336 1
+sasaki Bi 1.3041856288909912 -5.381917953491211 6.870433807373047 1
+sasaki Bi 1.54 -4.778600215911865 8.921799659729004 1
+sasaki Bi 1.7433 -4.614072322845459 10.806816101074219 1
+sasaki Bi 2.0 -4.770500183105469 13.322600364685059 1
+sasaki Bi 0.1 -6.6840996742248535 1.8933000564575195 1
+sasaki Bi 2.89 -9999.0 -9999.0 1
+sasaki Bi 3.5 -9999.0 -9999.0 1
+sasaki U 0.5 -4.070099830627441 8.948800086975098 1
+sasaki U 0.9762 -6.002722263336182 6.591753959655762 1
+sasaki U 1.0 -5.875500202178955 6.8471999168396 1
+sasaki U 1.3041856288909912 -5.152884006500244 10.381033897399902 1
+sasaki U 1.54 -5.3582000732421875 13.395898818969727 1
+sasaki U 1.7433 -6.01867151260376 16.14537239074707 1
+sasaki U 2.0 -7.627299785614014 19.780799865722656 1
+sasaki U 0.1 -5.999599933624268 2.6793997287750244 1
+sasaki U 2.89 -9999.0 -9999.0 1
+sasaki U 3.5 -9999.0 -9999.0 1
+sasaki S 5.0185 -8.027853965759277 0.38350000977516174 1
+sasaki S 5.018490000000001 -8.031508445739746 0.38350000977516174 1
+sasaki S 5.01851 -8.024307250976562 0.38350000977516174 1
+sasaki S 5.0182 -8.140932083129883 0.3834999203681946 1
+sasaki S 5.0192000000000005 -7.7998456954956055 0.38359999656677246 1
+sasaki S 5.001 -9999.0 -9999.0 1
+sasaki S 5.0289 -9999.0 -9999.0 1
+sasaki S 5.000999 -9999.0 -9999.0 1
+sasaki S 5.028901 -9999.0 -9999.0 1
+sasaki S 5.0 -9999.0 -9999.0 1
+sasaki S 5.0299000000000005 -9999.0 -9999.0 1
+sasaki S 5.0133456700000005 -8.680985450744629 4.107245922088623 1
+sasaki S 5.014950000000001 -10.978324890136719 4.108850002288818 1
+sasaki Fe 1.74346 -8.92955493927002 0.46786007285118103 1
+sasaki Fe 1.74345 -8.974395751953125 0.46785005927085876 1
+sasaki Fe 1.74347 -8.885248184204102 0.46786996722221375 1
+sasaki Fe 1.74316 -14.456741333007812 3.9516000747680664 1
+sasaki Fe 1.74416 -7.470254898071289 0.4681999981403351 1
+sasaki Fe 1.729 -4.423898220062256 3.8863797187805176 1
+sasaki Fe 1.7569000000000001 -4.5939040184021 0.47439995408058167 1
+sasaki Fe 1.7289990000000002 -4.423834800720215 3.8863754272460938 1
+sasaki Fe 1.756901 -4.677390098571777 0.4743815064430237 1
+sasaki Fe 1.7280000000000002 -4.3575029373168945 3.8818600177764893 1
+sasaki Fe 1.7579 -4.582007884979248 0.4748709797859192 1
+sasaki Fe 1.74134567 -6.726705551147461 3.9431281089782715 1
+sasaki Fe 1.74295 -8.983281135559082 3.9505999088287354 1
+sasaki Zn 1.2834 -8.7695951461792 3.8961002826690674 1
+sasaki Zn 1.28339 -8.722382545471191 3.896040201187134 1
+sasaki Zn 1.2834100000000002 -8.85291576385498 3.8961596488952637 1
+sasaki Zn 1.2831000000000001 -7.7211222648620605 3.894200086593628 1
+sasaki Zn 1.2841 -7.6584930419921875 0.4867999851703644 1
+sasaki Zn 1.27 -4.015898704528809 3.8131000995635986 1
+sasaki Zn 1.2979 -4.146602630615234 0.49639999866485596 1
+sasaki Zn 1.269999 -4.015837669372559 3.813094139099121 1
+sasaki Zn 1.297901 -4.210906028747559 0.49643072485923767 1
+sasaki Zn 1.2690000000000001 -3.9515035152435303 3.8070404529571533 1
+sasaki Zn 1.2989 -4.114954471588135 0.49713000655174255 1
+sasaki Zn 1.28234567 -6.696384906768799 3.8894739151000977 1
+sasaki Zn 1.28395 -8.040685653686523 0.4866499900817871 1
+sasaki Se 0.97974 -7.8416571617126465 0.4994400143623352 1
+sasaki Se 0.9797300000000001 -7.876894950866699 0.49943000078201294 1
+sasaki Se 0.97975 -7.806628704071045 0.4994499683380127 1
+sasaki Se 0.9794400000000001 -9.729202270507812 2.5068352222442627 1
+sasaki Se 0.9804400000000001 -6.541858196258545 0.5000400543212891 1
+sasaki Se 0.965 -3.6372978687286377 3.724599838256836 1
+sasaki Se 0.9929 -3.924351930618286 0.5117549896240234 1
+sasaki Se 0.9649989999999999 -3.637218952178955 3.7245919704437256 1
+sasaki Se 0.992901 -3.9242868423461914 0.5117559432983398 1
+sasaki Se 0.964 -3.5546388626098633 3.716479778289795 1
+sasaki Se 0.9939 -3.8599228858947754 0.5127049684524536 1
+sasaki Se 0.9773456699999999 -5.712389945983887 3.8264107704162598 1
+sasaki Se 0.97895 -7.2725510597229 3.8399500846862793 1
+sasaki Hg 0.8353 -9.437944412231445 11.901201248168945 1
+sasaki Hg 0.8352900000000001 -9.41242790222168 11.900980949401855 1
+sasaki Hg 0.83531 -9.488600730895996 11.901419639587402 1
+sasaki Hg 0.8350000000000001 -8.881477355957031 11.894599914550781 1
+sasaki Hg 0.8360000000000001 -8.843679428100586 10.303300857543945 1
+sasaki Hg 0.821 -6.579048156738281 11.58998966217041 1
+sasaki Hg 0.8489 -7.917365074157715 10.575724601745605 1
+sasaki Hg 0.8209989999999999 -6.57896089553833 11.58996868133545 1
+sasaki Hg 0.848901 -7.917361736297607 10.57574462890625 1
+sasaki Hg 0.82 -6.487699508666992 11.568300247192383 1
+sasaki Hg 0.8499 -7.914215087890625 10.596883773803711 1
+sasaki Hg 0.8333456699999999 -8.024401664733887 11.858304023742676 1
+sasaki Hg 0.83495 -8.828668594360352 11.893499374389648 1
+sasaki Hg 0.8722 -12.182642936706543 11.074399948120117 1
+sasaki Hg 0.87219 -12.156356811523438 11.074179649353027 1
+sasaki Hg 0.8722099999999999 -12.218131065368652 11.074610710144043 1
+sasaki Hg 0.8719 -11.5386381149292 11.067899703979492 1
+sasaki Hg 0.8729 -12.127477645874023 7.922299861907959 1
+sasaki Hg 0.858 -8.3417387008667 10.769558906555176 1
+sasaki Hg 0.8859 -8.771817207336426 8.128310203552246 1
+sasaki Hg 0.857999 -8.34168815612793 10.769538879394531 1
+sasaki Hg 0.885901 -8.771750450134277 8.128325462341309 1
+sasaki Hg 0.857 -8.288259506225586 10.748239517211914 1
+sasaki Hg 0.8869 -8.701837539672852 8.144209861755371 1
+sasaki Hg 0.87034567 -10.274893760681152 11.034358024597168 1
+sasaki Hg 0.87195 -11.625099182128906 11.068948745727539 1
+sasaki Hg 1.0091 -20.34621238708496 10.182699203491211 1
+sasaki Hg 1.00909 -20.248449325561523 10.18251895904541 1
+sasaki Hg 1.0091100000000002 -20.54403305053711 10.182869911193848 1
+sasaki Hg 1.0088000000000001 -18.223846435546875 10.177400588989258 1
+sasaki Hg 1.0098 -17.897172927856445 3.908399820327759 1
+sasaki Hg 0.995 -11.256300926208496 9.93649959564209 1
+sasaki Hg 1.0229 -11.555201530456543 3.9909000396728516 1
+sasaki Hg 0.994999 -11.39164924621582 9.936633110046387 1
+sasaki Hg 1.0229009999999998 -11.64944839477539 3.9909636974334717 1
+sasaki Hg 0.994 -11.24248218536377 9.919281005859375 1
+sasaki Hg 1.0238999999999998 -11.523158073425293 3.9972872734069824 1
+sasaki Hg 1.00734567 -15.352170944213867 10.151922225952148 1
+sasaki Hg 1.00895 -19.04326629638672 10.180049896240234 1
+sasakidirect Fe 0.9762 0.2519559860229492 1.4918299913406372
+sasakidirect Fe 1.3041856288909912 -0.21924778819084167 2.4387173652648926
+sasakidirect Fe 1.7433 -9.964699745178223 0.4677999019622803
+sasakidirect Fe 1.0 0.2361000031232834 1.555299997329712
+sasakidirect Se 0.9762 -5.237199783325195 3.816800117492676
+sasakidirect Se 1.3041856288909912 -1.2468193769454956 0.8427971601486206
+sasakidirect Se 1.7433 -0.6665310263633728 1.416051983833313
+sasakidirect Se 1.0 -3.466900110244751 0.5184999704360962
+sasakidirect Hg 0.9762 -9.59354019165039 9.612244606018066
+sasakidirect Hg 1.3041856288909912 -5.888293266296387 5.902562141418457
+sasakidirect Hg 1.7433 -4.630988121032715 9.315557479858398
+sasakidirect Hg 1.0 -12.138400077819824 10.023500442504883
+sasakidirect S 0.9762 0.18663600087165833 0.23261399567127228
+sasakidirect S 1.3041856288909912 0.26990455389022827 0.40716952085494995
+sasakidirect S 1.7433 0.35092899203300476 0.6991089582443237
+sasakidirect S 1.0 0.19329999387264252 0.24390000104904175

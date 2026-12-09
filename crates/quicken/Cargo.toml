@@ -20,6 +20,7 @@ quicken-nxsubset.workspace = true
 quicken-spotfinder.workspace = true
 quicken-reflection.workspace = true
 rayon.workspace = true
+realfft.workspace = true
 indicatif.workspace = true
 clap.workspace = true
 anstream.workspace = true
@@ -27,6 +28,7 @@ terminal_size.workspace = true
 dx2rs.workspace = true
 phil-rs.workspace = true
 serde.workspace = true
+libm.workspace = true
 schemars.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -34,9 +36,6 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 sha2 = "0.10"
 jsonschema = { version = "0.63", default-features = false }
-
-[features]
-static-hdf5 = ["quicken-h5io/static-hdf5"]
 
 [lints]
 workspace = true

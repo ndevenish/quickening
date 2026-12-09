@@ -6,7 +6,9 @@ top-level plan), the `docs/` file for the milestone you're working on (`docs/phi
 `docs/ingest.md`, `docs/spotfinding.md`, `docs/indexing.md` (plus `docs/dials-indexing.md`,
 how DIALS indexes), `docs/integration.md` (plus `docs/dials-integration.md`, how DIALS
 integrates serial data), `docs/dials-reduction.md` (how xia2.ssx_reduce scales and merges, and a
-quicken port's feasibility), `docs/validation.md`), and `docs/formats.md` for
+quicken port's feasibility; plans in `docs/quicken-scale-plan.md`, with its parity record
+`docs/quicken-scale-parity.md`, and `docs/quicken-merge-plan.md`, with its parity record
+`docs/quicken-merge-parity.md`), `docs/validation.md`), and `docs/formats.md` for
 on-disk formats. Update them when a decision changes; each fact lives in one place.
 `docs/plan-review-2026-11-26.md` is a historical snapshot: don't edit it.
 
@@ -17,12 +19,13 @@ on-disk formats. Update them when a decision changes; each fact lives in one pla
 - HDF5 **≥ 2.0 only** (decided; no 1.x compatibility code). CI and local CI use the
   micromamba env from `environment.yml` (conda-forge `hdf5` 2.x + `hdf5plugin` for the
   bitshuffle/LZ4 filter plugins; `hdf5-external-filter-plugins` has no 2.x builds).
-  The repo sets no `HDF5_DIR`. For day-to-day builds either set it yourself (e.g. brew's
-  2.2.0 in `/opt/homebrew/opt/hdf5` via `~/.cargo/config.toml` `[env]`; DIALS' conda in
-  `/Users/nickd/dials/dist/conda_base` also has 2.2.0), or build HDF5 statically with the
-  `quicken-h5io/static-hdf5` feature (bundled 2.2.0 source; used only while `HDF5_DIR` is
-  unset): `pixi run build|test|clippy` supplies cmake ≥ 3.26 and a compiler (`pixi.toml`,
-  incl. glibc 2.17 for RHEL7).
+  The repo sets no `HDF5_DIR`. By default (`HDF5_DIR` unset) HDF5 is built from the
+  bundled 2.2.0 source and linked statically (`hdf5-sys` features in the root
+  `Cargo.toml`); this needs cmake ≥ 3.26 and a C compiler, which `pixi run
+  build|test|clippy` supplies (`pixi.toml`, incl. glibc 2.17 for RHEL7). To use an
+  installed HDF5 instead, set `HDF5_DIR` (e.g. brew's 2.2.0 in `/opt/homebrew/opt/hdf5`
+  via `~/.cargo/config.toml` `[env]`; DIALS' conda in `/Users/nickd/dials/dist/conda_base`
+  also has 2.2.0).
 - Reference DIALS: `source /Users/nickd/dials/dist/dials`, then `dials.import`,
   `dials.find_spots` etc. Sources are in `/Users/nickd/dials/dist/modules/{dials,dxtbx}`.
 - Test data: `DIALS_DATA=/Users/nickd/dials/data/dials_data`; fetch with
