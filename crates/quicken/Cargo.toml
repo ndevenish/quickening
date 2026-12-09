@@ -20,6 +20,7 @@ quicken-nxsubset.workspace = true
 quicken-spotfinder.workspace = true
 quicken-reflection.workspace = true
 rayon.workspace = true
+realfft.workspace = true
 indicatif.workspace = true
 clap.workspace = true
 anstream.workspace = true

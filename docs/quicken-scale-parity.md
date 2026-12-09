@@ -777,6 +777,87 @@ Run on 2026-12-07 at `ecb3bc0` (release, static HDF5 2.2.0, AVX2, PAL UI node
   nproc=8 and nproc=7 scales fail the same 17 checks by the same amounts, so this too is
   the scale's rounding spread. No standalone `dials.merge` was run for CcP.
 
+## Packet 8b: scaling against a data reference
+
+Captured on the development machine (aarch64 Linux, DIALS conda build in `/home/nickd/dist`) with
+`tools/parity/scale_reference.py capture`, which runs `ScalingAlgorithm` with
+xia2's reference settings (see the [plan](quicken-scale-plan.md#packet-8-scaling-against-a-reference)).
+Fixtures are under `$QUICKEN_PARITY_ROOT/fixtures/<case>/reference/<run>-1/`.
+quicken is run on the same `input-{0,1}` pairs with
+`scaling_options.reference=<file> output.checkpoints=<dir>`, then:
+
+```bash
+source /home/nickd/dist/dials
+cctbx.python tools/parity/compare_scale_full.py $fixture/reference/$run-1 $out
+cctbx.python tools/parity/compare_scale_reference.py $fixture/reference/$run-1 $out/ck
+```
+
+`compare_scale_reference.py` checks the resolved `small_scale_cutoff`, every
+per-crystal fit (crystal, rows, intensities, reference Ih and BASIC weights exact;
+error-model weights and parameters to rtol 1e-5), the cold-start masks, the three
+rounds against the reference and the error models.
+
+| Case | Crystals | Cutoff | Fit rows | Outlier rounds | Final flags | max rel k / B |
+| --- | ---: | --- | --- | --- | --- | --- |
+| CcP vs merged MTZ (I(±) → mean) | 64 | exact | exact | exact | exact | 9e-12 / 9e-10 |
+| CcP vs IMEAN | 64 | exact | exact | exact | exact | 2e-10 / 2.5e-7 |
+| CcP vs F (as F²) | 64 | exact | exact | exact | exact | 1e-12 / 2e-11 |
+| CcP vs anomalous MTZ | 64 | exact | exact | exact | exact | 9e-12 / 9e-10 |
+| CcP error-fit vs merged | 192 | exact | exact | exact (1 cold-start row, below) | exact | 4e-12 / 1.4e-10 |
+| Helsinki vs merged | 64 | exact | exact | exact | exact | 5e-11 / 4.6e-8 |
+| Helsinki error-fit vs merged | 192 | exact | exact | exact | exact | 1e-12 / 2e-11 |
+
+Fitted error models agree to 2e-13. Against a reference the per-crystal fits run on
+`--nproc` threads, and the outputs are identical for 1 and 7 threads. (Joint scaling
+is still single-threaded; it warns when `nproc > 1`.)
+
+What it took to make the reference table bit-exact (checked against the captured
+`reference.npz`, all four CcP files and Helsinki):
+
+- DIALS squares σ with `flex.double ** 2`, i.e. libm `pow(σ, 2)`, which glibc
+  rounds differently from `σ·σ` for some σ. quicken calls `powf` with an opaque
+  exponent (LLVM otherwise rewrites it to a multiply).
+- cctbx's `merge_equivalents_obs` (mean of I(+)/I(−)) is compiled with fused
+  multiply-adds on aarch64 (GCC and clang contract by default): `af::sum_sq` of the
+  weights and the `Σv·w` accumulation are FMAs, the squared deviations and the
+  variance denominator are not. quicken uses `mul_add` there. An x86-64 DIALS build
+  without FMA differs from these captures in the last bit.
+
+The one cold-start difference (CcP error-fit, crystal 67, row (0, 118793)) is an E²
+(`emax`) decision on a lone-member group. quicken flags it, as DIALS does on PAL
+(x86-64, `cap5a` pass 67); this machine's DIALS does not. The joint path is the same
+code. It does not change the final flags.
+
+## Packet 8c: scaling against a model reference (PDB)
+
+The same captures and comparators as 8b, for `2cyp-reset.pdb` (PDB 2CYP re-set to the
+fixture's axes). `verify_all.sh` runs them all. The model path is checked in parts and
+then end to end:
+
+| Part | Check | Result |
+| --- | --- | --- |
+| PDB reading (`reference::pdb`) | `compare_reference_structure.py` vs `xray_structure_simple()` + Sasaki | 2CYP (2609 atoms) and six synthetic files (special positions in P2, C2, P6₁22, H3; ANISOU; SCALEn with and without translation; charges; H/D; blank elements): types and multiplicities exact, sites ≤ 2e-16 |
+| F_calc (`reference::fcalc`) | `gen_fcalc_oracle.py` vs mmtbx `f_calc` | grid, u_base/u_extra, ρ cutoff and every sampling box identical; ΔF/max\|F\| ≤ 9e-16 on 2CYP and 12 synthetic cases |
+| F_mask (`reference::mask`) | `gen_fmask_oracle.py` vs mmtbx `f_mask()` | mask grid and every grid point's solvent/protein assignment identical; ΔF/max\|F\| ≤ 1.5e-15 on 2CYP and 6 synthetic cases |
+| F_model, I | `scale_reference.py intensities` | `k_mask = k_sol·exp(−b_sol·s²)`, `I = \|F_calc + k_mask·F_mask\|²` to 8e-16 |
+| d_min, wavelength | log vs capture | identical (1.4508163512635606 Å, 1.3041856288909912 Å); 75 947 reference rows, as DIALS |
+
+End to end (`compare_scale_full.py`, `compare_scale_reference.py`):
+
+| Case | Crystals | Cutoff | Reference Ih (rtol) | Outlier rounds | Final flags | max rel k / B |
+| --- | ---: | --- | --- | --- | --- | --- |
+| CcP vs 2CYP | 64 | exact | ≤ 1e-9 | exact | exact | 7e-11 / 6e-11 |
+| CcP error-fit vs 2CYP | 192 | exact | ≤ 1e-9 | exact (the 8b cold-start row) | exact | 2e-10 / 9e-9 |
+
+The model Ih is not bit-exact (cctbx's aarch64 build fuses multiply-adds in the
+samplers), so the comparator takes it to rtol 1e-9. The error-fit model's `b`
+parameters are ~1e-11 (at the noise floor) and agree to 3e-17 absolute. A run,
+model intensities included, takes 0.4 s (64 crystals) and 0.8 s (192) in release.
+
+Version note: cctbx interpolates the F_calc exponent table linearly only since
+commit 64044c9514 (2026-11-19). Older cctbx builds use the nearest table entry and
+differ from quicken by about 1e-5 in F_calc.
+
 ## Remaining work
 
 The norm-dev, E² (emax) rejections and the error model above are complete

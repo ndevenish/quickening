@@ -33,6 +33,11 @@ import numpy as np
 from compare_scale_pipeline import source_rows, to_keys
 
 RTOL = 1e-5
+# A model reference's intensities are not bit-exact (cctbx's FFT and mask code
+# fuse multiply-adds), so its Ih is compared to this relative tolerance.
+MODEL_IH_RTOL = 1e-9
+# Error-model parameters at the noise floor (b ~ 1e-11) are compared absolutely.
+ERROR_MODEL_ATOL = 1e-12
 
 
 def rel(a, b):
@@ -69,6 +74,12 @@ def main():
     parser.add_argument("--fixture", type=Path, help="default: the capture's grandparent")
     args = parser.parse_args()
     rows = source_rows(args.fixture or args.capture.parent.parent)
+    model = "reference = " in (args.capture / "scale.phil").read_text() and any(
+        line.strip().startswith("reference =") and line.strip().endswith(".pdb")
+        for line in (args.capture / "scale.phil").read_text().splitlines()
+    )
+    if model:
+        print(f"model reference: Ih compared to rtol {MODEL_IH_RTOL}")
     failures = []
     summary, fits, rounds, errors = load_checkpoints(args.checkpoints)
 
@@ -93,8 +104,12 @@ def main():
         keys = arrays[f"keys_{n}"].astype(np.int64)
         qkeys = to_keys(q["rows"]["pair"], q["rows"]["row"], rows).astype(np.int64)
         same = keys.shape == qkeys.shape and (keys == qkeys).all()
-        for name in ("intensity", "ih"):
-            same = same and np.array_equal(arrays[f"{name}_{n}"], np.asarray(q["rows"][name]))
+        same = same and np.array_equal(arrays[f"intensity_{n}"], np.asarray(q["rows"]["intensity"]))
+        ih = np.asarray(q["rows"]["ih"])
+        if model:
+            same = same and arrays[f"ih_{n}"].shape == ih.shape and rel(arrays[f"ih_{n}"], ih) <= MODEL_IH_RTOL
+        else:
+            same = same and np.array_equal(arrays[f"ih_{n}"], ih)
         weight = np.asarray(q["rows"]["weight"])
         if q["policy"] == [1.0, 0.02]:
             same = same and np.array_equal(arrays[f"weight_{n}"], weight)
@@ -112,7 +127,7 @@ def main():
             failures.append(f"fit {n}: {len(qsteps)} steps, DIALS {len(d['steps'])}")
         else:
             worst["steps"] = max(worst["steps"], rel(d["steps"], qsteps))
-    print(f"  fit rows (keys, intensity, Ih, basic weights exact): {row_failures} fits differ")
+    print(f"  fit rows (keys, intensity, basic weights exact; Ih exact for data): {row_failures} fits differ")
     print(f"  largest relative parameter difference: {worst}")
     if row_failures:
         failures.append("fit rows")
@@ -160,9 +175,14 @@ def main():
 
     dials_errors = json.loads((args.capture / "error-models.json").read_text())
     mine = [[e["a"], e["b"]] for e in errors]
+    ok = len(mine) == len(dials_errors) and all(
+        abs(x - y) <= max(RTOL * max(abs(x), abs(y)), ERROR_MODEL_ATOL)
+        for a, b in zip(dials_errors, mine)
+        for x, y in zip(a, b)
+    )
     worst = rel(dials_errors, mine) if len(mine) == len(dials_errors) else float("inf")
     print(f"error models: DIALS {dials_errors}, quicken {mine}; largest relative difference {worst:.3g}")
-    if worst > RTOL:
+    if not ok:
         failures.append("error models")
 
     if failures:

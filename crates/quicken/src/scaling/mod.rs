@@ -145,6 +145,9 @@ pub struct Prepared {
     /// `integrated_sum` rows and its row count, in input order (dropped ones
     /// included): DIALS' input to `small_scale_cutoff=Auto` against a reference.
     pub sum_intensity_means: Vec<(f64, usize)>,
+    /// The smallest `d` over every input experiment's rows (dropped ones
+    /// included): the resolution DIALS computes a model reference to.
+    pub min_d: Option<f64>,
 }
 
 /// The reflection columns preparation reads; the rest are not decoded.
@@ -305,6 +308,10 @@ fn prepare_inputs(
             prepared
                 .sum_intensity_means
                 .push(columns.sum_intensity_mean(&rows));
+            for &row in &rows {
+                let d = columns.d[row];
+                prepared.min_d = Some(prepared.min_d.map_or(d, |m| m.min(d)));
+            }
             columns
                 .prepare(pair, rows, &mut dataset)
                 .map_err(|e| format!("{name}: {e}"))?;

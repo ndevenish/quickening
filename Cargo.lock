@@ -1402,6 +1402,7 @@ dependencies = [
  "quicken-screen",
  "quicken-spotfinder",
  "rayon",
+ "realfft",
  "schemars",
  "serde",
  "serde_json",

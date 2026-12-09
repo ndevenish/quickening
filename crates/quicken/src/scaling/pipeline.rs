@@ -988,6 +988,7 @@ mod tests {
             datasets,
             dropped: vec![],
             sum_intensity_means: vec![],
+            min_d: None,
         }
     }
 

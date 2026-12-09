@@ -125,7 +125,9 @@ have yet. For scaling, xia2 writes the combined, prefiltered input once. It runs
 `quicken scale` with the settings it gives `dials.scale`, written as PHIL files, so quicken
 refuses any it doesn't implement (`cut_data.d_min`, `best_unit_cell`, ΔCC½ filtering,
 reference scaling). It also passes `nproc=`, quicken scale's thread count, which isn't
-used yet. For merging, it runs `quicken merge` on each group's files with the settings
+used yet. (Since 2026-12-09, scale packet 8, quicken accepts `best_unit_cell` and scales
+against a reference MTZ or PDB, and `nproc=` threads reference scaling only; the
+targeted xia2 runs have not been repeated.) For merging, it runs `quicken merge` on each group's files with the settings
 it gives `dials.merge`. It reads table 1 from quicken's JSON and merges again at the
 suggested limit, as with `dials.merge`. CcP (`proc/reduce/nproc20-experimental-v1/CcP_Fe4_Compound_1-a728feb4`,
 21,160 crystals, 19.9 M observations, `nproc=20`, PAL; outputs in

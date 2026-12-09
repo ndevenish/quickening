@@ -174,19 +174,23 @@ u_base, the FFT, the u_base correction) rather than computing exact structure fa
   (the error-model fits succeed there); `helsinki` and `helsinki-error-fit` (warm models)
   against their merged MTZs. `scale_reference.py intensities` records mmtbx's F_calc (FFT
   and direct), F_mask, k_mask and the scatterer table.
-- *8b. Data references and the targeted pass sequence.* MTZ reader, reference table,
-  per-crystal fixed-Ih fits, targeted outlier rounds. Reference table exact; flags exact;
-  fitted values within the joint budget (rtol 1e-5).
-- *8c. Model references.* PDB reader (`xray_structure_simple`), the element tables
-  (n-Gaussian, Sasaki, van der Waals radii), the complete Miller set, the FFT F_calc, the
-  solvent mask and F_mask, F_model. Checked part by part against mmtbx, then the whole
-  run against DIALS with the same budgets as 8b.
+- *8b. Data references and the targeted pass sequence* (done 2026-12-09). MTZ reader,
+  reference table, per-crystal fixed-Ih fits, targeted outlier rounds, the Auto cutoff,
+  removal of crystals left with nothing to fit. All seven data captures: reference
+  table, cutoff, fit rows, outlier rounds and final flags exact; k/B within 2.5e-7
+  ([parity record](quicken-scale-parity.md#packet-8b-scaling-against-a-data-reference)).
+- *8c. Model references* (done 2026-12-09). PDB reader (`xray_structure_simple`), the
+  element tables (n-Gaussian, Sasaki, van der Waals radii), the complete Miller set, the
+  FFT F_calc, the solvent mask and F_mask, F_model. Every part matches mmtbx to
+  rounding (the discrete steps exactly); both PDB captures match DIALS with exact flags
+  ([parity record](quicken-scale-parity.md#packet-8c-scaling-against-a-model-reference-pdb)).
 - *8d. Interface.* `scaling_options.reference`, `reference_model.k_sol/b_sol`;
   `reflection_selection.best_unit_cell`, which xia2 passes, is accepted (without
   resolution cuts it changes nothing in the scaled output); `scaling_options.nproc=Auto`
   is DIALS' block count, 8 for joint scaling as xia2 sets it and 1 against a reference.
   The per-crystal fits are independent, so they run on `nproc` threads with
-  bit-identical results.
+  bit-identical results (done 2026-12-09). Joint scaling itself is not threaded yet
+  (review item 7); it warns when `nproc > 1`.
 
 ## Next: `quicken merge`
 

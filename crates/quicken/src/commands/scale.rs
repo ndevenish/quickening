@@ -636,6 +636,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .num_threads(nproc.unwrap_or(0))
         .build()
         .map_err(|e| e.to_string())?;
+    if let Some(n) = nproc.filter(|&n| n > 1)
+        && params.scaling_options.reference.is_none()
+    {
+        warn!("nproc={n}: joint scaling runs on one thread (threads are used against a reference)");
+    }
     pool.install(|| run_in_pool(params, inputs))
 }
 
@@ -679,7 +684,29 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     let reference_target = match reference {
         None => None,
         Some(path) => {
-            let table = quicken::reference::reference_table(path, params.anomalous)?;
+            // DIALS: the mean beam wavelength over the experiments, and the
+            // smallest d in the data (no cut_data.d_min in quicken).
+            let wavelengths: Vec<f64> = lists
+                .iter()
+                .flat_map(|list| {
+                    list.experiments
+                        .iter()
+                        .filter_map(|e| e.beam.map(|b| list.beams[b].wavelength))
+                })
+                .collect();
+            let model = quicken::reference::ModelOptions {
+                wavelength: quicken::reference::mean_wavelength(&wavelengths),
+                d_min: prepared.min_d.ok_or("no reflections to scale")?,
+                k_sol: params.scaling_options.reference_model.k_sol,
+                b_sol: params.scaling_options.reference_model.b_sol,
+            };
+            if path.extension().is_some_and(|e| e == "pdb") {
+                info!(
+                    "Scale: computing model intensities to d_min {} at wavelength {}",
+                    model.d_min, model.wavelength
+                );
+            }
+            let table = quicken::reference::reference_table(path, params.anomalous, &model)?;
             info!(
                 "Scale: {} reference intensities from {}",
                 table.len(),

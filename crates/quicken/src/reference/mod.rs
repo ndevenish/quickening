@@ -8,12 +8,18 @@
 //! non-anomalous one, as `intensities.as_non_anomalous_array().merge_equivalents()`.
 
 pub mod eltbx;
+pub mod fcalc;
+pub mod mask;
+pub mod pdb;
+pub mod structure;
 
 use std::path::Path;
 
 use quicken_index::scale_asu;
 use quicken_index::symmetry::SpaceGroup;
 use quicken_reflection::mtz::read::{self as mtz_read, MtzFile};
+
+use structure::Structure;
 
 /// The reference table.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,13 +56,33 @@ struct MillerArray {
     sigmas: Option<Vec<f64>>,
 }
 
+/// What a model reference is computed with: DIALS'
+/// `create_datastructures_for_reference_file` arguments.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelOptions {
+    /// The mean beam wavelength of the data (Å); 0 for none (no Sasaki f′/f″).
+    pub wavelength: f64,
+    /// The high-resolution limit: the smallest `d` in the data.
+    pub d_min: f64,
+    /// Bulk-solvent scale and B (`reference_model.k_sol`, `b_sol`).
+    pub k_sol: f64,
+    pub b_sol: f64,
+}
+
 /// The reference table from a file, as `intensities_from_reference_file` dispatches on
-/// the extension. `.pdb` models need the data's mean wavelength and the minimum d.
-pub fn reference_table(path: &Path, anomalous: bool) -> Result<ReferenceTable, String> {
+/// the extension. A `.pdb` model is computed with `model`.
+pub fn reference_table(
+    path: &Path,
+    anomalous: bool,
+    model: &ModelOptions,
+) -> Result<ReferenceTable, String> {
     let name = path.to_string_lossy();
     let array = if name.ends_with(".mtz") {
         let mtz = mtz_read::read(path).map_err(|e| e.to_string())?;
         intensities_from_mtz(&mtz).map_err(|e| format!("{}: {e}", path.display()))?
+    } else if name.ends_with(".pdb") {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        model_intensities(&text, model).map_err(|e| format!("{}: {e}", path.display()))?
     } else if name.ends_with(".cif") {
         return Err(format!(
             "{}: mmCIF references are not implemented in quicken (use an MTZ or PDB file)",
@@ -178,6 +204,116 @@ fn intensities_from_mtz(mtz: &MtzFile) -> Result<MillerArray, String> {
         }
     }
     Ok(array)
+}
+
+/// Intensities from a model, as DIALS' `intensity_array_from_pdb_model_file`:
+/// `xray_structure_simple()`, Sasaki f′/f″ at the wavelength, then mmtbx's
+/// `fmodel_from_xray_structure` with `high_resolution = d_min`: F_calc (cctbx's
+/// FFT algorithm) on the complete set to `d_min` (anomalous when any f″ ≠ 0),
+/// plus `k_mask·F_mask` with `k_mask = k_sol·exp(−b_sol·s²)`, `s² = 1/d²/4`,
+/// and `I = |F|²`.
+fn model_intensities(text: &str, model: &ModelOptions) -> Result<MillerArray, String> {
+    let mut structure = pdb::read(text)?;
+    if model.wavelength != 0.0 {
+        pdb::set_inelastic_form_factors(&mut structure, model.wavelength)?;
+    }
+    let anomalous = structure.has_anomalous();
+    let hkl = complete_set(&structure, anomalous, model.d_min)?;
+    let f_calc = fcalc::f_calc(&structure, &hkl, model.d_min)?;
+    let f_mask = mask::f_mask(&structure, &hkl, model.d_min)?;
+    let data = hkl
+        .iter()
+        .zip(f_calc.iter().zip(&f_mask))
+        .map(|(&h, (fc, fm))| {
+            let d = structure.cell.d(h);
+            let ss = 1.0 / (d * d) / 4.0;
+            let k_mask = model.k_sol * (-model.b_sol * ss).exp();
+            // std::abs(complex) is hypot; as_intensity_array squares it.
+            let f = (fc[0] + fm[0] * k_mask).hypot(fc[1] + fm[1] * k_mask);
+            f * f
+        })
+        .collect();
+    Ok(MillerArray {
+        hall: structure.hall.clone(),
+        anomalous,
+        hkl,
+        data,
+        sigmas: None,
+    })
+}
+
+/// cctbx `miller.build_set(symmetry, anomalous, d_min)`: every index in the
+/// asymmetric unit with `0 < d*² ≤ 1/d_min²` that is not systematically absent.
+fn complete_set(
+    structure: &Structure,
+    anomalous: bool,
+    d_min: f64,
+) -> Result<Vec<[i32; 3]>, String> {
+    if d_min.is_nan() || d_min <= 0.0 {
+        return Err("Resolution limit must be greater than zero.".into());
+    }
+    let group = SpaceGroup::from_name(&format!("hall:{}", structure.hall))?;
+    let asu = scale_asu::entry(&structure.hall)
+        .ok_or_else(|| format!("no asymmetric unit for space group {}", structure.hall))?;
+    let max_sq = 1.0 / (d_min * d_min);
+    // |h_i| = |d*·a_i| ≤ |a_i|/d_min.
+    let bound: [i32; 3] =
+        std::array::from_fn(|i| (structure.cell.params[i] / d_min).floor() as i32 + 1);
+    let mut out = Vec::new();
+    for h in -bound[0]..=bound[0] {
+        for k in -bound[1]..=bound[1] {
+            for l in -bound[2]..=bound[2] {
+                let hkl = [h, k, l];
+                let d_star_sq = structure.cell.d_star_sq(hkl);
+                if d_star_sq == 0.0 || d_star_sq > max_sq {
+                    continue;
+                }
+                if asu.map(hkl, anomalous) == hkl && !group.is_absent(hkl) {
+                    out.push(hkl);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// numpy's `mean` of the experiments' wavelengths (DIALS' `np.mean`): numpy's
+/// pairwise summation, then division by the count.
+pub fn mean_wavelength(values: &[f64]) -> f64 {
+    pairwise_sum(values) / values.len() as f64
+}
+
+/// numpy `pairwise_sum` for contiguous doubles (block size 128, eight
+/// accumulators).
+fn pairwise_sum(a: &[f64]) -> f64 {
+    let n = a.len();
+    if n < 8 {
+        let mut res = 0.0;
+        for &v in a {
+            res += v;
+        }
+        res
+    } else if n <= 128 {
+        let mut r = [0.0f64; 8];
+        r.copy_from_slice(&a[..8]);
+        let mut i = 8;
+        while i < n - n % 8 {
+            for j in 0..8 {
+                r[j] += a[i + j];
+            }
+            i += 8;
+        }
+        let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        while i < n {
+            res += a[i];
+            i += 1;
+        }
+        res
+    } else {
+        let mut n2 = n / 2;
+        n2 -= n2 % 8;
+        pairwise_sum(&a[..n2]) + pairwise_sum(&a[n2..])
+    }
 }
 
 /// The Hall symbol of an MTZ file's space group (its `SYMINF` name, else number).

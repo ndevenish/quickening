@@ -472,6 +472,7 @@ mod tests {
             ],
             dropped: Vec::new(),
             sum_intensity_means: Vec::new(),
+            min_d: None,
         }
     }
 
@@ -545,6 +546,7 @@ mod tests {
             ],
             dropped: Vec::new(),
             sum_intensity_means: Vec::new(),
+            min_d: None,
         };
         let mut obj = KbObjective::build(&prepared, false, 8).unwrap();
         let x = [c * k_true[0], b_true[0], c * k_true[1], b_true[1]];

@@ -24,7 +24,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 $BUILD cargo build -p quicken --bin quicken \
   --example scale_prepared --example scale_groups --example scale_objective \
   --example scale_refine --example scale_outlier --example scale_error --example mtz_rewrite \
-  --example merge_resolution --example merge_french_wilson
+  --example merge_resolution --example merge_french_wilson --example reference_structure
 ex=target/debug/examples
 
 for d in $cases; do
@@ -72,6 +72,27 @@ for d in $cases $partials; do
     --informational F,SIGF,F\(+\),SIGF\(+\),F\(-\),SIGF\(-\),DANO,SIGDANO,completeness |
     grep -v '^  ok '
 done
+# Scaling against a reference (packet 8): every scale_reference.py capture
+# (fixtures/<case>/reference/<run>-1), final outputs and pass by pass.
+for capture in "$root"/fixtures/*/reference/*-1; do
+  [ -f "$capture/scale.phil" ] || continue
+  f=$(dirname "$(dirname "$capture")")
+  name=$(basename "$f")-$(basename "$capture")
+  ref=$(awk '/reference =/{print $3}' "$capture/scale.phil")
+  ref=$f/reference/$(basename "$ref")
+  out=$tmp/reference-$name
+  echo "== $name: quicken scale against $(basename "$ref")"
+  mkdir -p "$out"
+  target/debug/quicken scale "$f"/input-{0.expt,0.refl,1.expt,1.refl} \
+    scaling_options.reference="$ref" \
+    output.experiments="$out/scaled.expt" output.reflections="$out/scaled.refl" \
+    output.checkpoints="$out/checkpoints" > "$tmp/reference-$name.log" 2>&1
+  $py tools/parity/compare_scale_full.py "$capture" "$out"
+  $py tools/parity/compare_scale_reference.py "$capture" "$out/checkpoints" || true
+done
+echo "== PDB model reading against iotbx"
+$py tools/parity/compare_reference_structure.py target/debug/examples/reference_structure \
+  "$root/fixtures/ccp/reference/2cyp-reset.pdb" 1.3041856288909912
 # The MTZ writer: every DIALS merged.mtz of the merge captures, rewritten byte for byte.
 echo "== MTZ writer against DIALS' merged.mtz files"
 $py tools/parity/mtz_roundtrip.py "$root" $ex/mtz_rewrite | grep -v '^  ok '

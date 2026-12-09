@@ -9,6 +9,8 @@
 !schemas/*.json
 !crates/*/tests/data/*.expt
 !crates/*/tests/data/*.refl
+!crates/*/tests/data/*.json
+!crates/*/tests/data/*/*.json
 
 # pixi environment (pixi.toml)
 .pixi/
