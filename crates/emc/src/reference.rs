@@ -82,6 +82,11 @@ pub struct Diagnostics {
     pub log_likelihood: f64,
     /// Per-frame entropy in store order, with absent entries for inactive frames.
     pub entropy: Vec<Option<f32>>,
+    /// Per-frame log evidence against background only, log Σ_j w_j·exp(L_j) over the
+    /// scored orientations, in store order with absent entries for inactive frames.
+    /// A frame no orientation explains scores near or below zero.
+    #[serde(default)]
+    pub evidence: Vec<Option<f64>>,
     /// Number of distinct MAP samples used by the active frames.
     pub map_orientations: usize,
     pub scored_pairs: u64,
@@ -914,6 +919,7 @@ pub(crate) fn finish(
         information: 0.,
         log_likelihood: 0.,
         entropy: Vec::new(),
+        evidence: Vec::new(),
         map_orientations: 0,
         scored_pairs: 0,
         photon_orientation_pairs: 0,
@@ -934,11 +940,15 @@ pub(crate) fn finish(
             diagnostics.information += scored.information;
             diagnostics.log_likelihood += scored.likelihood;
             diagnostics.entropy.push(Some(scored.entropy));
+            diagnostics
+                .evidence
+                .push((scored.pairs > 0).then_some(scored.likelihood));
             diagnostics.scored_pairs += scored.pairs;
             diagnostics.photon_orientation_pairs += scored.pairs * photons as u64;
             active += 1;
         } else {
             diagnostics.entropy.push(None);
+            diagnostics.evidence.push(None);
         }
     }
     diagnostics.information /= f64::from(active);
