@@ -1636,7 +1636,7 @@ The production path finds the exact search's MAP on all 128 frames, 20× faster 
 at 6 Å) are no harder. The CPU emulation at the true scale dropped the exact MAP from its
 top 1000 on one 30 000-photon frame; with the fitted φ that the kernel uses, it kept all.
 
-## Packet 9: real-data acceptance on galileo (in progress, 2026-12-09)
+## Packet 9: real-data acceptance on galileo (2026-12-09)
 
 Frame classes: the 3343 indexed hits, the 6811 blanks (at most 2 spots,
 `~/data/emc_packet9/galileo/blanks.txt`), and the remaining 15 446 frames as "weak"
@@ -1659,8 +1659,20 @@ can only show their value in the EMC map through CC½ and CC with DIALS, and mor
 plausibly at higher resolution through conventional integration of their EMC
 orientations.
 
-**Hits + weak** (18 789 frames, 15 446 free): running; about 10 h expected from the
-pilot's 2.3 s per free frame over 4 iterations.
+**Hits + weak** (18 789 frames, 15 446 free; 8 h 07 min on the GPU, 182 GiB peak):
+the same 1380 reflections; half-map CC½ up in 8 of 10 shells, but CC with DIALS'
+IMEAN down to 0.703.
+
+| d (Å) | ∞–19.0 | 19.0–13.4 | 13.4–11.0 | 11.0–9.5 | 9.5–8.5 | 8.5–7.8 | 7.8–7.2 | 7.2–6.7 | 6.7–6.3 | 6.3–6.0 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| half-map CC½ | 0.964 | 0.966 | 0.985 | 0.975 | 0.929 | 0.946 | 0.924 | 0.954 | 0.967 | 0.966 |
+
+Of the weak frames, 5169 have a sharp single-lattice MAP (evidence median 87, 2400
+above 100), 1193 are diffuse and 9084 are flagged multi-lattice. The multi-lattice
+frames have median evidence 0.9 (quartiles −0.4, 7.4): mostly frames without signal
+whose posterior splits between peaks, not second lattices as among the held-out hits.
+The flag excludes them from the map either way, but it should not be read as a lattice
+count on weak data. (`emc.json` frame `image` is 0-based; the image lists are 1-based.)
 
 ### The conventional handoff: strong-spot tolerance
 
@@ -1692,6 +1704,46 @@ indexing does, remains an option). `quicken scale` rejected mixed inputs whose H
 symbols differ only by DIALS' leading space (`' P 2ac 2ab'` against EMC's
 `'P 2ac 2ab'`); it now compares the parsed groups.
 
-Queued after the hits + weak run (`weak_conv.sh 0.1 0.15`): the weak frames' MAP
-crystals alone, spots within 0.1 and 0.15, integrated, then scaled and merged with the
-hits' original integration, to compare against the hits-only merge by shell.
+### The weak frames, integrated conventionally
+
+The hits + weak checkpoint exported with strong spots (8508 MAP crystals, 8095 with
+spots; the expt and refl are written in a minute, but the resume then rebuilds the map
+for the default `output.mtz`/`diagnostics` on the CPU without patch storage, still
+running after 5 h when stopped: pass `output.mtz=None output.diagnostics=None` for a
+handoff-only export). The weak frames' 5169 crystals, filtered to a tolerance
+(`weak_conv_now.sh`), integrated, then scaled and merged with the hits' original
+`integrated_1`:
+
+| Weak crystals | integrated | failed | 0 spots | observations | completeness | CC½ overall |
+|---|---|---|---|---|---|---|
+| none (hits only) | | | | 926 840 | 76.2 % | 0.794 |
+| all, spots within 0.1 | 1065 | 3434 | 670 | 1 313 374 | 80.2 % | 0.748 |
+| all, spots within 0.15 | 1263 | 3305 | 601 | 1 515 366 | 81.7 % | 0.679 |
+| evidence > 100, within 0.1 | 1033 of 2400 | 1363 | 4 | 1 308 064 | 80.2 % | 0.752 |
+
+| d (Å) | ∞–3.48 | 3.48–2.77 | 2.77–2.42 | 2.42–2.19 |
+|---|---|---|---|---|
+| hits only | 0.773 | 0.806 | 0.600 | 0.348 |
+| + weak, 0.1 | 0.754 | 0.801 | 0.611 | 0.381 |
+| + weak, 0.15 | 0.709 | 0.764 | 0.577 | 0.323 |
+| + weak evidence > 100, 0.1 | 0.766 | 0.789 | 0.600 | 0.377 |
+
+Attrition is in refinement, not in EMC: integration refines each crystal against its
+strong spots and needs 10 after outlier rejection. At tolerance 0.1, 944 weak
+crystals keep 1–2 spots (outlier rejection cannot start), 1550 keep 3–9, and of the
+2005 with ten or more about half fall under ten after rejection; before any filter
+only 2757 of the 5169 have ten spots within 0.3 (median 11). Selecting by evidence
+picks nearly the same integrable crystals (1033 against 1065).
+
+The integrated weak crystals raise multiplicity by a third (9.4 to 12.6) but add
+completeness only beyond 1.6 Å, where CC½ is zero, and are about neutral to 2.2 Å:
+mean I/σ(I) rises (3.5 to 3.9 at 3.48–2.77 Å), CC½ falls in the lowest shell and
+rises at 2.4–2.2 Å. The wider tolerance is worse everywhere. Overall CC½ falls with
+the high-resolution noise and is not the measure here. So for galileo: EMC orients a
+third of the weak frames sharply and their photons tighten the 6 Å map (half-map
+CC½), but through the conventional handoff they add no useful data beyond the 3343
+hits. Per-crystal refinement does limit the handoff, so the plan's
+[fixed profiles for EMC-oriented stills](quicken-emc-plan.md#fixed-profiles-for-emc-oriented-stills)
+applies, with the MAP crystal held fixed too: about 4100 sharp weak crystals with at
+least one spot are waiting for it. The other route is EMC's own map at higher
+resolution. Albion is still to run.
