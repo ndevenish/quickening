@@ -1635,3 +1635,63 @@ The production path finds the exact search's MAP on all 128 frames, 20× faster 
 32 frames (shared with another GPU job), and the brightest frames (about 2× a p90 hit
 at 6 Å) are no harder. The CPU emulation at the true scale dropped the exact MAP from its
 top 1000 on one 30 000-photon frame; with the fitted φ that the kernel uses, it kept all.
+
+## Packet 9: real-data acceptance on galileo (in progress, 2026-12-09)
+
+Frame classes: the 3343 indexed hits, the 6811 blanks (at most 2 spots,
+`~/data/emc_packet9/galileo/blanks.txt`), and the remaining 15 446 frames as "weak"
+(neither: 3–29 spots plus the ≥ 30-spot frames that did not index; the plan's 17 397
+counts 1–29 spots). Every run: one stage at 6 Å, global search at order 100 screened to
+1000, cap 5, screen clip 10, 4 iterations, scale held for the first, patch map, blank
+template, all hits fixed at DIALS (`prior.expt=hits/indexed.expt prior.fixed=True`),
+store `all_6A.h5`. Run directory `~/data/emc_p9` (`run.sh`, `compare.py`).
+
+**Hits only** (3343 frames, 2 min 14 s): 3338 sharp single-lattice frames; 1380 of the
+1432 unique reflections to 6 Å (the last shell, 6.32–6.00 Å, has 143 of 195 in both
+half maps); CC with DIALS' merged IMEAN 0.745.
+
+| d (Å) | ∞–19.0 | 19.0–13.4 | 13.4–11.0 | 11.0–9.5 | 9.5–8.5 | 8.5–7.8 | 7.8–7.2 | 7.2–6.7 | 6.7–6.3 | 6.3–6.0 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| half-map CC½ | 0.913 | 0.950 | 0.856 | 0.962 | 0.972 | 0.922 | 0.830 | 0.970 | 0.905 | 0.896 |
+
+At 6 Å the hits alone already give a complete, well-determined map, so the weak frames
+can only show their value in the EMC map through CC½ and CC with DIALS, and more
+plausibly at higher resolution through conventional integration of their EMC
+orientations.
+
+**Hits + weak** (18 789 frames, 15 446 free): running; about 10 h expected from the
+pilot's 2.3 s per free frame over 4 iterations.
+
+### The conventional handoff: strong-spot tolerance
+
+`quicken emc input.strong=… output.refl=…` (here a resume of the finished checkpoint:
+`input.state`, 5 min, 190 GB peak for the store read) exports the MAP crystals and
+assigns each frame's strong spots (from `quicken find_spots` on all 25 600 images) at
+fractional-hkl tolerance 0.3, as `quicken index` does. Integrating, scaling and merging
+the hits that way (`quicken integrate … output.batch_size=100000`, `quicken scale`,
+`quicken merge anomalous=False`), against the original pipeline from `quicken index`:
+
+| Hits integrated from | spots per crystal (median) | crystals integrated | observations | CC½ overall | to 3.48 Å |
+|---|---|---|---|---|---|
+| `quicken index` (original) | 40 | 2854 | 926 840 | 0.794 | 0.773 |
+| EMC export, tolerance 0.3 | 51 | 2707 | 1 183 011 | 0.666 | 0.631 |
+| DIALS crystals, EMC's spots (0.3) | 51 | 2934 | 1 223 821 | 0.659 | |
+| EMC export, spots within 0.2 | | 2660 | 1 081 646 | 0.733 | |
+| EMC export, spots within 0.15 | | 2614 | 962 124 | 0.762 | |
+| EMC export, spots within 0.1 | 35 | 2478 | 792 134 | 0.804 | |
+
+EMC's fixed crystals agree with DIALS' to about 10⁻⁴, and swapping DIALS' crystals in
+changes nothing: the loss is in the spots. `quicken index` keeps only spots that
+survive its stills refinement and outlier rejection; EMC's assignment keeps every spot
+within 0.3, about 30 % more, and integration fits wider profiles to them (1390–1450
+reflections per crystal against 1080). Within 0.1 the merge matches the original's
+CC½, at the cost of crystals that fall under the 10 spots profile refinement needs.
+The filter is applied outside quicken for now (`~/data/emc_p9/filter_refl.py`);
+`assign_strong` should take the tolerance as a parameter, or reject outliers by a
+refinement as indexing does. Separately, `quicken scale` rejects mixed inputs whose
+Hall symbols differ only by DIALS' leading space (`' P 2ac 2ab'` against EMC's
+`'P 2ac 2ab'`); it should compare the parsed groups.
+
+Queued after the hits + weak run (`weak_conv.sh 0.1 0.15`): the weak frames' MAP
+crystals alone, spots within 0.1 and 0.15, integrated, then scaled and merged with the
+hits' original integration, to compare against the hits-only merge by shell.
