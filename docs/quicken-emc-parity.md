@@ -1464,8 +1464,68 @@ Rescored with one fixed scale per frame (cap 5, clip-10 picks, `emc_heldout
 | initial estimate (mean peak excess, `FrameFit::initial`) | 26 | 10 |
 
 A single scale is enough if it is the capped fit at the right orientation. The
-initial estimate is not in the map's units, so a global search from it fails. A
-calibrated orientation-free estimate is the next thing to try.
+initial estimate is not in the map's units, so a global search from it fails. Two
+estimates that do not use the DIALS orientation:
+
+| Scale | Within 37.8 mrad | Within δθ |
+|---|---|---|
+| median of the capped fits at the frame's 1000 picks (`median`) | 231 | 185 |
+| initial estimate × 0.048, the median capped-fit/initial ratio over 305 training frames (`calibrate`; p10–p90 0.019–0.126) | 221 | 171 |
+
+The EMC now keeps two scales per frame (`FrameFit::score_scale`): the capped fit to
+score orientations at, and the Poisson fit for the map. Frames never fitted start from
+the calibrated initial estimate, with the ratios measured on the frames with prior
+orientations (`reference::calibrate_initial_scales`, recorded in each iteration's
+`scale_calibration`). `capped_iteration_matches_scalar` checks both scales on the GPU
+against the CPU.
+
+**Thinned held-out frames** (`emc_sweep`). Each test frame is thinned to a target
+number of Bragg photons with its background kept: every unmasked entry's count K
+becomes Binomial(K, p) + Poisson((1 − p)·c·b), with p = target / (DIALS' summed
+intensity to 6 Å). Mean photons per frame stay at 1.52–1.53·10⁶ against 1.53–1.54·10⁶
+unthinned, nearly all background. The 4-iteration patch map, the order-100 screen with
+clip 10 (top 1000), rescored under cap 5 with the scale fitted at each rotation:
+
+| Bragg photons per frame | frames | screen: a pick within 2δθ (18.9 mrad) | MAP within 37.8 mrad |
+|---|---|---|---|
+| unthinned | 300 | 289 | 233 (78 %) |
+| 3000 | 215 | 209 | 180 (84 %) |
+| 1000 | 291 | 266 | 188 (65 %) |
+| 300 | 299 | 174 | 41 (14 %) |
+
+Frames that had 3000–10 000 photons orient as often thinned to 3000 (125/153) as
+unthinned (123/153): above about 1000 photons the map and the score limit, not the
+photons. At 300 photons (about one per reflection, against about 2.5 background
+counts per pixel) the screen still keeps a near pick for 174 frames, but the exact
+score prefers a wrong orientation on most of them.
+
+**First passes** (screen recall within 2δθ of the pass's order, by target; `blur` is
+a dense map of Gaussian peaks with the checkpoint's MTZ intensities, σ widened in
+quadrature by δθ/(2d); clip 10·f² for f×f binning):
+
+| d (Å) : order : bin : map | samples | screen (s), 300 frames | unthinned | 3000 | 1000 | 300 |
+|---|---|---|---|---|---|---|
+| 6 : 100 : 1 : sharp | 1.25·10⁷ | 270 | 289 | 209 | 266 | 174 |
+| 6 : 50 : 1 : sharp | 1.56·10⁶ | 34 | 278 | 202 | 249 | 132 |
+| 6 : 50 : 1 : blur | 1.56·10⁶ | 60 | 262 | 202 | 225 | 61 |
+| 6 : 25 : 1 : sharp | 195 375 | 5 | 251 | 179 | 176 | 102 |
+| 6 : 25 : 1 : blur | 195 375 | 7 | 202 | 162 | 119 | 44 |
+| 8 : 50 : 1 : blur | 1.56·10⁶ | 33 | 254 | 196 | 219 | 82 |
+| 8 : 35 : 1 : blur | 536 025 | 11 | 235 | 188 | 187 | 66 |
+| 8 : 35 : 2 : blur | 536 025 | 3 | 245 | 193 | 204 | 81 |
+| 10 : 35 : 2 : blur | 536 025 | 2 | 227 | 169 | 181 | 80 |
+| 10 : 25 : 2 : blur | 195 375 | 1 | 222 | 167 | 161 | 74 |
+| 10 : 25 : 4 : blur | 195 375 | 0 | 227 | 171 | 172 | 84 |
+| 12 : 20 : 2 : blur | 100 050 | 0 | 202 | 140 | 137 | 75 |
+
+Binning raises recall at every setting tried, as well as cutting the cost. The
+Gaussian map is worse than the trained one at the same setting (6 Å, order 25: 202
+against 251), so it undersells the lower-resolution passes, which used it. Even so,
+on the weakest frames the full order-100 pass at 6 Å keeps the most. A coarse pass's
+picks rescored directly are poor (order 50: 99/291 at 1000 photons, against 188 at
+order 100): the exact score is sharp, and a sample up to δθ = 19 mrad off scores
+below a wrong orientation. A coarse pass needs local refinement before the exact
+score, as the schedule's hierarchical levels give.
 
 Three findings:
 
