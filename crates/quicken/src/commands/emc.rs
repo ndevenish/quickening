@@ -403,10 +403,12 @@ fn default_schedule(d_min: f64, longest: f64, screen: usize) -> Schedule {
         let fine = (3.8 * longest / d_min).ceil() as u32;
         stages.push(stage(d_min, vec![coarse, fine], true, vec![1.]));
     }
+    // The cap and clip from the held-out tests on galileo (docs/quicken-emc-parity.md):
+    // a still's brightest spot must not outweigh its pattern.
     Schedule {
         epsilon: 0.001,
-        cap: None,
-        screen_clip: None,
+        cap: Some(5.),
+        screen_clip: Some(10.),
         stages,
     }
 }

@@ -37,10 +37,10 @@ candidate_order = None
   .type = int(value_min=1)
 cap = None
   .type = float(value_min=0)
-  .help = "Most one pixel's term may add to a frame's score at an orientation, in nats (also in the scale fit). Without it the Poisson score lets a still's brightest spot under the map's strongest reflection outweigh the rest of its pattern; 5 suits galileo. Overrides the schedule's."
+  .help = "Most one pixel's term may add to a frame's score at an orientation, in nats; orientations are scored at a scale fitted under the same cap, and the map keeps the Poisson scale. Without it the Poisson score lets a still's brightest spot under the map's strongest reflection outweigh the rest of its pattern. Overrides the schedule's; the default schedule uses 5."
 screen_clip = None
   .type = float(value_min=0)
-  .help = "Clip counts above this in the matrix screen's sums. Overrides the schedule's."
+  .help = "Clip counts above this in the matrix screen's sums: a few times the background per pixel. Overrides the schedule's; the default schedule uses 10 (galileo's background is about 2.5 counts per pixel at 6 Å)."
 background {
   shape = True
     .type = bool

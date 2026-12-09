@@ -80,6 +80,7 @@ fn run() -> Result<(), String> {
         .map(|_| FrameFit {
             scale: 1.,
             posterior: vec![],
+            score_scale: None,
         })
         .collect();
     let searches = vec![Some(Vec::new()); fits.len()];

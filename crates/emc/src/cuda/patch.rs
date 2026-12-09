@@ -569,7 +569,7 @@ mod tests {
                 .patch_scales(&grid, &patches, &dense, &posterior, cap)
                 .unwrap();
             for ((data, p), gpu) in data.iter().zip(&posterior).zip(gpu) {
-                let cpu = problem.scale(data, p);
+                let cpu = problem.scale_with(data, p, cap);
                 assert!(cpu > 0.);
                 fitted.push(cpu);
                 assert!(

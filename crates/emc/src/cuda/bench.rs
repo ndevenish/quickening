@@ -262,6 +262,7 @@ impl Cuda {
                     orientation: k as u32,
                     probability: 1.,
                 }],
+                score_scale: None,
             })
             .collect::<Vec<_>>();
         let (photon_numerator, _) = self.measure(tile.photons.len() as u64, || {
@@ -334,7 +335,8 @@ mod tests {
             let mut fits = vec![
                 FrameFit {
                     scale: 1.,
-                    posterior: vec![]
+                    posterior: vec![],
+                    score_scale: None,
                 };
                 store.frames.len()
             ];
@@ -382,6 +384,16 @@ mod tests {
         }
     }
 
+    /// With the per-pixel cap, the iteration fits a Poisson map scale and a capped
+    /// score scale per frame, on the GPU as on the CPU.
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn capped_iteration_matches_scalar() {
+        for storage in [crate::model::Storage::Dense, crate::model::Storage::Patches] {
+            iteration_matches_scalar_capped(storage, 0., true, 0.5);
+        }
+    }
+
     fn iteration_matches_scalar(storage: crate::model::Storage, fit_scale: bool) {
         iteration_matches_scalar_shaped(storage, 0., fit_scale);
     }
@@ -390,6 +402,15 @@ mod tests {
         storage: crate::model::Storage,
         growth: f64,
         fit_scale: bool,
+    ) {
+        iteration_matches_scalar_capped(storage, growth, fit_scale, f32::INFINITY);
+    }
+
+    fn iteration_matches_scalar_capped(
+        storage: crate::model::Storage,
+        growth: f64,
+        fit_scale: bool,
+        cap: f32,
     ) {
         let (model, mut store) = fixture_shaped([160, 128], 3, storage, growth).unwrap();
         // Exercise the frame masks in the score, the scale fit and the denominator.
@@ -401,10 +422,34 @@ mod tests {
                 .all(|f| f.entries() > PHOTONS_PER_BLOCK as usize)
         );
         let sampling = Sampling::full(1);
+        if cap < f32::INFINITY {
+            // Frames with signal at one searched orientation each, and bright outliers,
+            // so both scale fits are positive and the cap moves the score scale.
+            let pixels = store.table.prefix_for(4.);
+            for (k, frame) in store.frames.iter_mut().enumerate() {
+                let rotation = crate::quaternion::matrix(sampling.quats[[0, 15, 30][k % 3]]);
+                frame.ones.clear();
+                frame.multi.clear();
+                frame.multi_count.clear();
+                for (i, &q) in store.table.q[..pixels].iter().enumerate() {
+                    let w = model.sample(crate::quaternion::mat_vec(&rotation, q));
+                    let count = (30. * w).round() as u32 + if i % 97 == 0 { 300 } else { 0 };
+                    match count {
+                        0 => {}
+                        1 => frame.ones.push(i as u32),
+                        _ => {
+                            frame.multi.push(i as u32);
+                            frame.multi_count.push(count);
+                        }
+                    }
+                }
+            }
+        }
         let initial = vec![
             FrameFit {
                 scale: 1.,
-                posterior: vec![]
+                posterior: vec![],
+                score_scale: None,
             };
             store.frames.len()
         ];
@@ -415,7 +460,7 @@ mod tests {
             epsilon: 1e-6,
             fit_scale,
             update: Update::ExpectedSplit,
-            cap: f32::INFINITY,
+            cap,
             screen_clip: f32::INFINITY,
         };
         let mut expected = model.clone();
@@ -459,6 +504,14 @@ mod tests {
             );
             if fit_scale {
                 assert!(a.scale != 1., "the scale was not fitted");
+            }
+            assert_eq!(a.score_scale.is_some(), cap < f32::INFINITY && fit_scale);
+            if let (Some(x), Some(y)) = (a.score_scale, b.score_scale) {
+                assert!(
+                    (x - y).abs() <= 1e-5 * x.abs().max(1.),
+                    "score scale {x} vs {y}"
+                );
+                assert!(x > 0. && x != a.scale, "map {} score {x}", a.scale);
             }
         }
     }

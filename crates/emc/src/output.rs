@@ -651,6 +651,7 @@ mod tests {
                     probability: 0.75,
                 },
             ],
+            score_scale: None,
         }];
         let (voxel, weight) = model.stencil(q)[0];
         assert_eq!(weight, 1.);

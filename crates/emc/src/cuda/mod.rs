@@ -924,7 +924,8 @@ impl StreamFrames<'_> {
                 active.next();
                 let data = built.next().unwrap();
                 let begin = tile.pairs.len();
-                tile.push(k, data, search, fits[k].scale);
+                // Rows score at the score scale; `splat` switches them to the map's.
+                tile.push(k, data, search, fits[k].score_scale());
                 if let Some(priors) = execution.priors.filter(|_| pass != Pass::Compress) {
                     let offsets = priors.offsets(
                         frame.image,
@@ -1003,19 +1004,33 @@ impl StreamFrames<'_> {
                 )
             };
             times[1] += lap();
-            let scales: Vec<_> = if let (true, Some(patches), Some(dense)) =
+            // The Poisson scale for the map, and the capped one to score at.
+            let cap = problem.options.cap;
+            let scales: Vec<(f32, Option<f32>)> = if let (true, Some(patches), Some(dense)) =
                 (problem.options.fit_scale, &patches, &dense)
             {
-                cuda.patch_scales(&grid, patches, dense, &posterior, problem.options.cap)
-                    .map_err(cuda_error)?
+                let map = cuda
+                    .patch_scales(&grid, patches, dense, &posterior, f32::INFINITY)
+                    .map_err(cuda_error)?;
+                if cap < f32::INFINITY {
+                    let score = cuda
+                        .patch_scales(&grid, patches, dense, &posterior, cap)
+                        .map_err(cuda_error)?;
+                    map.into_iter().zip(score.into_iter().map(Some)).collect()
+                } else {
+                    map.into_iter().map(|m| (m, None)).collect()
+                }
             } else if problem.options.fit_scale {
                 tile.frames
                     .par_iter()
                     .zip(posterior.par_iter())
-                    .map(|((_, data), p)| problem.scale(data, p))
+                    .map(|((_, data), p)| problem.scales(data, p))
                     .collect()
             } else {
-                tile.rows.iter().map(|row| row.scale).collect()
+                tile.frames
+                    .iter()
+                    .map(|(k, _)| (fits[*k].scale, fits[*k].score_scale))
+                    .collect()
             };
             times[2] += lap();
             let mut updated = Vec::with_capacity(tile.rows.len());
@@ -1026,8 +1041,9 @@ impl StreamFrames<'_> {
                 .zip(tile.frames.iter().zip(&tile.rows))
             {
                 let fit = FrameFit {
-                    scale,
+                    scale: scale.0,
                     posterior: p,
+                    score_scale: scale.1,
                 };
                 let mut entropy = 0.;
                 let mut information = 0.;

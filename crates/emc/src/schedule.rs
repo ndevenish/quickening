@@ -79,6 +79,10 @@ pub struct Record {
     pub beta: f32,
     pub diagnostics: Diagnostics,
     pub fixed_posterior_change: Option<f64>,
+    /// Before this iteration, unfitted frames' starting scales were calibrated by these
+    /// ratios (map, score) to the prior frames' fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_calibration: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -492,6 +496,17 @@ impl Reconstruction {
             .as_mut()
             .map_or(&mut self.model, |(model, _)| model);
         let mut fit = p.fits.clone();
+        let scale_calibration = match &p.priors {
+            Some(priors) => reference::calibrate_initial_scales(
+                model,
+                store,
+                &mut fit,
+                priors,
+                stage.d_min,
+                options.cap,
+            )?,
+            None => None,
+        };
         let mut scored_pairs = 0;
         let mut photon_orientation_pairs = 0;
         for (level, sampling) in levels.samples.iter().enumerate().take(levels.parents.len()) {
@@ -611,6 +626,7 @@ impl Reconstruction {
             beta,
             diagnostics,
             fixed_posterior_change,
+            scale_calibration,
         });
         p.iteration += 1;
         p.temperature_iterations += 1;

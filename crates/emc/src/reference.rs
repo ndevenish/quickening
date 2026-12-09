@@ -17,8 +17,15 @@ pub struct Posterior {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameFit {
+    /// The scale the map update uses, fitted under the Poisson likelihood.
     pub scale: f32,
     pub posterior: Vec<Posterior>,
+    /// The scale orientations are scored at, when it differs from `scale`: fitted
+    /// under the capped likelihood (`Options::cap`). A scale fitted under the cap
+    /// ignores the strongest pixels, so it ranks orientations better and builds a worse
+    /// map (docs/quicken-emc-parity.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_scale: Option<f32>,
 }
 
 impl FrameFit {
@@ -32,7 +39,13 @@ impl FrameFit {
         Self {
             scale: scale.max(1e-6),
             posterior: Vec::new(),
+            score_scale: None,
         }
+    }
+
+    /// The scale orientations are scored at.
+    pub fn score_scale(&self) -> f32 {
+        self.score_scale.unwrap_or(self.scale)
     }
 }
 
@@ -380,11 +393,12 @@ impl<'a> Problem<'a> {
     fn score(
         &self,
         data: &FrameData,
-        scale: f32,
+        fit: &FrameFit,
         search: &[u32],
         weights: &[f64],
         offsets: &[f32],
     ) -> Scored {
+        let scale = fit.score_scale();
         let cutoff = libm::logf(self.options.epsilon);
         let relative = |score: f64, max: f64| self.options.beta * (score - max) as f32;
         let mut max = f64::NEG_INFINITY;
@@ -425,13 +439,17 @@ impl<'a> Problem<'a> {
                 }
             })
             .collect();
-        let scale = if self.options.fit_scale {
-            self.scale(data, &posterior)
+        let (scale, score_scale) = if self.options.fit_scale {
+            self.scales(data, &posterior)
         } else {
-            scale
+            (fit.scale, fit.score_scale)
         };
         Scored {
-            fit: FrameFit { scale, posterior },
+            fit: FrameFit {
+                scale,
+                posterior,
+                score_scale,
+            },
             likelihood: max + marginal.ln(),
             information,
             entropy,
@@ -439,7 +457,18 @@ impl<'a> Problem<'a> {
         }
     }
 
-    pub(crate) fn scale(&self, data: &FrameData, posterior: &[Posterior]) -> f32 {
+    /// The Poisson scale for the map update, and the capped one to score at when the
+    /// likelihood is capped.
+    pub(crate) fn scales(&self, data: &FrameData, posterior: &[Posterior]) -> (f32, Option<f32>) {
+        let cap = self.options.cap;
+        (
+            self.scale_with(data, posterior, f32::INFINITY),
+            (cap < f32::INFINITY).then(|| self.scale_with(data, posterior, cap)),
+        )
+    }
+
+    /// The scale fit with each pixel's net term capped at `cap` nats.
+    pub(crate) fn scale_with(&self, data: &FrameData, posterior: &[Posterior], cap: f32) -> f32 {
         let posterior = scale_support(posterior);
         let posterior = &posterior[..];
         let mut integral = 0.;
@@ -457,7 +486,6 @@ impl<'a> Problem<'a> {
         // A pixel whose net term is capped at this scale adds nothing to the score's
         // slope: its photon term's slope is replaced by the c·W the integral takes off.
         // Each pixel's capped term is concave in φ, so the slope still falls with φ.
-        let cap = self.options.cap;
         let derivative = |scale: f32| {
             terms
                 .iter()
@@ -815,7 +843,7 @@ pub(crate) fn run(
                             search,
                         )
                     });
-                    problem.score(data, fit.scale, search, &sampling.weights, &offsets)
+                    problem.score(data, fit, search, &sampling.weights, &offsets)
                 }
             })
         })
@@ -1161,7 +1189,8 @@ pub fn frame_scores_with(
                 orientation: j as u32,
                 probability: 1.,
             }];
-            let scale = scale.unwrap_or_else(|| problem.scale(&data, &posterior));
+            let scale =
+                scale.unwrap_or_else(|| problem.scale_with(&data, &posterior, problem.options.cap));
             if !outlier {
                 return (problem.log_score(&data, scale, j, 0.), scale);
             }
@@ -1212,6 +1241,76 @@ pub fn frame_scores_with(
             }
         })
         .collect())
+}
+
+/// Calibrate the starting scales of unfitted frames (empty posterior, no prior) from
+/// the frames with prior orientations. The initial estimate, the mean candidate-peak
+/// excess, is not in the map's units: a global search from it orients almost nothing
+/// (docs/quicken-emc-parity.md). Each unfitted frame's scale becomes its initial
+/// estimate times the median ratio of the Poisson fit at the prior orientation to the
+/// initial estimate, over up to 300 prior frames on `model`, and its score scale the
+/// same with the fit under `cap` (when finite). Returns the two ratios, or None
+/// without prior frames to measure them on.
+pub(crate) fn calibrate_initial_scales(
+    model: &Model,
+    store: &FrameStore,
+    fits: &mut [FrameFit],
+    priors: &Priors,
+    d_min: f64,
+    cap: f32,
+) -> Result<Option<[f32; 2]>, String> {
+    let unfitted: Vec<usize> = (0..fits.len())
+        .filter(|&k| {
+            fits[k].posterior.is_empty()
+                && !priors.orientations.contains_key(&store.frames[k].image)
+        })
+        .collect();
+    let with_prior: Vec<(usize, M3)> = store
+        .frames
+        .iter()
+        .enumerate()
+        .filter_map(|(k, f)| priors.orientations.get(&f.image).map(|&q| (k, matrix(q))))
+        .collect();
+    if unfitted.is_empty() || with_prior.is_empty() {
+        return Ok(None);
+    }
+    let step = with_prior.len().div_ceil(300);
+    let ratios: Vec<[f32; 2]> = with_prior
+        .iter()
+        .step_by(step)
+        .map(|&(k, rotation)| {
+            let initial = FrameFit::initial(&store.frames[k]).scale;
+            let fit = |likelihood| {
+                frame_scores_with(model, store, k, &[rotation], d_min, likelihood, None)
+                    .map(|s| s[0].1)
+            };
+            let poisson = fit(Likelihood::Poisson)?;
+            let capped = if cap < f32::INFINITY {
+                fit(Likelihood::Capped(f64::from(cap)))?
+            } else {
+                poisson
+            };
+            Ok([poisson / initial, capped / initial])
+        })
+        .collect::<Result<Vec<_>, String>>()?
+        .into_iter()
+        .filter(|r| r.iter().all(|x| x.is_finite() && *x > 0.))
+        .collect();
+    if ratios.is_empty() {
+        return Ok(None);
+    }
+    let median = |a: usize| {
+        let mut v: Vec<f32> = ratios.iter().map(|r| r[a]).collect();
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    let ratio = [median(0), median(1)];
+    for k in unfitted {
+        let initial = FrameFit::initial(&store.frames[k]).scale;
+        fits[k].scale = initial * ratio[0];
+        fits[k].score_scale = (cap < f32::INFINITY).then_some(initial * ratio[1]);
+    }
+    Ok(Some(ratio))
 }
 
 /// Replace each global search (an empty row) with the matrix screen's `top` best of the
@@ -1399,6 +1498,7 @@ mod tests {
         let mut fit = [FrameFit {
             scale,
             posterior: Vec::new(),
+            score_scale: None,
         }];
         let diagnostic = run(
             &mut after,

@@ -264,6 +264,7 @@ fn report_screen(
         .map(|&scale| FrameFit {
             scale,
             posterior: Vec::new(),
+            score_scale: None,
         })
         .collect();
     let searches = vec![Some(Vec::new()); fits.len()];
@@ -408,6 +409,7 @@ fn cuda_check(
         .map(|&scale| FrameFit {
             scale,
             posterior: vec![],
+            score_scale: None,
         })
         .collect();
     let mut backends = Vec::new();
@@ -652,6 +654,7 @@ fn run() -> Result<(), String> {
         .map(|&scale| FrameFit {
             scale,
             posterior: Vec::new(),
+            score_scale: None,
         })
         .collect();
     let searches: Vec<_> = selected.iter().map(|&j| Some(vec![j])).collect();
@@ -782,6 +785,7 @@ fn run() -> Result<(), String> {
             .map(|&scale| FrameFit {
                 scale,
                 posterior: Vec::new(),
+                score_scale: None,
             })
             .collect();
         let diagnostics = reference::iterate(
