@@ -120,7 +120,7 @@ merging statistics of all three runs are degenerate (completeness 3–5% at mult
 
 **Reduction backends (2026-12-07, input path 2026-12-10).** The branch has
 `scaling.backend=quicken` and `merging.backend=quicken` (bec53ce0; also in xia2's
-`merges` octopus, f8961743); the faster input path below is 9b49c8b7, on the branch
+`merges` octopus, f8961743); the faster input path below is 53e6cca4, on the branch
 only. `symmetry.backend=quicken` also exists but needs a `quicken cosym`, which quicken
 doesn't have yet. For scaling, xia2 hands quicken the file pairs dials.scale would load:
 a pair used whole (the reindexed batches of a final scale) as it is, and a pair of which
@@ -140,13 +140,13 @@ from quicken's JSON and merges again at the suggested limit, as with `dials.merg
 | DIALS backends | 5 h 54 min | 19 min | 6 h 13 min | | 1.59 Å |
 | quicken scaling | 18.1 min (4.5 min) | 14.8 min | 36 min | 17.5 GiB | 1.59 Å |
 | quicken scaling and merging | 16.5 min (4.5 min) | 1.5 min (`quicken merge` 5 s) | 18.2 min | 15.8 GiB | 1.59 Å |
-| the same, 9b49c8b7 and threaded quicken (`fast-inputs/`) | 88.5 s (71 s) | 17.8 s (`quicken merge` 7.5 s) | **2 min 20 s** | 4.8 GiB | 1.59 Å |
+| the same, 53e6cca4 and threaded quicken (`fast-inputs/`) | 88.5 s (71 s) | 17.8 s (`quicken merge` 7.5 s) | **2 min 20 s** | 4.8 GiB | 1.59 Å |
 
 - The scaled output of every quicken run is identical, in every value, to the
   standalone replay of scale packet 7 on the same job. Its differences from DIALS' scale,
   and those of its merges from DIALS' merges, are therefore the rounding-level ones
   recorded there ([scale parity](quicken-scale-parity.md), "Packet 7: full CcP"). Since
-  9b49c8b7 its row keys also equal DIALS' (`original_index` per experiment, as
+  53e6cca4 its row keys also equal DIALS' (`original_index` per experiment, as
   dials.scale numbers it; xia2's old concatenated input renumbered them).
 - `merged.mtz` and `merged_full.mtz` of the last run equal the previous run's (group
   tables) in every column, and table 1 is identical.
@@ -154,11 +154,15 @@ from quicken's JSON and merges again at the suggested limit, as with `dials.merg
   119/119 checks at the full range and 119/119 at the 1.59 Å cut. Only the
   split-dependent statistics differ, as in
   [merge parity](quicken-merge-parity.md#packet-8-full-size-acceptance-2026-12-06).
-- Where the time went before 9b49c8b7: xia2 read and prefiltered the 305 batch files in
-  one process (1.6 min), concatenated them (`reflection_table.concat` reallocates every
-  column per table, so it is quadratic in the number of tables: about 10 min), wrote one
-  3.7 GB input, and after scaling read `scaled.refl` again to write the group table
-  (65 s). What remains of xia2's own time is the input writing (~16 s) and the median
+- Where the time went before 53e6cca4 (measured again on the 305 slices, 2026-12-10):
+  xia2 read and prefiltered the batch files in one process (1.5 min), concatenated them
+  (renumbering and extending: 18 s), then called `reset_ids()` on the result, which
+  builds and applies a mask over the whole `id` column once per experiment: 21,160 ×
+  19.9M rows, about 560 s, quadratic in the size of the data. It then wrote one 3.7 GB
+  input (30 s), and after scaling read `scaled.refl` again to write the group table
+  (65 s). The concatenation was there only because the backend took over
+  `scale_on_batches` after its in-process load for `dials.scale`; quicken scale
+  always took several input pairs. What remains of xia2's own time is the input writing (~16 s) and the median
   cell, read from the 57 MB `scaled.expt` in Python (10 s).
 - Helsinki's final scale (`Helsinki-fbb0cc06`, the 72 reindexed pairs, 118.8 M rows)
   through `scale_on_batches`: 222 s, 219 s of it quicken's; nothing is rewritten, and the
