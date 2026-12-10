@@ -18,23 +18,193 @@ use quicken_emc::{
 };
 use quicken_index::{cell::UnitCell, symmetry::SpaceGroup};
 use quicken_reflection::refl;
+use quicken_reflection::table::{Column, ReflectionTable};
 use rayon::prelude::*;
 
 use crate::params::emc::Params;
 
 use super::CommandResult;
 
+/// The positional inputs: an imported still sequence (`.expt` or Nexus), or integrated
+/// `.expt` files (their imageset rebuilt into the full sequence, their crystals the
+/// priors) with an optional strong `.refl`.
+struct Inputs {
+    /// A name for the store's record of its source.
+    name: String,
+    source: dx2rs::ExperimentList,
+    /// Integrated experiment files and their lists.
+    integrated: Vec<(PathBuf, dx2rs::ExperimentList)>,
+    /// Strong spots, in the imported experiments' order (one per image).
+    strong: Option<ReflectionTable>,
+}
+
+impl Inputs {
+    fn read(inputs: &[PathBuf]) -> Result<Inputs, String> {
+        let is = |p: &PathBuf, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+        let usage = "emc needs one imported still .expt or Nexus file, or integrated .expt \
+                     files with an optional strong .refl";
+        let (refls, rest): (Vec<&PathBuf>, Vec<&PathBuf>) =
+            inputs.iter().partition(|p| is(p, "refl"));
+        let Some(first) = rest.first() else {
+            return Err(usage.into());
+        };
+        let lists = rest
+            .iter()
+            .map(|p| extract::load_experiments(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        if lists.iter().all(|l| l.crystals.is_empty()) {
+            let [_] = rest.as_slice() else {
+                return Err(usage.into());
+            };
+            if !refls.is_empty() {
+                return Err(
+                    "a strong .refl input needs integrated .expt inputs (with crystals); \
+                            for imported experiments use input.strong"
+                        .into(),
+                );
+            }
+            return Ok(Inputs {
+                name: first.display().to_string(),
+                source: lists.into_iter().next().expect("one list"),
+                integrated: Vec::new(),
+                strong: None,
+            });
+        }
+        if rest
+            .iter()
+            .zip(&lists)
+            .any(|(p, l)| !is(p, "expt") || l.crystals.is_empty())
+        {
+            return Err(
+                "give integrated .expt files only (each with crystals), or one imported list"
+                    .into(),
+            );
+        }
+        let data = |l: &dx2rs::ExperimentList| -> Result<PathBuf, String> {
+            let [imageset] = l.imagesets.as_slice() else {
+                return Err("each integrated list needs one imageset".to_string());
+            };
+            std::fs::canonicalize(&imageset.template)
+                .map_err(|e| format!("{}: {e}", imageset.template))
+        };
+        let file = data(&lists[0])?;
+        for l in &lists[1..] {
+            if data(l)? != file {
+                return Err("the integrated lists read different image files".into());
+            }
+        }
+        let strong = match refls.as_slice() {
+            [] => None,
+            [path] => {
+                let mut tables =
+                    refl::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let (Some(table), None) = (tables.pop(), tables.pop()) else {
+                    return Err(format!("{}: expected one reflection table", path.display()));
+                };
+                Some(table)
+            }
+            _ => return Err("give at most one strong .refl".into()),
+        };
+        // The strong spots' experiments are the imported ones, one per image in order:
+        // the rebuilt sequence takes their identifiers so that ids and identifiers match.
+        let identifiers = strong
+            .as_ref()
+            .map(|t| {
+                (0..t.identifiers.len() as u64)
+                    .map(|k| {
+                        t.identifiers.get(&k).cloned().ok_or_else(|| {
+                            "the strong reflections' experiment ids are not 0..n".to_string()
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        let source = extract::still_sequence(&lists[0], identifiers.as_deref())?;
+        Ok(Inputs {
+            name: file.display().to_string(),
+            source,
+            integrated: rest.iter().map(|p| p.to_path_buf()).zip(lists).collect(),
+            strong,
+        })
+    }
+
+    fn crystals(&self) -> impl Iterator<Item = &serde_json::Value> {
+        self.integrated.iter().flat_map(|(_, l)| &l.crystals)
+    }
+
+    /// The crystals' median cell.
+    fn cell(&self) -> Result<Option<[f64; 6]>, String> {
+        let mut cells: Vec<[f64; 6]> = Vec::new();
+        for c in self.crystals() {
+            let v = |k: &str| -> Result<[f64; 3], String> {
+                serde_json::from_value(c[k].clone()).map_err(|e| format!("crystal {k}: {e}"))
+            };
+            let crystal = quicken_index::crystal::Crystal::new(
+                v("real_space_a")?,
+                v("real_space_b")?,
+                v("real_space_c")?,
+            );
+            cells.push(crystal.unit_cell());
+        }
+        if cells.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(std::array::from_fn(|k| {
+            let mut v: Vec<f64> = cells.iter().map(|c| c[k]).collect();
+            v.sort_unstable_by(f64::total_cmp);
+            v[v.len() / 2]
+        })))
+    }
+
+    /// The crystals' space group, which must be the same for all.
+    fn group(&self) -> Result<Option<SpaceGroup>, String> {
+        let mut found: Option<SpaceGroup> = None;
+        for c in self.crystals() {
+            let hall = c["space_group_hall_symbol"]
+                .as_str()
+                .ok_or("a crystal has no space group")?;
+            let g = SpaceGroup::from_name(&format!("hall:{}", hall.trim()))?;
+            match &found {
+                Some(f) if f.ops != g.ops => {
+                    return Err(
+                        "the integrated crystals' space groups differ: set space_group".into(),
+                    );
+                }
+                Some(_) => {}
+                None => found = Some(g),
+            }
+        }
+        Ok(found)
+    }
+}
+
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
-    let [input] = inputs else {
-        return Err("emc needs one imported still .expt or Nexus file".into());
-    };
-    if params.output.refl.is_some() != params.input.strong.is_some()
-        || (params.output.refl.is_some() && params.output.expt.is_none())
+    let inputs = Inputs::read(inputs)?;
+    let strong_out = params.output.refl.clone().or_else(|| {
+        (inputs.strong.is_some() && params.output.expt.is_some())
+            .then(|| PathBuf::from("emc_oriented.refl"))
+    });
+    if inputs.strong.is_some() && params.input.strong.is_some() {
+        return Err("give the strong spots as an input file or input.strong, not both".into());
+    }
+    if strong_out.is_some() != (params.input.strong.is_some() || inputs.strong.is_some())
+        || (strong_out.is_some() && params.output.expt.is_none())
     {
         return Err("provide input.strong, output.refl and output.expt together".into());
     }
-    let cell = UnitCell::parse(params.unit_cell.as_deref().ok_or("set unit_cell")?)?.params;
-    let group = SpaceGroup::from_name(params.space_group.as_deref().ok_or("set space_group")?)?;
+    let cell = match (&params.unit_cell, inputs.cell()?) {
+        (Some(c), _) => UnitCell::parse(c)?.params,
+        (None, Some(c)) => {
+            tracing::info!(?c, "EMC unit cell: the integrated crystals' median");
+            c
+        }
+        (None, None) => return Err("set unit_cell".into()),
+    };
+    let group = match (&params.space_group, inputs.group()?) {
+        (Some(g), _) => SpaceGroup::from_name(g)?,
+        (None, Some(g)) => g,
+        (None, None) => return Err("set space_group".into()),
+    };
     let longest = cell[..3].iter().copied().fold(0., f64::max);
     if !params.d_min.is_finite() || params.d_min <= 0. {
         return Err("d_min must be positive and finite".into());
@@ -45,12 +215,45 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .num_threads(threads.max(1))
         .build()
         .map_err(|e| e.to_string())?;
-    pool.install(|| reconstruct(params, input, cell, &group, longest, threads))
+    let strong = match (&inputs.strong, &params.input.strong) {
+        (Some(t), _) => Some(std::borrow::Cow::Borrowed(t)),
+        (None, Some(path)) => {
+            let mut tables = refl::read(path).map_err(|e| e.to_string())?;
+            let (Some(t), None) = (tables.pop(), tables.pop()) else {
+                return Err("input.strong needs one reflection table".into());
+            };
+            Some(std::borrow::Cow::Owned(t))
+        }
+        (None, None) => None,
+    };
+    let strong = strong.as_deref().zip(strong_out.as_deref());
+    pool.install(|| reconstruct(params, &inputs, strong, cell, &group, longest, threads))
 }
 
+/// Images (0-based positions) with at most `max` strong spots, from strong spots with
+/// one experiment per image.
+fn blank_images(
+    strong: &ReflectionTable,
+    n_images: usize,
+    max: usize,
+) -> Result<Vec<usize>, String> {
+    let Some(Column::Int(ids)) = strong.get("id") else {
+        return Err("the strong reflections have no id column".into());
+    };
+    let mut count = vec![0usize; n_images];
+    for &id in ids {
+        if let Some(c) = usize::try_from(id).ok().and_then(|i| count.get_mut(i)) {
+            *c += 1;
+        }
+    }
+    Ok((0..n_images).filter(|&i| count[i] <= max).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn reconstruct(
     params: &Params,
-    input: &std::path::Path,
+    inputs: &Inputs,
+    strong: Option<(&ReflectionTable, &std::path::Path)>,
     cell: [f64; 6],
     group: &SpaceGroup,
     longest: f64,
@@ -64,7 +267,7 @@ fn reconstruct(
     if params.backend == "cuda" {
         return Err("backend=cuda requires building with --features cuda".into());
     }
-    let source = extract::load_experiments(input)?;
+    let source = &inputs.source;
     if source
         .experiments
         .iter()
@@ -89,6 +292,27 @@ fn reconstruct(
                 .collect::<Vec<_>>())
         })
         .transpose()?;
+    // With strong spots and integrated inputs: blanks give the template, the rest run.
+    let blanks = match (strong, inputs.integrated.is_empty()) {
+        (Some((table, _)), false) => {
+            let blanks = blank_images(table, source.len(), params.blanks.max_spots)?;
+            tracing::info!(
+                blanks = blanks.len(),
+                images = source.len(),
+                max_spots = params.blanks.max_spots,
+                "EMC blank images"
+            );
+            blanks
+        }
+        _ => Vec::new(),
+    };
+    let images = images.or_else(|| {
+        (!blanks.is_empty()).then(|| {
+            (0..source.len())
+                .filter(|i| blanks.binary_search(i).is_err())
+                .collect()
+        })
+    });
     let mut store = if let Some(path) = &params.input.store {
         let mut store = FrameStore::read(path)?;
         let [imageset] = source.imagesets.as_slice() else {
@@ -110,8 +334,8 @@ fn reconstruct(
         store
     } else {
         extract::extract(
-            &source,
-            &input.display().to_string(),
+            source,
+            &inputs.name,
             &ExtractParams {
                 d_min: Some(params.d_min),
                 images,
@@ -126,6 +350,37 @@ fn reconstruct(
     if let Some(path) = &params.background.template {
         store.shape = Some(Template::read(path, &store)?);
         tracing::info!(path = %path.display(), "EMC background template");
+    } else if params.background.shape && !blanks.is_empty() {
+        let started = std::time::Instant::now();
+        let n = params.blanks.template_frames.min(blanks.len());
+        let chosen: Vec<usize> = (0..n).map(|k| blanks[k * blanks.len() / n]).collect();
+        let blank_store = extract::extract(
+            source,
+            &inputs.name,
+            &ExtractParams {
+                d_min: store.info.d_min,
+                images: Some(chosen),
+                threads,
+                ..ExtractParams::default()
+            },
+        )?;
+        if blank_store.table != store.table {
+            return Err("the blanks' detector table differs from the store's: give \
+                        background.template"
+                .into());
+        }
+        let form: Form = params.background.form.parse()?;
+        store.shape = Some(Template::fit(
+            &blank_store,
+            form,
+            params.background.shape_prior,
+        ));
+        tracing::info!(
+            ?form,
+            frames = n,
+            seconds = started.elapsed().as_secs_f64(),
+            "EMC background template fitted to blank images"
+        );
     } else if params.background.shape {
         let started = std::time::Instant::now();
         let form: Form = params.background.form.parse()?;
@@ -168,7 +423,14 @@ fn reconstruct(
         schedule.cap = params.cap.or(schedule.cap);
         schedule.screen_clip = params.screen_clip.or(schedule.screen_clip);
         // The spot size from the hits' profiles sets the base radius: 3σ of the widest axis.
-        let spot = params.profile.as_deref().map(profile_sigma).transpose()?;
+        let spot = match &params.profile {
+            Some(path) => Some(profile_sigma(path)?),
+            None if !inputs.integrated.is_empty() => Some(widest_median(
+                inputs.integrated.iter().flat_map(|(_, l)| &l.profiles),
+                "the integrated inputs",
+            )?),
+            None => None,
+        };
         let radius = params
             .radius
             .or(spot.map(|sigma| 3. * sigma))
@@ -253,15 +515,39 @@ fn reconstruct(
             })
             .transpose()?;
         let mut run = Reconstruction::new(model, &store, schedule, candidates)?;
-        if let Some(path) = &params.prior.expt {
-            let mode = if params.prior.fixed {
+        let prior_paths: Vec<&std::path::Path> = match &params.prior.expt {
+            Some(path) => vec![path.as_path()],
+            None => inputs.integrated.iter().map(|(p, _)| p.as_path()).collect(),
+        };
+        if !prior_paths.is_empty() {
+            let fixed = params.prior.fixed.unwrap_or(params.prior.expt.is_none());
+            let mode = if fixed {
                 PriorMode::Fixed
             } else {
                 PriorMode::VonMisesFisher {
                     concentration: params.prior.concentration,
                 }
             };
-            let orientations = indexed_orientations_for(path, &source)?;
+            let mut orientations = std::collections::BTreeMap::new();
+            let mut conflicting = std::collections::BTreeSet::new();
+            for path in &prior_paths {
+                for (image, q) in indexed_orientations_for(path, source)? {
+                    if let Some(old) = orientations.insert(image, q)
+                        && quicken_emc::quaternion::angle(old, q) > 1e-8
+                    {
+                        conflicting.insert(image);
+                    }
+                }
+            }
+            for image in &conflicting {
+                orientations.remove(image);
+            }
+            tracing::info!(
+                frames = orientations.len(),
+                fixed,
+                conflicting = conflicting.len(),
+                "EMC orientation priors"
+            );
             if !store
                 .frames
                 .iter()
@@ -312,7 +598,8 @@ fn reconstruct(
     let result = write_outputs(
         params,
         &run,
-        &source,
+        source,
+        strong,
         &store,
         group,
         #[cfg(feature = "cuda")]
@@ -329,10 +616,18 @@ fn profile_sigma(path: &std::path::Path) -> Result<f64, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let json: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut widest: Vec<f64> = json["profile"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    widest_median(
+        json["profile"].as_array().into_iter().flatten(),
+        &path.display().to_string(),
+    )
+}
+
+/// The median σ along the widest axis of ellipsoid profiles; `what` names their source.
+fn widest_median<'a>(
+    profiles: impl Iterator<Item = &'a serde_json::Value>,
+    what: &str,
+) -> Result<f64, String> {
+    let mut widest: Vec<f64> = profiles
         .filter_map(|profile| {
             let rows = profile["sigma"].as_array()?;
             let m: Vec<Vec<f64>> = rows
@@ -351,10 +646,7 @@ fn profile_sigma(path: &std::path::Path) -> Result<f64, String> {
         .filter(|s| s.is_finite() && *s > 0.)
         .collect();
     if widest.is_empty() {
-        return Err(format!(
-            "{}: no ellipsoid profiles with a sigma matrix",
-            path.display()
-        ));
+        return Err(format!("{what}: no ellipsoid profiles with a sigma matrix"));
     }
     widest.sort_unstable_by(f64::total_cmp);
     Ok(widest[widest.len() / 2])
@@ -417,6 +709,7 @@ fn write_outputs(
     params: &Params,
     run: &Reconstruction,
     source: &dx2rs::ExperimentList,
+    strong: Option<(&ReflectionTable, &std::path::Path)>,
     store: &FrameStore,
     group: &SpaceGroup,
     #[cfg(feature = "cuda")] cuda: Option<&quicken_emc::cuda::Cuda>,
@@ -435,18 +728,34 @@ fn write_outputs(
         .ok_or("no EMC resolution to export")?;
     let frames = oriented::orientations(store, &sampling, run.fits())?;
     if let Some(path) = &params.output.expt {
+        // Only frames without a fixed prior, unless all are asked for.
+        let fixed = run
+            .priors()
+            .filter(|p| matches!(p.mode, PriorMode::Fixed))
+            .map(|p| &p.orientations);
+        let free_only = match params.output.frames.as_str() {
+            "free" => true,
+            "all" => false,
+            _ => fixed.is_some(),
+        };
+        let exported: Vec<_> = frames
+            .iter()
+            .filter(|f| !free_only || fixed.is_none_or(|o| !o.contains_key(&f.image)))
+            .cloned()
+            .collect();
+        tracing::info!(
+            frames = exported.len(),
+            free_only,
+            "EMC frames considered for output.expt"
+        );
         let mut experiments = oriented::experiments(
             source,
-            &frames,
+            &exported,
             run.model.cell(),
             group,
             params.output.min_probability,
         )?;
-        if let (Some(strong), Some(out)) = (&params.input.strong, &params.output.refl) {
-            let tables = refl::read(strong).map_err(|e| e.to_string())?;
-            let [table] = tables.as_slice() else {
-                return Err("input.strong needs one reflection table".into());
-            };
+        if let Some((table, out)) = strong {
             let indexed = oriented::assign_strong(
                 source,
                 &experiments,

@@ -267,6 +267,11 @@ impl Reconstruction {
         &self.progress.fits
     }
 
+    /// The orientation priors, keyed by store image.
+    pub fn priors(&self) -> Option<&Priors> {
+        self.progress.priors.as_ref()
+    }
+
     pub fn history(&self) -> &[Record] {
         &self.progress.history
     }

@@ -58,6 +58,78 @@ pub fn load_experiments(input: &Path) -> Result<ExperimentList, String> {
     }
 }
 
+/// The full still sequence of `list`'s one imageset, one experiment per image in
+/// imageset order, with `list`'s beam and detector. For an indexed or integrated list,
+/// which keeps the imported imageset but has experiments only for its crystals.
+/// `identifiers`, one per image (a `strong.refl`'s, from the imported experiments),
+/// name the experiments; otherwise each gets a new one. Crystals, profiles and scaling
+/// models are dropped.
+pub fn still_sequence(
+    list: &ExperimentList,
+    identifiers: Option<&[String]>,
+) -> Result<ExperimentList, String> {
+    let [imageset] = &list.imagesets[..] else {
+        return Err(format!("need one imageset, found {}", list.imagesets.len()));
+    };
+    let indices = imageset.single_file_indices.as_ref().ok_or(
+        "the imageset lists no images (single_file_indices): give the imported experiments",
+    )?;
+    let first = list.experiments.first().ok_or("no experiments")?;
+    let beam = list.beam(first).ok_or("experiment without a beam")?;
+    let detector = list
+        .detector(first)
+        .ok_or("experiment without a detector")?;
+    let scan = list
+        .scan(first)
+        .filter(|s| s.is_still())
+        .ok_or("need still experiments")?;
+    for e in &list.experiments {
+        let b = list.beam(e).ok_or("experiment without a beam")?;
+        let same_beam = (b.wavelength - beam.wavelength).abs() <= 1e-9 * beam.wavelength
+            && (0..3).all(|k| (b.direction[k] - beam.direction[k]).abs() <= 1e-9);
+        if !same_beam || list.detector(e) != Some(detector) {
+            return Err(
+                "the experiments' beams or detectors differ: EMC needs one geometry".into(),
+            );
+        }
+    }
+    if let Some(ids) = identifiers
+        && ids.len() != indices.len()
+    {
+        return Err(format!(
+            "{} identifiers for {} images in the imageset",
+            ids.len(),
+            indices.len()
+        ));
+    }
+    let mut out = ExperimentList {
+        history: list.history.clone(),
+        imagesets: vec![imageset.clone()],
+        beams: vec![beam.clone()],
+        detectors: vec![detector.clone()],
+        ..ExperimentList::default()
+    };
+    for (position, &image) in indices.iter().enumerate() {
+        let mut s = scan.clone();
+        let number = i64::try_from(image + 1).map_err(|_| "image number out of range")?;
+        s.image_range = [number, number];
+        out.scans.push(s);
+        out.experiments.push(dx2rs::Experiment {
+            identifier: identifiers
+                .map_or_else(dx2rs::identifier::new, |ids| ids[position].clone()),
+            beam: Some(0),
+            detector: Some(0),
+            goniometer: None,
+            scan: Some(position),
+            crystal: None,
+            profile: None,
+            scaling_model: None,
+            imageset: Some(0),
+        });
+    }
+    Ok(out)
+}
+
 /// The geometry and pixel source of a single-imageset still sequence.
 #[derive(Debug)]
 pub struct Setup {
@@ -294,4 +366,47 @@ pub fn extract(
         bins,
         frames,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn still_sequence_rebuilds_every_image_from_a_crystal_subset() {
+        let mut list = dx2rs::serialize::from_str(
+            include_str!("../../dx2rs/tests/data/sacla_still_sequence.expt"),
+            None,
+        )
+        .unwrap();
+        let identifiers: Vec<String> = list
+            .experiments
+            .iter()
+            .map(|e| e.identifier.clone())
+            .collect();
+        // As integration leaves it: one experiment, for the crystal on image 2.
+        list.experiments = vec![list.experiments[1].clone()];
+        let full = still_sequence(&list, Some(&identifiers)).unwrap();
+        assert_eq!(full.len(), 3);
+        for (k, e) in full.experiments.iter().enumerate() {
+            assert_eq!(e.identifier, identifiers[k]);
+            assert_eq!(full.scan(e).unwrap().image_range, [k as i64 + 1; 2]);
+            assert!(e.crystal.is_none());
+        }
+        assert_eq!((full.beams.len(), full.detectors.len()), (1, 1));
+        let fresh = still_sequence(&list, None).unwrap();
+        assert_ne!(
+            fresh.experiments[0].identifier,
+            fresh.experiments[1].identifier
+        );
+        assert!(still_sequence(&list, Some(&identifiers[..2])).is_err());
+        // A second, different beam is refused.
+        let mut other = list.beams[0].clone();
+        other.wavelength *= 1.01;
+        list.beams.push(other);
+        let mut e = list.experiments[0].clone();
+        e.beam = Some(list.beams.len() - 1);
+        list.experiments.push(e);
+        assert!(still_sequence(&list, None).is_err());
+    }
 }

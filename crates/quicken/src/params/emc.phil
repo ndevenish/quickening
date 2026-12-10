@@ -66,11 +66,25 @@ seed {
 prior {
   expt = None
     .type = path
-  fixed = False
+    .help = "Indexed or integrated experiments whose crystals give orientation priors. With"
+            "integrated .expt inputs their crystals are the priors unless this is set."
+  fixed = None
     .type = bool
+    .help = "Hold the prior orientations fixed. Default: fixed for the crystals of"
+            "integrated .expt inputs, a soft prior (concentration) for prior.expt."
   concentration = 10000
     .type = float(value_min=0)
     .help = "Quaternion concentration of a soft indexed-orientation prior."
+}
+blanks {
+  max_spots = 2
+    .type = int(value_min=0)
+    .help = "With a strong .refl input: images with at most this many strong spots are"
+            "blanks. They are left out of the reconstruction (unless frames lists them)"
+            "and the background template is fitted to them."
+  template_frames = 1000
+    .type = int(value_min=1)
+    .help = "Most blanks, evenly spaced, extracted to fit the background template."
 }
 input {
   store = None
@@ -94,7 +108,9 @@ output {
     .type = path
   refl = None
     .type = path
-    .help = "Write strong spots indexed using exported MAP orientations."
+    .help = "Write strong spots indexed using exported MAP orientations (needs"
+            "input.strong or a strong .refl input; with the latter, defaults to"
+            "emc_oriented.refl)."
   hkl_tolerance = 0.1
     .type = float(value_min=0, value_max=0.5)
     .help = "Fractional-hkl distance within which a strong spot is assigned to a"
@@ -104,6 +120,11 @@ output {
     .type = path
   min_probability = 0.9
     .type = float(value_min=0, value_max=1)
+  frames = *auto all free
+    .type = choice
+    .help = "Frames written to output.expt and output.refl: free, those without a fixed"
+            "prior orientation (frames that indexing and integration did not already"
+            "cover); all; auto, free when the priors are fixed and all otherwise."
   axes = None
     .type = floats(size=3)
     .help = "Ellipsoid semi-axes in the crystal Cartesian frame, in inverse angstroms."

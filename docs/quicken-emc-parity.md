@@ -1843,3 +1843,20 @@ the map export (half volumes 238 s, a patch index rebuild 192 s). The order-400 
 120 GiB above the 6 Å run's memory, and the 4 Å store for every frame would be about
 3.4× the 6 Å one: it needs packet 11's streaming store or a store of the sharp
 frames only.
+
+### Integrated experiments as input (2026-12-10)
+
+`quicken emc integrated_1.expt strong.refl` (the plan's Command and scope) checked on
+400 galileo frames (300 hits, 100 weak), order 50 at 6 Å, two iterations: the
+sequence is rebuilt from the imageset (25 600 images), the cell defaults to the
+crystals' median (53.92, 93.68, 100.05), 6811 images with ≤2 strong spots are blanks
+(the template fitted to 200 of them in 2.3 s), and 2854 integrated crystals are fixed
+priors. 153 of the 400 frames are free (the weak frames and 53 indexed hits without an
+integrated crystal); 64 exported with MAP probability ≥ 0.9 at this coarse order, and
+`quicken integrate emc_free.expt emc_oriented.refl profile.ellipsoid.fixed.mode=fallback`
+integrated all 64 (62 with the fixed profile, 32 of those with a refined orientation).
+The imported-input form gives the same MTZ, `.expt` (bar its history timestamp) and
+`.refl` datasets as before the change with the CPU backend (24 of those frames, order
+20, two iterations, 200 s each; 400 frames at order 50 had not finished one CPU
+iteration in 8 hours). Two CUDA runs of the pre-change binary differ from each other in
+the last digits of ΔW (0.5340843271 vs 0.5340843278), so CUDA can't show it.

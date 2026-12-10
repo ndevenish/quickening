@@ -31,6 +31,7 @@ pub struct Params {
     pub background: Background,
     pub seed: Seed,
     pub prior: Prior,
+    pub blanks: Blanks,
     pub input: Input,
     pub output: Output,
 }
@@ -51,9 +52,15 @@ pub struct Seed {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct Blanks {
+    pub max_spots: usize,
+    pub template_frames: usize,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Prior {
     pub expt: Option<PathBuf>,
-    pub fixed: bool,
+    pub fixed: Option<bool>,
     pub concentration: f64,
 }
 
@@ -74,6 +81,7 @@ pub struct Output {
     pub hkl_tolerance: f64,
     pub diagnostics: Option<PathBuf>,
     pub min_probability: f32,
+    pub frames: String,
     pub axes: Option<[f64; 3]>,
     pub shells: usize,
 }

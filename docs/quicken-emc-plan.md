@@ -58,6 +58,38 @@ quicken emc imported.expt frames=selected.txt \
   - a diagnostics JSON (ΔW, I(K,Ω|W) and log-likelihood per iteration, half-map CC½
     per shell, and per-frame MAP and multi-crystal diagnostics).
 
+**After DIALS or quicken processing** of the same data file, give the integrated
+experiments (one or more batch files) and the strong spots instead:
+
+```bash
+quicken emc integrated_1.expt integrated_2.expt strong.refl d_min=6 backend=cuda \
+  output.expt=emc_free.expt output.mtz=emc.mtz
+quicken integrate emc_free.expt emc_oriented.refl profile.ellipsoid.fixed.mode=fallback \
+  profile.ellipsoid.fixed.profile=integrated_1.expt
+```
+
+The integrated lists keep the imported imageset (the data file and its
+`single_file_indices`), so EMC rebuilds the full still sequence from it with their
+beam and detector (beams and detectors must agree; the experiment identifiers come
+from `strong.refl`, so they match its `id`s). Then the defaults follow from the
+inputs:
+
+- `unit_cell`: the crystals' median cell; `space_group`: theirs (they must agree);
+- `prior.expt`: the integrated crystals, **fixed** (`prior.fixed`). An image with
+  several distinct crystals (in one or across files) is left to the search;
+- `profile`: the integrated profiles;
+- blanks: images with at most `blanks.max_spots` (2) strong spots. They are left out
+  of the run (unless `frames` lists them), and the background template is fitted to
+  `blanks.template_frames` (1000) of them, evenly spaced, unless
+  `background.template` is given;
+- `output.expt`/`output.refl` export only the **free** frames, those without a fixed
+  prior (`output.frames=auto`; `all` exports every sharp frame). `output.refl`
+  defaults to `emc_oriented.refl`.
+
+So the run reconstructs from the hits and the weak frames, and its outputs are the
+weak frames' orientations and spots, ready for the fixed-profile integration. With
+an imported `.expt` or Nexus input, nothing changes from before.
+
 Use `backend=cuda` with a CUDA-enabled build, `input.store` to reuse sparse
 frames, and `input.state` to resume with the same source and frame order.
 Use `schedule` to supply a schedule JSON in place of the default resolution
