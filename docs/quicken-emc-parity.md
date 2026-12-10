@@ -1834,8 +1834,10 @@ reflections with I/σ > 3 on the 291 frames in all four sets:
 | B | 10 087 | 4964 |
 
 The local stage recovers about half of the high-resolution signal that the order-100
-orientations lose. For all 15 446 weak frames at the pilot's rate it would add about
-1 h of local iterations to the 8 h global run, but the order-400 sampling takes about
+orientations lose. For all 15 446 weak frames: about 9 min once to build the samplings,
+then at most 51 × 85 s ≈ 72 min per local iteration if the 85 s scale with the free
+frames (the pilot does not separate that from the 3343 fixed hits' share), so up to
+about 4 h for three iterations beside the 8 h global run. The order-400 sampling takes about
 120 GiB above the 6 Å run's memory, and the 4 Å store for every frame would be about
 3.4× the 6 Å one: it needs packet 11's streaming store or a store of the sharp
 frames only.
