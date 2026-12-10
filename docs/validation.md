@@ -118,40 +118,54 @@ different optimum ([integration §3](integration.md#3-differences-from-dials)). 
 merging statistics of all three runs are degenerate (completeness 3–5% at multiplicity
 140–230, from data reduction on these data) and are not a useful comparison.
 
-**Reduction backends (2026-12-07).** The branch (bec53ce0; also in xia2's `merges`
-octopus, f8961743) has `scaling.backend=quicken` and `merging.backend=quicken`.
-`symmetry.backend=quicken` also exists but needs a `quicken cosym`, which quicken doesn't
-have yet. For scaling, xia2 writes the combined, prefiltered input once. It runs
-`quicken scale` with the settings it gives `dials.scale`, written as PHIL files, so quicken
-refuses any it doesn't implement (`cut_data.d_min`, `best_unit_cell`, ΔCC½ filtering,
-reference scaling). It also passes `nproc=`, quicken scale's thread count, which isn't
-used yet. (Since 2026-12-09, scale packet 8, quicken accepts `best_unit_cell` and scales
-against a reference MTZ or PDB, and `nproc=` threads reference scaling only; the
-targeted xia2 runs have not been repeated.) For merging, it runs `quicken merge` on each group's files with the settings
-it gives `dials.merge`. It reads table 1 from quicken's JSON and merges again at the
-suggested limit, as with `dials.merge`. CcP (`proc/reduce/nproc20-experimental-v1/CcP_Fe4_Compound_1-a728feb4`,
-21,160 crystals, 19.9 M observations, `nproc=20`, PAL; outputs in
-`scratch/nickd/xia2-quicken-ccp/`):
+**Reduction backends (2026-12-07, input path 2026-12-10).** The branch has
+`scaling.backend=quicken` and `merging.backend=quicken` (bec53ce0; also in xia2's
+`merges` octopus, f8961743); the faster input path below is 9b49c8b7, on the branch
+only. `symmetry.backend=quicken` also exists but needs a `quicken cosym`, which quicken
+doesn't have yet. For scaling, xia2 hands quicken the file pairs dials.scale would load:
+a pair used whole (the reindexed batches of a final scale) as it is, and a pair of which
+only some crystals and rows are used selected and written as its own pair, on `nproc`
+processes. It runs `quicken scale` on them with the settings it gives `dials.scale`,
+written as PHIL files, so quicken refuses any it doesn't implement, and passes `nproc=`,
+quicken scale's thread count. The targeted workflow (`reference=`) does the same per
+batch. For merging, it runs `quicken merge` with the settings it gives `dials.merge`;
+without `merge_by` grouping quicken reads the scaled files themselves (it applies the
+filter, best-cell `d` and `d_min` that xia2's group tables would hold). It reads table 1
+from quicken's JSON and merges again at the suggested limit, as with `dials.merge`. CcP
+(`proc/reduce/nproc20-experimental-v1/CcP_Fe4_Compound_1-a728feb4`, 21,160 crystals,
+19.9 M observations, `nproc=20`, PAL; outputs in `scratch/nickd/xia2-quicken-ccp/`):
 
 | Run | Scaling stage (quicken in it) | Merging stage | Whole `xia2.ssx_reduce` | Peak RSS | Limit |
 |---|---|---|---|---|---|
 | DIALS backends | 5 h 54 min | 19 min | 6 h 13 min | | 1.59 Å |
 | quicken scaling | 18.1 min (4.5 min) | 14.8 min | 36 min | 17.5 GiB | 1.59 Å |
 | quicken scaling and merging | 16.5 min (4.5 min) | 1.5 min (`quicken merge` 5 s) | 18.2 min | 15.8 GiB | 1.59 Å |
+| the same, 9b49c8b7 and threaded quicken (`fast-inputs/`) | 88.5 s (71 s) | 17.8 s (`quicken merge` 7.5 s) | **2 min 20 s** | 4.8 GiB | 1.59 Å |
 
-- The scaled output of both quicken runs is bit-identical, in every column, to the
+- The scaled output of every quicken run is identical, in every value, to the
   standalone replay of scale packet 7 on the same job. Its differences from DIALS' scale,
   and those of its merges from DIALS' merges, are therefore the rounding-level ones
-  recorded there ([scale parity](quicken-scale-parity.md), "Packet 7: full CcP").
+  recorded there ([scale parity](quicken-scale-parity.md), "Packet 7: full CcP"). Since
+  9b49c8b7 its row keys also equal DIALS' (`original_index` per experiment, as
+  dials.scale numbers it; xia2's old concatenated input renumbered them).
+- `merged.mtz` and `merged_full.mtz` of the last run equal the previous run's (group
+  tables) in every column, and table 1 is identical.
 - On that one scale, `quicken merge` in xia2 and in-process `dials.merge` agree:
   119/119 checks at the full range and 119/119 at the 1.59 Å cut. Only the
   split-dependent statistics differ, as in
   [merge parity](quicken-merge-parity.md#packet-8-full-size-acceptance-2026-12-06).
-- Most of what remains is xia2's own, not quicken's. Before the scale, xia2 reads and
-  prefilters the 305 batch files in one process, which takes about 10 min, and then
-  writes quicken's input. The merging stage is mostly xia2 writing the group files and
-  computing the median cell. quicken scale ran on one thread here; it is threaded since
-  2026-12-10 ([scale parity](quicken-scale-parity.md#threads)).
+- Where the time went before 9b49c8b7: xia2 read and prefiltered the 305 batch files in
+  one process (1.6 min), concatenated them (`reflection_table.concat` reallocates every
+  column per table, so it is quadratic in the number of tables: about 10 min), wrote one
+  3.7 GB input, and after scaling read `scaled.refl` again to write the group table
+  (65 s). What remains of xia2's own time is the input writing (~16 s) and the median
+  cell, read from the 57 MB `scaled.expt` in Python (10 s).
+- Helsinki's final scale (`Helsinki-fbb0cc06`, the 72 reindexed pairs, 118.8 M rows)
+  through `scale_on_batches`: 222 s, 219 s of it quicken's; nothing is rewritten, and the
+  output equals the standalone threaded run's. A whole Helsinki job is still dominated
+  by DIALS cosym (2 h 54 min in the production run).
+- Targeted CcP (`…-811dd884`, `reference=CcP.pdb`, both backends quicken): 52 s, and the
+  batch's scale equals the standalone run on xia2's input.
 
 The harness runs in CI wherever DIALS is available. The `fast-feedback-service` `baseline/`
 implementations are a second reference for the exact threshold semantics.

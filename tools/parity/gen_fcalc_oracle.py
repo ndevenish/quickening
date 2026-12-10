@@ -224,7 +224,11 @@ def run_case(name, xrs, d_min, wavelength, out_dir, binary):
     data = structure_json(xrs)
     data["indices"] = [list(h) for h in f_calc.indices()]
     data["d_min"] = d_min
-    stats = sampling_stats(xrs, f_calc)
+    try:
+        stats = sampling_stats(xrs, f_calc)
+    except AttributeError as e:  # cctbx before sampling_params (e.g. PAL's)
+        print(f"sampling statistics unavailable: {e}")
+        stats = None
     f_ref = np.array(f_calc.data()).astype(complex)
     data_path = out_dir / f"{name}.json"
     data_path.write_text(json.dumps(data))
@@ -240,11 +244,11 @@ def run_case(name, xrs, d_min, wavelength, out_dir, binary):
     rel_each = rel_each[np.abs(f_ref) > 0]
     mismatched = {
         k: (v, ours_stats.get(k))
-        for k, v in stats.items()
+        for k, v in (stats or {}).items()
         if (ours_stats.get(k) != v if not isinstance(v, float) else abs(ours_stats.get(k) - v) > 1e-12 * max(1, abs(v)))
     }
     print(
-        f"{name:20s} n={len(f):7d} anom={stats['anomalous']!s:5s} grid={stats['n_real']} "
+        f"{name:20s} n={len(f):7d} anom={(stats or {}).get('anomalous')!s:5s} grid={ours_stats.get('n_real')} "
         f"|dF|/max|F|: max {rel_max.max():.2e} median {np.median(rel_max):.2e}  "
         f"|dF|/|F|: max {rel_each.max():.2e} median {np.median(rel_each):.2e}  "
         f"time {ours_stats['seconds']:.3f}s"

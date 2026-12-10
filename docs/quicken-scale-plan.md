@@ -184,6 +184,13 @@ u_base, the FFT, the u_base correction) rather than computing exact structure fa
   The per-crystal fits are independent, so they run on `nproc` threads with
   bit-identical results (done 2026-12-09). Joint scaling is threaded too (review
   item 7).
+- *8e. Full size* (done 2026-12-10): the 58 batches of PAL's five targeted CcP jobs.
+  With DIALS given quicken's model intensities, flags match on every row and 54 batches
+  pass the step check; four differ through one ill-conditioned crystal's fit. Against
+  PAL's production output they differ by ~2% in k, because PAL's cctbx (2026.10) predates
+  the mask-radius and exponent-table changes quicken follows
+  ([parity record](quicken-scale-parity.md#packet-8-at-full-size-the-targeted-pal-jobs)).
+  Open: which cctbx a model reference should match (see the parity record).
 
 ## Next: `quicken merge`
 

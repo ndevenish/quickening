@@ -50,6 +50,28 @@ fn save(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
 /// Write the trace to `dir` (created if missing).
 /// `small_scale_cutoff` is recorded in `checkpoints.json` when scaling against a
 /// reference (where Auto resolves from the data).
+/// The reference table as `reference.json` (`miller_index`, `intensity`,
+/// `variance` or null for a model), with the model's d_min and wavelength:
+/// the table DIALS' `create_datastructures_for_reference_file` returns.
+pub fn write_reference(
+    dir: &Path,
+    table: &quicken::reference::ReferenceTable,
+    model: &quicken::reference::ModelOptions,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    save(
+        dir,
+        "reference.json",
+        &json!({
+            "miller_index": table.hkl,
+            "intensity": table.intensity,
+            "variance": table.variance,
+            "d_min": model.d_min,
+            "wavelength": model.wavelength,
+        }),
+    )
+}
+
 pub fn write(
     dir: &Path,
     prepared: &Prepared,

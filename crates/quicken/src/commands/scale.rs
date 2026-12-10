@@ -769,6 +769,9 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
                 params.anomalous,
             )?;
             let cutoff = pipeline::reference_small_scale_cutoff(&table, &prepared);
+            if !params.output.checkpoints.is_empty() {
+                checkpoint::write_reference(Path::new(&params.output.checkpoints), &table, &model)?;
+            }
             tally.stage("reference");
             Some((target, cutoff))
         }

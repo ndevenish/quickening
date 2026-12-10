@@ -12,7 +12,7 @@ of a merged MTZ (`imean.mtz`: IMEAN/SIGIMEAN only; `f.mtz`: F/SIGF only;
 `anomalous.mtz`: I(+)/SIGI(+)/I(-)/SIGI(-) only) to exercise DIALS' column
 choice.
 
-`capture` runs `ScalingAlgorithm` on a fixture's `input-{0,1}` pairs with the
+`capture` runs `ScalingAlgorithm` on a fixture's `input-{0,1,...}` pairs with the
 settings xia2's `scale_against_reference` gives it (no `best_unit_cell`: it only
 sets the median cell for resolution cuts, and there are none) and writes:
 
@@ -121,7 +121,38 @@ def sf_algorithm_patch(algorithm):
     reference.fmodel_phil = Patched
 
 
-def capture(fixture, reference, output, sf_algorithm):
+def injected_reference_patch(model, table_json):
+    """Make DIALS take a model reference's intensities from `table_json` (quicken's
+    `reference.json` checkpoint) instead of computing them with this cctbx, so a
+    comparison of the scaling does not depend on the cctbx version's F_model
+    (mask radii, exponent table). The array has the model's symmetry and no
+    sigmas, as DIALS' own model path gives it."""
+    import iotbx.pdb
+    from cctbx import miller
+    from cctbx.array_family import flex as cflex
+
+    import dials.algorithms.scaling.scaling_library as library
+
+    data = json.loads(Path(table_json).read_text())
+    symmetry = iotbx.pdb.input(file_name=str(model)).crystal_symmetry()
+    indices = cflex.miller_index([tuple(h) for h in data["miller_index"]])
+    array = miller.array(
+        miller.set(symmetry, indices, anomalous_flag=False),
+        data=cflex.double(data["intensity"]),
+    ).set_observation_type_xray_intensity()
+
+    def injected(filename, d_min=2.0, wavelength=None, k_sol=0.35, b_sol=46.0):
+        if abs(d_min - data["d_min"]) > 0 or abs(wavelength - data["wavelength"]) > 0:
+            raise ValueError(
+                f"injected reference was computed at d_min {data['d_min']}, wavelength "
+                f"{data['wavelength']}; DIALS asks for {d_min}, {wavelength}"
+            )
+        return array
+
+    library.intensities_from_reference_file = injected
+
+
+def capture(fixture, reference, output, sf_algorithm, reference_intensities=None):
     import dials.algorithms.scaling.algorithm as algorithm_mod
     import dials.algorithms.scaling.scaler as scaler_mod
     from dials.algorithms.scaling.algorithm import ScalingAlgorithm
@@ -137,6 +168,8 @@ def capture(fixture, reference, output, sf_algorithm):
     log.config(verbosity=0, logfile=str(output / "scale.log"))
     if sf_algorithm != "fft":
         sf_algorithm_patch(sf_algorithm)
+    if reference_intensities:
+        injected_reference_patch(reference, reference_intensities)
     phil = XIA2_REFERENCE_PHIL + f"scaling_options.reference={Path(reference).resolve()}\n"
     working = scale_phil.fetch(source=parse(phil))
     (output / "scale.phil").write_text(scale_phil.fetch_diff(source=working).as_str())
@@ -222,9 +255,11 @@ def capture(fixture, reference, output, sf_algorithm):
     try:
         experiments = ExperimentList()
         tables = []
-        for i in range(2):
+        i = 0
+        while (fixture / f"input-{i}.expt").exists():
             experiments.extend(load.experiment_list(fixture / f"input-{i}.expt", check_format=False))
             tables.append(flex.reflection_table.from_file(fixture / f"input-{i}.refl"))
+            i += 1
         algorithm = ScalingAlgorithm(params, experiments, tables)
         scaler = algorithm.scaler
         initial = outlier_masks(scaler)
@@ -367,6 +402,12 @@ def main():
     cap.add_argument("reference", type=Path)
     cap.add_argument("output", type=Path)
     cap.add_argument("--sf-algorithm", default="fft", choices=["fft", "direct"])
+    cap.add_argument(
+        "--reference-intensities",
+        type=Path,
+        help="a model's intensities from quicken's reference.json checkpoint, used in "
+        "place of this cctbx's (isolates the scaling from the cctbx version)",
+    )
     ints = commands.add_parser("intensities")
     ints.add_argument("model", type=Path)
     ints.add_argument("output", type=Path)
@@ -378,7 +419,7 @@ def main():
     elif args.command == "derive-mtz":
         derive_mtz(args.merged, args.output)
     elif args.command == "capture":
-        capture(args.fixture, args.reference, args.output, args.sf_algorithm)
+        capture(args.fixture, args.reference, args.output, args.sf_algorithm, args.reference_intensities)
     else:
         intensities(args.model, args.output, args.d_min, args.wavelength)
 

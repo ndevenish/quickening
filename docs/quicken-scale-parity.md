@@ -253,7 +253,9 @@ checked in 5a, so this is informational.
 ### End to end
 
 `quicken scale output.checkpoints=<dir>` writes every refinement pass, outlier round and
-error-model fit (`commands/scale_checkpoint.rs`). `compare_scale_pipeline.py` checks them in
+error-model fit (`commands/scale_checkpoint.rs`), and against a reference also the reference
+table (`reference.json`: indices, intensities, variances, and a model's d_min and
+wavelength). `compare_scale_pipeline.py` checks them in
 pipeline order against `cap5a/` (row keys, weights, g, masks), `capfits/` (fit rows and
 weights in Ih-table order, starting vector, steps, stop reason, every step's objective and
 parameters) and `run-1/` (row keys and flags exactly, then every column of `scaled.refl`).
@@ -442,8 +444,53 @@ so it is compared to 1e-9. The error-fit `b` parameters are ~1e-11, at the noise
 agree to 3e-17 absolute. A run, model intensities included, takes 0.4 s (64 crystals) and
 0.8 s (192) in release.
 
-cctbx interpolates the F_calc exponent table linearly only since commit 64044c9514
-(2026-11-19). Older builds use the nearest entry and differ from quicken by ~1e-5 in F_calc.
+quicken follows cctbx master as of late November 2026, which these captures used. Two
+changes there alter a model's intensities: the F_calc exponent table is interpolated
+linearly since 64044c9514 (2026-11-20; older builds take the nearest entry and differ from
+quicken by ~1e-5 of max|F|), and mmtbx's default mask radii are 0.95/0.70 Å since
+5b2ab8d625 (2026-11-16; were `solvent_radius` 1.1, `shrink_truncation_radius` 0.9). PAL's
+DIALS uses conda `cctbx-base` 2026.10, which has neither: on it `gen_fcalc_oracle.py` and
+`gen_fmask_oracle.py` fail (every mask case differs in thousands of grid points). See the
+next section for what this does to the PAL jobs.
+
+### Packet 8 at full size: the targeted PAL jobs
+
+Run 2026-12-10 on PAL (`pal-ui-el7`). The five CcP jobs that scale against
+`proc/pdb/CcP.pdb` (`CcP_Fe4_Compound_1-{811dd884,fe99dfe4,634fde60,6f79ad46,eb5c5751}`)
+scale 58 batches of about 1,000–1,900 crystals each, each on its own against the model
+(xia2's `DataReductionWithReference`). Outputs, per job and batch:
+`scratch/nickd/quicken-scale-reference-full/` (`run_batch.sh`, `summarise.py`).
+
+- **Inputs.** `scale_reference_full.py prepare <job> <out>` repeats xia2's `filter_`,
+  `split_integrated_data` and `combined_files_for_batch` with the installed xia2 and takes
+  each batch's PHIL diff from its `dials.scale.scaled_batchN.log` (`reference`,
+  `best_unit_cell`). Every batch's crystals equal those of DIALS' `scaled_batchN.expt`.
+- **Against DIALS' production output: not comparable.** That run computed the model
+  intensities with cctbx 2026.10. quicken's reference table has the same 62,033 indices
+  (811dd884) but intensities that differ by a median 0.2% beyond 2 Å and up to 200× in a
+  few low-resolution reflections, where the mask contributes, and the Auto cutoff by 4e-5.
+  Over all 58 batches: k differs by a median 1.8–2.5% per batch, and 400,304 of 61,093,013
+  rows (0.66%) have different outlier flags (11,898,004 outliers in DIALS, 11,894,604 in
+  quicken). This difference comes from the cctbx version, not from quicken's scaling.
+- **With the same reference intensities: parity.** `scale_reference.py capture
+  --reference-intensities <quicken's reference.json>` makes DIALS use quicken's model
+  intensities in place of its own (same symmetry, no sigmas, the d_min and wavelength
+  checked). Then, on all 58 batches (61,637 crystals, 61.1M rows), the cutoff, every fit's
+  rows, intensities and basic weights, the cold-start mask and all three outlier rounds
+  are exact, and the final flags match on every row. `compare_scale_reference.py` passes
+  on 54 batches: the largest final-parameter difference in a batch is 5e-9 at the median, 1.3e-6 at worst.
+- **The four that fail the step check** (634fde60 batches 10 and 17, 6f79ad46 and
+  eb5c5751 batch 10) all contain crystal `e2f6a6bc…`, a 37–63-row crystal whose fit runs
+  to k ≈ 3e-4, B ≈ 36 Å² along a flat valley. Its first step's k already differs by 2e-3
+  from an identical start, and DIALS stops after 10 steps where quicken takes 11. Its rows
+  enter the error-model fit, which then differs by up to 3e-5 (eb5c5751 batch 10; ≤ 2e-6
+  in the other three). Pass 3's weights then differ by about 1e-5, and a weakly
+  determined crystal (`525e66c6…`, 189 rows) ends 3e-3 apart. In the outputs this gives
+  25,392 values beyond the 1e-5 budget, all in those batches (k max 1.4e-3, B 3.2e-3).
+  It is the rounding sensitivity seen in packet 7's cold CcP, set off by one
+  ill-conditioned fit. Not yet shown, as packet 7 did, by perturbing the summation order.
+- **Time.** quicken on a 1,873-crystal batch (1.5M rows) with the model computed: 8.6 s
+  at 20 threads, 1.6 GB; DIALS' capture of it: 5 min 24 s.
 
 ## Timing and memory
 
@@ -526,6 +573,23 @@ One thread is 9% slower than the unthreaded code: grouping and the outlier round
 build their group indices by sorting, which parallelises, where the serial code used
 counting passes. Writing at 72 threads is near the disk's rate.
 
-The real full Helsinki is the check still to run, on PAL with the packet 7 command
-(`nproc=20`, a PAL worker's cores), comparing `compare_scale_full.py` against DIALS
-and the timing against packet 7's 25 min 44 s.
+**The real jobs** (PAL `pal-ui-el7`, 2026-12-10, `5eda3b9`, release, `nproc=20`, the
+packet 7 commands with `nproc=20` added; outputs in
+`scratch/nickd/quicken-scale-threads-{helsinki,ccp}/`). Both outputs are identical, value
+for value, to packet 7's one-thread outputs (`compare_scale_full.py` against them: every
+k, B, error model, flag and fitted column has a zero difference; the files differ only
+in the provenance string and, for Helsinki, packet 7's pre-item-12 vector chunking). So
+the comparison with DIALS is packet 7's: Helsinki k median 1.6e-10, max 1.5e-6, flags
+exact; CcP at the rounding level recorded there.
+
+| Job | packet 7, one thread | `nproc=20` | Peak RSS |
+| --- | ---: | ---: | ---: |
+| Helsinki (72,856 crystals, 118.8M rows) | 25 min 41 s | **4 min 01 s** | 30.1 GB (28.5) |
+| CcP (21,160 crystals, 19.9M rows) | 4 min 11 s | **1 min 11 s** | 5.1 GB (5.0) |
+
+Helsinki's stages at 20 threads (s): load 4.5, prepare 23.1, grouping 25.3, passes 5.5 /
+5.1 / 8.6, outlier rounds 10.0 / 9.1 / 13.0, error fits 21.3 / 18.4, output build 10.5,
+writing 82.5 (packet 7: 1.5, 77.3, 242.4, 151.5 / 154.0 / 170.0, 48.5 / 44.8 / 48.4,
+128.6 / 86.6, 7.1, 379.9). Writing a 29 GB `scaled.refl` to Lustre is now a third of the
+run. The CcP time is from its run inside xia2 (validation doc, "Reduction backends");
+run alongside the Helsinki job it took 2 min 22 s.
