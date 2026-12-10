@@ -1638,6 +1638,32 @@ top 1000 on one 30 000-photon frame; with the fitted φ that the kernel uses, it
 
 ## Packet 9: real-data acceptance on galileo (2026-12-09)
 
+### Summary: extra frames over indexing (2026-12-10)
+
+Of galileo's 25 600 images, indexing finds 3343 hits (2854 integrated by `quicken
+index`), leaving 15 446 weak frames. EMC gives 5169 of them a sharp single-lattice
+orientation, about 1.5× as many frames as indexing found. Conventional integration
+keeps only 1065 of them (+32 %): the rest have too few spots to refine, and those
+1065 raise multiplicity by a third but are about neutral to 2.2 Å. A fixed profile
+integrates all 5169, but EMC's orientations (median 0.30° off) degrade every shell.
+With orientation-only refinement, 3538 extra frames contribute refined data (+106 %),
+improving CC½ below 3.5 Å (0.821 against 0.773) but still diluting the hits beyond.
+So EMC more than doubles the frames that carry data, but turning that into better
+high-resolution data needs orientations good to about 0.1°; the order-400 local
+refinement pilot closes about half that gap. Details in the sections below.
+
+| Frames | Count | Over indexed (3343) | Effect on merged data |
+|---|---|---|---|
+| Indexed hits (baseline) | 3343 (2854 integrated) | | CC½ 0.794, completeness 76.2 % |
+| Weak frames (3–29 spots, or unindexed ≥ 30) | 15 446 | +462 % | not usable without orientations |
+| EMC sharp single-lattice weak frames | 5169 | +155 % | half-map CC½ up in 8 of 10 shells of the 6 Å map |
+| …integrated with full refinement | 1065 | +32 % | multiplicity 9.4 → 12.6; about neutral to 2.2 Å |
+| …integrated with a fixed profile | 5169 (1065 + 4104) | +155 % | every shell worse |
+| …with orientation-only refinement (3+ spots) | 3538 | +106 % | better below 3.5 Å; dilutes the hits beyond |
+
+Spots are assigned within 0.1. The fixed-profile rows use `fixed.mode=fallback`; the
+3538 come from the `always` run.
+
 Frame classes: the 3343 indexed hits, the 6811 blanks (at most 2 spots,
 `~/data/emc_packet9/galileo/blanks.txt`), and the remaining 15 446 frames as "weak"
 (neither: 3–29 spots plus the ≥ 30-spot frames that did not index; the plan's 17 397
