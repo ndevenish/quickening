@@ -1834,10 +1834,12 @@ reflections with I/σ > 3 on the 291 frames in all four sets:
 | B | 10 087 | 4964 |
 
 The local stage recovers about half of the high-resolution signal that the order-100
-orientations lose. For all 15 446 weak frames: about 9 min once to build the samplings,
-then at most 51 × 85 s ≈ 72 min per local iteration if the 85 s scale with the free
-frames (the pilot does not separate that from the 3343 fixed hits' share), so up to
-about 4 h for three iterations beside the 8 h global run. The order-400 sampling takes about
+orientations lose. Of each 85 s local iteration the logged GPU preparation is about
+10 s, and scoring 8500 pairs is negligible; the rest is presumably the passes over
+every frame's 1.2·10⁶ pixels at 4 Å (score, scale and update), fixed hits included:
+about 23 ms per frame (inferred, not timed separately). For all 18 789 frames that is
+about 7 min per local iteration, plus about 9 min once for the samplings and 7 min for
+the map export (half volumes 238 s, a patch index rebuild 192 s). The order-400 sampling takes about
 120 GiB above the 6 Å run's memory, and the 4 Å store for every frame would be about
 3.4× the 6 Å one: it needs packet 11's streaming store or a store of the sharp
 frames only.
