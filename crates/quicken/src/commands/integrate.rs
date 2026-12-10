@@ -118,6 +118,10 @@ fn integrator_params(p: &Params) -> Result<integrator::Params, String> {
         fail_on_bad_index: e.indexing.fail_on_bad_index,
         d_min: p.prediction.d_min,
         prediction_probability: e.prediction.probability,
+        fixed_orientation_min_n: e
+            .fixed
+            .refine_orientation
+            .then_some(e.fixed.min_n_reflections),
     })
 }
 
@@ -472,7 +476,14 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         elapsed
     );
     if fixed.mode != FixedMode::Off {
-        info!("{n_fixed} of the integrated crystals were not refined (fixed profile)");
+        let n_oriented = unrefined
+            .keys()
+            .filter(|&&k| matches!(&by_job[k], Some(Ok(r)) if r.orientation_refined))
+            .count();
+        info!(
+            "{n_fixed} of the integrated crystals have the fixed profile, {n_oriented} of them \
+             with a refined orientation"
+        );
     }
     if written == 0 {
         warn!("No reflections integrated");

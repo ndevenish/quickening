@@ -1774,3 +1774,17 @@ profile's widest σ, so the shoebox sums background beside the spot. Fixed profi
 orientations good to about 0.1° at 3 Å: a finer EMC stage (local refinement to a higher
 order) or an orientation-only refinement that a few spots can support (3 parameters
 against the ellipsoid refinement's cell and Σ).
+
+With orientation-only refinement (`fixed.refine_orientation`, default on; 3+ spots),
+2473 of the 4104 fallback crystals and 3538 of 5169 in `always` get a refined
+orientation. On the 1065 crystals that also refine fully, it halves the distance to
+the full refinement (median 0.30° to 0.15°, 90 % 0.45°).
+
+| d (Å) | ∞–3.48 | 3.48–2.77 | 2.77–2.42 | 2.42–2.19 |
+|---|---|---|---|---|
+| + fallback, orientation refined | 0.821 | 0.716 | 0.477 | 0.239 |
+| + always, orientation refined (Σ from the hits) | 0.800 | 0.735 | 0.485 | 0.234 |
+
+The lowest shell now beats the hits alone (0.773), but from 3.5 Å the weak crystals
+still dilute the hits: 0.15° is not yet the ≈ 0.1° that 3 Å needs, and 1631 fallback
+crystals have fewer than 3 spots.

@@ -73,6 +73,14 @@ profile {
         .help = "quicken: experiments with ellipsoid profiles (e.g. the indexed hits'"
                 "integrated_1.expt); the mean of their covariances is the fixed profile."
                 "Default (fallback only): the mean of the profiles refined in this run."
+      refine_orientation = True
+        .type = bool
+        .help = "quicken: before integrating with the fixed profile, refine the crystal's"
+                "orientation only (three rotations; cell and profile fixed) against its"
+                "indexed spots, if at least min_n_reflections index. Otherwise, or if"
+                "that fails, the input orientation is kept."
+      min_n_reflections = 3
+        .type = int(value_min=2)
     }
     prediction
       .expert_level = 1

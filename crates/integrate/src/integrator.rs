@@ -41,6 +41,9 @@ pub struct Params {
     pub fail_on_bad_index: bool,
     pub d_min: Option<f64>,
     pub prediction_probability: f64,
+    /// For [`integrate_fixed`]: refine the orientation (only) when at least this many
+    /// spots index; `None` never refines.
+    pub fixed_orientation_min_n: Option<usize>,
 }
 
 impl Default for Params {
@@ -60,6 +63,7 @@ impl Default for Params {
             fail_on_bad_index: false,
             d_min: None,
             prediction_probability: FULL_PARTIALITY,
+            fixed_orientation_min_n: None,
         }
     }
 }
@@ -106,6 +110,8 @@ pub struct Integrated {
     pub rows: Vec<Row>,
     /// Pixel RMSDs before and after the last refinement.
     pub rmsd: ([f64; 2], [f64; 2]),
+    /// Whether [`integrate_fixed`] refined the orientation.
+    pub orientation_refined: bool,
 }
 
 impl Integrated {
@@ -218,33 +224,7 @@ pub fn integrate_profiled(
         let (refs, sigma_d) = preprocess(setup, image, &a, &mut init, params)?;
         drop(prep);
         let _refinement = Phase::start(profile.as_deref_mut().map(|p| &mut p.refinement));
-        let mut data = refs
-            .iter()
-            .map(|r| {
-                let (rr, ctot, mobs, sobs) =
-                    refiner::reflection_statistics(setup, r.xyzobs_px, &r.shoebox)?;
-                if ctot.is_nan() || ctot <= 0.0 {
-                    return Err(
-                        "Strong spot found with <= 0 counts! Check spotfinding results".to_string(),
-                    );
-                }
-                if !(sobs[0][0] > 0.0 && sobs[1][1] > 0.0) {
-                    return Err("Strong spot variance <= 0. Check spotfinding results".to_string());
-                }
-                Ok(SpotData {
-                    hkl: r.hkl,
-                    r: rr,
-                    ctot,
-                    mobs,
-                    sobs,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut ctot: Vec<f64> = data.iter().map(|d| d.ctot).collect();
-        refiner::damp_weights(&mut ctot);
-        for (d, c) in data.iter_mut().zip(ctot) {
-            d.ctot = c;
-        }
+        let data = spot_data(setup, &refs)?;
         let m = model.get_or_insert_with(|| Mosaicity::from_sigma_d(params.model, sigma_d));
         m.n_obs = data.len();
         let before = refiner::rmsd_px(setup, &data, &a, &m.sigma()).unwrap_or([0.0; 2]);
@@ -310,6 +290,39 @@ pub fn integrate_fixed(
     params: &Params,
     profile: Option<&mut Profile>,
 ) -> Result<Integrated, String> {
+    if let Some(min_n) = params.fixed_orientation_min_n
+        && let Ok((a1, refs, rmsd)) =
+            refine_orientation(setup, image, a, spots, model, params, min_n)
+    {
+        let matched: Vec<Matched> = refs
+            .iter()
+            .map(|r| {
+                let s2 = add(setup.s0, mat_vec(&a1, r.hkl.map(f64::from)));
+                let px = setup.panels[r.panel]
+                    .ray_px(scale(normalize(s2), norm(setup.s0)))
+                    .unwrap_or([r.xyzcal_px[0], r.xyzcal_px[1]]);
+                Matched {
+                    hkl: r.hkl,
+                    panel: r.panel,
+                    flags: r.flags | flags::USED_IN_REFINEMENT,
+                    xyzcal_px: [px[0], px[1], 0.0],
+                }
+            })
+            .collect();
+        let mut r = predict_and_sum(
+            setup,
+            image,
+            a1,
+            sym,
+            model.clone(),
+            &matched,
+            rmsd,
+            params,
+            profile,
+        )?;
+        r.orientation_refined = true;
+        return Ok(r);
+    }
     let s0_len = norm(setup.s0);
     let matched: Vec<Matched> = spots
         .iter()
@@ -436,6 +449,7 @@ fn predict_and_sum(
         model,
         rows,
         rmsd,
+        orientation_refined: false,
     })
 }
 
@@ -521,14 +535,25 @@ fn preprocess(
             params.min_n_reflections
         ));
     }
-    // Initial integration.
-    let pairs: Vec<(&Shoebox, V3)> = kept.iter().map(|p| (&init[p.i].shoebox, p.s1)).collect();
+    let kept: Vec<(&Strong, V3, V3)> = kept.iter().map(|p| (&init[p.i], p.s1, p.xyzcal)).collect();
+    initial_integration(setup, image, &kept, params)
+}
+
+/// `initial_integrator`: integrate each spot (`(spot, predicted s1, predicted px)`) in a
+/// shoebox from σ_D about its observed position, its strong pixels in the foreground.
+/// Returns the references and σ_D.
+fn initial_integration(
+    setup: &Setup,
+    image: &[&dyn PanelImage],
+    kept: &[(&Strong, V3, V3)],
+    params: &Params,
+) -> Result<(Vec<Reference>, f64), String> {
+    let pairs: Vec<(&Shoebox, V3)> = kept.iter().map(|p| (&p.0.shoebox, p.1)).collect();
     let sigma_d = shoebox::beam_divergence(setup, &pairs)
         .filter(|v| v.is_finite() && *v > 0.0)
         .ok_or("no beam divergence estimate")?;
     let mut refs = Vec::with_capacity(kept.len());
-    for p in &kept {
-        let sp = &init[p.i];
+    for &(sp, _, xyzcal) in kept {
         let panel = &setup.panels[sp.panel];
         let s1_obs = panel.pixel_lab([sp.xyzobs_px[0], sp.xyzobs_px[1]]);
         let bbox = shoebox::bbox_2d(setup, sp.panel, s1_obs, sigma_d * 6.0)?;
@@ -552,11 +577,152 @@ fn preprocess(
             panel: sp.panel,
             flags: fl,
             xyzobs_px: c.px,
-            xyzcal_px: p.xyzcal,
+            xyzcal_px: xyzcal,
             shoebox: sb,
         });
     }
     Ok((refs, sigma_d))
+}
+
+/// The references reduced for refinement, their weights damped.
+fn spot_data(setup: &Setup, refs: &[Reference]) -> Result<Vec<SpotData>, String> {
+    let mut data = refs
+        .iter()
+        .map(|r| {
+            let (rr, ctot, mobs, sobs) =
+                refiner::reflection_statistics(setup, r.xyzobs_px, &r.shoebox)?;
+            if ctot.is_nan() || ctot <= 0.0 {
+                return Err(
+                    "Strong spot found with <= 0 counts! Check spotfinding results".to_string(),
+                );
+            }
+            if !(sobs[0][0] > 0.0 && sobs[1][1] > 0.0) {
+                return Err("Strong spot variance <= 0. Check spotfinding results".to_string());
+            }
+            Ok(SpotData {
+                hkl: r.hkl,
+                r: rr,
+                ctot,
+                mobs,
+                sobs,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut ctot: Vec<f64> = data.iter().map(|d| d.ctot).collect();
+    refiner::damp_weights(&mut ctot);
+    for (d, c) in data.iter_mut().zip(ctot) {
+        d.ctot = c;
+    }
+    Ok(data)
+}
+
+/// The largest rotation (degrees) orientation-only refinement may apply.
+const MAX_ORIENTATION_CHANGE_DEG: f64 = 2.0;
+
+/// Orientation-only refinement for [`integrate_fixed`]: the spots reindexed with `a`
+/// (within 0.3 of an integer, without DIALS' FastMCD and separation cut: an EMC
+/// orientation can be several pixels off), integrated as references, and the three
+/// rotations refined against the fixed `model`; one pass then drops spots beyond
+/// max(`max_separation`, 3× the median residual) and refits. The refined `A`, the
+/// references used, and the RMSDs before and after.
+type Oriented = (M3, Vec<Reference>, ([f64; 2], [f64; 2]));
+
+fn refine_orientation(
+    setup: &Setup,
+    image: &[&dyn PanelImage],
+    a: M3,
+    spots: &[Strong],
+    model: &Mosaicity,
+    params: &Params,
+    min_n: usize,
+) -> Result<Oriented, String> {
+    let s0 = setup.s0;
+    let s0_len = norm(s0);
+    let a_inv = inverse(&a).ok_or("singular crystal")?;
+    let mut selected: Vec<Strong> = Vec::new();
+    for sp in spots {
+        let p = &setup.panels[sp.panel];
+        let s1 = scale(
+            normalize(p.pixel_lab([sp.xyzobs_px[0], sp.xyzobs_px[1]])),
+            s0_len,
+        );
+        let hf = mat_vec(&a_inv, sub(s1, s0));
+        let h = hf.map(|v| (v + 0.5).floor() as i32);
+        let dh = [0, 1, 2].map(|k| f64::from(h[k]) - hf[k]);
+        if h != [0, 0, 0] && norm(dh) < 0.3 {
+            let mut sp = sp.clone();
+            sp.hkl = h;
+            selected.push(sp);
+        }
+    }
+    let solver = Solver {
+        max_iter: params.max_iter,
+        ll_tolerance: params.ll_tolerance,
+    };
+    let fit = |a0: M3, spots: &[Strong]| -> Result<Oriented, String> {
+        if spots.len() < min_n {
+            return Err(format!(
+                "too few spots for orientation refinement: got {}, expected {min_n}",
+                spots.len()
+            ));
+        }
+        let mut kept = Vec::with_capacity(spots.len());
+        for sp in spots {
+            let s2 = add(s0, mat_vec(&a0, sp.hkl.map(f64::from)));
+            let s1 = scale(normalize(s2), s0_len);
+            let px = setup.panels[sp.panel]
+                .ray_px(s1)
+                .ok_or("a prediction misses the detector")?;
+            kept.push((sp, s1, [px[0], px[1], 0.0]));
+        }
+        let (refs, _) = initial_integration(setup, image, &kept, params)?;
+        let data = spot_data(setup, &refs)?;
+        let mut m = model.clone();
+        let sigma = m.sigma();
+        let mut a1 = a0;
+        let before = refiner::rmsd_px(setup, &data, &a1, &sigma).unwrap_or([0.0; 2]);
+        refiner::refine(setup, &data, &mut a1, &[], &mut m, Stage::Crystal, solver)?;
+        let after = refiner::rmsd_px(setup, &data, &a1, &sigma).unwrap_or([0.0; 2]);
+        Ok((a1, refs, (before, after)))
+    };
+    let (mut a1, mut refs, (before, mut after)) = fit(a, &selected)?;
+    // One outlier pass on the refined residuals.
+    let resid: Vec<f64> = refs
+        .iter()
+        .map(|r| {
+            let s2 = add(s0, mat_vec(&a1, r.hkl.map(f64::from)));
+            setup.panels[r.panel]
+                .ray_px(scale(normalize(s2), s0_len))
+                .map_or(f64::INFINITY, |px| {
+                    (r.xyzobs_px[0] - px[0]).hypot(r.xyzobs_px[1] - px[1])
+                })
+        })
+        .collect();
+    let mut sorted = resid.clone();
+    sorted.sort_by(f64::total_cmp);
+    let cut = params.max_separation.max(3.0 * sorted[sorted.len() / 2]);
+    if resid.iter().any(|&d| d > cut) {
+        let inliers: Vec<Strong> = selected
+            .iter()
+            .zip(&resid)
+            .filter(|&(_, &d)| d <= cut)
+            .map(|(sp, _)| sp.clone())
+            .collect();
+        let (a2, refs2, (_, after2)) = fit(a, &inliers)?;
+        (a1, refs, after) = (a2, refs2, after2);
+    }
+    // The rotation applied (the cell is fixed, so A₁ = R·A).
+    let r = quicken_index::linalg::mat_mul(&a1, &a_inv);
+    let angle = ((r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0)
+        .clamp(-1.0, 1.0)
+        .acos();
+    if angle.to_degrees() > MAX_ORIENTATION_CHANGE_DEG {
+        return Err(format!(
+            "orientation refinement turned the crystal by {:.2}°",
+            angle.to_degrees()
+        ));
+    }
+    Ok((a1, refs, (before, after)))
 }
 
 /// DIALS `IndexGenerator`: every `h` with `d ≥ d_min`, not systematically absent, in
@@ -762,5 +928,128 @@ mod tests {
         assert!(k > 0);
         // Normal integration refuses one strong spot.
         assert!(integrate(&setup, &[&image], a, &sym, &[], &params).is_err());
+    }
+
+    /// The misorientation (degrees) between two crystals with the same cell.
+    fn misorientation(a: &M3, b: &M3) -> f64 {
+        let r = quicken_index::linalg::mat_mul(a, &inverse(b).unwrap());
+        ((r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees()
+    }
+
+    #[test]
+    fn fixed_profile_refines_orientation_from_few_spots() {
+        let (setup, truth) = setup();
+        let model = Mosaicity::from_sigma(
+            Kind::Simple6,
+            &[[2e-6, 0.0, 0.0], [0.0, 2e-6, 0.0], [0.0, 0.0, 1e-6]],
+            20,
+        )
+        .unwrap();
+        let sym = Symmetry {
+            group: SpaceGroup::from_name("P1").unwrap(),
+            metric_basis: Vec::new(),
+        };
+        let hkls = index_generator(&truth, &sym.group, setup.max_resolution());
+        let predicted = model::predict(&setup, &truth, &model.sigma(), &hkls, FULL_PARTIALITY);
+        // Each true spot split bilinearly over 2×2 pixels, so its centroid is exact.
+        let n = 256;
+        let mut data = vec![1.0f32; n * n];
+        let mut spots = Vec::new();
+        for p in predicted.iter().filter(|p| {
+            let [x, y, _] = p.xyzcal_px;
+            (20.0..236.0).contains(&x) && (20.0..236.0).contains(&y)
+        }) {
+            let [x, y, _] = p.xyzcal_px;
+            let (x0, y0) = ((x - 0.5).floor(), (y - 0.5).floor());
+            let (fx, fy) = (x - 0.5 - x0, y - 0.5 - y0);
+            let mut sb = crate::shoebox::allocate(
+                0,
+                [x0 as i32, x0 as i32 + 2, y0 as i32, y0 as i32 + 2, 0, 1],
+            );
+            for (k, (dx, dy, w)) in [
+                (0, 0, (1.0 - fx) * (1.0 - fy)),
+                (1, 0, fx * (1.0 - fy)),
+                (0, 1, (1.0 - fx) * fy),
+                (1, 1, fx * fy),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let c = (400.0 * w) as f32;
+                data[(y0 as usize + dy) * n + x0 as usize + dx] += c;
+                sb.data[k] = c + 1.0;
+                sb.mask[k] = crate::shoebox::VALID | crate::shoebox::FOREGROUND;
+            }
+            spots.push(Strong {
+                panel: 0,
+                xyzobs_px: [x, y, 0.5],
+                hkl: p.hkl,
+                flags: flags::STRONG | flags::INDEXED,
+                shoebox: sb,
+            });
+        }
+        spots.truncate(6);
+        assert_eq!(spots.len(), 6);
+        let image = VecImage {
+            width: n,
+            height: n,
+            data,
+            valid: vec![true; n * n],
+        };
+        // Start 1° off about the beam, which moves spots across the detector. (Turns
+        // across the beam mostly move RLPs off the Ewald sphere, which a few stills
+        // spots constrain only through the sphere term.)
+        let off = quicken_index::linalg::mat_mul(
+            &quicken_index::linalg::axis_angle([0.0, 0.0, 1.0], 1f64.to_radians()),
+            &truth,
+        );
+        assert!((misorientation(&off, &truth) - 1.0).abs() < 1e-9);
+        let mut params = Params {
+            background: BackgroundModel::Simple,
+            fixed_orientation_min_n: Some(3),
+            ..Params::default()
+        };
+        let r =
+            integrate_fixed(&setup, &[&image], off, &sym, &spots, &model, &params, None).unwrap();
+        assert!(r.orientation_refined);
+        let left = misorientation(&r.a, &truth);
+        let (before, after) = r.rmsd;
+        assert!(before[0].hypot(before[1]) > 1.0, "{before:?}");
+        // Not zero: with six stills spots the sphere term trades position against
+        // each RLP's distance from the Ewald sphere.
+        assert!(after[0].hypot(after[1]) < 0.25, "{after:?}");
+        // The same optimum as from the truth: six stills spots constrain the turns
+        // across the beam only weakly, so that optimum is not the truth itself.
+        let from_truth = integrate_fixed(
+            &setup,
+            &[&image],
+            truth,
+            &sym,
+            &spots,
+            &model,
+            &params,
+            None,
+        )
+        .unwrap();
+        let apart = misorientation(&r.a, &from_truth.a);
+        assert!(
+            apart < 0.01,
+            "{apart}° between the two optima ({left}° from the truth)"
+        );
+        let used = r
+            .rows
+            .iter()
+            .filter(|row| row.flags & flags::USED_IN_REFINEMENT != 0)
+            .count();
+        assert!(used >= 3, "{used}");
+        // Too few spots: the input orientation is kept.
+        params.fixed_orientation_min_n = Some(7);
+        let r =
+            integrate_fixed(&setup, &[&image], off, &sym, &spots, &model, &params, None).unwrap();
+        assert!(!r.orientation_refined);
+        assert_eq!(r.a, off);
     }
 }

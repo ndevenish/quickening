@@ -64,6 +64,8 @@ pub struct Ellipsoid {
 pub struct Fixed {
     pub mode: FixedMode,
     pub profile: Option<std::path::PathBuf>,
+    pub refine_orientation: bool,
+    pub min_n_reflections: usize,
 }
 
 /// When crystals are integrated without refinement.

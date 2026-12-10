@@ -63,7 +63,15 @@ The PHIL is `dials.ssx_integrate`'s, for what quicken implements:
   profiles, such as the indexed hits' `integrated_1.expt`; required by `always`), or,
   in `fallback` without it, of the profiles refined in the same run. Its `n_obs`, which
   sets the partiality variance, is the median of theirs. Unrefined crystals carry no
-  `used_in_refinement` flags, and their profile JSON is the fixed one. This is for
+  `used_in_refinement` flags, and their profile JSON is the fixed one. With
+  `fixed.refine_orientation` (default) a fixed crystal with at least
+  `fixed.min_n_reflections` (3) indexed spots first has its orientation refined:
+  the spots re-indexed within 0.3, integrated as DIALS' initial integration does,
+  and the three rotations fitted by the same likelihood with Σ and the cell fixed
+  (no FastMCD or 2 px cut, which an EMC orientation several pixels off would fail;
+  one pass drops spots beyond max(2 px, 3× the median residual) and refits). If that
+  fails or turns the crystal by more than 2°, the input orientation is kept; the
+  spots used carry `used_in_refinement`. This is for
   EMC-oriented stills too weak to refine; it is only as good as the input orientation
   ([EMC parity, packet 9](quicken-emc-parity.md#fixed-profile-integration-of-the-weak-crystals)).
 
