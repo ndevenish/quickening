@@ -20,8 +20,16 @@
 //! Parameter order is `[k₀, B₀, k₁, B₁, …]` in dataset order; `nproc` (8 in the
 //! parity fixtures) is the DIALS `scaling_options.nproc` block count.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rayon::prelude::*;
+
 use super::groups::{self, Groups, NO_GROUP};
 use super::{Observation, Prepared, SourceRow};
+
+/// Rows per parallel work item in [`KbObjective::evaluate`]. The chunking
+/// never changes a result: every sum keeps the serial order.
+const ROW_CHUNK: usize = 1 << 14;
 
 /// The joint KB objective over the prepared observations.
 #[derive(Debug)]
@@ -64,8 +72,15 @@ pub struct KbObjective {
     /// (ascending) order.
     group_offsets: Vec<u32>,
     group_rows: Vec<u32>,
+    /// The rows of dataset `j` in block `b` are
+    /// `chunk_starts[b·n_datasets + j]..chunk_starts[b·n_datasets + j + 1]`.
+    chunk_starts: Vec<u32>,
     /// Per-group state, set by [`KbObjective::evaluate`].
     group_ih: Vec<f64>,
+    /// Scratch for [`KbObjective::evaluate`]: `∂g/∂k` and the objective term
+    /// of each row.
+    dgdk: Vec<f64>,
+    terms: Vec<f64>,
 }
 
 impl KbObjective {
@@ -95,9 +110,11 @@ impl KbObjective {
         }
         let observation =
             |j: usize, flat: u32| &prepared.datasets[j].observations[flat as usize - starts[j]];
+        let n_datasets = prepared.datasets.len();
         // Each dataset's fit rows in stable ASU order: the fit subset of its
         // group-sorted suitable rows (fit rows are suitable).
-        let per_dataset: Vec<Vec<u32>> = (0..prepared.datasets.len())
+        let per_dataset: Vec<Vec<u32>> = (0..n_datasets)
+            .into_par_iter()
             .map(|j| {
                 groups
                     .dataset_sorted(j)
@@ -108,15 +125,21 @@ impl KbObjective {
             })
             .collect();
         // The fit groups, renumbered in id (ASU) order.
-        let mut used = vec![false; groups.group_asu.len()];
-        for &flat in per_dataset.iter().flatten() {
-            used[groups.obs_group[flat as usize] as usize] = true;
-        }
+        let used: Vec<AtomicBool> = (0..groups.group_asu.len())
+            .map(|_| AtomicBool::new(false))
+            .collect();
+        per_dataset.par_iter().for_each(|rows| {
+            for &flat in rows {
+                used[groups.obs_group[flat as usize] as usize].store(true, Ordering::Relaxed);
+            }
+        });
         let mut fit_group = vec![NO_GROUP; used.len()];
         let mut group_asu = Vec::new();
-        for (g, _) in used.iter().enumerate().filter(|(_, u)| **u) {
-            fit_group[g] = group_asu.len() as u32;
-            group_asu.push(groups.group_asu[g]);
+        for (g, u) in used.iter().enumerate() {
+            if u.load(Ordering::Relaxed) {
+                fit_group[g] = group_asu.len() as u32;
+                group_asu.push(groups.group_asu[g]);
+            }
         }
         let n_unique = group_asu.len();
         if n_unique == 0 {
@@ -131,63 +154,88 @@ impl KbObjective {
         let bounds: Vec<usize> = (0..=n_blocks)
             .map(|i| (i as u64 * n_unique as u64 / n_blocks as u64) as usize)
             .collect();
-        // `chunks[b][j]` is dataset `j`'s rows (flat indices) in block `b`.
-        let mut chunks: Vec<Vec<&[u32]>> = vec![vec![&[][..]; prepared.datasets.len()]; n_blocks];
-        for (j, rows) in per_dataset.iter().enumerate() {
-            let mut lo = 0;
-            for (b, chunk) in chunks.iter_mut().enumerate() {
-                let end = bounds[b + 1] as u32;
-                let hi = lo + rows[lo..].partition_point(|&flat| fit_group_of(flat) < end);
-                chunk[j] = &rows[lo..hi];
-                lo = hi;
-            }
-        }
-        // Assemble the rows block-major, then in dataset order.
-        let mut source = Vec::new();
-        let mut asu_rows = Vec::new();
-        let mut intensity = Vec::new();
-        let mut weight = Vec::new();
-        let mut d2 = Vec::new();
-        let mut dataset_of = Vec::new();
-        let mut group_of = Vec::new();
-        let mut variance_rows = Vec::new();
-        let mut nper = vec![0u32; n_unique];
-        for blocks in &chunks {
-            for (j, rows) in blocks.iter().enumerate() {
-                for &flat in rows.iter() {
-                    let obs: &Observation = observation(j, flat);
-                    let c = fit_group_of(flat);
-                    let a = group_asu[c as usize];
-                    nper[c as usize] += 1;
-                    // DIALS error model: (a²)·(variance + (b·I)²) with a = 1, b = 0.02.
-                    let sigmaprimesq =
-                        1.0 * (obs.variance + (0.02 * obs.intensity) * (0.02 * obs.intensity));
-                    source.push(obs.source);
-                    asu_rows.push(a);
-                    intensity.push(obs.intensity);
-                    variance_rows.push(obs.variance);
-                    weight.push(1.0 / sigmaprimesq);
-                    d2.push(obs.d * obs.d);
-                    dataset_of.push(j as u32);
-                    group_of.push(c);
+        // `splits[j][b]..splits[j][b + 1]` is dataset `j`'s part of block `b`
+        // (positions in `per_dataset[j]`).
+        let splits: Vec<Vec<usize>> = per_dataset
+            .par_iter()
+            .map(|rows| {
+                let mut split = vec![0; n_blocks + 1];
+                let mut lo = 0;
+                for b in 0..n_blocks {
+                    let end = bounds[b + 1] as u32;
+                    lo += rows[lo..].partition_point(|&flat| fit_group_of(flat) < end);
+                    split[b + 1] = lo;
                 }
+                split
+            })
+            .collect();
+        // The rows are block-major, then in dataset order.
+        let mut chunk_starts = Vec::with_capacity(n_blocks * n_datasets + 1);
+        chunk_starts.push(0u32);
+        for b in 0..n_blocks {
+            for split in &splits {
+                let last = *chunk_starts.last().unwrap();
+                chunk_starts.push(last + (split[b + 1] - split[b]) as u32);
             }
         }
-        let n_rows = source.len();
-        let mut group_offsets = vec![0u32; n_unique + 1];
-        for (i, &n) in nper.iter().enumerate() {
-            group_offsets[i + 1] = group_offsets[i] + n;
-        }
-        let mut next = group_offsets[..n_unique].to_vec();
-        let mut group_rows = vec![0u32; n_rows];
-        for (r, &c) in group_of.iter().enumerate() {
-            group_rows[next[c as usize] as usize] = r as u32;
-            next[c as usize] += 1;
-        }
+        // (flat, dataset) of each row, in row order.
+        let rows: Vec<(u32, u32)> = (0..n_blocks * n_datasets)
+            .into_par_iter()
+            .flat_map_iter(|bj| {
+                let (b, j) = (bj / n_datasets, bj % n_datasets);
+                per_dataset[j][splits[j][b]..splits[j][b + 1]]
+                    .iter()
+                    .map(move |&flat| (flat, j as u32))
+            })
+            .collect();
+        drop(per_dataset);
+        let n_rows = rows.len();
+        let obs_of = |&(flat, j): &(u32, u32)| -> &Observation { observation(j as usize, flat) };
+        let source: Vec<SourceRow> = rows.par_iter().map(|r| obs_of(r).source).collect();
+        let group_of: Vec<u32> = rows.par_iter().map(|&(f, _)| fit_group_of(f)).collect();
+        let asu_rows: Vec<[i32; 3]> = group_of
+            .par_iter()
+            .map(|&c| group_asu[c as usize])
+            .collect();
+        let intensity: Vec<f64> = rows.par_iter().map(|r| obs_of(r).intensity).collect();
+        let variance_rows: Vec<f64> = rows.par_iter().map(|r| obs_of(r).variance).collect();
+        // DIALS error model: (a²)·(variance + (b·I)²) with a = 1, b = 0.02.
+        let weight: Vec<f64> = rows
+            .par_iter()
+            .map(|r| {
+                let obs = obs_of(r);
+                let sigmaprimesq =
+                    1.0 * (obs.variance + (0.02 * obs.intensity) * (0.02 * obs.intensity));
+                1.0 / sigmaprimesq
+            })
+            .collect();
+        let d2: Vec<f64> = rows
+            .par_iter()
+            .map(|r| {
+                let d = obs_of(r).d;
+                d * d
+            })
+            .collect();
+        let dataset_of: Vec<u32> = rows.par_iter().map(|&(_, j)| j).collect();
+        drop(rows);
+        // Group CSR: the rows sorted by (group, row). The keys are distinct, so
+        // the parallel sort gives one order.
+        let mut keys: Vec<u64> = group_of
+            .par_iter()
+            .enumerate()
+            .map(|(r, &c)| ((c as u64) << 32) | r as u64)
+            .collect();
+        keys.par_sort_unstable();
+        let group_offsets: Vec<u32> = (0..=n_unique)
+            .into_par_iter()
+            .map(|c| keys.partition_point(|&k| ((k >> 32) as usize) < c) as u32)
+            .collect();
+        let group_rows: Vec<u32> = keys.par_iter().map(|&k| k as u32).collect();
+        drop(keys);
         Ok(Self {
             n_rows,
             n_blocks,
-            n_datasets: prepared.datasets.len(),
+            n_datasets,
             source,
             asu: asu_rows,
             intensity,
@@ -204,10 +252,12 @@ impl KbObjective {
             group: group_of,
             group_offsets,
             group_rows,
+            chunk_starts,
             group_ih: vec![0.0; n_unique],
+            dgdk: vec![0.0; n_rows],
+            terms: vec![0.0; n_rows],
         })
     }
-
     /// The fit rows of group `c`, in ascending row order.
     pub fn group_members(&self, c: usize) -> &[u32] {
         &self.group_rows[self.group_offsets[c] as usize..self.group_offsets[c + 1] as usize]
@@ -219,100 +269,185 @@ impl KbObjective {
     /// `[1.0, 0.02]`).
     pub fn set_error_model(&mut self, a: f64, b: f64) {
         let a_sq = a * a;
-        for r in 0..self.n_rows {
-            let i = self.intensity[r];
-            let sigmaprimesq = a_sq * (self.variance[r] + (b * i) * (b * i));
-            self.weight[r] = 1.0 / sigmaprimesq;
-        }
+        self.weight
+            .par_iter_mut()
+            .zip(self.intensity.par_iter().zip(&self.variance))
+            .for_each(|(w, (&i, &v))| {
+                let sigmaprimesq = a_sq * (v + (b * i) * (b * i));
+                *w = 1.0 / sigmaprimesq;
+            });
+    }
+
+    /// Set inverse-variance weights, `1 / variance`.
+    pub fn set_inverse_variance(&mut self) {
+        self.weight
+            .par_iter_mut()
+            .zip(self.variance.par_iter())
+            .for_each(|(w, &v)| *w = 1.0 / v);
+    }
+
+    /// Dataset `j`'s rows, in row order, as one range per block.
+    fn dataset_ranges(&self, j: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        (0..self.n_blocks).map(move |b| {
+            let i = b * self.n_datasets + j;
+            self.chunk_starts[i] as usize..self.chunk_starts[i + 1] as usize
+        })
     }
 
     /// Evaluate the objective and its analytic gradient at the parameter
     /// vector `[k₀, B₀, k₁, B₁, …]`.
+    ///
+    /// The work runs in parallel over rows, groups and datasets, and every sum
+    /// keeps the order of the serial definition (DIALS' C++ loops), so the
+    /// result does not depend on the thread count: `f` and each row term in row
+    /// order, each group sum in member order, and each dataset's gradient its
+    /// rows' first terms in row order, then the `∂Ih/∂p` terms group by group.
     pub fn evaluate(&mut self, x: &[f64]) -> (f64, Vec<f64>) {
         assert_eq!(
             x.len(),
             2 * self.n_datasets,
             "expected one k and B per dataset"
         );
-        let n_rows = self.n_rows;
         // g and ∂g/∂k per row.
-        let mut s = vec![0.0f64; n_rows];
-        for r in 0..n_rows {
-            let j = self.dataset[r] as usize;
-            let decay = x[2 * j + 1] / (2.0 * self.d2[r]);
-            let sd = decay.exp();
-            s[r] = sd;
-            self.g[r] = x[2 * j] * sd;
+        let mut s = std::mem::take(&mut self.dgdk);
+        {
+            let (dataset, d2) = (&self.dataset, &self.d2);
+            s.par_chunks_mut(ROW_CHUNK)
+                .zip(self.g.par_chunks_mut(ROW_CHUNK))
+                .enumerate()
+                .for_each(|(chunk, (s, g))| {
+                    let start = chunk * ROW_CHUNK;
+                    for (i, (s, g)) in s.iter_mut().zip(g.iter_mut()).enumerate() {
+                        let r = start + i;
+                        let j = dataset[r] as usize;
+                        let decay = x[2 * j + 1] / (2.0 * d2[r]);
+                        let sd = decay.exp();
+                        *s = sd;
+                        *g = x[2 * j] * sd;
+                    }
+                });
         }
         // Weighted group intensities.
-        for c in 0..self.group_asu.len() {
-            let (mut sum_gi, mut sum_gsq) = (0.0f64, 0.0f64);
-            for &r in self.group_members(c) {
-                let r = r as usize;
-                let gr = self.g[r];
-                sum_gsq += gr * gr * self.weight[r];
-                sum_gi += gr * self.intensity[r] * self.weight[r];
-            }
+        let sums: Vec<(f64, f64)> = (0..self.group_asu.len())
+            .into_par_iter()
+            .map(|c| {
+                let (mut sum_gi, mut sum_gsq) = (0.0f64, 0.0f64);
+                for &r in self.group_members(c) {
+                    let r = r as usize;
+                    let gr = self.g[r];
+                    sum_gsq += gr * gr * self.weight[r];
+                    sum_gi += gr * self.intensity[r] * self.weight[r];
+                }
+                (sum_gi, sum_gsq)
+            })
+            .collect();
+        for (c, &(sum_gi, sum_gsq)) in sums.iter().enumerate() {
             self.group_sum_gsq[c] = sum_gsq;
             self.group_sum_gi[c] = sum_gi;
             self.group_ih[c] = sum_gi / sum_gsq;
         }
-        // Objective, first gradient term and the per-group prefactor sums.
+        drop(sums);
+        // Per-row Ih, residual and objective term.
+        {
+            let (group, group_ih, g, intensity, weight) = (
+                &self.group,
+                &self.group_ih,
+                &self.g,
+                &self.intensity,
+                &self.weight,
+            );
+            self.ih
+                .par_chunks_mut(ROW_CHUNK)
+                .zip(self.residual.par_chunks_mut(ROW_CHUNK))
+                .zip(self.terms.par_chunks_mut(ROW_CHUNK))
+                .enumerate()
+                .for_each(|(chunk, ((ih, residual), terms))| {
+                    let start = chunk * ROW_CHUNK;
+                    for (i, ((ih, residual), term)) in ih
+                        .iter_mut()
+                        .zip(residual.iter_mut())
+                        .zip(terms.iter_mut())
+                        .enumerate()
+                    {
+                        let r = start + i;
+                        let ihc = group_ih[group[r] as usize];
+                        let resid = intensity[r] - ihc * g[r];
+                        *ih = ihc;
+                        *residual = resid;
+                        *term = (resid * resid) * weight[r];
+                    }
+                });
+        }
+        // The objective, summed in row order.
         let mut f = 0.0f64;
-        let mut grad = vec![0.0f64; 2 * self.n_datasets];
-        let mut group_pref = vec![0.0f64; self.group_asu.len()];
-        for r in 0..n_rows {
-            let j = self.dataset[r] as usize;
-            let c = self.group[r] as usize;
-            let ihc = self.group_ih[c];
-            let gr = self.g[r];
-            let resid = self.intensity[r] - ihc * gr;
-            self.ih[r] = ihc;
-            self.residual[r] = resid;
-            f += (resid * resid) * self.weight[r];
-            let pref = -2.0 * self.weight[r] * resid;
-            let k = x[2 * j];
-            let dgdk = s[r];
-            let dgdb = (s[r] / (2.0 * self.d2[r])) * k;
-            grad[2 * j] += pref * ihc * dgdk;
-            grad[2 * j + 1] += pref * ihc * dgdb;
-            group_pref[c] += pref * gr;
+        for &t in &self.terms {
+            f += t;
         }
-        // The dIh/∂p term, accumulated per group as DIALS' C++ does:
-        // d_ih_by_dpi[c][p] = Σ_{r∈c} (dIh_r · ∂g_r/∂p) / sumgsq_c, in row
-        // order, then grad[p] += (Σ_{r∈c} pref_r · g_r) · d_ih_by_dpi[c][p] in
-        // group order.
-        let n_params = 2 * self.n_datasets;
-        let mut d_ih_by_dpi = vec![0.0f64; n_params];
-        let mut mark = vec![u32::MAX; n_params];
-        let mut touched: Vec<usize> = Vec::new();
-        for (c, &sumgsq) in self.group_sum_gsq.iter().enumerate() {
-            touched.clear();
-            for &r in self.group_members(c) {
-                let r = r as usize;
-                let j = self.dataset[r] as usize;
-                let (p1, p2) = (2 * j, 2 * j + 1);
-                let dih = (self.intensity[r] - self.group_ih[c] * 2.0 * self.g[r]) * self.weight[r];
-                if mark[p1] != c as u32 {
-                    mark[p1] = c as u32;
-                    touched.push(p1);
+        // Σ pref·g per group, in member order (pref = −2·w·residual).
+        let group_pref: Vec<f64> = (0..self.group_asu.len())
+            .into_par_iter()
+            .map(|c| {
+                let mut sum = 0.0f64;
+                for &r in self.group_members(c) {
+                    let r = r as usize;
+                    let pref = -2.0 * self.weight[r] * self.residual[r];
+                    sum += pref * self.g[r];
                 }
-                if mark[p2] != c as u32 {
-                    mark[p2] = c as u32;
-                    touched.push(p2);
+                sum
+            })
+            .collect();
+        // The gradient, one dataset at a time. DIALS' C++ adds the first term
+        // row by row, then the dIh/∂p term per group: d_ih_by_dpi[c][p] =
+        // Σ_{r∈c} (dIh_r · ∂g_r/∂p) / sumgsq_c in member order, and
+        // grad[p] += (Σ_{r∈c} pref_r · g_r) · d_ih_by_dpi[c][p] in group order.
+        // A dataset's rows in row order are sorted by group, ties in row
+        // order, so its rows of one group are one run.
+        let grad_pairs: Vec<[f64; 2]> = (0..self.n_datasets)
+            .into_par_iter()
+            .map(|j| {
+                let k = x[2 * j];
+                let (mut gk, mut gb) = (0.0f64, 0.0f64);
+                for range in self.dataset_ranges(j) {
+                    for r in range {
+                        let ihc = self.ih[r];
+                        let pref = -2.0 * self.weight[r] * self.residual[r];
+                        let dgdk = s[r];
+                        let dgdb = (s[r] / (2.0 * self.d2[r])) * k;
+                        gk += pref * ihc * dgdk;
+                        gb += pref * ihc * dgdb;
+                    }
                 }
-                d_ih_by_dpi[p1] += (dih * s[r]) / sumgsq;
-                d_ih_by_dpi[p2] += (dih * ((s[r] / (2.0 * self.d2[r])) * x[2 * j])) / sumgsq;
-            }
-            for &p in &touched {
-                grad[p] += group_pref[c] * d_ih_by_dpi[p];
-                d_ih_by_dpi[p] = 0.0;
-            }
-        }
+                let mut run: Option<(usize, f64, f64)> = None;
+                for range in self.dataset_ranges(j) {
+                    for r in range {
+                        let c = self.group[r] as usize;
+                        if let Some((prev, dk, db)) = run
+                            && prev != c
+                        {
+                            gk += group_pref[prev] * dk;
+                            gb += group_pref[prev] * db;
+                            run = None;
+                        }
+                        let sumgsq = self.group_sum_gsq[c];
+                        let dih = (self.intensity[r] - self.group_ih[c] * 2.0 * self.g[r])
+                            * self.weight[r];
+                        let (_, dk, db) = run.get_or_insert((c, 0.0, 0.0));
+                        *dk += (dih * s[r]) / sumgsq;
+                        *db += (dih * ((s[r] / (2.0 * self.d2[r])) * x[2 * j])) / sumgsq;
+                    }
+                }
+                if let Some((prev, dk, db)) = run {
+                    gk += group_pref[prev] * dk;
+                    gb += group_pref[prev] * db;
+                }
+                [gk, gb]
+            })
+            .collect();
+        self.dgdk = s;
+        let grad = grad_pairs.into_iter().flatten().collect();
         (f, grad)
     }
 }
-
 /// One crystal's KB objective against fixed reference intensities: DIALS'
 /// `ScalingTargetFixedIH` on a `TargetScaler` Ih table. The residual is
 /// `I − g·Ih` with `Ih` the reference's, so the gradient has no `∂Ih/∂p` term:

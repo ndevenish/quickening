@@ -21,6 +21,7 @@
 //! interpolation happens in sqrt(q) space with centres `a+(b-a)/2`.
 
 use quicken_index::scale_asu::Asu;
+use rayon::prelude::*;
 
 /// The E² (emax) rejection: per-row normalised intensities and the outlier mask.
 ///
@@ -48,10 +49,10 @@ pub fn quasi_normalised(
     let r_metr = averaged_cell(unit_cell, smx)?;
 
     let n = indices.len();
-    let work: Vec<f64> = intensities.iter().map(|&v| v.max(0.0)).collect();
+    let work: Vec<f64> = intensities.par_iter().map(|&v| v.max(0.0)).collect();
 
     // d_star_sq of the (averaged) cell, in cctbx's exact order.
-    let qs: Vec<f64> = indices.iter().map(|h| d_star_sq(h, &r_metr)).collect();
+    let qs: Vec<f64> = indices.par_iter().map(|h| d_star_sq(h, &r_metr)).collect();
 
     // flex.min / flex.max (sequential).
     let mut q_min = qs[0];
@@ -111,10 +112,13 @@ pub fn quasi_normalised(
     }
 
     // Bin indices over the set's own d_star_sq (ASU indices, averaged cell).
-    let bins: Vec<usize> = qs.iter().map(|&q| get_i_bin(q, &limits)).collect();
+    let bins: Vec<usize> = qs.par_iter().map(|&q| get_i_bin(q, &limits)).collect();
 
     // Epsilons over the representative smx_ table (row-vector convention).
-    let eps: Vec<i32> = indices.iter().map(|h| epsilon(h, smx, centric)).collect();
+    let eps: Vec<i32> = indices
+        .par_iter()
+        .map(|h| epsilon(h, smx, centric))
+        .collect();
 
     // Per-bin mean of work/eps over range_used = 1..=n_bins_used.
     let mut per_bin = vec![0.0; n_bins_used];
@@ -143,32 +147,33 @@ pub fn quasi_normalised(
     }
 
     // Interpolate (bins.h:193) and return the original intensities / N.
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let i_bin = bins[i];
-        if i_bin == 0 || i_bin >= n_lim {
-            return Err("Miller index outside binned range.".into());
-        }
-        let x = qs[i].sqrt();
-        let c = centers[i_bin - 1];
-        let mut l_bin = if x < c {
-            i_bin.saturating_sub(1).max(1)
-        } else {
-            i_bin
-        };
-        let s_bin = (l_bin + 1).min(n_lim - 1);
-        l_bin = s_bin - 1;
-        if l_bin == 0 {
-            return Err("Miller index outside binned range.".into());
-        }
-        let (x1, x2) = (centers[l_bin - 1], centers[s_bin - 1]);
-        let (y1, y2) = (means[l_bin - 1], means[s_bin - 1]);
-        let dx = x2 - x1;
-        let dy = y2 - y1;
-        let n_factor = y1 + dy * (x - x1) / dx;
-        out.push(intensities[i] / n_factor);
-    }
-    Ok(out)
+    (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let i_bin = bins[i];
+            if i_bin == 0 || i_bin >= n_lim {
+                return Err("Miller index outside binned range.".to_string());
+            }
+            let x = qs[i].sqrt();
+            let c = centers[i_bin - 1];
+            let mut l_bin = if x < c {
+                i_bin.saturating_sub(1).max(1)
+            } else {
+                i_bin
+            };
+            let s_bin = (l_bin + 1).min(n_lim - 1);
+            l_bin = s_bin - 1;
+            if l_bin == 0 {
+                return Err("Miller index outside binned range.".to_string());
+            }
+            let (x1, x2) = (centers[l_bin - 1], centers[s_bin - 1]);
+            let (y1, y2) = (means[l_bin - 1], means[s_bin - 1]);
+            let dx = x2 - x1;
+            let dy = y2 - y1;
+            let n_factor = y1 + dy * (x - x1) / dx;
+            Ok(intensities[i] / n_factor)
+        })
+        .collect()
 }
 
 /// DIALS `determine_Esq_outlier_index_arrays` (outlier_rejection.py:80):
@@ -183,7 +188,7 @@ pub fn e2_outliers(
 ) -> Result<Vec<bool>, String> {
     let normalised = quasi_normalised(indices, intensities, unit_cell, asu_space_group)?;
     let threshold = emax * emax;
-    Ok(normalised.iter().map(|&v| v > threshold).collect())
+    Ok(normalised.par_iter().map(|&v| v > threshold).collect())
 }
 
 /// The exact `uctbx::d_star_sq` polynomial (uctbx.h:792-803) over the
@@ -386,28 +391,25 @@ fn get_i_bin(q: f64, limits: &[f64]) -> usize {
 /// Members of each group are emitted in ascending row order, matching the
 /// order DIALS accumulates group sums.
 pub fn build_row_csr(group_of: &[u32]) -> (Vec<u32>, Vec<u32>) {
-    let n = group_of.len();
     let n_groups = group_of
-        .iter()
+        .par_iter()
         .copied()
         .max()
         .map(|g| g as usize + 1)
         .unwrap_or(0);
-    let mut counts = vec![0u32; n_groups];
-    for &g in group_of {
-        counts[g as usize] += 1;
-    }
-    let mut offsets = vec![0u32; n_groups + 1];
-    for (g, &c) in counts.iter().enumerate() {
-        offsets[g + 1] = offsets[g] + c;
-    }
-    let mut next = offsets[..n_groups].to_vec();
-    let mut members = vec![0u32; n];
-    for (r, &g) in group_of.iter().enumerate() {
-        let g = g as usize;
-        members[next[g] as usize] = r as u32;
-        next[g] += 1;
-    }
+    // Sort the rows by (group, row): the keys are distinct, so the parallel
+    // sort gives one order.
+    let mut keys: Vec<u64> = group_of
+        .par_iter()
+        .enumerate()
+        .map(|(r, &g)| ((g as u64) << 32) | r as u64)
+        .collect();
+    keys.par_sort_unstable();
+    let offsets = (0..=n_groups)
+        .into_par_iter()
+        .map(|g| keys.partition_point(|&k| ((k >> 32) as usize) < g) as u32)
+        .collect();
+    let members = keys.into_par_iter().map(|k| k as u32).collect();
     (offsets, members)
 }
 
@@ -417,26 +419,65 @@ pub fn build_row_csr(group_of: &[u32]) -> (Vec<u32>, Vec<u32>) {
 /// the mean of the two central values, for an odd size the central value.
 /// Comparisons are strict (`>`).
 pub fn limit_outlier_weights(weights: &[f64], offsets: &[u32], members: &[u32]) -> Vec<f64> {
-    let mut w = weights.to_vec();
     let n_groups = offsets.len().saturating_sub(1);
-    for g in 0..n_groups {
-        let slice = &members[offsets[g] as usize..offsets[g + 1] as usize];
-        let mut member_w: Vec<f64> = slice.iter().map(|&m| w[m as usize]).collect();
-        member_w.sort_by(|a, b| a.total_cmp(b));
-        let n = member_w.len();
-        let median = if n % 2 == 1 {
-            member_w[n / 2]
-        } else {
-            (member_w[n / 2 - 1] + member_w[n / 2]) / 2.0
-        };
-        let ceil = 10.0 * median;
-        for &m in slice {
-            if w[m as usize] > ceil {
-                w[m as usize] = ceil;
+    // Each group's ceiling, from its pre-clamp weights (groups are disjoint).
+    let ceilings: Vec<f64> = (0..n_groups)
+        .into_par_iter()
+        .map(|g| {
+            let slice = &members[offsets[g] as usize..offsets[g + 1] as usize];
+            let mut member_w: Vec<f64> = slice.iter().map(|&m| weights[m as usize]).collect();
+            member_w.sort_by(|a, b| a.total_cmp(b));
+            let n = member_w.len();
+            let median = if n % 2 == 1 {
+                member_w[n / 2]
+            } else {
+                (member_w[n / 2 - 1] + member_w[n / 2]) / 2.0
+            };
+            10.0 * median
+        })
+        .collect();
+    let ceiling = row_values(weights.len(), offsets, members, &ceilings, f64::INFINITY);
+    weights
+        .par_iter()
+        .zip(ceiling)
+        .map(|(&w, ceil)| if w > ceil { ceil } else { w })
+        .collect()
+}
+
+/// Spread one value per group to its member rows; `missing` for rows in no group.
+fn row_values(
+    n: usize,
+    offsets: &[u32],
+    members: &[u32],
+    values: &[f64],
+    missing: f64,
+) -> Vec<f64> {
+    let group = row_groups(n, offsets, members);
+    group
+        .into_par_iter()
+        .map(|g| {
+            if g == u32::MAX {
+                missing
+            } else {
+                values[g as usize]
             }
+        })
+        .collect()
+}
+
+/// The group of each row (`u32::MAX` for rows in no group).
+fn row_groups(n: usize, offsets: &[u32], members: &[u32]) -> Vec<u32> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let group: Vec<AtomicU32> = (0..n)
+        .into_par_iter()
+        .map(|_| AtomicU32::new(u32::MAX))
+        .collect();
+    offsets.par_windows(2).enumerate().for_each(|(g, w)| {
+        for &m in &members[w[0] as usize..w[1] as usize] {
+            group[m as usize].store(g as u32, Ordering::Relaxed);
         }
-    }
-    w
+    });
+    group.into_par_iter().map(AtomicU32::into_inner).collect()
 }
 
 /// The "simple" normalised-deviation outlier mask (DIALS
@@ -460,47 +501,42 @@ pub fn norm_dev_outliers(
     let w = limit_outlier_weights(weights, offsets, members);
     let n_groups = offsets.len().saturating_sub(1);
     // Per-group sums, accumulated in ascending member (row) order.
-    let mut sum_wgi = vec![0.0f64; n_groups];
-    let mut sum_wg2 = vec![0.0f64; n_groups];
-    for grp in 0..n_groups {
-        let slice = &members[offsets[grp] as usize..offsets[grp + 1] as usize];
-        let (mut si, mut sg2) = (0.0f64, 0.0f64);
-        for &m in slice {
-            let m = m as usize;
-            si += w[m] * g[m] * intensity[m];
-            sg2 += w[m] * g[m] * g[m];
-        }
-        sum_wgi[grp] = si;
-        sum_wg2[grp] = sg2;
-    }
-    // Row -> group.
-    let mut group_of = vec![u32::MAX; n];
-    for grp in 0..n_groups {
-        for &m in &members[offsets[grp] as usize..offsets[grp + 1] as usize] {
-            group_of[m as usize] = grp as u32;
-        }
-    }
-    let mut out = vec![false; n];
-    for i in 0..n {
-        let grp = group_of[i];
-        let (si, sg2) = if grp == u32::MAX {
-            (0.0, 0.0)
-        } else {
-            (sum_wgi[grp as usize], sum_wg2[grp as usize])
-        };
-        // Guard against zero division (g near zero or rounding): set the
-        // normalised deviation to 1000 so the row is rejected.
-        let zero = sg2 == 0.0;
-        let nd = if zero {
-            1000.0
-        } else {
-            let wg2sum = sg2;
-            (intensity[i] - g[i] * si / wg2sum)
-                / (1.0 / w[i] + (g[i] / wg2sum) * (g[i] / wg2sum)).sqrt()
-        };
-        out[i] = nd.abs() > zmax;
-    }
-    out
+    let sums: Vec<(f64, f64)> = (0..n_groups)
+        .into_par_iter()
+        .map(|grp| {
+            let slice = &members[offsets[grp] as usize..offsets[grp + 1] as usize];
+            let (mut si, mut sg2) = (0.0f64, 0.0f64);
+            for &m in slice {
+                let m = m as usize;
+                si += w[m] * g[m] * intensity[m];
+                sg2 += w[m] * g[m] * g[m];
+            }
+            (si, sg2)
+        })
+        .collect();
+    let group_of = row_groups(n, offsets, members);
+    (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let grp = group_of[i];
+            let (si, sg2) = if grp == u32::MAX {
+                (0.0, 0.0)
+            } else {
+                sums[grp as usize]
+            };
+            // Guard against zero division (g near zero or rounding): set the
+            // normalised deviation to 1000 so the row is rejected.
+            let zero = sg2 == 0.0;
+            let nd = if zero {
+                1000.0
+            } else {
+                let wg2sum = sg2;
+                (intensity[i] - g[i] * si / wg2sum)
+                    / (1.0 / w[i] + (g[i] / wg2sum) * (g[i] / wg2sum)).sqrt()
+            };
+            nd.abs() > zmax
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -74,13 +74,13 @@ and shell completeness, which come from crystal-vector ULPs (parity doc, packet 
    renumbered by `groups::compact`; nothing re-maps Miller indices or hashes ASU indices
    after the first build. The stale `obs_fit` is gone. Outputs are bit-identical to before;
    release wall time fell 18–20% (Helsinki error-fit 0.85 → 0.70 s).
-7. **Parallelism and `nproc`.** Deferred to "After parity" (decided 2026-12-05): most of
-   the gain needs summation orders DIALS doesn't use, and the profile that should guide it
-   comes from the full replays. Before packet 7, only rename `scaling_options.nproc`'s role
-   as the DIALS block count so it isn't mistaken for a thread count. The thread count has
-   its own top-level `nproc` (quicken's; `dials.ssx_scale` has none), which xia2's
-   quicken backend sets from its `nproc`. It is not used yet: quicken scale warns and runs
-   on one thread.
+7. ~~**Parallelism and `nproc`.**~~ Done 2026-12-10: every stage runs on the top-level
+   `nproc` threads (quicken's; `dials.ssx_scale` has none; xia2's quicken backend sets
+   it from its `nproc`), and the output is bit-identical to the one-thread run, so to
+   DIALS parity as before. `scaling_options.nproc` stays the DIALS block count. The
+   expected need for summation orders DIALS doesn't use did not materialise: every sum
+   that sets a result keeps its serial order, and the work around it is parallel
+   (parity doc, "Threads").
 
 Packet 7: done. Helsinki (2026-12-06): the full 72,856-crystal scale matches DIALS with
 no hard failure (25.7 min, 28.5 GiB, one core; DIALS 88.7 h), and its merge matches DIALS'
@@ -182,8 +182,8 @@ u_base, the FFT, the u_base correction) rather than computing exact structure fa
   resolution cuts it changes nothing in the scaled output); `scaling_options.nproc=Auto`
   is DIALS' block count, 8 for joint scaling as xia2 sets it and 1 against a reference.
   The per-crystal fits are independent, so they run on `nproc` threads with
-  bit-identical results (done 2026-12-09). Joint scaling itself is not threaded yet
-  (review item 7); it warns when `nproc > 1`.
+  bit-identical results (done 2026-12-09). Joint scaling is threaded too (review
+  item 7).
 
 ## Next: `quicken merge`
 
@@ -199,12 +199,13 @@ as the parity path. Candidates are a general optimiser crate (e.g. `argmin`) or 
 different refinement strategy, a linear-algebra crate (`faer`, `nalgebra`) for any
 full-matrix work, and parallel summation orders that drop DIALS' block layout.
 
-Parallelism (item 7) belongs here. Profile the full replays first. Results should
-still not depend on the thread count (fixed chunking, fixed reduction order), but they
-need not match DIALS. Parts that are already independent and so stay bit-identical:
-the per-dataset cold-start rounds, per-group outlier tests and Ih sums, and output
-writing per input pair. The parts that need freedom from DIALS:
-- the objective and gradient sums, beyond DIALS' 8 blocks;
+Parallelism (item 7) is done without leaving DIALS' arithmetic (parity doc,
+"Threads"). What is left serial is a few sums whose order sets the result: the
+objective `f` over all fit rows, the E² bin means, each error-model bin's sums (one
+thread per bin), and the error model's `a` target over the sorted deviations.
+Changing their order is the next step only if a profile of real data shows them, and
+results must still not depend on the thread count (fixed chunking, fixed reduction
+order). Other candidates that need freedom from DIALS:
 - an incremental fit table across passes instead of a rebuild;
 - a different optimiser (e.g. Gauss–Newton on the block-diagonal per-crystal
   structure) with fewer, cheaper iterations;

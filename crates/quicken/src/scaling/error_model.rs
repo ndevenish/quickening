@@ -22,6 +22,8 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use quicken_index::lbfgs::{self, Error as LbfgsError, Settings as LbfgsSettings};
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -157,6 +159,7 @@ impl FilteredTable {
     /// `calc_sigmaprime(x, Ih_table)`.
     pub fn sigmaprime(&self, a: f64, b: f64) -> Vec<f64> {
         (0..self.size())
+            .into_par_iter()
             .map(|i| a * (self.variance[i] + (b * self.intensity[i]).powi(2)).sqrt() / self.g[i])
             .collect()
     }
@@ -164,6 +167,7 @@ impl FilteredTable {
     /// `calc_deltahl(Ih_table, n_h, sigmaprime)`.
     pub fn delta_hl(&self, sigmaprime: &[f64]) -> Vec<f64> {
         (0..self.size())
+            .into_par_iter()
             .map(|i| {
                 let prefactor = ((self.n_h[i] - 1.0) / self.n_h[i]).sqrt();
                 prefactor * ((self.intensity[i] / self.g[i]) - self.ih[i]) / sigmaprime[i]
@@ -189,79 +193,71 @@ pub fn filter_stills(input: &InputData) -> Result<FilteredTable, String> {
         return Err("input arrays have inconsistent lengths".into());
     }
 
-    // Step 1: partiality > min_partiality (strict; only if partiality present).
-    let mut sel = vec![true; n];
-    if let Some(p) = &input.partiality {
-        if p.len() != n {
-            return Err("partiality length mismatch".into());
-        }
-        for i in 0..n {
-            sel[i] = p[i] > input.min_partiality;
-        }
+    // Steps 1–3, per row: partiality > min_partiality (strict; only if
+    // partiality present), I / sqrt(variance) >= min_Isigma (strict >=), and
+    // Ih * g * partiality > min_Ih (strict).
+    if let Some(p) = &input.partiality
+        && p.len() != n
+    {
+        return Err("partiality length mismatch".into());
     }
-
-    // Step 2: I / sqrt(variance) >= min_Isigma (strict >=).
-    for i in 0..n {
-        if sel[i] {
+    let idx1: Vec<usize> = (0..n)
+        .into_par_iter()
+        .filter(|&i| {
+            if let Some(p) = &input.partiality {
+                // Not `<=`: a NaN partiality fails the test.
+                let keep = p[i] > input.min_partiality;
+                if !keep {
+                    return false;
+                }
+            }
             let isigma = input.intensity[i] / input.variance[i].sqrt();
             if isigma < input.min_isigma {
-                sel[i] = false;
+                return false;
             }
-        }
-    }
-
-    // Step 3: Ih * g * partiality > min_Ih (strict).
-    for i in 0..n {
-        if sel[i] {
             let mut ih = input.ih[i] * input.g[i];
             if let Some(p) = &input.partiality {
                 ih *= p[i];
             }
-            if ih <= input.min_ih {
-                sel[i] = false;
-            }
-        }
-    }
-    let idx1: Vec<usize> = (0..n).filter(|&i| sel[i]).collect();
+            ih > input.min_ih
+        })
+        .collect();
 
+    let counter = GroupCounter::new(&input.group);
     // Step 4: |delta_hl| < 6.0 (strict) with sigmaprime [1.0, 0.0].
-    let mut counts: HashMap<i64, usize> = HashMap::new();
-    for &i in &idx1 {
-        *counts.entry(input.group[i]).or_insert(0) += 1;
-    }
+    let counts = counter.count(&idx1);
     let table1 = FilteredTable {
         row_idx: idx1.clone(),
-        group: idx1.iter().map(|&i| input.group[i]).collect(),
-        intensity: idx1.iter().map(|&i| input.intensity[i]).collect(),
-        variance: idx1.iter().map(|&i| input.variance[i]).collect(),
-        g: idx1.iter().map(|&i| input.g[i]).collect(),
-        ih: idx1.iter().map(|&i| input.ih[i]).collect(),
+        group: idx1.par_iter().map(|&i| input.group[i]).collect(),
+        intensity: idx1.par_iter().map(|&i| input.intensity[i]).collect(),
+        variance: idx1.par_iter().map(|&i| input.variance[i]).collect(),
+        g: idx1.par_iter().map(|&i| input.g[i]).collect(),
+        ih: idx1.par_iter().map(|&i| input.ih[i]).collect(),
         partiality: input
             .partiality
             .as_ref()
-            .map(|p| idx1.iter().map(|&i| p[i]).collect()),
+            .map(|p| idx1.par_iter().map(|&i| p[i]).collect()),
         n_h: idx1
-            .iter()
-            .map(|&i| *counts.get(&input.group[i]).unwrap() as f64)
+            .par_iter()
+            .map(|&i| counts.get(input.group[i]) as f64)
             .collect(),
         internal_group: Vec::new(),
     };
     let sigmaprime = table1.sigmaprime(1.0, 0.0);
     let delta = table1.delta_hl(&sigmaprime);
     let idx2: Vec<usize> = (0..table1.size())
+        .into_par_iter()
         .filter(|&j| delta[j].abs() < 6.0)
         .map(|j| table1.row_idx[j])
         .collect();
+    drop(table1);
 
     // Step 5: multiplicity (recomputed) >= min_multiplicity (strict >=).
-    let mut counts2: HashMap<i64, usize> = HashMap::new();
-    for &i in &idx2 {
-        *counts2.entry(input.group[i]).or_insert(0) += 1;
-    }
+    let counts2 = counter.count(&idx2);
     let idx3: Vec<usize> = idx2
-        .iter()
+        .par_iter()
         .copied()
-        .filter(|&i| *counts2.get(&input.group[i]).unwrap() as f64 >= input.min_multiplicity as f64)
+        .filter(|&i| counts2.get(input.group[i]) as f64 >= input.min_multiplicity as f64)
         .collect();
 
     // Step 6: minimum reflection count.
@@ -274,36 +270,133 @@ pub fn filter_stills(input: &InputData) -> Result<FilteredTable, String> {
         ));
     }
 
-    // Final table: n_h (counts within the filtered table) + internal group ids.
-    let mut counts3: HashMap<i64, usize> = HashMap::new();
-    for &i in &idx3 {
-        *counts3.entry(input.group[i]).or_insert(0) += 1;
-    }
-    let mut kept_groups: Vec<i64> = counts3.keys().copied().collect();
-    kept_groups.sort_unstable();
-    let group_pos: HashMap<i64, usize> = kept_groups
-        .iter()
-        .enumerate()
-        .map(|(pos, &g)| (g, pos))
-        .collect();
+    // Final table: n_h (counts within the filtered table) + internal group ids
+    // (each group's position among the kept groups in ascending id order).
+    let counts3 = counter.count(&idx3);
+    let positions = counts3.positions();
 
     Ok(FilteredTable {
         row_idx: idx3.clone(),
-        group: idx3.iter().map(|&i| input.group[i]).collect(),
-        intensity: idx3.iter().map(|&i| input.intensity[i]).collect(),
-        variance: idx3.iter().map(|&i| input.variance[i]).collect(),
-        g: idx3.iter().map(|&i| input.g[i]).collect(),
-        ih: idx3.iter().map(|&i| input.ih[i]).collect(),
+        group: idx3.par_iter().map(|&i| input.group[i]).collect(),
+        intensity: idx3.par_iter().map(|&i| input.intensity[i]).collect(),
+        variance: idx3.par_iter().map(|&i| input.variance[i]).collect(),
+        g: idx3.par_iter().map(|&i| input.g[i]).collect(),
+        ih: idx3.par_iter().map(|&i| input.ih[i]).collect(),
         partiality: input
             .partiality
             .as_ref()
-            .map(|p| idx3.iter().map(|&i| p[i]).collect()),
+            .map(|p| idx3.par_iter().map(|&i| p[i]).collect()),
         n_h: idx3
-            .iter()
-            .map(|&i| *counts3.get(&input.group[i]).unwrap() as f64)
+            .par_iter()
+            .map(|&i| counts3.get(input.group[i]) as f64)
             .collect(),
-        internal_group: idx3.iter().map(|&i| group_pos[&input.group[i]]).collect(),
+        internal_group: idx3
+            .par_iter()
+            .map(|&i| positions.get(input.group[i]))
+            .collect(),
     })
+}
+
+/// Counts rows per group id: in an array when the ids are small
+/// non-negative integers (quicken's group ids), else in a map (ids from a
+/// DIALS capture may be anything).
+struct GroupCounter<'a> {
+    groups: &'a [i64],
+    /// `Some(n)`: every id is in `0..n`.
+    dense: Option<usize>,
+}
+
+/// Per-group row counts from [`GroupCounter::count`].
+enum GroupCounts {
+    Dense(Vec<usize>),
+    Sparse(HashMap<i64, usize>),
+}
+
+impl GroupCounts {
+    fn get(&self, group: i64) -> usize {
+        match self {
+            GroupCounts::Dense(v) => v[group as usize],
+            GroupCounts::Sparse(m) => m[&group],
+        }
+    }
+
+    /// Each counted group's position among the counted groups, in ascending id order.
+    fn positions(&self) -> GroupCounts {
+        match self {
+            GroupCounts::Dense(v) => {
+                let mut next = 0;
+                GroupCounts::Dense(
+                    v.iter()
+                        .map(|&c| {
+                            let p = next;
+                            next += usize::from(c > 0);
+                            p
+                        })
+                        .collect(),
+                )
+            }
+            GroupCounts::Sparse(m) => {
+                let mut kept: Vec<i64> = m.keys().copied().collect();
+                kept.sort_unstable();
+                GroupCounts::Sparse(kept.into_iter().enumerate().map(|(p, g)| (g, p)).collect())
+            }
+        }
+    }
+}
+
+impl<'a> GroupCounter<'a> {
+    fn new(groups: &'a [i64]) -> Self {
+        let (min, max) = groups
+            .par_iter()
+            .fold(
+                || (i64::MAX, i64::MIN),
+                |(lo, hi), &g| (lo.min(g), hi.max(g)),
+            )
+            .reduce(|| (i64::MAX, i64::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let dense = if groups.is_empty() {
+            Some(0)
+        } else if min >= 0 && (max as u64) < 4 * groups.len() as u64 + 1024 {
+            Some(max as usize + 1)
+        } else {
+            None
+        };
+        Self { groups, dense }
+    }
+
+    /// The row count of each group over `rows` (indices into the group ids).
+    fn count(&self, rows: &[usize]) -> GroupCounts {
+        let groups = self.groups;
+        match self.dense {
+            Some(n) => GroupCounts::Dense(
+                rows.par_chunks(1 << 16)
+                    .fold(
+                        || vec![0usize; n],
+                        |mut counts, chunk| {
+                            for &i in chunk {
+                                counts[groups[i] as usize] += 1;
+                            }
+                            counts
+                        },
+                    )
+                    .reduce(
+                        || vec![0usize; n],
+                        |mut a, b| {
+                            for (x, y) in a.iter_mut().zip(b) {
+                                *x += y;
+                            }
+                            a
+                        },
+                    ),
+            ),
+            None => {
+                let mut counts = HashMap::new();
+                for &i in rows {
+                    *counts.entry(groups[i]).or_insert(0) += 1;
+                }
+                GroupCounts::Sparse(counts)
+            }
+        }
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -351,7 +444,7 @@ impl Binner {
 
         // `size_order`: row indices sorted by scaled Ih descending.
         let mut size_order: Vec<usize> = (0..n).collect();
-        size_order.sort_by(|&a, &b| ih[b].total_cmp(&ih[a]));
+        size_order.par_sort_by(|&a, &b| ih[b].total_cmp(&ih[a]));
 
         let i_max = ih.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let min_ih = ih.iter().cloned().fold(f64::INFINITY, f64::min);
@@ -377,9 +470,10 @@ impl Binner {
             let maximum = boundaries[i];
             let mut minimum = boundaries[i + 1];
             let mut sel: Vec<bool> = (0..n)
+                .into_par_iter()
                 .map(|j| ih[j] <= maximum && ih[j] > minimum)
                 .collect();
-            let mut n_in_bin = sel.iter().filter(|&&s| s).count();
+            let mut n_in_bin = sel.par_iter().filter(|&&s| s).count();
             if n_in_bin < min_per_bin {
                 let m = n_cumul + min_per_bin;
                 if m < n {
@@ -388,13 +482,18 @@ impl Binner {
                     boundaries[i + 1] = intensity;
                     minimum = boundaries[i + 1];
                     sel = (0..n)
+                        .into_par_iter()
                         .map(|j| ih[j] <= maximum && ih[j] > minimum)
                         .collect();
-                    n_in_bin = sel.iter().filter(|&&s| s).count();
+                    n_in_bin = sel.par_iter().filter(|&&s| s).count();
                 }
             }
             refl_per_bin.push(n_in_bin);
-            let bin_members = (0..n).filter(|&j| sel[j]).map(|j| j as u32).collect();
+            let bin_members = (0..n)
+                .into_par_iter()
+                .filter(|&j| sel[j])
+                .map(|j| j as u32)
+                .collect();
             members.push(bin_members);
             n_cumul += n_in_bin;
         }
@@ -408,6 +507,7 @@ impl Binner {
         if kept.len() == n_bins {
             // No deletion: means over the post-nudge original bins.
             kept_means = (0..n_bins)
+                .into_par_iter()
                 .map(|i| {
                     let maximum = boundaries[i];
                     let minimum = boundaries[i + 1];
@@ -432,6 +532,7 @@ impl Binner {
             kept_counts = kept.iter().map(|&i| refl_per_bin[i]).collect();
             // Means over the new bounds.
             kept_means = (0..kept_bounds.len() - 1)
+                .into_par_iter()
                 .map(|j| {
                     let maximum = kept_bounds[j];
                     let minimum = kept_bounds[j + 1];
@@ -469,7 +570,7 @@ impl Binner {
         refl_per_bin: &[usize],
     ) -> Vec<f64> {
         members
-            .iter()
+            .par_iter()
             .enumerate()
             .map(|(j, bin_members)| {
                 let sum_deltasq: f64 = bin_members
@@ -514,8 +615,6 @@ pub struct ModelState {
     pub b: f64,
     pub sortedx: Vec<f64>,
     pub sortedy: Vec<f64>,
-    pub sigmaprime: Vec<f64>,
-    pub delta_hl: Vec<f64>,
     pub bin_variances: Vec<f64>,
 }
 
@@ -524,49 +623,50 @@ impl ModelState {
         (self.a, self.b.abs())
     }
 
-    /// `binner.update(parameters)` — sigmaprime/delta/bin_variances.
-    fn update_binner(&mut self) {
-        let (a, b) = self.parameters();
-        let (sigmaprime, delta, bin_variances) = Binner::update(
-            &self.binner.members,
-            &self.binner.refl_per_bin,
-            &self.filtered,
-            a,
-            b,
-        );
-        self.sigmaprime = sigmaprime;
-        self.delta_hl = delta;
-        self.bin_variances = bin_variances;
-    }
-
-    /// `calculate_sorted_deviations(parameters)` — the central-bulk cutoff for
-    /// the norm-deviation fit.
-    fn calculate_sorted_deviations(&mut self) {
+    /// `binner.update(parameters)` and `calculate_sorted_deviations(parameters)`
+    /// at the current parameters: sigmaprime, delta, the bin variances, and the
+    /// central-bulk cutoff for the norm-deviation fit. Both use the same
+    /// sigmaprime and delta, so they are computed once.
+    fn refresh(&mut self) {
         let (a, b) = self.parameters();
         let sigmaprime = self.filtered.sigmaprime(a, b);
         let delta = self.filtered.delta_hl(&sigmaprime);
+        self.bin_variances =
+            Binner::calc_bin_variances(&delta, &self.binner.members, &self.binner.refl_per_bin);
+        self.calculate_sorted_deviations(delta);
+    }
+
+    /// `calculate_sorted_deviations(parameters)` from the current delta.
+    fn calculate_sorted_deviations(&mut self, delta: Vec<f64>) {
         let n = delta.len();
         let mut sortedy = delta;
-        sortedy.sort_by(|x, y| x.total_cmp(y));
+        // Under total_cmp, equal elements are identical, so the unstable sort
+        // gives the stable sort's result.
+        sortedy.par_sort_unstable_by(|x, y| x.total_cmp(y));
         let v1 = norm_cdf(-1.5);
         let v2 = norm_cdf(1.5);
         let idx_min = (v1 * n as f64 - 0.5).ceil() as usize;
         let idx_max = (v2 * n as f64 - 0.5).ceil() as usize;
         let central_n = idx_max.saturating_sub(idx_min);
-        // numpy.linspace(start, stop, endpoint=False, num=central_n): v_i =
-        // start + i * (stop - start) / central_n.
-        let start = (idx_min as f64 + 0.5) / n as f64;
-        let stop = (idx_max as f64 + 0.5) / n as f64;
-        let step = if central_n > 0 {
-            (stop - start) / central_n as f64
-        } else {
-            0.0
-        };
-        let sortedx: Vec<f64> = (0..central_n)
-            .map(|i| norm_ppf(start + i as f64 * step))
-            .collect();
-        self.sortedx = sortedx;
-        self.sortedy = sortedy[idx_min..idx_max.min(sortedy.len())].to_vec();
+        // sortedx depends only on n, which is fixed for the model.
+        if self.sortedx.len() != central_n || central_n == 0 {
+            // numpy.linspace(start, stop, endpoint=False, num=central_n): v_i =
+            // start + i * (stop - start) / central_n.
+            let start = (idx_min as f64 + 0.5) / n as f64;
+            let stop = (idx_max as f64 + 0.5) / n as f64;
+            let step = if central_n > 0 {
+                (stop - start) / central_n as f64
+            } else {
+                0.0
+            };
+            self.sortedx = (0..central_n)
+                .into_par_iter()
+                .map(|i| norm_ppf(start + i as f64 * step))
+                .collect();
+        }
+        sortedy.truncate(idx_max.min(n));
+        sortedy.drain(..idx_min.min(sortedy.len()));
+        self.sortedy = sortedy;
     }
 
     /// `model.update(parameters)` — setter + binner update + sorted deviations.
@@ -576,8 +676,7 @@ impl ModelState {
         // the getter, so this is exactly DIALS' behavior.
         self.a = a;
         self.b = b;
-        self.update_binner();
-        self.calculate_sorted_deviations();
+        self.refresh();
     }
 }
 
@@ -642,57 +741,67 @@ fn refine_b(
 ) -> Result<f64, String> {
     let nb = members.len();
     let weights_sum: f64 = weights.iter().sum();
+    let n = filtered.size();
+    // Per-row scratch, reused across evaluations.
+    let mut delta = vec![0.0f64; n];
+    let mut deriv = vec![0.0f64; n];
     let fg = |x: &[f64]| -> Result<(f64, Vec<f64>), LbfgsError> {
         let b_raw = x[0];
-        let sigmaprime = filtered.sigmaprime(a, b_raw.abs());
-        let delta = filtered.delta_hl(&sigmaprime);
-        // Bin variances over kept bins.
-        let mut bin_vars = vec![0.0; nb];
-        for (j, m) in members.iter().enumerate() {
-            let mut sum_deltasq = 0.0;
-            let mut sum_delta = 0.0;
-            for &row in m {
-                let d = delta[row as usize];
-                sum_deltasq += d * d;
-                sum_delta += d;
-            }
-            let cnt = counts[j] as f64;
-            bin_vars[j] = sum_deltasq / cnt - sum_delta * sum_delta / (cnt * cnt);
-        }
+        let b = b_raw.abs();
+        // sigmaprime, delta_hl, dσ/dc and the derivative of each row, as
+        // `FilteredTable::sigmaprime` and `delta_hl` compute them.
+        delta
+            .par_iter_mut()
+            .zip(deriv.par_iter_mut())
+            .enumerate()
+            .for_each(|(r, (delta, deriv))| {
+                let i = filtered.intensity[r];
+                let g = filtered.g[r];
+                let sigmaprime = a * (filtered.variance[r] + (b * i).powi(2)).sqrt() / g;
+                let prefactor = ((filtered.n_h[r] - 1.0) / filtered.n_h[r]).sqrt();
+                *delta = prefactor * ((i / g) - filtered.ih[r]) / sigmaprime;
+                let dsig_dc = b_raw * i * i * (a * a) / (sigmaprime * g * g);
+                *deriv = (-*delta / sigmaprime) * dsig_dc;
+            });
+        // Per kept bin, in member order: the bin variance sums and the gradient sums.
+        let (delta, deriv) = (&delta, &deriv);
+        let bins: Vec<(f64, [f64; 3])> = members
+            .par_iter()
+            .enumerate()
+            .map(|(j, m)| {
+                let (mut sum_deltasq, mut sum_delta) = (0.0, 0.0);
+                let (mut term1, mut term2a, mut term2b) = (0.0, 0.0, 0.0);
+                for &row in m {
+                    let r = row as usize;
+                    let d = delta[r];
+                    sum_deltasq += d * d;
+                    sum_delta += d;
+                    term1 += 2.0 * delta[r] * deriv[r];
+                    term2a += delta[r];
+                    term2b += deriv[r];
+                }
+                let cnt = counts[j] as f64;
+                (
+                    sum_deltasq / cnt - sum_delta * sum_delta / (cnt * cnt),
+                    [term1, term2a, term2b],
+                )
+            })
+            .collect();
         // Residuals over kept bins.
         let mut f = 0.0;
-        for (j, &v) in bin_vars.iter().enumerate() {
+        for (j, &(v, _)) in bins.iter().enumerate() {
             f += ((0.5 - v) * (0.5 - v) + 1.0 / v - 1.25) * weights[j] / weights_sum;
         }
         // Gradient.
-        let dsig_dc: Vec<f64> = (0..filtered.size())
-            .map(|r| {
-                let i = filtered.intensity[r];
-                let g = filtered.g[r];
-                b_raw * i * i * (a * a) / (sigmaprime[r] * g * g)
+        let grad_per_bin: Vec<f64> = bins
+            .iter()
+            .enumerate()
+            .map(|(j, &(v, [term1, term2a, term2b]))| {
+                let dphi = -2.0 * (0.5 - v + 1.0 / (2.0 * v * v));
+                let cnt = counts[j] as f64;
+                dphi * (term1 / cnt - 2.0 * term2a * term2b / (cnt * cnt))
             })
             .collect();
-        let deriv: Vec<f64> = (0..filtered.size())
-            .map(|r| (-delta[r] / sigmaprime[r]) * dsig_dc[r])
-            .collect();
-        let dphi: Vec<f64> = bin_vars
-            .iter()
-            .map(|&v| -2.0 * (0.5 - v + 1.0 / (2.0 * v * v)))
-            .collect();
-        let mut grad_per_bin = vec![0.0; nb];
-        for (j, m) in members.iter().enumerate() {
-            let mut term1 = 0.0;
-            let mut term2a = 0.0;
-            let mut term2b = 0.0;
-            for &row in m {
-                let r = row as usize;
-                term1 += 2.0 * delta[r] * deriv[r];
-                term2a += delta[r];
-                term2b += deriv[r];
-            }
-            let cnt = counts[j] as f64;
-            grad_per_bin[j] = dphi[j] * (term1 / cnt - 2.0 * term2a * term2b / (cnt * cnt));
-        }
         let grad: f64 = grad_per_bin
             .iter()
             .zip(weights.iter())
@@ -789,14 +898,11 @@ pub fn fit_error_model(input: &InputData) -> FitOutcome {
         b: input.initial_b,
         sortedx: Vec::new(),
         sortedy: Vec::new(),
-        sigmaprime: Vec::new(),
-        delta_hl: Vec::new(),
         bin_variances: Vec::new(),
     };
 
     // configure_for_refinement: sorted deviations + binner update.
-    model.calculate_sorted_deviations();
-    model.update_binner();
+    model.refresh();
 
     // The refinement loop (50 cycles; a-value convergence at 1%).
     let mut avals: Vec<f64> = Vec::new();

@@ -471,3 +471,61 @@ release on the development machine:
 Helsinki error-fit takes 0.86 s (median of three; DIALS' internal total 17.1 s). That is
 about 520 B per observation on these two-pair fixtures, where per-pair buffers weigh most;
 the full runs use 251 B (Helsinki) and 265 B (CcP).
+
+### Threads
+
+Since 2026-12-10 every stage runs on the top-level `nproc` threads, and the output does
+not depend on the thread count: it is bit-identical to the one-thread run, which is
+bit-identical to the unthreaded code (`a2128bf`). Each sum that sets a result keeps its
+serial order, and only the work around it is parallel:
+
+- preparation and output writing, over input pairs (in order, at most 8 pairs in
+  flight while writing; each pair's columns are read through `refl::TableReader`,
+  outside the HDF5 lock, and the writer compresses every column's chunks in parallel);
+- grouping, by parallel sorts on distinct keys;
+- the objective, per row (`g`, `Ih`, residuals), per group (the `Ih` sums and the
+  prefactor sums, in member order) and per crystal (the gradient, in row order, then
+  group by group, as DIALS' C++ adds it); the fit table is assembled in parallel;
+- the outlier rounds, per group and per row; E² per row;
+- the error model: its input, per anomalous group; the stills filter, sigmaprime and
+  the deviations, per row; the bins, one per thread; the sorts.
+
+Still serial: the objective `f` over all fit rows, the E² bin means, each
+error-model bin's sums, and the `a` target over the sorted deviations. These are
+the candidates for fixed-chunk summation if a profile of real data shows them.
+
+Checks: `verify_all.sh` as before (one cold-start row of CcP error-fit against a
+reference differs from this machine's DIALS, as recorded in packet 8b); every
+fixture, `ccp-partials` and both CcP error-fit reference runs at 1, 8 and 72 threads,
+byte for byte against the unthreaded build; the pipeline unit test
+`results_do_not_depend_on_the_thread_count` (1, 2, 4 and 7 threads).
+
+**Full size.** The PAL inputs are not available off-site, so the measurement uses a
+synthetic Helsinki: 72 copies of Helsinki-fbb0cc06's `reindex/processed_0` pair
+(1,011 crystals, 1.57M rows) under new identifiers, copy K > 0 with N(0, σ²) noise on
+`intensity.sum.value` (`tools/parity/scale_copies.py`, seeded): 72,792 crystals and
+113,210,856 observations, against the real job's 72,856 and 118,840,990. It is not a
+parity fixture: its warm models make the refinement converge in a few steps (0.8 s a
+pass here against 150 s on PAL for the real job), so the passes weigh less than they
+will on real data. Release build, Neoverse-V2 (72 cores, `bl24i-sc-gh-01`), page cache
+warm, output to a local disk that writes 1.7 GB/s (the 23.5 GB `scaled.refl` takes
+14 s at that rate):
+
+| Stage (s) | unthreaded | 1 thread | 8 threads | 20 threads | 72 threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| prepare | 20.0 | 20.5 | 2.8 | 1.6 | 2.1 |
+| grouping (`cold-start`) | 41.4 | 59.3 | 10.4 | 6.1 | 4.9 |
+| passes 1–3 | 39.2 | 34.3 | 6.0 | 3.5 | 2.4 |
+| outlier rounds 1–3 | 34.7 | 57.3 | 10.2 | 6.6 | 5.4 |
+| error fits 1–2 | 142.5 | 141.5 | 26.5 | 18.8 | 15.7 |
+| write outputs | 153.2 | 156.5 | 31.4 | 19.6 | 14.6 |
+| **wall** | **433** | **472** | **90** | **59** | **47** |
+| peak RSS (GB) | 26.0 | 25.7 | 25.7 | 27.2 | 33.3 |
+
+One thread is 9% slower than the unthreaded code: grouping and the outlier rounds
+build their group indices by sorting, which parallelises, where the serial code used
+counting passes. Writing at 72 threads is near the disk's rate.
+
+The real full Helsinki is the check still to run, on PAL with the packet 7 command
+(`nproc=20`, a PAL worker's cores), comparing `compare_scale_full.py` against DIALS
+and the timing against packet 7's 25 min 44 s.

@@ -252,6 +252,7 @@ fn write_column<T: Scalar, const W: usize>(
 ) -> Result<()> {
     let mut sink = ColumnSink::create::<T, W>(group, name, rows.len())?;
     sink.push(rows)?;
+    sink.write_pending()?;
     sink.finish()
 }
 
@@ -272,6 +273,8 @@ struct ColumnSink {
     /// The first row of the buffered chunk.
     start: usize,
     buf: Vec<u8>,
+    /// Whole chunks not yet compressed and written: their offsets and bytes.
+    pending: Vec<(Vec<u64>, Vec<u8>)>,
 }
 
 impl ColumnSink {
@@ -316,6 +319,7 @@ impl ColumnSink {
             rows: 0,
             start: 0,
             buf: Vec::with_capacity(if n == 0 { 0 } else { chunk_rows * row_bytes }),
+            pending: Vec::new(),
         })
     }
 
@@ -342,32 +346,48 @@ impl ColumnSink {
         Ok(())
     }
 
+    /// Queue the buffered chunk row (one chunk per component) for writing.
     fn flush(&mut self) -> Result<()> {
-        let Some(ds) = &self.ds else {
+        if self.ds.is_none() {
             return Ok(());
-        };
+        }
         // Edge chunks are written whole.
-        self.buf
-            .resize(self.chunk_rows * self.width * self.elem_size, 0);
+        let chunk_bytes = self.chunk_rows * self.width * self.elem_size;
+        self.buf.resize(chunk_bytes, 0);
         if self.width == 1 {
-            let offset = [self.start as u64];
-            write_chunk(ds, &offset, 0, &bslz4::encode(&self.buf, self.elem_size, 0))
-                .ctx(&self.h)?;
+            let raw = std::mem::replace(&mut self.buf, Vec::with_capacity(chunk_bytes));
+            self.pending.push((vec![self.start as u64], raw));
         } else {
             // The buffer is row-major; each chunk is one component's column.
             let (w, size) = (self.width, self.elem_size);
-            let mut component = Vec::with_capacity(self.chunk_rows * size);
             for c in 0..w {
-                component.clear();
+                let mut component = Vec::with_capacity(self.chunk_rows * size);
                 for row in self.buf.chunks_exact(w * size) {
                     component.extend_from_slice(&row[c * size..(c + 1) * size]);
                 }
-                let offset = [self.start as u64, c as u64];
-                write_chunk(ds, &offset, 0, &bslz4::encode(&component, size, 0)).ctx(&self.h)?;
+                self.pending
+                    .push((vec![self.start as u64, c as u64], component));
             }
+            self.buf.clear();
         }
         self.start += self.chunk_rows;
-        self.buf.clear();
+        Ok(())
+    }
+
+    /// Compress the queued chunks in parallel and write them in order.
+    fn write_pending(&mut self) -> Result<()> {
+        use rayon::prelude::*;
+        let pending = std::mem::take(&mut self.pending);
+        let size = self.elem_size;
+        let encoded: Vec<Vec<u8>> = pending
+            .par_iter()
+            .map(|(_, raw)| bslz4::encode(raw, size, 0))
+            .collect();
+        if let Some(ds) = &self.ds {
+            for ((offset, _), data) in pending.iter().zip(&encoded) {
+                write_chunk(ds, offset, 0, data).ctx(&self.h)?;
+            }
+        }
         Ok(())
     }
 
@@ -381,7 +401,7 @@ impl ColumnSink {
         if self.rows > self.start {
             self.flush()?;
         }
-        Ok(())
+        self.write_pending()
     }
 }
 
@@ -474,7 +494,7 @@ impl TableWriter {
                 format!("appended columns {names:?} differ from the first table's"),
             ));
         }
-        for ((_, type_name, sink), (name, column)) in self.columns.iter_mut().zip(table.columns()) {
+        for ((_, type_name, _), (name, column)) in self.columns.iter().zip(table.columns()) {
             if column.type_name() != *type_name {
                 return Err(e(
                     &self.path,
@@ -484,15 +504,43 @@ impl TableWriter {
                     ),
                 ));
             }
-            match column {
-                Column::Int(v) => sink.push(v.iter().map(|&x| [x]))?,
-                Column::SizeT(v) => sink.push(v.iter().map(|&x| [x]))?,
-                Column::Double(v) => sink.push(v.iter().map(|&x| [x]))?,
-                Column::Vec3Double(v) => sink.push(v.iter().copied())?,
-                Column::Int6(v) => sink.push(v.iter().copied())?,
-                Column::MillerIndex(v) => sink.push(v.iter().copied())?,
-                Column::Bool(v) => sink.push(v.iter().map(|&x| [x]))?,
+        }
+        // Buffer each column's rows into whole chunks (in parallel: the
+        // columns are independent), compress every queued chunk in parallel,
+        // then write them in column and chunk order (HDF5 calls are serialised
+        // by the library's lock).
+        use rayon::prelude::*;
+        let columns: Vec<&Column> = table.columns().map(|(_, c)| c).collect();
+        self.columns.par_iter_mut().zip(columns).try_for_each(
+            |((_, _, sink), column)| match column {
+                Column::Int(v) => sink.push(v.iter().map(|&x| [x])),
+                Column::SizeT(v) => sink.push(v.iter().map(|&x| [x])),
+                Column::Double(v) => sink.push(v.iter().map(|&x| [x])),
+                Column::Vec3Double(v) => sink.push(v.iter().copied()),
+                Column::Int6(v) => sink.push(v.iter().copied()),
+                Column::MillerIndex(v) => sink.push(v.iter().copied()),
+                Column::Bool(v) => sink.push(v.iter().map(|&x| [x])),
                 Column::Shoebox(_) => unreachable!("rejected when the columns were created"),
+            },
+        )?;
+        let queued: Vec<(usize, Vec<u64>, Vec<u8>)> = self
+            .columns
+            .iter_mut()
+            .enumerate()
+            .flat_map(|(i, (_, _, sink))| {
+                std::mem::take(&mut sink.pending)
+                    .into_iter()
+                    .map(move |(offset, raw)| (i, offset, raw))
+            })
+            .collect();
+        let encoded: Vec<Vec<u8>> = queued
+            .par_iter()
+            .map(|(i, _, raw)| bslz4::encode(raw, self.columns[*i].2.elem_size, 0))
+            .collect();
+        for ((i, offset, _), data) in queued.iter().zip(&encoded) {
+            let sink = &self.columns[*i].2;
+            if let Some(ds) = &sink.ds {
+                write_chunk(ds, offset, 0, data).ctx(&sink.h)?;
             }
         }
         self.written += table.nrows();
@@ -527,6 +575,25 @@ pub fn read(path: &Path) -> Result<Vec<ReflectionTable>> {
 pub fn read_columns(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Vec<ReflectionTable>> {
     let (_file, groups) = open_tables(path)?;
     groups.iter().map(|g| decode_table(g, &wanted)).collect()
+}
+
+/// Read the wanted columns of a file's one table, decoding them in parallel
+/// through a [`TableReader`] (chunk reads outside the HDF5 lock). Like
+/// [`read_columns`] for a one-table file, without shoebox columns.
+pub fn read_table(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<ReflectionTable> {
+    use rayon::prelude::*;
+    let reader = TableReader::open(path, wanted)?;
+    let names: Vec<&str> = reader.names().collect();
+    let columns: Vec<Column> = names
+        .par_iter()
+        .map(|name| reader.read(name, 0..reader.nrows()))
+        .collect::<Result<_>>()?;
+    let mut table = ReflectionTable::new();
+    table.identifiers = reader.identifiers.clone();
+    for (name, column) in names.into_iter().zip(columns) {
+        table.insert(name, column).ctx(&reader.path)?;
+    }
+    Ok(table)
 }
 
 fn decode_table(group: &Group, wanted: &impl Fn(&str) -> bool) -> Result<ReflectionTable> {
@@ -747,6 +814,11 @@ impl TableReader {
     }
 
     /// Rows `rows` of column `name`.
+    /// The names of the columns opened, in name order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.columns.keys().map(String::as_str)
+    }
+
     pub fn read(&self, name: &str, rows: std::ops::Range<usize>) -> Result<Column> {
         let column = self
             .columns

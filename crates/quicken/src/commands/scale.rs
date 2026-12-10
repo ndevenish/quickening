@@ -18,6 +18,7 @@ use quicken::scaling::pipeline::{
 };
 use quicken_reflection::refl;
 use quicken_reflection::table::{Column, ReflectionTable, flags};
+use rayon::prelude::*;
 use tracing::{info, warn};
 
 use super::CommandResult;
@@ -529,102 +530,157 @@ fn write_refl(
         .collect();
     let mut writer =
         refl::TableWriter::create(path, layout.total, &identifiers).map_err(|e| e.to_string())?;
+    // Each pair's flats: the contiguous run whose observations come from it.
+    let mut ranges = Vec::new();
     let mut flat = 0;
     for (pair, refl_path) in refls.iter().enumerate() {
-        // This pair's flats: the contiguous run whose observations come from it.
         let first = flat;
         while flat < layout.total && layout.obs(prepared, flat).source.pair == pair {
             flat += 1;
         }
-        if flat == first {
-            continue;
+        if flat > first {
+            ranges.push((refl_path, first..flat));
         }
-        let flats = first..flat;
-        let mut tables = refl::read_columns(refl_path, |name| {
-            !REWRITTEN_COLUMNS.contains(&name) && name != "shoebox"
-        })
-        .map_err(|e| format!("{}: {e}", refl_path.display()))?;
-        if tables.len() != 1 {
-            return Err(format!(
-                "{}: expected one reflection table",
-                refl_path.display()
-            ));
-        }
-        let input = tables.pop().unwrap();
-        let rows: Vec<usize> = flats
-            .clone()
-            .map(|f| layout.obs(prepared, f).source.row)
-            .collect();
-        let mut part = ReflectionTable::new();
-        for (name, column) in input.columns() {
-            part.insert(name, column.select(&rows))?;
-        }
-        sum_partials(&mut part, &input, prepared, layout, flats.clone())?;
-        drop(input);
-        let experiment_rows = experiment_row_ranks(prepared, layout, flats.clone());
-
-        let n = rows.len();
-        let mut variances = Vec::with_capacity(n);
-        let mut intensities = Vec::with_capacity(n);
-        let mut id = Vec::with_capacity(n);
-        let mut imageset_id = Vec::with_capacity(n);
-        let mut original_index = Vec::with_capacity(n);
-        let mut inverse_scale = Vec::with_capacity(n);
-        let mut flags_v = Vec::with_capacity(n);
-        for f in flats {
-            let dataset = layout.dataset_of[f];
-            let obs = layout.obs(prepared, f);
-            let prep_excluded =
-                obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
-            let isf = if prep_excluded {
-                obs.inverse_scale
-            } else {
-                kb_scale(obs.d, fitted[dataset])
-            };
-            variances.push(obs.variance);
-            intensities.push(obs.intensity);
-            id.push(dataset as i32);
-            imageset_id.push(per_dataset_imageset[dataset] as i32);
-            original_index.push(experiment_rows[&(dataset, obs.source.row)] as u64);
-            inverse_scale.push(isf);
-            flags_v.push(scaled_flags(
-                obs.flags,
-                obs.suitable(),
-                obs.outlier,
-                isf,
-                cutoff,
-            ));
-        }
-        let adjusted = error_model::output_adjusted_variance(
-            error_a,
-            error_b,
-            &variances,
-            &intensities,
-            &[],
-            &[],
-            0,
-        );
-        part.insert("flags", Column::SizeT(flags_v))?;
-        part.insert("id", Column::Int(id))?;
-        part.insert("imageset_id", Column::Int(imageset_id))?;
-        part.insert("original_index", Column::SizeT(original_index))?;
-        part.insert("inverse_scale_factor", Column::Double(inverse_scale))?;
-        part.insert(
-            "inverse_scale_factor_variance",
-            Column::Double(vec![0.0; n]),
-        )?;
-        part.insert("intensity.scale.value", Column::Double(intensities))?;
-        part.insert("intensity.scale.variance", Column::Double(adjusted))?;
-        writer
-            .append(&part)
-            .map_err(|e| format!("{}: {e}", refl_path.display()))?;
     }
     if flat != layout.total {
         return Err("prepared observations are not grouped by input pair".into());
     }
+    // Build a window of pairs' output rows in parallel, and append them in
+    // order while the next window is built. The window bounds the decoded
+    // input tables held at once.
+    let window = rayon::current_num_threads().clamp(1, MAX_PAIRS_IN_FLIGHT);
+    let build =
+        |chunk: &[(&PathBuf, std::ops::Range<usize>)]| -> Vec<Result<ReflectionTable, String>> {
+            chunk
+                .par_iter()
+                .map(|(refl_path, flats)| {
+                    output_part(
+                        refl_path,
+                        prepared,
+                        layout,
+                        per_dataset_imageset,
+                        fitted,
+                        (error_a, error_b),
+                        cutoff,
+                        flats.clone(),
+                    )
+                    .map_err(|e| format!("{}: {e}", refl_path.display()))
+                })
+                .collect()
+        };
+    let append = |writer: &mut refl::TableWriter,
+                  chunk: &[(&PathBuf, std::ops::Range<usize>)],
+                  parts: Vec<Result<ReflectionTable, String>>|
+     -> Result<(), String> {
+        for ((refl_path, _), part) in chunk.iter().zip(parts) {
+            writer
+                .append(&part?)
+                .map_err(|e| format!("{}: {e}", refl_path.display()))?;
+        }
+        Ok(())
+    };
+    let chunks: Vec<_> = ranges.chunks(window).collect();
+    if let Some((first, rest)) = chunks.split_first() {
+        let mut current = (*first, build(first));
+        for &next in rest {
+            let (appended, built) = rayon::join(
+                || append(&mut writer, current.0, std::mem::take(&mut current.1)),
+                || build(next),
+            );
+            appended?;
+            current = (next, built);
+        }
+        append(&mut writer, current.0, current.1)?;
+    }
     writer.finish().map_err(|e| e.to_string())?;
     Ok(layout.total)
 }
+
+/// The output rows of one input pair: its observations `flats`.
+#[allow(clippy::too_many_arguments)]
+fn output_part(
+    refl_path: &Path,
+    prepared: &quicken::scaling::Prepared,
+    layout: &Layout,
+    per_dataset_imageset: &[usize],
+    fitted: &[(f64, f64)],
+    (error_a, error_b): (f64, f64),
+    cutoff: f64,
+    flats: std::ops::Range<usize>,
+) -> Result<ReflectionTable, String> {
+    let input = refl::read_table(refl_path, |name| {
+        !REWRITTEN_COLUMNS.contains(&name) && name != "shoebox"
+    })
+    .map_err(|e| e.to_string())?;
+    let rows: Vec<usize> = flats
+        .clone()
+        .map(|f| layout.obs(prepared, f).source.row)
+        .collect();
+    let mut part = ReflectionTable::new();
+    for (name, column) in input.columns() {
+        part.insert(name, column.select(&rows))?;
+    }
+    sum_partials(&mut part, &input, prepared, layout, flats.clone())?;
+    drop(input);
+    let experiment_rows = experiment_row_ranks(prepared, layout, flats.clone());
+
+    let n = rows.len();
+    let mut variances = Vec::with_capacity(n);
+    let mut intensities = Vec::with_capacity(n);
+    let mut id = Vec::with_capacity(n);
+    let mut imageset_id = Vec::with_capacity(n);
+    let mut original_index = Vec::with_capacity(n);
+    let mut inverse_scale = Vec::with_capacity(n);
+    let mut flags_v = Vec::with_capacity(n);
+    for f in flats {
+        let dataset = layout.dataset_of[f];
+        let obs = layout.obs(prepared, f);
+        let prep_excluded =
+            obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
+        let isf = if prep_excluded {
+            obs.inverse_scale
+        } else {
+            kb_scale(obs.d, fitted[dataset])
+        };
+        variances.push(obs.variance);
+        intensities.push(obs.intensity);
+        id.push(dataset as i32);
+        imageset_id.push(per_dataset_imageset[dataset] as i32);
+        original_index.push(experiment_rows[&(dataset, obs.source.row)] as u64);
+        inverse_scale.push(isf);
+        flags_v.push(scaled_flags(
+            obs.flags,
+            obs.suitable(),
+            obs.outlier,
+            isf,
+            cutoff,
+        ));
+    }
+    let adjusted = error_model::output_adjusted_variance(
+        error_a,
+        error_b,
+        &variances,
+        &intensities,
+        &[],
+        &[],
+        0,
+    );
+    part.insert("flags", Column::SizeT(flags_v))?;
+    part.insert("id", Column::Int(id))?;
+    part.insert("imageset_id", Column::Int(imageset_id))?;
+    part.insert("original_index", Column::SizeT(original_index))?;
+    part.insert("inverse_scale_factor", Column::Double(inverse_scale))?;
+    part.insert(
+        "inverse_scale_factor_variance",
+        Column::Double(vec![0.0; n]),
+    )?;
+    part.insert("intensity.scale.value", Column::Double(intensities))?;
+    part.insert("intensity.scale.variance", Column::Double(adjusted))?;
+    Ok(part)
+}
+
+/// The most input pairs whose output rows are built at once while writing.
+const MAX_PAIRS_IN_FLIGHT: usize = 8;
 
 /// The `quicken scale` command.
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
@@ -636,11 +692,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .num_threads(nproc.unwrap_or(0))
         .build()
         .map_err(|e| e.to_string())?;
-    if let Some(n) = nproc.filter(|&n| n > 1)
-        && params.scaling_options.reference.is_none()
-    {
-        warn!("nproc={n}: joint scaling runs on one thread (threads are used against a reference)");
-    }
     pool.install(|| run_in_pool(params, inputs))
 }
 

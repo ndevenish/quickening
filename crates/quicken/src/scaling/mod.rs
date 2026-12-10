@@ -185,7 +185,10 @@ pub fn prepare_pairs(pairs: &[(impl AsRef<Path>, impl AsRef<Path>)]) -> Result<P
 /// Prepare the observations of paired experiment lists and reflection files,
 /// reading one reflection file at a time and only [`PREPARE_COLUMNS`]. Numeric
 /// reflection IDs are local to the pair.
-pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<Prepared, String> {
+pub fn prepare(
+    lists: &[ExperimentList],
+    refls: &[impl AsRef<Path> + Sync],
+) -> Result<Prepared, String> {
     prepare_inputs(lists, refls, false)
 }
 
@@ -193,132 +196,176 @@ pub fn prepare(lists: &[ExperimentList], refls: &[impl AsRef<Path>]) -> Result<P
 /// unscaled (cold) KB models may be mixed: each crystal is fitted alone.
 pub fn prepare_for_reference(
     lists: &[ExperimentList],
-    refls: &[impl AsRef<Path>],
+    refls: &[impl AsRef<Path> + Sync],
 ) -> Result<Prepared, String> {
     prepare_inputs(lists, refls, true)
 }
 
+/// One input experiment as [`prepare_pair`] leaves it: the checks that span
+/// pairs (identifiers, space group, warm or cold) are made when the pairs are
+/// merged, in input order.
+struct PreparedExperiment {
+    name: String,
+    space_group: String,
+    warm: bool,
+    sum_intensity_mean: (f64, usize),
+    min_d: Option<f64>,
+    /// `None` if the experiment has no rows to fit (it is dropped).
+    dataset: Option<Dataset>,
+}
+
+/// Read one pair's reflections and prepare each of its experiments.
+fn prepare_pair(
+    pair: usize,
+    list: &ExperimentList,
+    refl: &Path,
+) -> Result<Vec<PreparedExperiment>, String> {
+    let table = quicken_reflection::refl::read_table(refl, |name| PREPARE_COLUMNS.contains(&name))
+        .map_err(|e| e.to_string())?;
+    let columns = Input::new(&table).map_err(|e| format!("{}: {e}", refl.display()))?;
+    let mut rows = HashMap::<u64, Vec<usize>>::new();
+    for (row, &id) in columns.id.iter().enumerate() {
+        if id == -1 {
+            continue;
+        }
+        if id < 0 || !table.identifiers.contains_key(&(id as u64)) {
+            return Err(format!("{} row {row} has unmapped id {id}", refl.display()));
+        }
+        rows.entry(id as u64).or_default().push(row);
+    }
+    let ids: HashMap<_, _> = table
+        .identifiers
+        .iter()
+        .map(|(&id, name)| (name.as_str(), id))
+        .collect();
+    if ids.len() != table.identifiers.len() || ids.len() != list.len() {
+        return Err(format!(
+            "{} and its experiment list (pair {pair}) have inconsistent identifier maps",
+            refl.display()
+        ));
+    }
+    let mut out = Vec::with_capacity(list.experiments.len());
+    for experiment in &list.experiments {
+        let name = &experiment.identifier;
+        let Some(id) = ids.get(name.as_str()) else {
+            return Err(format!(
+                "{} has no reflection ID for {name:?}",
+                refl.display()
+            ));
+        };
+        if name.is_empty() {
+            return Err(format!("empty or duplicate experiment identifier {name:?}"));
+        }
+        if list.kind(experiment) != ExperimentKind::Still {
+            return Err(format!("{name}: only stills are supported"));
+        }
+        let Some(crystal) = experiment.crystal.and_then(|i| list.crystals.get(i)) else {
+            return Err(format!("{name}: missing crystal"));
+        };
+        let group = crystal["space_group_hall_symbol"]
+            .as_str()
+            .ok_or_else(|| format!("{name}: missing crystal space group"))?;
+        let unit_cell = unit_cell_parameters(crystal).map_err(|e| format!("{name}: {e}"))?;
+        let (k, b, warm) = match experiment.scaling_model {
+            Some(i) => {
+                let model = &list.scaling_models[i];
+                if model["__id__"] != "KB" {
+                    return Err(format!("{name}: only KB scaling models are supported"));
+                }
+                let parameter = |component: &str| {
+                    model[component]["parameters"]
+                        .as_array()
+                        .filter(|p| p.len() == 1)
+                        .and_then(|p| p[0].as_f64())
+                        .ok_or_else(|| format!("{name}: expected one KB {component} parameter"))
+                };
+                (parameter("scale")?, parameter("decay")?, true)
+            }
+            None => (1.0, 0.0, false),
+        };
+        let mut dataset = Dataset {
+            identifier: name.clone(),
+            k,
+            b,
+            warm,
+            space_group_hall_symbol: group.to_owned(),
+            unit_cell,
+            observations: Vec::new(),
+            combined_partials: HashMap::new(),
+        };
+        let rows = rows.remove(id).unwrap_or_default();
+        let sum_intensity_mean = columns.sum_intensity_mean(&rows);
+        let mut min_d: Option<f64> = None;
+        for &row in &rows {
+            let d = columns.d[row];
+            min_d = Some(min_d.map_or(d, |m| m.min(d)));
+        }
+        columns
+            .prepare(pair, rows, &mut dataset)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let fit = dataset.observations.iter().any(Observation::fit);
+        out.push(PreparedExperiment {
+            name: name.clone(),
+            space_group: group.to_owned(),
+            warm,
+            sum_intensity_mean,
+            min_d,
+            dataset: fit.then_some(dataset),
+        });
+    }
+    Ok(out)
+}
+
 fn prepare_inputs(
     lists: &[ExperimentList],
-    refls: &[impl AsRef<Path>],
+    refls: &[impl AsRef<Path> + Sync],
     allow_mixed: bool,
 ) -> Result<Prepared, String> {
+    use rayon::prelude::*;
     if lists.is_empty() {
         return Err("scaling requires at least one input pair".into());
     }
     if lists.len() != refls.len() {
         return Err("expected one reflection file per experiment list".into());
     }
+    // The pairs are independent: prepare them in parallel, then merge them in
+    // input order, so the result does not depend on the thread count.
+    let pairs: Vec<Result<Vec<PreparedExperiment>, String>> = lists
+        .par_iter()
+        .zip(refls.par_iter())
+        .enumerate()
+        .map(|(pair, (list, refl))| prepare_pair(pair, list, refl.as_ref()))
+        .collect();
     let mut prepared = Prepared {
         files: lists.len(),
         ..Default::default()
     };
     let mut seen = HashSet::new();
-    let mut space_group = None;
+    let mut space_group: Option<String> = None;
     let mut warm_state = None;
-    for (pair, (list, refl)) in lists.iter().zip(refls).enumerate() {
-        let refl = refl.as_ref();
-        let mut tables =
-            quicken_reflection::refl::read_columns(refl, |name| PREPARE_COLUMNS.contains(&name))
-                .map_err(|e| e.to_string())?;
-        if tables.len() != 1 {
-            return Err(format!(
-                "{} must contain one reflection table",
-                refl.display()
-            ));
-        }
-        let table = tables.pop().unwrap();
-        let columns = Input::new(&table).map_err(|e| format!("{}: {e}", refl.display()))?;
-        let mut rows = HashMap::<u64, Vec<usize>>::new();
-        for (row, &id) in columns.id.iter().enumerate() {
-            if id == -1 {
-                continue;
-            }
-            if id < 0 || !table.identifiers.contains_key(&(id as u64)) {
-                return Err(format!("{} row {row} has unmapped id {id}", refl.display()));
-            }
-            rows.entry(id as u64).or_default().push(row);
-        }
-        let ids: HashMap<_, _> = table
-            .identifiers
-            .iter()
-            .map(|(&id, name)| (name.as_str(), id))
-            .collect();
-        if ids.len() != table.identifiers.len() || ids.len() != list.len() {
-            return Err(format!(
-                "{} and its experiment list (pair {pair}) have inconsistent identifier maps",
-                refl.display()
-            ));
-        }
-        for experiment in &list.experiments {
-            let name = &experiment.identifier;
-            let Some(id) = ids.get(name.as_str()) else {
-                return Err(format!(
-                    "{} has no reflection ID for {name:?}",
-                    refl.display()
-                ));
-            };
-            if name.is_empty() || !seen.insert(name.clone()) {
+    for experiments in pairs {
+        for experiment in experiments? {
+            let name = experiment.name;
+            if !seen.insert(name.clone()) {
                 return Err(format!("empty or duplicate experiment identifier {name:?}"));
             }
-            if list.kind(experiment) != ExperimentKind::Still {
-                return Err(format!("{name}: only stills are supported"));
-            }
-            let Some(crystal) = experiment.crystal.and_then(|i| list.crystals.get(i)) else {
-                return Err(format!("{name}: missing crystal"));
-            };
-            let group = crystal["space_group_hall_symbol"]
-                .as_str()
-                .ok_or_else(|| format!("{name}: missing crystal space group"))?;
-            if space_group.get_or_insert_with(|| group.to_owned()) != group {
+            if *space_group.get_or_insert_with(|| experiment.space_group.clone())
+                != experiment.space_group
+            {
                 return Err(format!("{name}: inconsistent crystal space group"));
             }
-            let unit_cell = unit_cell_parameters(crystal).map_err(|e| format!("{name}: {e}"))?;
-            let (k, b, warm) = match experiment.scaling_model {
-                Some(i) => {
-                    let model = &list.scaling_models[i];
-                    if model["__id__"] != "KB" {
-                        return Err(format!("{name}: only KB scaling models are supported"));
-                    }
-                    let parameter = |component: &str| {
-                        model[component]["parameters"]
-                            .as_array()
-                            .filter(|p| p.len() == 1)
-                            .and_then(|p| p[0].as_f64())
-                            .ok_or_else(|| format!("{name}: expected one KB {component} parameter"))
-                    };
-                    (parameter("scale")?, parameter("decay")?, true)
-                }
-                None => (1.0, 0.0, false),
-            };
-            if !allow_mixed && *warm_state.get_or_insert(warm) != warm {
+            if !allow_mixed && *warm_state.get_or_insert(experiment.warm) != experiment.warm {
                 return Err("mixed scaled and unscaled KB inputs require targeted scaling".into());
             }
-            let mut dataset = Dataset {
-                identifier: name.clone(),
-                k,
-                b,
-                warm,
-                space_group_hall_symbol: group.to_owned(),
-                unit_cell,
-                observations: Vec::new(),
-                combined_partials: HashMap::new(),
-            };
-            let rows = rows.remove(id).unwrap_or_default();
             prepared
                 .sum_intensity_means
-                .push(columns.sum_intensity_mean(&rows));
-            for &row in &rows {
-                let d = columns.d[row];
+                .push(experiment.sum_intensity_mean);
+            if let Some(d) = experiment.min_d {
                 prepared.min_d = Some(prepared.min_d.map_or(d, |m| m.min(d)));
             }
-            columns
-                .prepare(pair, rows, &mut dataset)
-                .map_err(|e| format!("{name}: {e}"))?;
-            if dataset.observations.iter().any(Observation::fit) {
-                prepared.datasets.push(dataset);
-            } else {
-                prepared.dropped.push(name.clone());
+            match experiment.dataset {
+                Some(dataset) => prepared.datasets.push(dataset),
+                None => prepared.dropped.push(name),
             }
         }
     }

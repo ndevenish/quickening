@@ -27,6 +27,8 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use super::{Observation, Prepared, SourceRow, error_model, groups, objective, outlier, refinery};
 use crate::reference::ReferenceTable;
 
@@ -151,12 +153,6 @@ impl Layout {
     pub fn obs<'a>(&self, prepared: &'a Prepared, flat: usize) -> &'a Observation {
         &prepared.datasets[self.dataset_of[flat]].observations[self.pos_in_dataset[flat]]
     }
-
-    fn obs_mut<'a>(&self, prepared: &'a mut Prepared, flat: usize) -> &'a mut Observation {
-        let d = self.dataset_of[flat];
-        let pos = self.pos_in_dataset[flat];
-        &mut prepared.datasets[d].observations[pos]
-    }
 }
 
 /// The KB model prediction `g = k·exp(B/(2d²))`.
@@ -260,16 +256,19 @@ impl PassData {
         fitted: &[(f64, f64)],
         policy: WeightPolicy,
     ) -> Self {
-        let n = flats.len();
-        let mut intensities = Vec::with_capacity(n);
-        let mut weights = Vec::with_capacity(n);
-        let mut g = Vec::with_capacity(n);
-        for &flat in &flats {
-            let obs = layout.obs(prepared, flat);
-            intensities.push(obs.intensity);
-            weights.push(policy.row_weight(obs.intensity, obs.variance));
-            g.push(kb_scale(obs.d, fitted[layout.dataset_of[flat]]));
-        }
+        let obs = |&flat: &usize| layout.obs(prepared, flat);
+        let intensities = flats.par_iter().map(|f| obs(f).intensity).collect();
+        let weights = flats
+            .par_iter()
+            .map(|f| {
+                let o = obs(f);
+                policy.row_weight(o.intensity, o.variance)
+            })
+            .collect();
+        let g = flats
+            .par_iter()
+            .map(|f| kb_scale(obs(f).d, fitted[layout.dataset_of[*f]]))
+            .collect();
         Self {
             flats,
             intensities,
@@ -302,7 +301,7 @@ impl PassData {
     ) -> Result<Vec<bool>, String> {
         let unscaled: Vec<f64> = self
             .intensities
-            .iter()
+            .par_iter()
             .zip(&self.g)
             .map(|(i, g)| i / g)
             .collect();
@@ -335,9 +334,20 @@ impl Run<'_> {
         data: PassData,
         mask: Vec<bool>,
     ) {
-        for (&flat, &m) in data.flats.iter().zip(&mask) {
-            self.layout.obs_mut(self.prepared, flat).outlier = m;
-        }
+        // The flats are ascending, so each dataset's are one run.
+        debug_assert!(data.flats.is_sorted());
+        let (flats, layout) = (&data.flats, &self.layout);
+        self.prepared
+            .datasets
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(d, dataset)| {
+                let lo = flats.partition_point(|&f| layout.dataset_of[f] < d);
+                let hi = lo + flats[lo..].partition_point(|&f| layout.dataset_of[f] == d);
+                for (&flat, &m) in flats[lo..hi].iter().zip(&mask[lo..hi]) {
+                    dataset.observations[layout.pos_in_dataset[flat]].outlier = m;
+                }
+            });
         if let Some(trace) = self.trace.as_deref_mut() {
             trace.outliers.push(OutlierTrace {
                 scope,
@@ -365,8 +375,11 @@ impl Run<'_> {
         }
         let asu_entry = Self::asu_entry(&self.prepared.space_group_hall_symbol)?;
         let unit_cell = self.prepared.datasets[0].unit_cell;
-        let group_of = flats.iter().map(|&f| self.groups.obs_group[f]).collect();
-        let asu = flats.iter().map(|&f| self.groups.obs_asu[f]).collect();
+        let group_of = flats
+            .par_iter()
+            .map(|&f| self.groups.obs_group[f])
+            .collect();
+        let asu = flats.par_iter().map(|&f| self.groups.obs_asu[f]).collect();
         let data = PassData::build(
             self.prepared,
             &self.layout,
@@ -378,7 +391,7 @@ impl Run<'_> {
         );
         let nd = data.norm_dev(self.settings.zmax);
         let e2 = data.e2(self.settings.emax, unit_cell, asu_entry)?;
-        let mask = nd.iter().zip(&e2).map(|(a, b)| *a || *b).collect();
+        let mask = nd.par_iter().zip(&e2).map(|(a, b)| *a || *b).collect();
         self.apply(OutlierScope::Joint, policy, data, mask);
         Ok(())
     }
@@ -446,11 +459,7 @@ impl Run<'_> {
             self.settings.ih_blocks,
         )?;
         match policy {
-            WeightPolicy::InvVar => {
-                for r in 0..obj.n_rows {
-                    obj.weight[r] = 1.0 / obj.variance[r];
-                }
-            }
+            WeightPolicy::InvVar => obj.set_inverse_variance(),
             WeightPolicy::ErrorModel(a, b) => obj.set_error_model(a, b),
         }
         let refined = refinery::refine(&mut obj, initial, refinery::RMSD_TOLERANCE)
@@ -489,6 +498,7 @@ impl Run<'_> {
             &self.layout,
             &self.groups,
             &flats,
+            &self.active,
             fitted,
             &self.settings.error_model,
             seed,
@@ -593,7 +603,7 @@ impl Run<'_> {
     fn active_suitable(&self) -> Vec<usize> {
         self.layout
             .suitable
-            .iter()
+            .par_iter()
             .copied()
             .filter(|&f| self.active[self.layout.dataset_of[f]])
             .collect()
@@ -665,7 +675,6 @@ impl Run<'_> {
         previous: &[(f64, f64)],
         policy: WeightPolicy,
     ) -> Result<Vec<(f64, f64)>, String> {
-        use rayon::prelude::*;
         let blocks = self.settings.ih_blocks.max(1);
         let this = &*self;
         let results: Vec<Result<Option<FitTrace>, String>> = (0..this.prepared.datasets.len())
@@ -906,37 +915,64 @@ pub fn scale(
 /// The error-model input: the population (suitable ∧ ¬outlier) with per-row
 /// `Ih` over the population. The groups are the anomalous ones, as DIALS
 /// always builds the error-model Ih table with `anomalous=True`.
+#[allow(clippy::too_many_arguments)]
 fn error_model_input(
     prepared: &Prepared,
     layout: &Layout,
     groups: &groups::Groups,
     suitable: &[usize],
+    active: &[bool],
     fitted: &[(f64, f64)],
     em: &ErrorModelSettings,
     (initial_a, initial_b): (f64, f64),
 ) -> error_model::InputData {
     let group_of = &groups.anomalous_group;
     let population: Vec<usize> = suitable
-        .iter()
+        .par_iter()
         .copied()
         .filter(|&f| !layout.obs(prepared, f).outlier)
         .collect();
-    let mut sums = vec![(0.0f64, 0.0f64); groups.anomalous_groups];
-    for &flat in &population {
-        let obs = layout.obs(prepared, flat);
-        let g = kb_scale(obs.d, fitted[layout.dataset_of[flat]]);
-        let w = WeightPolicy::InvVar.row_weight(obs.intensity, obs.variance);
-        let s = &mut sums[group_of[flat] as usize];
-        s.0 += g * obs.intensity * w;
-        s.1 += g * g * w;
-    }
+    let g: Vec<f64> = population
+        .par_iter()
+        .map(|&flat| {
+            kb_scale(
+                layout.obs(prepared, flat).d,
+                fitted[layout.dataset_of[flat]],
+            )
+        })
+        .collect();
+    // Σ g·I·w and Σ g²·w per group over its population members, in flat
+    // (population) order. A suitable flat is in the population if it is not an
+    // outlier and its dataset is active (`suitable` holds the active datasets'
+    // suitable flats, and every group member is suitable).
+    let in_population =
+        |flat: usize| active[layout.dataset_of[flat]] && !layout.obs(prepared, flat).outlier;
+    let sums: Vec<(f64, f64)> = (0..groups.anomalous_groups)
+        .into_par_iter()
+        .map(|grp| {
+            let (mut sum_gi, mut sum_gsq) = (0.0f64, 0.0f64);
+            for &flat in groups.anomalous_members(grp) {
+                let flat = flat as usize;
+                if !in_population(flat) {
+                    continue;
+                }
+                let obs = layout.obs(prepared, flat);
+                let g = kb_scale(obs.d, fitted[layout.dataset_of[flat]]);
+                let w = WeightPolicy::InvVar.row_weight(obs.intensity, obs.variance);
+                sum_gi += g * obs.intensity * w;
+                sum_gsq += g * g * w;
+            }
+            (sum_gi, sum_gsq)
+        })
+        .collect();
     let n_groups = population
-        .iter()
+        .par_iter()
         .map(|&f| group_of[f] as usize + 1)
         .max()
         .unwrap_or(0);
     let n = population.len();
-    let mut input = error_model::InputData {
+    let obs = |&flat: &usize| layout.obs(prepared, flat);
+    error_model::InputData {
         n_rows: n,
         n_groups,
         min_partiality: em.min_partiality,
@@ -947,32 +983,27 @@ fn error_model_input(
         min_ih: em.min_ih,
         initial_a,
         initial_b,
-        key_pair: Vec::with_capacity(n),
-        key_source: Vec::with_capacity(n),
-        group: Vec::with_capacity(n),
-        intensity: Vec::with_capacity(n),
-        variance: Vec::with_capacity(n),
-        g: Vec::with_capacity(n),
-        ih: Vec::with_capacity(n),
-        partiality: Some(Vec::with_capacity(n)),
-    };
-    let partiality = input.partiality.as_mut().unwrap();
-    for &flat in &population {
-        let obs = layout.obs(prepared, flat);
-        let group = group_of[flat];
-        let (sum_gi, sum_gsq) = sums[group as usize];
-        input.key_pair.push(obs.source.pair as i64);
-        input.key_source.push(obs.source.row as i64);
-        input.group.push(group as i64);
-        input.intensity.push(obs.intensity);
-        input.variance.push(obs.variance);
-        input
-            .g
-            .push(kb_scale(obs.d, fitted[layout.dataset_of[flat]]));
-        input.ih.push(sum_gi / sum_gsq);
-        partiality.push(obs.partiality);
+        key_pair: population
+            .par_iter()
+            .map(|f| obs(f).source.pair as i64)
+            .collect(),
+        key_source: population
+            .par_iter()
+            .map(|f| obs(f).source.row as i64)
+            .collect(),
+        group: population.par_iter().map(|&f| group_of[f] as i64).collect(),
+        intensity: population.par_iter().map(|f| obs(f).intensity).collect(),
+        variance: population.par_iter().map(|f| obs(f).variance).collect(),
+        ih: population
+            .par_iter()
+            .map(|&f| {
+                let (sum_gi, sum_gsq) = sums[group_of[f] as usize];
+                sum_gi / sum_gsq
+            })
+            .collect(),
+        g,
+        partiality: Some(population.par_iter().map(|f| obs(f).partiality).collect()),
     }
-    input
 }
 
 #[cfg(test)]
@@ -1079,6 +1110,57 @@ mod tests {
         run.dataset_round(0, &[(1.0, 0.0); 2], WeightPolicy::BASIC)
             .unwrap();
         assert!(trace.outliers.is_empty());
+    }
+
+    /// The pass sequence gives bit-identical results on any thread count: the
+    /// parallel work keeps every sum in its serial order.
+    #[test]
+    fn results_do_not_depend_on_the_thread_count() {
+        // 60 crystals of 400 rows: more rows than one objective work item.
+        let data: Synth = (0..60)
+            .map(|c| {
+                let scale = 0.7 + 0.01 * c as f64;
+                let rows = (0..400)
+                    .map(|r| {
+                        let hkl: [i32; 3] =
+                            [1 + (r * 7 + c) % 23, 1 + (r * 3) % 17, (r * 5 + c) % 11];
+                        let noise = ((r * 37 + c * 11) % 19) as f64 - 9.0;
+                        (hkl, scale * (200.0 + 13.0 * hkl[0] as f64) + noise)
+                    })
+                    .collect();
+                (false, rows)
+            })
+            .collect();
+        let run = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let mut prepared = synth_prepared(data.clone());
+                let scaled = scale(&mut prepared, &settings(), None, &mut |_| {}).unwrap();
+                let outliers: Vec<bool> = prepared
+                    .datasets
+                    .iter()
+                    .flat_map(|d| d.observations.iter().map(|o| o.outlier))
+                    .collect();
+                (scaled.fitted, scaled.error_model, outliers)
+            })
+        };
+        let one = run(1);
+        for threads in [2, 4, 7] {
+            let many = run(threads);
+            let bits = |v: &[(f64, f64)]| -> Vec<(u64, u64)> {
+                v.iter().map(|(k, b)| (k.to_bits(), b.to_bits())).collect()
+            };
+            assert_eq!(bits(&one.0), bits(&many.0), "{threads} threads: fits");
+            assert_eq!(
+                (one.1.0.to_bits(), one.1.1.to_bits()),
+                (many.1.0.to_bits(), many.1.1.to_bits()),
+                "{threads} threads: error model"
+            );
+            assert_eq!(one.2, many.2, "{threads} threads: outliers");
+        }
     }
 
     /// A small data set whose error-model fits fail (< 250 rows): the third

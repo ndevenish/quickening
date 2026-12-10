@@ -12,7 +12,10 @@
 //! in id order ([`compact`]), is in the sorted ASU order DIALS uses for that
 //! subset's own table.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use quicken_index::scale_asu;
+use rayon::prelude::*;
 
 use super::Prepared;
 
@@ -42,6 +45,10 @@ pub struct Groups {
     pub anomalous_group: Vec<u32>,
     /// The number of anomalous groups.
     pub anomalous_groups: usize,
+    /// CSR of the anomalous groups' members (flat indices, ascending), as
+    /// `group_offsets`/`group_members`.
+    anomalous_offsets: Vec<u32>,
+    anomalous_members: Vec<u32>,
     /// CSR over datasets: dataset `j`'s suitable observations are
     /// `sorted_rows[sorted_offsets[j]..sorted_offsets[j + 1]]`, as flat
     /// indices ordered by group id, then flat index (a stable ASU sort).
@@ -76,6 +83,12 @@ impl Groups {
         &self.group_members[self.group_offsets[g] as usize..self.group_offsets[g + 1] as usize]
     }
 
+    /// The flat observation indices in anomalous group `g`, ascending.
+    pub fn anomalous_members(&self, g: usize) -> &[u32] {
+        &self.anomalous_members
+            [self.anomalous_offsets[g] as usize..self.anomalous_offsets[g + 1] as usize]
+    }
+
     /// Dataset `j`'s suitable observations (flat indices) in stable group
     /// order: by group id, ties in observation order.
     pub fn dataset_sorted(&self, j: usize) -> &[u32] {
@@ -102,22 +115,40 @@ pub fn compact(sorted: impl IntoIterator<Item = u32>) -> Vec<u32> {
 
 /// Group ids over the flats with `suitable` set, in sorted `key` order.
 /// Returns the group keys and each flat's id ([`NO_GROUP`] if not suitable),
-/// plus the suitable flats sorted by (key, flat).
-fn index(keys: &[[i32; 3]], suitable: &[bool]) -> (Vec<[i32; 3]>, Vec<u32>, Vec<u32>) {
+/// the suitable flats sorted by (key, flat), and the CSR offsets of the groups
+/// in that order. The sort keys are distinct, so the parallel sort gives one
+/// order whatever the thread count.
+fn index(keys: &[[i32; 3]], suitable: &[bool]) -> (Vec<[i32; 3]>, Vec<u32>, Vec<u32>, Vec<u32>) {
     let mut order: Vec<u32> = (0..keys.len() as u32)
+        .into_par_iter()
         .filter(|&i| suitable[i as usize])
         .collect();
-    order.sort_by_key(|&i| (keys[i as usize], i));
-    let mut group_keys: Vec<[i32; 3]> = Vec::new();
-    let mut obs_group = vec![NO_GROUP; keys.len()];
-    for &i in &order {
-        let key = keys[i as usize];
-        if group_keys.last() != Some(&key) {
-            group_keys.push(key);
+    order.par_sort_unstable_by_key(|&i| (keys[i as usize], i));
+    // The positions in `order` where a group starts.
+    let mut offsets: Vec<u32> = (0..order.len())
+        .into_par_iter()
+        .filter(|&p| p == 0 || keys[order[p] as usize] != keys[order[p - 1] as usize])
+        .map(|p| p as u32)
+        .collect();
+    let group_keys: Vec<[i32; 3]> = offsets
+        .par_iter()
+        .map(|&p| keys[order[p as usize] as usize])
+        .collect();
+    offsets.push(order.len() as u32);
+    let obs_group: Vec<AtomicU32> = (0..keys.len())
+        .into_par_iter()
+        .map(|_| AtomicU32::new(NO_GROUP))
+        .collect();
+    offsets.par_windows(2).enumerate().for_each(|(g, w)| {
+        for &i in &order[w[0] as usize..w[1] as usize] {
+            obs_group[i as usize].store(g as u32, Ordering::Relaxed);
         }
-        obs_group[i as usize] = (group_keys.len() - 1) as u32;
-    }
-    (group_keys, obs_group, order)
+    });
+    let obs_group = obs_group
+        .into_par_iter()
+        .map(AtomicU32::into_inner)
+        .collect();
+    (group_keys, obs_group, order, offsets)
 }
 
 /// Build the symmetry groups for the prepared observations.
@@ -128,57 +159,52 @@ pub fn build(prepared: &Prepared, anomalous: bool) -> Result<Groups, String> {
             prepared.space_group_hall_symbol
         )
     })?;
-    let total: usize = prepared.datasets.iter().map(|d| d.observations.len()).sum();
-    let mut obs_asu = Vec::with_capacity(total);
-    let mut obs_suitable = Vec::with_capacity(total);
-    let mut obs_dataset = Vec::with_capacity(total);
-    let mut fit = Vec::with_capacity(total);
-    for (j, dataset) in prepared.datasets.iter().enumerate() {
-        for obs in &dataset.observations {
-            obs_asu.push(asu.map(obs.hkl, anomalous));
-            obs_suitable.push(obs.suitable());
-            obs_dataset.push(j as u32);
-            fit.push(obs.fit());
-        }
-    }
-    let (group_asu, obs_group, order) = index(&obs_asu, &obs_suitable);
-    let (anomalous_group, anomalous_groups) = if anomalous {
-        (obs_group.clone(), group_asu.len())
+    let datasets = &prepared.datasets;
+    let observations = || datasets.par_iter().flat_map_iter(|d| d.observations.iter());
+    let obs_asu: Vec<[i32; 3]> = observations().map(|o| asu.map(o.hkl, anomalous)).collect();
+    let obs_suitable: Vec<bool> = observations().map(|o| o.suitable()).collect();
+    let fit: Vec<bool> = observations().map(|o| o.fit()).collect();
+    let total = obs_asu.len();
+    let (group_asu, obs_group, order, group_offsets) = index(&obs_asu, &obs_suitable);
+    let (anomalous_group, anomalous_groups, anomalous_members, anomalous_offsets) = if anomalous {
+        (
+            obs_group.clone(),
+            group_asu.len(),
+            order.clone(),
+            group_offsets.clone(),
+        )
     } else {
-        let anomalous_asu: Vec<[i32; 3]> = prepared
-            .datasets
-            .iter()
-            .flat_map(|d| d.observations.iter().map(|o| asu.map(o.hkl, true)))
-            .collect();
-        let (keys, ids, _) = index(&anomalous_asu, &obs_suitable);
-        (ids, keys.len())
+        let anomalous_asu: Vec<[i32; 3]> = observations().map(|o| asu.map(o.hkl, true)).collect();
+        let (keys, ids, members, offsets) = index(&anomalous_asu, &obs_suitable);
+        (ids, keys.len(), members, offsets)
     };
-    // Group CSR: `order` is sorted by (group, flat), so it is the member list.
     let n_groups = group_asu.len();
-    let mut group_offsets = vec![0u32; n_groups + 1];
-    for &i in &order {
-        group_offsets[obs_group[i as usize] as usize + 1] += 1;
+    // Dataset CSR: each dataset's suitable flats sorted by (group, flat). A
+    // dataset's flats are one range, so this is `order` bucketed by dataset.
+    let n_datasets = datasets.len();
+    let mut starts = Vec::with_capacity(n_datasets + 1);
+    starts.push(0usize);
+    for d in datasets {
+        starts.push(starts.last().unwrap() + d.observations.len());
     }
-    for g in 0..n_groups {
-        group_offsets[g + 1] += group_offsets[g];
+    let per_dataset: Vec<Vec<u32>> = (0..n_datasets)
+        .into_par_iter()
+        .map(|j| {
+            let mut rows: Vec<u32> = (starts[j] as u32..starts[j + 1] as u32)
+                .filter(|&i| obs_suitable[i as usize])
+                .collect();
+            rows.sort_unstable_by_key(|&i| (obs_group[i as usize], i));
+            rows
+        })
+        .collect();
+    let mut sorted_offsets = Vec::with_capacity(n_datasets + 1);
+    sorted_offsets.push(0u32);
+    for rows in &per_dataset {
+        sorted_offsets.push(sorted_offsets.last().unwrap() + rows.len() as u32);
     }
-    // Dataset CSR: bucket `order` by dataset, keeping its (group, flat) order.
-    let n_datasets = prepared.datasets.len();
-    let mut sorted_offsets = vec![0u32; n_datasets + 1];
-    for &i in &order {
-        sorted_offsets[obs_dataset[i as usize] as usize + 1] += 1;
-    }
-    for j in 0..n_datasets {
-        sorted_offsets[j + 1] += sorted_offsets[j];
-    }
-    let mut next = sorted_offsets[..n_datasets].to_vec();
-    let mut sorted_rows = vec![0u32; order.len()];
-    for &i in &order {
-        let j = obs_dataset[i as usize] as usize;
-        sorted_rows[next[j] as usize] = i;
-        next[j] += 1;
-    }
+    let sorted_rows: Vec<u32> = per_dataset.into_par_iter().flatten_iter().collect();
     let fit_groups = (0..n_groups)
+        .into_par_iter()
         .filter(|&g| {
             order[group_offsets[g] as usize..group_offsets[g + 1] as usize]
                 .iter()
@@ -191,7 +217,7 @@ pub fn build(prepared: &Prepared, anomalous: bool) -> Result<Groups, String> {
             crystals: n_datasets,
             observations: total,
             suitable: order.len(),
-            fit: fit.iter().filter(|&&f| f).count(),
+            fit: fit.par_iter().filter(|&&f| f).count(),
             groups: n_groups,
             fit_groups,
         },
@@ -203,6 +229,8 @@ pub fn build(prepared: &Prepared, anomalous: bool) -> Result<Groups, String> {
         group_members: order,
         anomalous_group,
         anomalous_groups,
+        anomalous_offsets,
+        anomalous_members,
         sorted_offsets,
         sorted_rows,
     })

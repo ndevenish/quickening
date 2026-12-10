@@ -51,11 +51,10 @@ output {
 nproc = Auto
   .type = int(value_min=1, allow_none=True)
   .help = "The number of worker threads (quicken; not in dials.ssx_scale, whose"
-          " scaling_options.nproc is the refinement block count). Only scaling"
-          " against a reference is threaded (the crystals are fitted in parallel"
-          " and the model structure factors computed in parallel); joint scaling"
-          " runs on one thread and warns. Results do not depend on it. Auto ="
-          " every core."
+          " scaling_options.nproc is the refinement block count). Every stage is"
+          " threaded, joint scaling and scaling against a reference alike."
+          " Results do not depend on it: they are bit-identical to one thread's."
+          " Auto = every core."
 
 anomalous = False
   .type = bool

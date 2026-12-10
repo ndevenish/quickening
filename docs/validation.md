@@ -150,7 +150,8 @@ suggested limit, as with `dials.merge`. CcP (`proc/reduce/nproc20-experimental-v
 - Most of what remains is xia2's own, not quicken's. Before the scale, xia2 reads and
   prefilters the 305 batch files in one process, which takes about 10 min, and then
   writes quicken's input. The merging stage is mostly xia2 writing the group files and
-  computing the median cell. quicken scale runs on one thread.
+  computing the median cell. quicken scale ran on one thread here; it is threaded since
+  2026-12-10 ([scale parity](quicken-scale-parity.md#threads)).
 
 The harness runs in CI wherever DIALS is available. The `fast-feedback-service` `baseline/`
 implementations are a second reference for the exact threshold semantics.
