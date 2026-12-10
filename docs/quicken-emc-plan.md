@@ -545,6 +545,11 @@ Multi-rank support builds on packet 5.
 
 ### Fixed profiles for EMC-oriented stills
 
+Implemented (2026-12-09) as `quicken integrate profile.ellipsoid.fixed.mode`
+(docs/integration.md §2). On galileo it integrates every weak crystal but lowers CC½:
+EMC's orientations are 0.3° off ([parity record](quicken-emc-parity.md#fixed-profile-integration-of-the-weak-crystals)),
+so it waits for better orientations.
+
 If packet 9 finds that per-crystal profile refinement limits conventional
 integration of weak EMC-oriented stills, add an integration mode that loads an
 ellipsoid profile learned from indexed hits and holds it fixed on weak frames.

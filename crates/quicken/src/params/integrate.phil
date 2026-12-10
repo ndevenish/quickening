@@ -59,6 +59,21 @@ profile {
                 "volume change is greater than this amount during a cycle of cell"
                 "refinement."
     }
+    fixed {
+      mode = *off fallback always
+        .type = choice
+        .help = "quicken: integrate crystals without refinement, keeping the input crystal"
+                "and a fixed RLP mosaicity (summation as usual), for EMC-oriented stills"
+                "too weak to refine. off: crystals that fail refinement are left out, as"
+                "in DIALS. fallback: those, and crystals without indexed spots, are"
+                "integrated with the fixed profile. always: every crystal is (needs"
+                "profile)."
+      profile = None
+        .type = path
+        .help = "quicken: experiments with ellipsoid profiles (e.g. the indexed hits'"
+                "integrated_1.expt); the mean of their covariances is the fixed profile."
+                "Default (fallback only): the mean of the profiles refined in this run."
+    }
     prediction
       .expert_level = 1
     {

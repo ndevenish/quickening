@@ -139,6 +139,26 @@ struct Reference {
     shoebox: Shoebox,
 }
 
+/// A reference spot as prediction matching uses it.
+#[derive(Debug, Clone, Copy)]
+struct Matched {
+    hkl: [i32; 3],
+    panel: usize,
+    flags: u64,
+    xyzcal_px: V3,
+}
+
+impl From<&Reference> for Matched {
+    fn from(r: &Reference) -> Matched {
+        Matched {
+            hkl: r.hkl,
+            panel: r.panel,
+            flags: r.flags,
+            xyzcal_px: r.xyzcal_px,
+        }
+    }
+}
+
 /// Elapsed worker time accumulated for one crystal, including failed stages.
 #[derive(Debug, Default)]
 pub struct Profile {
@@ -271,6 +291,67 @@ pub fn integrate_profiled(
         }
     }
     let model = model.ok_or("no macro cycles")?;
+    let matched: Vec<Matched> = reference.iter().map(Matched::from).collect();
+    predict_and_sum(setup, image, a, sym, model, &matched, rmsd, params, profile)
+}
+
+/// Integrate one still crystal without refinement: the input crystal `a` and a fixed
+/// RLP mosaicity `model`, for crystals whose strong spots cannot support refinement.
+/// `spots` (as indexed, possibly none) only set the `strong`/`indexed` flags of the
+/// predictions they match.
+#[allow(clippy::too_many_arguments)]
+pub fn integrate_fixed(
+    setup: &Setup,
+    image: &[&dyn PanelImage],
+    a: M3,
+    sym: &Symmetry,
+    spots: &[Strong],
+    model: &Mosaicity,
+    params: &Params,
+    profile: Option<&mut Profile>,
+) -> Result<Integrated, String> {
+    let s0_len = norm(setup.s0);
+    let matched: Vec<Matched> = spots
+        .iter()
+        .filter(|sp| sp.hkl != [0, 0, 0] && sp.panel < setup.panels.len())
+        .filter_map(|sp| {
+            let s2 = add(setup.s0, mat_vec(&a, sp.hkl.map(f64::from)));
+            let px = setup.panels[sp.panel].ray_px(scale(normalize(s2), s0_len))?;
+            Some(Matched {
+                hkl: sp.hkl,
+                panel: sp.panel,
+                // Not refined against: no `used_in_refinement`.
+                flags: (sp.flags | flags::INDEXED) & !flags::USED_IN_REFINEMENT,
+                xyzcal_px: [px[0], px[1], 0.0],
+            })
+        })
+        .collect();
+    predict_and_sum(
+        setup,
+        image,
+        a,
+        sym,
+        model.clone(),
+        &matched,
+        ([0.0; 2], [0.0; 2]),
+        params,
+        profile,
+    )
+}
+
+/// Prediction and summation integration of every reflection (`final_integrator`).
+#[allow(clippy::too_many_arguments)]
+fn predict_and_sum(
+    setup: &Setup,
+    image: &[&dyn PanelImage],
+    a: M3,
+    sym: &Symmetry,
+    model: Mosaicity,
+    reference: &[Matched],
+    rmsd: ([f64; 2], [f64; 2]),
+    params: &Params,
+    mut profile: Option<&mut Profile>,
+) -> Result<Integrated, String> {
     let sigma = model.sigma();
 
     // Predict.
@@ -279,7 +360,7 @@ pub fn integrate_profiled(
     let hkls = index_generator(&a, &sym.group, d_min);
     let predicted = model::predict(setup, &a, &sigma, &hkls, params.prediction_probability);
     let mut rows: Vec<Row> = Vec::with_capacity(predicted.len());
-    let base_flags = match_reference(&predicted, &reference);
+    let base_flags = match_reference(&predicted, reference);
     for (p, f) in predicted.iter().zip(base_flags) {
         rows.push(Row {
             pred: *p,
@@ -507,7 +588,7 @@ pub fn index_generator(a: &M3, group: &SpaceGroup, d_min: f64) -> Vec<[i32; 3]> 
 /// `match_with_reference`: flags each prediction takes from the strong spot with its
 /// index on its panel (the nearest, if several): `strong`, `indexed`,
 /// `used_in_refinement`, and `reference_spot` within 2 px.
-fn match_reference(pred: &[Predicted], refs: &[Reference]) -> Vec<u64> {
+fn match_reference(pred: &[Predicted], refs: &[Matched]) -> Vec<u64> {
     use std::collections::HashMap;
     let mut by_key: HashMap<([i32; 3], usize), Vec<usize>> = HashMap::new();
     for (i, p) in pred.iter().enumerate() {
@@ -574,4 +655,112 @@ fn lp(setup: &Setup, s1: V3) -> f64 {
 fn qe(mu: f64, t0: f64, s1: V3, n: V3) -> f64 {
     let c = angle(n, s1).cos().abs();
     1.0 - (-mu * t0 / c).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::PanelModel;
+    use crate::shoebox::VecImage;
+    use quicken_index::detector::Panel;
+
+    /// A 256² panel 100 mm downstream, λ = 1 Å, a 25 Å cubic crystal tilted.
+    fn setup() -> (Setup, M3) {
+        let n = 256;
+        let p = 0.172;
+        let h = n as f64 * p / 2.0;
+        let geom = Panel::new(
+            [-h, h, -100.0],
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [p, p],
+            [n, n],
+            None,
+        )
+        .unwrap();
+        let setup = Setup {
+            s0: [0.0, 0.0, -1.0],
+            polarization_normal: [0.0, 1.0, 0.0],
+            polarization_fraction: 0.5,
+            panels: vec![PanelModel {
+                geom,
+                trusted_range: [-1.0, 1e6],
+                mu: 0.0,
+                thickness: 0.0,
+            }],
+        };
+        let (c, s) = (0.3f64.cos(), 0.3f64.sin());
+        let r = 1.0 / 25.0;
+        // Columns a*, b*, c*: rotated about x by 0.3 rad.
+        let a = [[r, 0.0, 0.0], [0.0, c * r, -s * r], [0.0, s * r, c * r]];
+        (setup, a)
+    }
+
+    #[test]
+    fn fixed_profile_sums_predicted_spots_without_refining() {
+        let (setup, a) = setup();
+        let model = Mosaicity::from_sigma(
+            Kind::Simple6,
+            &[[2e-6, 0.0, 0.0], [0.0, 2e-6, 0.0], [0.0, 0.0, 1e-6]],
+            20,
+        )
+        .unwrap();
+        let sym = Symmetry {
+            group: SpaceGroup::from_name("P1").unwrap(),
+            metric_basis: Vec::new(),
+        };
+        let params = Params {
+            background: BackgroundModel::Simple,
+            ..Params::default()
+        };
+        // Flat background 1, and 400 counts in the pixel of each predicted spot.
+        let hkls = index_generator(&a, &sym.group, setup.max_resolution());
+        let predicted = model::predict(&setup, &a, &model.sigma(), &hkls, FULL_PARTIALITY);
+        assert!(predicted.len() > 5, "{} predicted", predicted.len());
+        let n = 256;
+        let mut data = vec![1.0f32; n * n];
+        for p in &predicted {
+            let (x, y) = (p.xyzcal_px[0] as usize, p.xyzcal_px[1] as usize);
+            if x < n && y < n {
+                data[y * n + x] += 400.0;
+            }
+        }
+        let image = VecImage {
+            width: n,
+            height: n,
+            data,
+            valid: vec![true; n * n],
+        };
+        // One indexed strong spot, as `quicken index` flags it after refinement.
+        let first = predicted[0];
+        let strong = Strong {
+            panel: 0,
+            xyzobs_px: first.xyzcal_px,
+            hkl: first.hkl,
+            flags: flags::STRONG | flags::INDEXED | flags::USED_IN_REFINEMENT,
+            shoebox: crate::shoebox::allocate(0, [0, 1, 0, 1, 0, 1]),
+        };
+        let r =
+            integrate_fixed(&setup, &[&image], a, &sym, &[strong], &model, &params, None).unwrap();
+        assert_eq!(r.a, a);
+        assert_eq!(r.model, model);
+        assert_eq!(r.rows.len(), predicted.len());
+        let matched = r.rows.iter().find(|row| row.pred.hkl == first.hkl).unwrap();
+        assert_ne!(matched.flags & flags::STRONG, 0);
+        assert_eq!(matched.flags & flags::USED_IN_REFINEMENT, 0);
+        // Spots well inside the panel sum to their 400 counts.
+        let inside = r.rows.iter().filter(|row| {
+            let [x, y, _] = row.pred.xyzcal_px;
+            (20.0..236.0).contains(&x) && (20.0..236.0).contains(&y)
+        });
+        let mut k = 0;
+        for row in inside {
+            assert_ne!(row.flags & INTEGRATED_SUM, 0);
+            assert!((row.intensity.0 - 400.0).abs() < 1.0, "{:?}", row.intensity);
+            k += 1;
+        }
+        assert!(k > 0);
+        // Normal integration refuses one strong spot.
+        assert!(integrate(&setup, &[&image], a, &sym, &[], &params).is_err());
+    }
 }

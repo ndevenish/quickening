@@ -56,7 +56,23 @@ pub struct Ellipsoid {
     pub rlp_mosaicity: RlpMosaicity,
     pub indexing: EllipsoidIndexing,
     pub refinement: Refinement,
+    pub fixed: Fixed,
     pub prediction: EllipsoidPrediction,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Fixed {
+    pub mode: FixedMode,
+    pub profile: Option<std::path::PathBuf>,
+}
+
+/// When crystals are integrated without refinement.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FixedMode {
+    Off,
+    Fallback,
+    Always,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -117,6 +133,19 @@ mod tests {
         assert_eq!(p.profile.ellipsoid.rlp_mosaicity.model, "simple6");
         assert_eq!(p.profile.ellipsoid.refinement.n_cycles, 1);
         assert_eq!(p.output.batch_size, 50);
+        assert_eq!(p.profile.ellipsoid.fixed.mode, FixedMode::Off);
+        let r = MASTER
+            .resolve(
+                &[],
+                &["fixed.mode=fallback".into(), "fixed.profile=a.expt".into()],
+            )
+            .unwrap();
+        let p = Params::from_value(&r.value).unwrap();
+        assert_eq!(p.profile.ellipsoid.fixed.mode, FixedMode::Fallback);
+        assert_eq!(
+            p.profile.ellipsoid.fixed.profile.as_deref(),
+            Some(std::path::Path::new("a.expt"))
+        );
         // What xia2.ssx passes.
         let r = MASTER
             .resolve(

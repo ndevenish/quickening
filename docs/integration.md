@@ -54,6 +54,18 @@ The PHIL is `dials.ssx_integrate`'s, for what quicken implements:
   relative to the DIALS default. Use `Auto` for comparisons to the default DIALS
   workflow.
 - `nproc`, `output.batch_size`.
+- `profile.ellipsoid.fixed.mode` (quicken only; DIALS has no equivalent):
+  `off` (default) leaves out crystals that fail refinement, as DIALS does. `fallback`
+  integrates them unrefined: the input crystal unchanged and a fixed RLP mosaicity
+  Σ, summation as usual. Crystals with no indexed spots are kept too, and the `.refl`
+  may be left out. `always` integrates every crystal that way. The fixed Σ is the mean
+  of the covariances in `profile.ellipsoid.fixed.profile` (an `.expt` with ellipsoid
+  profiles, such as the indexed hits' `integrated_1.expt`; required by `always`), or,
+  in `fallback` without it, of the profiles refined in the same run. Its `n_obs`, which
+  sets the partiality variance, is the median of theirs. Unrefined crystals carry no
+  `used_in_refinement` flags, and their profile JSON is the fixed one. This is for
+  EMC-oriented stills too weak to refine; it is only as good as the input orientation
+  ([EMC parity, packet 9](quicken-emc-parity.md#fixed-profile-integration-of-the-weak-crystals)).
 
 Other `dials.ssx_integrate` parameters (`output.html`, `json`, `nuggets`, `history`,
 `image_range`, `debug.output.shoeboxes`, the general integration scopes) are reported as

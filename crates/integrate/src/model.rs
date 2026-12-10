@@ -56,6 +56,33 @@ impl Mosaicity {
         }
     }
 
+    /// The model with covariance `sigma`: for `simple6` its Cholesky factor, for
+    /// `simple1` σ² the mean eigenvalue. `None` unless `sigma` is positive definite.
+    pub fn from_sigma(kind: Kind, sigma: &M3, n_obs: usize) -> Option<Mosaicity> {
+        let s = sigma;
+        let params = match kind {
+            Kind::Simple1 => vec![((s[0][0] + s[1][1] + s[2][2]) / 3.0).sqrt()],
+            Kind::Simple6 => {
+                let m00 = s[0][0].sqrt();
+                let m10 = s[1][0] / m00;
+                let m20 = s[2][0] / m00;
+                let m11 = (s[1][1] - m10 * m10).sqrt();
+                let m21 = (s[2][1] - m20 * m10) / m11;
+                let m22 = (s[2][2] - m20 * m20 - m21 * m21).sqrt();
+                vec![m00, m10, m11, m20, m21, m22]
+            }
+        };
+        let ok = params.iter().all(|v| v.is_finite())
+            && [0, 2, 5]
+                .iter()
+                .all(|&i| params.get(i).is_none_or(|v| *v > 0.0));
+        ok.then_some(Mosaicity {
+            kind,
+            params,
+            n_obs,
+        })
+    }
+
     fn m(&self) -> M3 {
         let p = &self.params;
         match self.kind {
@@ -372,6 +399,24 @@ pub fn partiality(setup: &Setup, model: &Mosaicity, s2: V3) -> Option<(f64, f64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_sigma_round_trips() {
+        let m = Mosaicity {
+            kind: Kind::Simple6,
+            params: vec![8e-4, 5e-5, 5e-4, -4e-5, 4e-5, 1.5e-4],
+            n_obs: 20,
+        };
+        let back = Mosaicity::from_sigma(Kind::Simple6, &m.sigma(), 20).unwrap();
+        for (a, b) in m.params.iter().zip(&back.params) {
+            assert!((a - b).abs() < 1e-15, "{a} {b}");
+        }
+        let one = Mosaicity::from_sigma(Kind::Simple1, &m.sigma(), 20).unwrap();
+        let trace: f64 = (0..3).map(|i| m.sigma()[i][i]).sum();
+        assert!((one.sigma()[0][0] - trace / 3.0).abs() < 1e-18);
+        let zero = [[0.0; 3]; 3];
+        assert!(Mosaicity::from_sigma(Kind::Simple6, &zero, 1).is_none());
+    }
 
     #[test]
     fn simple6_derivatives() {

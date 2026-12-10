@@ -1747,3 +1747,30 @@ hits. Per-crystal refinement does limit the handoff, so the plan's
 applies, with the MAP crystal held fixed too: about 4100 sharp weak crystals with at
 least one spot are waiting for it. The other route is EMC's own map at higher
 resolution. Albion is still to run.
+
+### Fixed-profile integration of the weak crystals
+
+`quicken integrate profile.ellipsoid.fixed.mode=fallback|always` (docs/integration.md
+§2) integrates crystals that fail refinement with their input crystal and a fixed
+mean Σ. On the 5169 sharp weak crystals (spots within 0.1), merged with the hits as
+above (`~/data/emc_p9/fixed/`): every crystal integrates, 4104 of them unrefined. The
+mean Σ of the weak crystals that refine (σ 0.29, 0.61, 0.72 × 10⁻³ Å⁻¹) is that of
+the hits (0.27, 0.62, 0.72), whose profiles all share one lab-frame shape (narrowest
+along the beam).
+
+| d (Å) | ∞–3.48 | 3.48–2.77 | 2.77–2.42 | 2.42–2.19 | completeness | CC½ overall |
+|---|---|---|---|---|---|---|
+| hits only | 0.773 | 0.806 | 0.600 | 0.348 | 76.2 % | 0.794 |
+| + 1065 refined weak | 0.754 | 0.801 | 0.611 | 0.381 | 80.2 % | 0.748 |
+| + fallback, Σ from the run | 0.768 | 0.680 | 0.464 | 0.258 | 88.6 % | 0.295 |
+| + fallback, Σ from the hits | 0.711 | 0.681 | 0.479 | 0.266 | 88.3 % | 0.368 |
+| + all 5169 unrefined (always) | 0.722 | 0.608 | 0.372 | 0.194 | 88.6 % | 0.238 |
+
+The unrefined crystals degrade every shell, and integrating even the refinable ones
+unrefined is worst: the orientation, not the profile, is the problem. EMC's MAP
+orientations (order 100, 6 Å) lie a median 0.30° (90 % 0.56°) from the refined
+crystals of the same frames. At 3 Å that moves the RLP by 1.8 × 10⁻³ Å⁻¹, 2.5× the
+profile's widest σ, so the shoebox sums background beside the spot. Fixed profiles need
+orientations good to about 0.1° at 3 Å: a finer EMC stage (local refinement to a higher
+order) or an orientation-only refinement that a few spots can support (3 parameters
+against the ellipsoid refinement's cell and Σ).

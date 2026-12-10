@@ -17,7 +17,7 @@ use quicken_index::linalg::M3;
 use quicken_index::symmetry::SpaceGroup;
 use quicken_integrate::geometry::{PanelModel, Setup};
 use quicken_integrate::integrator::{self, Integrated, Strong, Symmetry};
-use quicken_integrate::model::Kind;
+use quicken_integrate::model::{Kind, Mosaicity};
 use quicken_integrate::shoebox::{BackgroundModel, PanelImage};
 use quicken_reflection::refl;
 use quicken_reflection::table::{Column, ReflectionTable};
@@ -25,17 +25,63 @@ use rayon::prelude::*;
 use tracing::{debug, info, warn};
 
 use super::CommandResult;
-use crate::params::integrate::{BackgroundAlgorithm, Params};
+use crate::params::integrate::{BackgroundAlgorithm, FixedMode, Params};
 use phil_rs::Auto;
 
-fn inputs_of(inputs: &[PathBuf]) -> Result<(&Path, &Path), String> {
+/// The experiments and, unless `optional_refl` allows leaving it out, the reflections.
+fn inputs_of(inputs: &[PathBuf], optional_refl: bool) -> Result<(&Path, Option<&Path>), String> {
     let ext = |p: &PathBuf, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
     let expts: Vec<_> = inputs.iter().filter(|p| ext(p, "expt")).collect();
     let refls: Vec<_> = inputs.iter().filter(|p| ext(p, "refl")).collect();
     match (&expts[..], &refls[..]) {
-        ([e], [r]) if inputs.len() == 2 => Ok((e, r)),
+        ([e], [r]) if inputs.len() == 2 => Ok((e, Some(r))),
+        ([e], []) if inputs.len() == 1 && optional_refl => Ok((e, None)),
+        _ if optional_refl => Err("integrate needs one .expt and at most one .refl file".into()),
         _ => Err("integrate needs one .expt and one .refl file".into()),
     }
+}
+
+/// Mean covariance of ellipsoid profiles (`sigma`, `n_obs` as DIALS writes them) as one
+/// model of `kind`, with the median `n_obs`.
+fn mean_profile(
+    kind: Kind,
+    profiles: impl IntoIterator<Item = (M3, usize)>,
+) -> Result<Mosaicity, String> {
+    let mut sum = [[0.0; 3]; 3];
+    let mut n_obs = Vec::new();
+    for (sigma, n) in profiles {
+        for i in 0..3 {
+            for j in 0..3 {
+                sum[i][j] += sigma[i][j];
+            }
+        }
+        n_obs.push(n);
+    }
+    if n_obs.is_empty() {
+        return Err("no ellipsoid profiles to average for the fixed profile".into());
+    }
+    let mean = sum.map(|row| row.map(|v| v / n_obs.len() as f64));
+    n_obs.sort_unstable();
+    Mosaicity::from_sigma(kind, &mean, n_obs[n_obs.len() / 2].max(1))
+        .ok_or_else(|| "the mean profile covariance is not positive definite".into())
+}
+
+/// The ellipsoid profiles in an experiment list file.
+fn profiles_in(path: &Path) -> Result<Vec<(M3, usize)>, String> {
+    let list = dx2rs::serialize::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let out: Vec<_> = list
+        .profiles
+        .iter()
+        .filter_map(|p| {
+            let sigma: M3 = serde_json::from_value(p.get("sigma")?.clone()).ok()?;
+            let n = p.get("n_obs").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            Some((sigma, n))
+        })
+        .collect();
+    if out.is_empty() {
+        return Err(format!("{}: no ellipsoid profiles", path.display()));
+    }
+    Ok(out)
 }
 
 fn integrator_params(p: &Params) -> Result<integrator::Params, String> {
@@ -136,6 +182,8 @@ fn crystal_of(
 /// One crystal to integrate.
 struct Job {
     expt: usize,
+    /// (imageset, frame index in the file).
+    image: (usize, usize),
     a: M3,
     sym: std::sync::Arc<Symmetry>,
     setup: std::sync::Arc<Setup>,
@@ -159,7 +207,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let profile = std::env::var_os("QUICKEN_INTEGRATE_PROFILE").is_some();
     let started = profile.then(std::time::Instant::now);
     let ip = integrator_params(params)?;
-    let (expt_path, refl_path) = inputs_of(inputs)?;
+    let fixed = &params.profile.ellipsoid.fixed;
+    if fixed.mode == FixedMode::Always && fixed.profile.is_none() {
+        return Err("profile.ellipsoid.fixed.mode=always needs fixed.profile".into());
+    }
+    let (expt_path, refl_path) = inputs_of(inputs, fixed.mode != FixedMode::Off)?;
     let list =
         dx2rs::serialize::read(expt_path).map_err(|e| format!("{}: {e}", expt_path.display()))?;
     if list
@@ -169,51 +221,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     {
         return Err("integrate handles still sequences only".into());
     }
-    let tables = refl::read(refl_path).map_err(|e| e.to_string())?;
-    let [table] = &tables[..] else {
-        return Err(format!(
-            "{}: expected one reflection table, found {}",
-            refl_path.display(),
-            tables.len()
-        ));
-    };
-    let col = |name: &str| {
-        table
-            .get(name)
-            .ok_or_else(|| format!("the reflections have no {name} column"))
-    };
-    let Some(Column::Shoebox(shoeboxes)) = table.get("shoebox") else {
-        return Err(
-            "the reflections have no shoebox column: find spots with output.shoeboxes=True".into(),
-        );
-    };
-    let (
-        Column::Int(ids),
-        Column::SizeT(panels),
-        Column::Vec3Double(xyz),
-        Column::MillerIndex(hkls),
-        Column::SizeT(flag_col),
-    ) = (
-        col("id")?,
-        col("panel")?,
-        col("xyzobs.px.value")?,
-        col("miller_index")?,
-        col("flags")?,
-    )
-    else {
-        return Err("unexpected column types in the reflections".into());
-    };
-
-    // Reflections by experiment (unindexed ones, id −1, are ignored).
-    let mut rows_of: Vec<Vec<usize>> = vec![Vec::new(); list.len()];
-    for (row, &id) in ids.iter().enumerate() {
-        if id < 0 {
-            continue;
-        }
-        rows_of
-            .get_mut(id as usize)
-            .ok_or_else(|| format!("reflection {row} has experiment id {id}"))?
-            .push(row);
+    let mut spots_of: Vec<Vec<Strong>> = vec![Vec::new(); list.len()];
+    if let Some(refl_path) = refl_path {
+        read_spots(refl_path, &mut spots_of)?;
     }
     let mut sym_cache = HashMap::new();
     let mut setups: HashMap<(Option<usize>, Option<usize>), std::sync::Arc<Setup>> = HashMap::new();
@@ -222,7 +232,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         let Some(c) = e.crystal.and_then(|c| list.crystals.get(c)) else {
             continue;
         };
-        if rows_of[i].is_empty() {
+        if spots_of[i].is_empty() && fixed.mode == FixedMode::Off {
             continue;
         }
         let (a, sym) = crystal_of(c, &mut sym_cache)?;
@@ -234,22 +244,17 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 s
             }
         };
-        let spots = rows_of[i]
-            .iter()
-            .map(|&r| Strong {
-                panel: panels[r] as usize,
-                xyzobs_px: xyz[r],
-                hkl: hkls[r],
-                flags: flag_col[r],
-                shoebox: shoeboxes[r].clone(),
-            })
-            .collect();
+        let spots = std::mem::take(&mut spots_of[i]);
         let panel = list
             .detector(e)
             .expect("detector checked in setup")
             .panel(0);
+        let iset = e.imageset.ok_or("an experiment has no imageset")?;
+        let scan = list.scan(e).ok_or("an experiment has no scan")?;
+        let frame = usize::try_from(scan.image_range[0] - 1).map_err(|_| "bad image range")?;
         jobs.push(Job {
             expt: i,
+            image: (iset, frame),
             a,
             sym,
             setup,
@@ -268,15 +273,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         jobs.len() - n_simple
     );
 
-    // Crystals by image: (imageset, frame index in the file).
-    let mut by_image: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-    for (k, j) in jobs.iter().enumerate() {
-        let e = &list.experiments[j.expt];
-        let iset = e.imageset.ok_or("an experiment has no imageset")?;
-        let scan = list.scan(e).ok_or("an experiment has no scan")?;
-        let frame = usize::try_from(scan.image_range[0] - 1).map_err(|_| "bad image range")?;
-        by_image.entry((iset, frame)).or_default().push(k);
-    }
     let mut sources = Vec::new();
     for iset in &list.imagesets {
         if iset.gain.as_ref().is_some_and(|p| !p.is_empty())
@@ -321,81 +317,83 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     info!(
         "Integrating {} crystals on {} images with {} threads",
         jobs.len(),
-        by_image.len(),
+        jobs.iter()
+            .map(|j| j.image)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
         pool.current_num_threads()
     );
     if let Some(t) = started {
         info!("integrate profile setup_s={:.6}", t.elapsed().as_secs_f64());
     }
     let t0 = std::time::Instant::now();
-    let groups: Vec<((usize, usize), Vec<usize>)> = by_image.into_iter().collect();
-    let results: Vec<Vec<(usize, Result<Integrated, String>)>> = pool.install(|| {
-        groups
-            .par_iter()
-            .map(|((iset, frame), members)| {
-                let (source, mask) = &sources[*iset];
-                let mut decode = None;
-                let load = profile.then(std::time::Instant::now);
-                let buf = read_image(source, *frame, profile.then_some(&mut decode));
-                if let Some(t) = load {
-                    let elapsed = t.elapsed();
-                    let decode = decode.unwrap_or_default();
-                    info!(
-                        "integration image frame={} crystals={} read_s={:.6} decode_s={:.6}",
-                        frame + 1, members.len(), elapsed.saturating_sub(decode).as_secs_f64(),
-                        decode.as_secs_f64(),
-                    );
-                }
-                let buf = match buf {
-                    Ok(buf) => buf,
-                    Err(e) => {
-                        return members
-                            .iter()
-                            .map(|&k| (k, Err(format!("image {}: {e}", frame + 1))))
-                            .collect();
-                    }
-                };
-                let (h, w) = source.shape();
-                let map = source.value_map();
-                members
-                    .par_iter()
-                    .map(|&k| {
-                        let j = &jobs[k];
-                        let mut ip = ip.clone();
-                        ip.background = j.background;
-                        let image = Frame {
-                            buf: &buf,
-                            map,
-                            mask: mask.as_deref(),
-                            trusted: j.setup.panels[0].trusted_range,
-                            correction: j.correction,
-                            size: (w, h),
-                        };
-                        let mut timing = integrator::Profile::default();
-                        let result = integrator::integrate_profiled(
-                            &j.setup, &[&image], j.a, &j.sym, &j.spots, &ip,
-                            profile.then_some(&mut timing),
-                        );
-                        if profile {
-                            info!(
-                                "integration crystal frame={} crystal={} success={} integrated={} mean_ios={:.6} preprocess_s={:.6} refinement_s={:.6} prediction_s={:.6} summation_s={:.6}",
-                                frame + 1, j.expt + 1, result.is_ok(),
-                                result.as_ref().map_or(0, Integrated::n_integrated),
-                                result.as_ref().map_or(0.0, Integrated::i_over_sigma),
-                                timing.preprocess.as_secs_f64(), timing.refinement.as_secs_f64(),
-                                timing.prediction.as_secs_f64(), timing.summation.as_secs_f64(),
-                            );
-                        }
-                        (k, result)
-                    })
-                    .collect()
-            })
-            .collect()
-    });
+    let refine = |j: &Job, image: &[&dyn PanelImage], t: Option<&mut integrator::Profile>| {
+        let mut ip = ip.clone();
+        ip.background = j.background;
+        integrator::integrate_profiled(&j.setup, image, j.a, &j.sym, &j.spots, &ip, t)
+    };
+    let fixed_with = |model: &Mosaicity| {
+        let model = model.clone();
+        let ip = ip.clone();
+        move |j: &Job, image: &[&dyn PanelImage], t: Option<&mut integrator::Profile>| {
+            let mut ip = ip.clone();
+            ip.background = j.background;
+            integrator::integrate_fixed(&j.setup, image, j.a, &j.sym, &j.spots, &model, &ip, t)
+        }
+    };
+    let all: Vec<usize> = (0..jobs.len()).collect();
+    let mut fixed_model = match &fixed.profile {
+        Some(path) => Some(mean_profile(ip.model, profiles_in(path)?)?),
+        None => None,
+    };
+    let results = if fixed.mode == FixedMode::Always {
+        let model = fixed_model
+            .as_ref()
+            .expect("checked: always needs a profile");
+        integrate_pass(&pool, &jobs, &all, &sources, profile, fixed_with(model))
+    } else {
+        integrate_pass(&pool, &jobs, &all, &sources, profile, refine)
+    };
     let mut by_job: Vec<Option<Result<Integrated, String>>> =
         (0..jobs.len()).map(|_| None).collect();
-    for (k, r) in results.into_iter().flatten() {
+    for (k, r) in results {
         by_job[k] = Some(r);
+    }
+    // Crystals integrated without refinement, with why refinement failed.
+    let mut unrefined: HashMap<usize, String> = HashMap::new();
+    if fixed.mode == FixedMode::Always {
+        unrefined.extend(all.iter().map(|&k| (k, String::new())));
+    } else if fixed.mode == FixedMode::Fallback {
+        let failed: Vec<usize> = all
+            .iter()
+            .copied()
+            .filter(|&k| matches!(by_job[k], Some(Err(_))))
+            .collect();
+        if !failed.is_empty() {
+            if fixed_model.is_none() {
+                let refined = by_job
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .map(|r| (r.model.sigma(), r.model.n_obs));
+                fixed_model = Some(mean_profile(ip.model, refined).map_err(|e| {
+                    format!("{e}: no crystal refined; give profile.ellipsoid.fixed.profile")
+                })?);
+            }
+            let model = fixed_model.as_ref().expect("set above");
+            info!(
+                "Integrating {} crystals that failed refinement with a fixed profile, mosaicity {:?}",
+                failed.len(),
+                model.mosaicity()
+            );
+            for (k, r) in
+                integrate_pass(&pool, &jobs, &failed, &sources, profile, fixed_with(model))
+            {
+                if let Some(Err(e)) = by_job[k].replace(r) {
+                    unrefined.insert(k, e);
+                }
+            }
+        }
     }
     let elapsed = t0.elapsed().as_secs_f64();
 
@@ -417,6 +415,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             match by_job[k].as_ref().expect("every job ran") {
                 Err(e) => info!("Processing crystal {crystalno} failed due to error: {e}"),
                 Ok(r) => {
+                    match unrefined.get(&k) {
+                        Some(e) if !e.is_empty() => debug!(
+                            "Crystal {crystalno} integrated with the fixed profile (refinement failed: {e})"
+                        ),
+                        _ => {}
+                    }
                     debug!(
                         "{} crystal {crystalno}: {} indexed, {} integrated, mean I/σ {:.3}, \
                          mosaicity {:?}, RMSD {:.3?} → {:.3?} px",
@@ -459,14 +463,157 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         );
     }
     let failed = by_job.iter().filter(|r| matches!(r, Some(Err(_)))).count();
+    let n_fixed = unrefined
+        .keys()
+        .filter(|&&k| matches!(by_job[k], Some(Ok(_))))
+        .count();
     info!(
         "{n_refl} reflections integrated from {n_cryst} crystals ({failed} failed, {:.2} s)",
         elapsed
     );
+    if fixed.mode != FixedMode::Off {
+        info!("{n_fixed} of the integrated crystals were not refined (fixed profile)");
+    }
     if written == 0 {
         warn!("No reflections integrated");
     }
     Ok(())
+}
+
+/// The indexed strong spots of each experiment (unindexed ones, id −1, are ignored).
+fn read_spots(refl_path: &Path, spots_of: &mut [Vec<Strong>]) -> Result<(), String> {
+    let tables = refl::read(refl_path).map_err(|e| e.to_string())?;
+    let [table] = &tables[..] else {
+        return Err(format!(
+            "{}: expected one reflection table, found {}",
+            refl_path.display(),
+            tables.len()
+        ));
+    };
+    let col = |name: &str| {
+        table
+            .get(name)
+            .ok_or_else(|| format!("the reflections have no {name} column"))
+    };
+    let Some(Column::Shoebox(shoeboxes)) = table.get("shoebox") else {
+        return Err(
+            "the reflections have no shoebox column: find spots with output.shoeboxes=True".into(),
+        );
+    };
+    let (
+        Column::Int(ids),
+        Column::SizeT(panels),
+        Column::Vec3Double(xyz),
+        Column::MillerIndex(hkls),
+        Column::SizeT(flag_col),
+    ) = (
+        col("id")?,
+        col("panel")?,
+        col("xyzobs.px.value")?,
+        col("miller_index")?,
+        col("flags")?,
+    )
+    else {
+        return Err("unexpected column types in the reflections".into());
+    };
+
+    for (row, &id) in ids.iter().enumerate() {
+        if id < 0 {
+            continue;
+        }
+        spots_of
+            .get_mut(id as usize)
+            .ok_or_else(|| format!("reflection {row} has experiment id {id}"))?
+            .push(Strong {
+                panel: panels[row] as usize,
+                xyzobs_px: xyz[row],
+                hkl: hkls[row],
+                flags: flag_col[row],
+                shoebox: shoeboxes[row].clone(),
+            });
+    }
+    Ok(())
+}
+
+type Sources = [(NexusImageSource, Option<Vec<bool>>)];
+
+/// Integrate the jobs `ks` with `f`, reading each image once.
+fn integrate_pass<F>(
+    pool: &rayon::ThreadPool,
+    jobs: &[Job],
+    ks: &[usize],
+    sources: &Sources,
+    profile: bool,
+    f: F,
+) -> Vec<(usize, Result<Integrated, String>)>
+where
+    F: Fn(&Job, &[&dyn PanelImage], Option<&mut integrator::Profile>) -> Result<Integrated, String>
+        + Sync,
+{
+    let mut by_image: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for &k in ks {
+        by_image.entry(jobs[k].image).or_default().push(k);
+    }
+    let groups: Vec<((usize, usize), Vec<usize>)> = by_image.into_iter().collect();
+    let results: Vec<Vec<(usize, Result<Integrated, String>)>> = pool.install(|| {
+        groups
+            .par_iter()
+            .map(|((iset, frame), members)| {
+                let (source, mask) = &sources[*iset];
+                let mut decode = None;
+                let load = profile.then(std::time::Instant::now);
+                let buf = read_image(source, *frame, profile.then_some(&mut decode));
+                if let Some(t) = load {
+                    let elapsed = t.elapsed();
+                    let decode = decode.unwrap_or_default();
+                    info!(
+                        "integration image frame={} crystals={} read_s={:.6} decode_s={:.6}",
+                        frame + 1, members.len(), elapsed.saturating_sub(decode).as_secs_f64(),
+                        decode.as_secs_f64(),
+                    );
+                }
+                let buf = match buf {
+                    Ok(buf) => buf,
+                    Err(e) => {
+                        return members
+                            .iter()
+                            .map(|&k| (k, Err(format!("image {}: {e}", frame + 1))))
+                            .collect();
+                    }
+                };
+                let (h, w) = source.shape();
+                let map = source.value_map();
+                members
+                    .par_iter()
+                    .map(|&k| {
+                        let j = &jobs[k];
+                        let image = Frame {
+                            buf: &buf,
+                            map,
+                            mask: mask.as_deref(),
+                            trusted: j.setup.panels[0].trusted_range,
+                            correction: j.correction,
+                            size: (w, h),
+                        };
+                        let mut timing = integrator::Profile::default();
+                        let result = f(j, &[&image], profile.then_some(&mut timing));
+                        if profile {
+                            info!(
+                                "integration crystal frame={} crystal={} success={} integrated={} mean_ios={:.6} preprocess_s={:.6} refinement_s={:.6} prediction_s={:.6} summation_s={:.6}",
+                                frame + 1, j.expt + 1, result.is_ok(),
+                                result.as_ref().map_or(0, Integrated::n_integrated),
+                                result.as_ref().map_or(0.0, Integrated::i_over_sigma),
+                                timing.preprocess.as_secs_f64(), timing.refinement.as_secs_f64(),
+                                timing.prediction.as_secs_f64(), timing.summation.as_secs_f64(),
+                            );
+                        }
+                        (k, result)
+                    })
+                    .collect()
+            })
+            .collect()
+    });
+    results.into_iter().flatten().collect()
 }
 
 /// A decoded frame, converted to dxtbx values pixel by pixel as shoeboxes need them.
