@@ -2,8 +2,11 @@
 //! packet 1).
 //!
 //!   emc_extract [--nproc N] [--d-min D] [--d-max D] [--bins N] [--peak-max N]
-//!               [--images A-B]
+//!               [--images A-B | --frames list.txt]
 //!               <input.expt|nxs> <out.h5>
+//!
+//! `--images` takes 0-based images; `--frames` the 1-based images listed in a file
+//! (whitespace separated), as `quicken emc frames=` lists them.
 //!
 //! Prints a summary: frames, entries and photons per frame, background iterations,
 //! candidate peaks and masked clusters.
@@ -15,7 +18,7 @@ use quicken_emc::extract::{ExtractParams, extract, load_experiments};
 
 fn usage() -> ! {
     eprintln!(
-        "usage: emc_extract [--nproc N] [--d-min D] [--d-max D] [--bins N] [--peak-max N] [--images A-B] <input> <out.h5>"
+        "usage: emc_extract [--nproc N] [--d-min D] [--d-max D] [--bins N] [--peak-max N] [--images A-B | --frames list.txt] <input> <out.h5>"
     );
     std::process::exit(2)
 }
@@ -56,6 +59,20 @@ fn run() -> Result<(), String> {
                     b.parse().unwrap_or_else(|_| usage()),
                 );
                 params.images = Some((a..=b).collect());
+            }
+            "--frames" => {
+                let path = args.next().unwrap_or_else(|| usage());
+                let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+                let mut images = text
+                    .split_whitespace()
+                    .map(|v| match v.parse::<usize>() {
+                        Ok(i) if i >= 1 => Ok(i - 1),
+                        _ => Err(format!("{path}: {v} is not a 1-based image")),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                images.sort_unstable();
+                images.dedup();
+                params.images = Some(images);
             }
             s if s.starts_with('-') => usage(),
             _ => paths.push(PathBuf::from(a)),

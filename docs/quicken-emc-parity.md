@@ -1788,3 +1788,54 @@ the full refinement (median 0.30° to 0.15°, 90 % 0.45°).
 The lowest shell now beats the hits alone (0.773), but from 3.5 Å the weak crystals
 still dilute the hits: 0.15° is not yet the ≈ 0.1° that 3 Å needs, and 1631 fallback
 crystals have fewer than 3 spots.
+
+### Pilot: local refinement to order 400 at 4 Å (2026-12-10)
+
+300 test frames, evenly spaced among the 1065 weak crystals that refine fully (whose
+refined crystals are the reference), free; the 3343 hits fixed at DIALS. A 4 Å store of
+those frames plus 1000 blanks (`emc_extract --d-min 4 --frames`, 47 s, 39 GB, 65 GB
+peak) and a 4 Å multiplicative template from the blanks (χ² per entry 1.0009 against
+the radial 1.0246). Run A: the full run's stage alone (6 Å, global order 100 screened to
+1000, 4 iterations). Run B: that stage, then a local stage at 4 Å over orders 100 → 200
+→ 400 (3 iterations, a fixed-posterior step first). Both with `radius_growth=0.00472`,
+the order-100 default, so stage 1 is as before. Directory `~/data/emc_p9/pilot`.
+
+| | A | B |
+|---|---|---|
+| wall time | 21 min 36 s | 41 min 33 s |
+| peak memory | 73 GiB | 194 GiB |
+| stage 1 iterations | 337, 311, 297, 301 s | the same |
+| local iterations | | 618 s (samplings at 200 and 400 built, fixed-posterior step), 83 s, 89 s |
+| scored pairs per local iteration | | 8500 (about 29 per test frame) |
+
+The local search itself is cheap; the first local iteration's sampling build and the
+order-400 zone (8·10⁸ samples) cost the time and the memory. Against the reference,
+modulo 222 (`misorient.py`):
+
+| Orientations | exported | misorientation p25 / p50 / p90 | ≤ 0.1° | ≤ 0.2° |
+|---|---|---|---|---|
+| full run, order 100 | 300 | 0.22 / 0.31 / 0.52° | 7 | 55 |
+| A | 295 | 0.23 / 0.33 / 0.64° | 7 | 51 |
+| B | 296 | 0.17 / 0.26 / 0.61° | 21 | 102 |
+
+The reference has its own error (orientation-only refinement lands a median 0.15° from
+it), so the distance overstates B's error. The strong spots hardly distinguish them
+(per-frame median spot residual: reference 1.19 px, full run 1.68, B 1.62,
+orientation-only refinement 1.44): turns across the beam barely move spots. What they
+move is which reflections lie on the Ewald sphere, which integration measures.
+Integrating the test frames unrefined (`fixed.mode=always`, the hits' Σ, no spots),
+reflections with I/σ > 3 on the 291 frames in all four sets:
+
+| Orientations | d > 4 Å | 4–2.5 Å |
+|---|---|---|
+| reference (full refinement) | 10 373 | 5991 |
+| full run, order 100 | 9501 | 3917 |
+| A | 9382 | 3833 |
+| B | 10 087 | 4964 |
+
+The local stage recovers about half of the high-resolution signal that the order-100
+orientations lose. For all 15 446 weak frames at the pilot's rate it would add about
+1 h of local iterations to the 8 h global run, but the order-400 sampling takes about
+120 GiB above the 6 Å run's memory, and the 4 Å store for every frame would be about
+3.4× the 6 Å one: it needs packet 11's streaming store or a store of the sharp
+frames only.
