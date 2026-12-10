@@ -1,0 +1,82 @@
+# DIALS: The Quickening
+
+A CPU-first Rust reimplementation of [DIALS](https://dials.github.io) processing for
+serial (stills) and rotation Nexus data: fast enough on an ordinary many-core machine,
+using runtime-dispatched SIMD, without needing a GPU. It started as a very fast
+`find_spots`, for rapid feedback during collection. It now covers the serial pipeline
+that `xia2.ssx` runs: spotfinding, indexing, integration, scaling and merging.
+
+quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and
+its commands take DIALS' PHIL parameters. You can mix quicken and DIALS programs in one
+workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`,
+`quicken fs …`). One binary holds every subcommand: `import`, `find_spots`, `screen`,
+`index`, `integrate`, `scale`, `merge` and `bench`.
+
+Status: **in progress**. Only Nexus/HDF5 (NXmx) input is supported. See
+[PLAN.md](PLAN.md) for the plan and milestones, and [docs/](docs/) for the designs and
+validation records.
+
+## Building
+
+You need a current stable Rust (≥ 1.100). With [pixi](https://pixi.sh), that is all:
+pixi supplies the rest of the build tools.
+
+```sh
+git clone --recurse-submodules git@github.com:ndevenish/quickening.git
+cd quickening
+pixi run build                # or: pixi shell, then cargo build --release
+```
+
+Without pixi, run `cargo build` directly. By default HDF5 2.2 is built from source and
+linked statically, which needs cmake ≥ 3.26 and a C compiler. To link an installed
+HDF5 (≥ 2.0) instead, set `HDF5_DIR`. The binary is `target/{debug,release}/quicken`. `tools/ci.sh` runs the CI checks (fmt, clippy, tests) locally in
+a micromamba environment.
+
+## Implementations
+
+The speed-ups compare wall times measured on the same data and machine, and the memory
+reductions compare peak resident memory. The thread counts on the two sides sometimes
+differ, as noted. These are single measurements, not
+benchmarks; the source docs have the exact conditions.
+
+| Command | DIALS equivalent | Speed vs DIALS | Memory (peak; bound; vs DIALS) | Verified compatibility |
+|---|---|---|---|---|
+| `import` | `dials.import` | not measured | not measured | `.expt` identical to DIALS' on the reference sets (rotation with a multi-axis goniometer, still sequences); pixels identical to dxtbx on Eiger u16/u32 data |
+| `find_spots` | `dials.find_spots` | **~15–20×**: thaumatin rotation 66 vs ~3 images/s; albion SSX 108 vs ~7 images/s (quicken 12 threads, DIALS `nproc=8`, M3 Pro) | 670 MB on Eiger2 16M (12 threads); 190–320 MB on 1440² PAL batches (20 threads). Bounded by design, independent of the number of images (bounded chunk queue, band-wise decode). DIALS not measured | Identical spots, every column, row for row: albion (44,012 spots), thaumatin rotation with 3D merge (8,928), and grid scans except 3 variances that differ by FMA rounding |
+| `screen` | none (closest: `dials.find_spots`) | 181 frames/s on albion (M3 Pro, 12 threads); 280 frames/s on synthetic Eiger2 16M (72-thread Xeon) | Same pipeline and bound as `find_spots`; not measured separately | No DIALS counterpart. Judged by usefulness (hit-classification ROC against `dials.ssx_index`), not parity |
+| `index` | `dials.ssx_index` | **~13×** albion (12 vs 159 s); **~100×** with a known cell (2.2 vs 236 s); **~5×** grid scans | not measured | Same 268 albion images indexed, same cells; with a known cell, 461 of DIALS' 462 images |
+| `integrate` | `dials.ssx_integrate` | **~19×** single-threaded (48 ms vs ~0.9 s per crystal) | not measured | Same 246 crystals integrate and the same 22 fail; 49,068 reflections with identical summed intensities, centroids, backgrounds and flags |
+| `scale` | `dials.scale` (as `xia2.ssx_reduce` runs it) | **~300×** CcP (71 s vs 5 h 54 min); **~1,300×** Helsinki, 72,856 crystals (4 min vs 88.7 h) (quicken 20 threads, DIALS 20 CPUs) | ~250 B per observation, no fixed cap: CcP 5.1 GB, Helsinki 30.1 GB. **~6–7×** less than DIALS (~34 and ~209 GB) | Same flags on every row; scale factors agree to rounding (median relative 1.6e-10) |
+| `merge` | `dials.merge` | **~2,300×** Helsinki (14.9 s vs 9 h 43 min) | Helsinki 2.6 GiB, **~48×** less than DIALS (125.6 GiB). Budget: < 8 GB at any size, plus 12 B per observation with R factors (capped by `merging.retain_limit`); 3.0 G rows ran in 3.8 GiB without them | Merged intensities and amplitudes identical in the MTZ; every split-independent statistic matches |
+| `bench` | none | — | — | Kernel and pipeline benchmark; checks every timed frame against the scalar reference |
+
+Inside `xia2.ssx`, through its quicken backends (xia2's `quicken-backend` branch):
+albion spotfinding, indexing and integration takes 49 s instead of 528 s, with the same
+462 crystals integrated. `xia2.ssx_reduce` of CcP (21,160 crystals) takes 2 min 20 s
+instead of 6 h 13 min, and suggests the same resolution limit. Symmetry determination
+(`cosym`) still runs in DIALS.
+
+### What "verified" means
+
+- **`import` and `find_spots`** have to match DIALS exactly: the same spots per image,
+  and the same columns and values. The parity harness in `tools/parity/` checks this
+  ([validation §2](docs/validation.md#2-parity-harness)). Differences are accepted only
+  when they are shown to be floating-point ordering or rounding (FMA contraction, sum
+  order), each one explained by a test or an investigation.
+- **The SIMD kernels** (NEON, AVX2) each have a staged scalar reference, and tests
+  require bit-identical output at every dispatch level.
+- **`index`, `integrate`, `scale` and `merge`** are compared with DIALS run on the same
+  inputs: indexed images and cells, integrated reflections, scale factors and flags,
+  merged MTZ columns and merging statistics. Records: [indexing §5](docs/indexing.md#5-validation),
+  [integration §4](docs/integration.md#4-validation),
+  [scale parity](docs/quicken-scale-parity.md),
+  [merge parity](docs/quicken-merge-parity.md). Some statistics (CC½, Rsplit) depend on
+  random half-dataset splits. They are compared against DIALS' spread over reseeded
+  splits, not value for value.
+- **`screen`** and quicken's own threshold algorithm (`poisson_local`) don't aim for
+  parity. They are judged by usefulness metrics
+  ([validation §3](docs/validation.md#3-usefulness-metrics)).
+
+## License
+
+BSD-3-Clause. See [LICENSE](LICENSE).
