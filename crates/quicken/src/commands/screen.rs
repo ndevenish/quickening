@@ -17,7 +17,7 @@ use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, PixelType, RawChunk,
 use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use quicken_screen::background::BackgroundSum;
-use quicken_screen::beam::SpotCloud;
+use quicken_screen::beam::{SpotCloud, SweepDedup};
 use quicken_screen::hot::{self, StrongCounts};
 use quicken_screen::render::{self, ResolutionRing};
 use quicken_screen::rings::{FrameRings, Profile, RingGeometry, RingParams};
@@ -201,12 +201,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         if let Some(s) = &mut sampler {
             s.start_file(job.geometry.as_ref(), job.rotation);
         }
-        if params.beam_centre.estimate && job.rotation {
-            info!(
-                "Beam centre: no spot-based dataset estimate for rotation data (it needs many \
-                 randomly oriented crystals)"
-            );
-        }
         let job = job;
         let info = FileInfo {
             path: &job.name,
@@ -215,13 +209,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             rings: job.rings.as_ref(),
             static_mask: job.static_mask.as_deref(),
             shape: job.source.shape(),
-            rotation: job.rotation,
+            sweep_deg: job.rotation.then_some(job.sweep_deg),
         };
         let beam_pool = beams.as_mut().and_then(|b| b.start_file(&info));
         // The per-frame ring fits, for their median.
         let mut fits: Vec<(f64, f64)> = Vec::new();
-        let mut cloud = (params.beam_centre.estimate && job.rings.is_some() && !job.rotation)
-            .then(|| SpotCloud::new(CLOUD_CAP));
+        let mut cloud =
+            (params.beam_centre.estimate && job.rings.is_some()).then(|| SpotCloud::new(CLOUD_CAP));
+        // Rotation: a reflection's later images are not new spots (docs/spotfinding.md §4).
+        let mut dedup = job.rotation.then(SweepDedup::new);
         if let Some(d) = &job.draw {
             info!(
                 "Drawing {} frames into {} (slow)",
@@ -241,9 +237,22 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 overlay,
             } = frame;
             if let Some(c) = &mut cloud {
-                c.add(row.image as usize, &spots);
-                if let Some(b) = &mut beams {
-                    b.add_spots(beam_pool, row.image as usize, &spots);
+                match &mut dedup {
+                    // Rotation: each reflection once, when its run of images ends.
+                    Some(d) => {
+                        for (image, p) in d.add(row.image as usize, &spots) {
+                            c.add(image, &[p]);
+                            if let Some(b) = &mut beams {
+                                b.add_spots(beam_pool, image, &[p]);
+                            }
+                        }
+                    }
+                    None => {
+                        c.add(row.image as usize, &spots);
+                        if let Some(b) = &mut beams {
+                            b.add_spots(beam_pool, row.image as usize, &spots);
+                        }
+                    }
                 }
             }
             if let Some(c) = &mut cells {
@@ -281,6 +290,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             }
             .map(|()| hit)
         })?;
+        // The reflections still in diffraction on the last image.
+        if let (Some(d), Some(c)) = (&mut dedup, &mut cloud) {
+            for (image, p) in d.finish() {
+                c.add(image, &[p]);
+                if let Some(b) = &mut beams {
+                    b.add_spots(beam_pool, image, &[p]);
+                }
+            }
+        }
         info!(
             "Screened {} images{} in {:.1} s ({:.0} images/s)",
             stats.frames,
@@ -1058,6 +1076,8 @@ pub struct Job {
     pub rings: Option<RingGeometry>,
     /// Rotation data (one crystal), rather than serial stills.
     pub rotation: bool,
+    /// The rotation sweep's width (degrees; 0 for stills).
+    pub sweep_deg: f64,
     /// Per-pixel strong-frame counts, for hot pixels (shared by the files screened);
     /// `None`: not counted.
     pub strong_counts: Option<Arc<StrongCounts>>,
@@ -1149,6 +1169,10 @@ impl Job {
             .scan
             .map(|i| &list.scans[i])
             .is_some_and(|s| s.num_images() > 1 && s.oscillation_width() != 0.0);
+        let sweep_deg = match expt.scan.map(|i| &list.scans[i]) {
+            Some(s) if rotation => s.oscillation_width().abs() * frames.len() as f64,
+            _ => 0.0,
+        };
         let panel = detector.panel(0);
         let (h, w) = source.shape();
         if panel.image_size != [w, h] {
@@ -1225,6 +1249,7 @@ impl Job {
             beam_centre,
             rings,
             rotation,
+            sweep_deg,
             strong_counts: params
                 .hot_pixels
                 .fraction

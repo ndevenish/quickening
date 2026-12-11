@@ -473,11 +473,27 @@ uncertainty; `quicken-screen` `rings` and `beam`):
 
 Each estimate's log line gives the `fast_slow_beam_centre=` to rerun with. The
 spot-based dataset estimates (2, 3) are logged with an uncertainty (half the distance between the
-even- and odd-frame estimates). They need randomly oriented crystals, so they are not
-attempted on rotation data, nor when over 30% of the spots recur at the same 2×2-pixel
-cell (≥ 5 spots and > 20× the cell's 8 px-annulus mean; preferred orientation or
-fixed-pattern pixels). `geometry.fast_slow_beam_centre` overrides the header centre,
-to measure recovery of a known shift.
+even- and odd-frame estimates). They need the spot density to be point-symmetric
+about the centre, so they are not attempted when over 30% of the spots recur at the
+same 2×2-pixel cell (≥ 5 spots and > 20× the cell's 8 px-annulus mean; preferred
+orientation or fixed-pattern pixels). `geometry.fast_slow_beam_centre` overrides the
+header centre, to measure recovery of a known shift.
+
+**Rotation data** (decided 2026-12-11). One crystal, but over a sweep each reflection's
+two Ewald crossings, and its Friedel mate 180° on, fall at mirror positions about lines
+through the beam centre, so the accumulated spots are point-symmetric without random
+orientations. Point symmetry runs on rotation data, with two differences:
+
+- Each reflection counts once (`SweepDedup`): a spot within 2 px of one on the previous
+  image continues it, and the run gives one point at the **mean** of its positions.
+  Without this every spot "recurs" over its rocking width; the first image's position
+  would bias the centre, as a spot drifts by about λ²/(2d²) rad per radian of rotation,
+  the same way across the detector to first order (~0.2–0.5 px).
+- Only sweeps of at least 20° (summed over a pool's files): on quicken sim sweeps the
+  estimate is exact from 30° and 8 px off at 10° (validation §3, beam centre).
+
+The virtual powder is not used on rotation data: one crystal's many close d-spacings
+make no clean rings, and on 8BXT it was 7.6 px off with σ 0.07.
 
 **Pooling and the recommended centre** (decided 2026-11-28; `quicken screen`
 `commands/beam_centre.rs`):

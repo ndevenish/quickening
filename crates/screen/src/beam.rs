@@ -126,6 +126,122 @@ impl SpotCloud {
     }
 }
 
+/// For rotation data: one reflection is recorded on several consecutive images, so
+/// each would count several times and every spot would "recur". This follows each
+/// reflection across consecutive images (a spot within [`SweepDedup::RADIUS`] px of one
+/// on the previous image continues it) and gives it once, at the **mean** of its
+/// positions, tagged with its first image.
+///
+/// Not the first image's position: while in diffraction a spot drifts by about
+/// λ²/(2d²) rad per radian of rotation, the same way all over the detector to first
+/// order, so leading-edge positions would shift the symmetric centre by half a rocking
+/// width of drift (~0.2–0.5 px). The middle of the run is where the reflection crosses
+/// the Ewald sphere.
+#[derive(Debug, Clone, Default)]
+pub struct SweepDedup {
+    prev_image: Option<usize>,
+    open: Vec<Run>,
+    /// 2×2-pixel cell → index into `open`, for the last image's positions.
+    cells: std::collections::HashMap<(i32, i32), usize>,
+}
+
+/// One reflection's run of consecutive images.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    first: usize,
+    sum_x: f64,
+    sum_y: f64,
+    n: u32,
+    /// The position on the latest image, for matching the next.
+    last: (f32, f32),
+}
+
+impl Run {
+    fn mean(&self) -> (usize, (f32, f32)) {
+        let n = f64::from(self.n);
+        (
+            self.first,
+            ((self.sum_x / n) as f32, (self.sum_y / n) as f32),
+        )
+    }
+}
+
+impl SweepDedup {
+    /// Spots this close to one on the previous image are the same reflection.
+    pub const RADIUS: f32 = 2.0;
+
+    pub fn new() -> SweepDedup {
+        SweepDedup::default()
+    }
+
+    fn cell(x: f32, y: f32) -> (i32, i32) {
+        ((x / 2.0).floor() as i32, (y / 2.0).floor() as i32)
+    }
+
+    /// Add `image`'s spots; returns the reflections whose runs ended before it, as
+    /// `(first image, (x, y))`. Images must come in increasing order; a gap ends every
+    /// open run.
+    pub fn add(&mut self, image: usize, spots: &[(f32, f32)]) -> Vec<(usize, (f32, f32))> {
+        let follows = self.prev_image.is_some_and(|p| p + 1 == image);
+        let r = (Self::RADIUS / 2.0).ceil() as i32;
+        let mut next: Vec<Run> = Vec::with_capacity(spots.len());
+        let mut taken = vec![false; self.open.len()];
+        for &(x, y) in spots {
+            let (cx, cy) = Self::cell(x, y);
+            let run = follows
+                .then(|| {
+                    (-r..=r)
+                        .flat_map(|dy| (-r..=r).map(move |dx| (cx + dx, cy + dy)))
+                        .filter_map(|c| self.cells.get(&c).copied())
+                        .find(|&k| !taken[k])
+                })
+                .flatten();
+            match run {
+                Some(k) => {
+                    taken[k] = true;
+                    let o = self.open[k];
+                    next.push(Run {
+                        sum_x: o.sum_x + f64::from(x),
+                        sum_y: o.sum_y + f64::from(y),
+                        n: o.n + 1,
+                        last: (x, y),
+                        ..o
+                    });
+                }
+                None => next.push(Run {
+                    first: image,
+                    sum_x: f64::from(x),
+                    sum_y: f64::from(y),
+                    n: 1,
+                    last: (x, y),
+                }),
+            }
+        }
+        let ended: Vec<(usize, (f32, f32))> = self
+            .open
+            .iter()
+            .zip(&taken)
+            .filter(|(_, t)| !**t)
+            .map(|(o, _)| o.mean())
+            .collect();
+        self.cells = next
+            .iter()
+            .enumerate()
+            .map(|(k, o)| (Self::cell(o.last.0, o.last.1), k))
+            .collect();
+        self.open = next;
+        self.prev_image = Some(image);
+        ended
+    }
+
+    /// The reflections still open at the end of the data.
+    pub fn finish(&mut self) -> Vec<(usize, (f32, f32))> {
+        self.cells.clear();
+        self.prev_image = None;
+        self.open.drain(..).map(|o| o.mean()).collect()
+    }
+}
+
 /// An estimate and its uncertainty from the even/odd split: `sigma` is half the
 /// distance between the two halves' estimates (NaN if a half fails).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -461,6 +577,22 @@ mod tests {
             c.add(f, &[(10.5, 20.5), (100.0 + f as f32 * 3.0, 50.0)]);
         }
         assert!((c.recurrence((0.0, 0.0)) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sweep_dedup_gives_each_reflection_once_at_its_mean() {
+        let mut d = SweepDedup::new();
+        // A reflection on images 10–12 drifting a pixel per image, a second on 11 only.
+        assert!(d.add(10, &[(100.0, 50.0)]).is_empty());
+        assert!(d.add(11, &[(101.0, 50.0), (300.0, 40.0)]).is_empty());
+        // On 12 the second has ended; the first continues.
+        assert_eq!(d.add(12, &[(102.0, 50.0)]), vec![(11, (300.0, 40.0))]);
+        // A gap ends the first, at the mean of 100, 101, 102.
+        assert_eq!(d.add(14, &[(150.0, 60.0)]), vec![(10, (101.0, 50.0))]);
+        // Further than RADIUS (in 2 px cells) is a different reflection: the one from
+        // image 14 ends.
+        assert_eq!(d.add(15, &[(158.0, 60.0)]), vec![(14, (150.0, 60.0))]);
+        assert_eq!(d.finish(), vec![(15, (158.0, 60.0))]);
     }
 
     #[test]

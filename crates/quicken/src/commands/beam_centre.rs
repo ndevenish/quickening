@@ -32,6 +32,9 @@ const UNKNOWN_SIGMA: f64 = 1.0;
 const MIN_SIGMA: f64 = 0.25;
 /// The point-symmetry search's final step (px); its rounding error is step/√12.
 const SYMMETRY_STEP: f64 = 0.25;
+/// Rotation data: the narrowest sweep for a spot-based estimate (degrees). On quicken
+/// sim sweeps point symmetry is exact from 30° and wrong at 10° (docs/spotfinding.md §4).
+const MIN_ROTATION_SWEEP: f64 = 20.0;
 
 /// What one set of frames (a file, or a pool of files) gives the estimates.
 pub struct Sources<'a> {
@@ -51,6 +54,8 @@ pub struct Sources<'a> {
     pub static_mask: Option<&'a [bool]>,
     /// (height, width).
     pub shape: (usize, usize),
+    /// Rotation data: the sweep's width (degrees); `None` for stills.
+    pub sweep_deg: Option<f64>,
 }
 
 /// Every method's estimate from `s`, logged.
@@ -156,6 +161,15 @@ pub fn estimate(mut s: Sources, params: &Params) -> Vec<Estimate> {
         );
         return out;
     }
+    if let Some(sweep) = s.sweep_deg
+        && sweep < MIN_ROTATION_SWEEP
+    {
+        info!(
+            "Beam centre{label}: no spot-based dataset estimate: a {sweep:.1}° sweep (needs \
+             {MIN_ROTATION_SWEEP}°)"
+        );
+        return out;
+    }
     let recurrence = cloud.recurrence(centre);
     if recurrence > MAX_RECURRENCE {
         info!(
@@ -188,11 +202,15 @@ pub fn estimate(mut s: Sources, params: &Params) -> Vec<Estimate> {
         }
         None => info!("Beam centre offset{label} ({name}): no estimate"),
     };
-    show(
-        Method::VirtualPowder,
-        "virtual powder",
-        beam::virtual_powder(rings, cloud),
-    );
+    // Not for rotation data: one crystal's many close d-spacings make no clean rings,
+    // and on 8BXT it was 7.6 px off with σ 0.07 (docs/validation.md, beam centre).
+    if s.sweep_deg.is_none() {
+        show(
+            Method::VirtualPowder,
+            "virtual powder",
+            beam::virtual_powder(rings, cloud),
+        );
+    }
     show(
         Method::PointSymmetry,
         "point symmetry",
@@ -361,6 +379,9 @@ struct Pool {
     rings: Option<RingGeometry>,
     static_mask: Option<Vec<bool>>,
     shape: (usize, usize),
+    /// The files' total rotation (degrees) if every one is a rotation sweep; `None`
+    /// if any is stills.
+    sweep_deg: Option<f64>,
 }
 
 /// One file, as the screening loop describes it.
@@ -372,8 +393,9 @@ pub struct FileInfo<'a> {
     pub static_mask: Option<&'a [bool]>,
     /// (height, width).
     pub shape: (usize, usize),
-    /// Rotation data: no spot-based estimates.
-    pub rotation: bool,
+    /// Rotation data: the sweep's width (degrees). The spot cloud then holds each
+    /// reflection once ([`quicken_screen::beam::SweepDedup`]).
+    pub sweep_deg: Option<f64>,
 }
 
 /// What screening one file collected.
@@ -423,7 +445,12 @@ impl BeamCentres {
         if self.pooling
             && let Some(i) = self.pools.iter().position(|p| p.key.matches(&key))
         {
-            self.pools[i].files.push(file);
+            let p = &mut self.pools[i];
+            p.files.push(file);
+            p.sweep_deg = match (p.sweep_deg, f.sweep_deg) {
+                (Some(a), Some(b)) => Some(a + b),
+                _ => None,
+            };
             return Some(i);
         }
         let (h, w) = f.shape;
@@ -439,6 +466,7 @@ impl BeamCentres {
             rings: f.rings.cloned(),
             static_mask: f.static_mask.map(<[bool]>::to_vec),
             shape: f.shape,
+            sweep_deg: f.sweep_deg,
         });
         Some(self.pools.len() - 1)
     }
@@ -481,9 +509,10 @@ impl BeamCentres {
                         geometry: f.geometry,
                         hot,
                         rings: f.rings,
-                        cloud: cloud.filter(|_| !f.rotation),
+                        cloud,
                         static_mask: f.static_mask,
                         shape: f.shape,
+                        sweep_deg: f.sweep_deg,
                     },
                     params,
                 );
@@ -571,6 +600,7 @@ impl BeamCentres {
                         cloud: p.cloud.as_ref(),
                         static_mask: p.static_mask.as_deref(),
                         shape: p.shape,
+                        sweep_deg: p.sweep_deg,
                     },
                     params,
                 )

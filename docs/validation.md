@@ -289,6 +289,19 @@ For `screen` and non-DIALS algorithms:
   on single frames (20/20), and `midpoint`/`maximum`/`inversion` on pooled spots give
   (+33, +212), (−59, −11), (+76, −61) px. Only 5% of the hits index even with the
   refined geometry, so this set is a weak reference for anything beyond the centre.
+  **Rotation (2026-12-11).** quicken sim CuNiR (2BW4) on an Eiger2 4M at 150 mm, 0.5°
+  images, true centre (1009, 1106), header set to (1003, 1110) so (+6, −4) is right:
+  point symmetry gives exactly (+6.00, −4.00) for 30°, 90°, 180° and 360° sweeps, and
+  (+14.5, −3.5) ± 8.6 at 10° (now declined below 20°). Virtual powder gave (+5.73, −4.02)
+  at 180° and (+5.95, −3.89) at 360°, none below. Real: 8BXT (DLS i04 Eiger 16M, 360°,
+  header off by (−0.17, −0.17) from `dials.refine` in the HDRMX baseline), header set
+  (−6, +4) from it so (+5.83, −4.17) is right: point symmetry (+6.00, −3.75) ± 0.18,
+  0.45 px off; virtual powder (+12.12, +0.26) ± 0.07, 7.6 px off, and the consensus took
+  it on the conflict (smaller σ). So rotation data uses point symmetry only (spotfinding
+  §4). Open: the consensus preferring the smaller σ on a conflict, which trusts the
+  even/odd σ against systematic error; and 9S04 (−4.92, −0.21) and 36GK (+2.30, +5.19),
+  real offsets in the HDRMX baselines, wait on reading Eiger filewriter data
+  (`data_00000N` without a VDS) and several sweeps.
 - **FWHM:** synthetic Gaussian spots with known σ, Poisson noise and random sub-pixel centres.
   Measure bias curves, especially for σ < 1 px. Measured (`quicken-screen` `shape` tests, 2026-11-27):
   strong-pixel moments are truncated by the threshold (FWHM −22% at σ = 1 px, −43% at

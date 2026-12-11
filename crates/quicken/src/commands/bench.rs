@@ -455,6 +455,7 @@ fn synthetic_job(p: &bp::Synthetic) -> Result<Job, String> {
         beam_centre: Some((fast as f64 / 2.0, slow as f64 / 2.0)),
         rings: None,
         rotation: false,
+        sweep_deg: 0.0,
         strong_counts: None,
         draw: None,
         keep_overlay: false,
