@@ -403,3 +403,63 @@ fn unwritten_chunk_is_an_error() {
     let e = src.image(1).unwrap_err().0;
     assert!(e.contains("not written"), "{e}");
 }
+
+fn nx_group(parent: &hdf5::Group, name: &str, class: &str) -> hdf5::Group {
+    let g = parent.create_group(name).unwrap();
+    let v: hdf5::types::VarLenUnicode = class.parse().unwrap();
+    g.new_attr::<hdf5::types::VarLenUnicode>()
+        .create("NX_class")
+        .unwrap()
+        .write_scalar(&v)
+        .unwrap();
+    g
+}
+
+/// An Eiger filewriter master (`detectorSpecific/eiger_fw_version`, no VDS): NXdata
+/// holds `data_000001`, `data_000002` as external links to one data file each, which
+/// dxtbx concatenates in name order (`FormatNXmxEigerFilewriter`). A `data_000002`
+/// sorted after `data_000001` regardless of creation order, and other NXdata members
+/// left out.
+#[test]
+fn eiger_filewriter_data_files_concatenate() {
+    let dir = tmp("filewriter");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, n, first) in [("fw_data_000001.h5", 3, 0), ("fw_data_000002.h5", 2, 3)] {
+        let f = hdf5::File::create(dir.join(name)).unwrap();
+        write_source(&f, "data", n, first);
+    }
+    let p = dir.join("fw_master.h5");
+    let f = hdf5::File::create(&p).unwrap();
+    let entry = nx_group(&f, "entry", "NXentry");
+    let v: hdf5::types::VarLenUnicode = "NXmx".parse().unwrap();
+    entry
+        .new_dataset::<hdf5::types::VarLenUnicode>()
+        .create("definition")
+        .unwrap()
+        .write_scalar(&v)
+        .unwrap();
+    let inst = nx_group(&entry, "instrument", "NXinstrument");
+    let det = nx_group(&inst, "detector", "NXdetector");
+    nx_group(&inst, "beam", "NXbeam");
+    let spec = nx_group(&det, "detectorSpecific", "NXcollection");
+    let fw: hdf5::types::VarLenUnicode = "release-2020.2.6".parse().unwrap();
+    spec.new_dataset::<hdf5::types::VarLenUnicode>()
+        .create("eiger_fw_version")
+        .unwrap()
+        .write_scalar(&fw)
+        .unwrap();
+    det.new_dataset::<u32>()
+        .create("bit_depth_image")
+        .unwrap()
+        .write_scalar(&16u32)
+        .unwrap();
+    let data = nx_group(&entry, "data", "NXdata");
+    data.link_external("fw_data_000002.h5", "data", "data_000002")
+        .unwrap();
+    data.link_external("fw_data_000001.h5", "data", "data_000001")
+        .unwrap();
+    data.new_dataset::<f64>().shape(5).create("omega").unwrap();
+    drop((data, spec, det, inst, entry, f));
+    let src = NexusImageSource::open(&p).unwrap();
+    assert_frames(&src, 5);
+}

@@ -103,31 +103,168 @@ type RotationSpot = ((u32, u32, u32), Spot, Option<Shoebox>);
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
     check_supported(params)?;
     let mut list = super::load_experiments(inputs)?;
-    let [imageset] = &list.imagesets[..] else {
-        return Err(format!(
-            "find_spots needs exactly one imageset, found {}",
-            list.imagesets.len()
-        ));
-    };
-    if imageset.gain.as_ref().is_some_and(|p| !p.is_empty())
-        || imageset.pedestal.as_ref().is_some_and(|p| !p.is_empty())
-    {
-        return Err("find_spots supports scalar panel gain and pedestal only. The imageset specifies a per-pixel gain or pedestal map.".into());
+    if list.imagesets.is_empty() {
+        return Err("no imagesets in the input".into());
     }
-    let rotation = list
-        .experiments
+    for imageset in &list.imagesets {
+        if imageset.gain.as_ref().is_some_and(|p| !p.is_empty())
+            || imageset.pedestal.as_ref().is_some_and(|p| !p.is_empty())
+        {
+            return Err("find_spots supports scalar panel gain and pedestal only. The imageset specifies a per-pixel gain or pedestal map.".into());
+        }
+    }
+    // `--nproc`, else `spotfinder.mp.nproc` (`nproc=…` as DIALS users type it).
+    let nproc = nproc.or(match params.spotfinder.mp.nproc {
+        Some(phil_rs::Auto::Value(n)) => Some(n),
+        _ => None,
+    });
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(nproc.unwrap_or(0))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut hits_out = params
+        .output
+        .hits
+        .as_deref()
+        .map(|p| TableWriter::with_columns(Path::new(p), hit_columns()))
+        .transpose()?;
+    let mut spots_out = params
+        .output
+        .spots
+        .as_deref()
+        .map(|p| TableWriter::with_columns(Path::new(p), spot_columns()))
+        .transpose()?;
+    let start = Instant::now();
+    // Each imageset in turn (e.g. several sweeps), experiments numbered as in `list`.
+    let mut spots: Vec<Spot> = Vec::new();
+    let mut shoeboxes: Vec<Shoebox> = Vec::new();
+    let mut n_images = 0;
+    for i in 0..list.imagesets.len() {
+        let found = find_imageset(params, &list, i, &pool, &mut hits_out, &mut spots_out)?;
+        spots.extend(found.spots);
+        shoeboxes.extend(found.shoeboxes);
+        n_images += found.n_images;
+    }
+    let want_shoeboxes = params.output.shoeboxes;
+    let elapsed = start.elapsed().as_secs_f64();
+    let n_spots = spots.len();
+    let mut per_image: std::collections::HashMap<(usize, usize), usize> = Default::default();
+    for s in &spots {
+        *per_image
+            .entry((s.experiment, s.measured.image()))
+            .or_default() += 1;
+    }
+    let hits = per_image
+        .values()
+        .filter(|&&n| n >= params.hits.min_spots as usize)
+        .count();
+    info!(
+        "Found {n_spots} spots on {n_images} images in {elapsed:.1} s ({:.0} images/s); {hits} images \
+         with at least {} spots",
+        n_images as f64 / elapsed,
+        params.hits.min_spots
+    );
+    for (t, what) in [(hits_out, "hits"), (spots_out, "spots")] {
+        if let Some(t) = t {
+            let n = t.finish()?;
+            info!("Wrote {n} rows to the {what} table");
+        }
+    }
+
+    let mut table = table(&spots);
+    if want_shoeboxes {
+        table
+            .insert("shoebox", Column::Shoebox(shoeboxes))
+            .map_err(|e| format!("shoeboxes: {e}"))?;
+    }
+    for e in &mut list.experiments {
+        if e.identifier.is_empty() {
+            e.identifier = dx2rs::identifier::new();
+        }
+    }
+    // As dials.find_spots: the identifier map, unless the experiments came from raw data
+    // and are not saved (they would refer to nothing).
+    let from_raw = !inputs[0]
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("expt"));
+    if !(from_raw && params.output.experiments.is_none()) {
+        table.identifiers = list
+            .experiments
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i as u64, e.identifier.clone()))
+            .collect();
+    }
+    if let Some(out) = &params.output.experiments {
+        dx2rs::serialize::write(
+            &mut list,
+            Path::new(out),
+            "quicken.find_spots",
+            crate::VERSION,
+        )
+        .map_err(|e| format!("{out}: {e}"))?;
+        info!("Saved {} experiments to {out}", list.len());
+    }
+    let out = params
+        .output
+        .reflections
+        .as_deref()
+        .unwrap_or("strong.refl");
+    if n_spots == 0 {
+        tracing::warn!("No reflections found");
+        return Ok(());
+    }
+    let write_started = std::env::var_os("QUICKEN_INDEX_PROFILE")
+        .is_some()
+        .then(Instant::now);
+    refl::write(Path::new(out), &[table]).map_err(|e| e.to_string())?;
+    if let Some(t) = write_started {
+        info!(
+            "index profile write_strong_s={:.6}",
+            t.elapsed().as_secs_f64()
+        );
+    }
+    info!("Saved {n_spots} reflections to {out}");
+    Ok(())
+}
+
+/// The spots of one imageset's experiments.
+struct ImagesetSpots {
+    spots: Vec<Spot>,
+    shoeboxes: Vec<Shoebox>,
+    n_images: usize,
+}
+
+/// Find the spots on imageset `iset` of `list` (its experiments only), writing the
+/// per-image table rows as images finish.
+fn find_imageset(
+    params: &Params,
+    list: &dx2rs::ExperimentList,
+    iset: usize,
+    pool: &rayon::ThreadPool,
+    hits_out: &mut Option<TableWriter>,
+    spots_out: &mut Option<TableWriter>,
+) -> Result<ImagesetSpots, String> {
+    let imageset = &list.imagesets[iset];
+    let experiments: Vec<usize> = (0..list.len())
+        .filter(|&i| list.experiments[i].imageset == Some(iset))
+        .collect();
+    let rotation = experiments
         .iter()
-        .any(|e| list.kind(e) == ExperimentKind::Rotation);
-    if rotation && list.len() != 1 {
+        .any(|&i| list.kind(&list.experiments[i]) == ExperimentKind::Rotation);
+    if rotation && experiments.len() != 1 {
         return Err(format!(
-            "rotation data: find_spots handles one sweep, found {} experiments",
-            list.len()
+            "rotation data: find_spots handles one sweep per imageset, found {} experiments \
+             on imageset {}",
+            experiments.len(),
+            iset + 1
         ));
     }
     // Images (indices in the master file) and the experiment each belongs to: a still
     // scan is [k, k], a sweep [first, last].
     let mut images = Vec::new();
-    for (i, e) in list.experiments.iter().enumerate() {
+    for &i in &experiments {
+        let e = &list.experiments[i];
         let scan = list
             .scan(e)
             .ok_or_else(|| format!("experiment {i} has no scan"))?;
@@ -140,10 +277,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         }
         images.extend((first - 1..last).map(|k| (i, k as usize)));
     }
+    if images.is_empty() {
+        return Ok(ImagesetSpots {
+            spots: Vec::new(),
+            shoeboxes: Vec::new(),
+            n_images: 0,
+        });
+    }
     let detector = list
-        .experiments
-        .first()
-        .and_then(|e| list.detector(e))
+        .detector(&list.experiments[experiments[0]])
         .ok_or("no experiments with a detector in the input")?;
     if detector.panels.len() != 1 {
         return Err(format!(
@@ -154,6 +296,17 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let panel = &detector.panels[0];
     let path = Path::new(&imageset.template);
     let source = NexusImageSource::open(path).map_err(|e| e.to_string())?;
+    // Fail now, not partway through: the experiments ask for images the data lacks.
+    if let Some(&(_, k)) = images.iter().max_by_key(|&&(_, k)| k)
+        && k >= source.n_images()
+    {
+        return Err(format!(
+            "{}: the experiments use image {} but the data holds {} images",
+            path.display(),
+            k + 1,
+            source.n_images()
+        ));
+    }
     let (h, w) = source.shape();
     if panel.image_size != [w, h] {
         return Err(format!(
@@ -234,15 +387,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .filter(|&x| x < 1.0)
         .map(|x| (x * (w * h) as f64).ceil() as usize);
 
-    // `--nproc`, else `spotfinder.mp.nproc` (`nproc=…` as DIALS users type it).
-    let nproc = nproc.or(match params.spotfinder.mp.nproc {
-        Some(phil_rs::Auto::Value(n)) => Some(n),
-        _ => None,
-    });
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(nproc.unwrap_or(0))
-        .build()
-        .map_err(|e| e.to_string())?;
     info!(
         "Finding spots on {} images with {} threads",
         images.len(),
@@ -263,18 +407,6 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .iter()
         .map(|e| list.beam(e).map(|b| b.s0()))
         .collect();
-    let mut hits_out = params
-        .output
-        .hits
-        .as_deref()
-        .map(|p| TableWriter::with_columns(Path::new(p), hit_columns()))
-        .transpose()?;
-    let mut spots_out = params
-        .output
-        .spots
-        .as_deref()
-        .map(|p| TableWriter::with_columns(Path::new(p), spot_columns()))
-        .transpose()?;
     let classifier = super::screen::classifier(&source, trusted);
     // Images are split into this many row bands, thresholded in parallel, when there
     // are too few images to keep every thread busy (docs/spotfinding.md §3.2).
@@ -435,7 +567,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     };
     // Per-image table rows; for rotation data a spot counts on the image of its centroid.
     let mut write_rows = |frame: usize, spots: &[Spot]| -> Result<(), String> {
-        if let Some(t) = &mut hits_out {
+        if let Some(t) = hits_out {
             let experiment = spots.first().map_or(0, |s| s.experiment);
             let d_min = s0[experiment].map_or(f64::NAN, |s0| {
                 spots
@@ -457,14 +589,13 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 f64::from(u8::from(n >= params.hits.min_spots as usize)),
             ])?;
         }
-        if let Some(t) = &mut spots_out {
+        if let Some(t) = spots_out {
             for s in spots {
                 t.push_values(&spot_row(s))?;
             }
         }
         Ok(())
     };
-    let start = Instant::now();
     // Spots in DIALS' order, with the first pixel of each rotation spot for sorting.
     let mut spots: Vec<Spot> = Vec::new();
     let mut shoeboxes: Vec<Shoebox> = Vec::new();
@@ -477,7 +608,8 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 .map(|p| (p, raster_key(&p[0]), measure(p)))
                 .filter(|(_, _, m)| filter.accepts(m))
                 .map(|(p, k, m)| {
-                    let (spot, shoebox) = finish_spot(0, p, m, trusted.1, want_shoeboxes);
+                    let (spot, shoebox) =
+                        finish_spot(experiments[0], p, m, trusted.1, want_shoeboxes);
                     (k, spot, shoebox)
                 })
                 .collect()
@@ -533,87 +665,11 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
             write_rows(first + k, image_spots)?;
         }
     }
-    let elapsed = start.elapsed().as_secs_f64();
-    let n_spots = spots.len();
-    let mut per_image = vec![0usize; images.len()];
-    let first = images[0].1;
-    for s in &spots {
-        if let Some(n) = per_image.get_mut(s.measured.image().saturating_sub(first)) {
-            *n += 1;
-        }
-    }
-    let hits = per_image
-        .iter()
-        .filter(|&&n| n >= params.hits.min_spots as usize)
-        .count();
-    info!(
-        "Found {n_spots} spots on {n_images} images in {elapsed:.1} s ({:.0} images/s); {hits} images \
-         with at least {} spots",
-        n_images as f64 / elapsed,
-        params.hits.min_spots
-    );
-    for (t, what) in [(hits_out, "hits"), (spots_out, "spots")] {
-        if let Some(t) = t {
-            let n = t.finish()?;
-            info!("Wrote {n} rows to the {what} table");
-        }
-    }
-
-    let mut table = table(&spots);
-    if want_shoeboxes {
-        table
-            .insert("shoebox", Column::Shoebox(shoeboxes))
-            .map_err(|e| format!("shoeboxes: {e}"))?;
-    }
-    for e in &mut list.experiments {
-        if e.identifier.is_empty() {
-            e.identifier = dx2rs::identifier::new();
-        }
-    }
-    // As dials.find_spots: the identifier map, unless the experiments came from raw data
-    // and are not saved (they would refer to nothing).
-    let from_raw = !inputs[0]
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("expt"));
-    if !(from_raw && params.output.experiments.is_none()) {
-        table.identifiers = list
-            .experiments
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (i as u64, e.identifier.clone()))
-            .collect();
-    }
-    if let Some(out) = &params.output.experiments {
-        dx2rs::serialize::write(
-            &mut list,
-            Path::new(out),
-            "quicken.find_spots",
-            crate::VERSION,
-        )
-        .map_err(|e| format!("{out}: {e}"))?;
-        info!("Saved {} experiments to {out}", list.len());
-    }
-    let out = params
-        .output
-        .reflections
-        .as_deref()
-        .unwrap_or("strong.refl");
-    if n_spots == 0 {
-        tracing::warn!("No reflections found");
-        return Ok(());
-    }
-    let write_started = std::env::var_os("QUICKEN_INDEX_PROFILE")
-        .is_some()
-        .then(Instant::now);
-    refl::write(Path::new(out), &[table]).map_err(|e| e.to_string())?;
-    if let Some(t) = write_started {
-        info!(
-            "index profile write_strong_s={:.6}",
-            t.elapsed().as_secs_f64()
-        );
-    }
-    info!("Saved {n_spots} reflections to {out}");
-    Ok(())
+    Ok(ImagesetSpots {
+        spots,
+        shoeboxes,
+        n_images,
+    })
 }
 
 /// Per-thread buffers, reused from image to image (`decode_into` sets the image type).

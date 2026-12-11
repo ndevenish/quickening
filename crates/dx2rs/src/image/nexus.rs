@@ -112,7 +112,9 @@ impl NexusImageSource {
     }
 
     pub fn from_nxmx(nx: &Nxmx) -> Result<NexusImageSource> {
-        Self::from_dataset(nx.file(), &nx.data_path()?, nx.bit_depth()?)
+        let paths = nx.data_paths()?;
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        Self::from_datasets(nx.file(), &paths, nx.bit_depth()?)
     }
 
     /// The `(N, H, W)` image stack at `data_path` in `master`, with dxtbx's bit depth.
@@ -121,79 +123,120 @@ impl NexusImageSource {
         data_path: &str,
         bit_depth: Option<u32>,
     ) -> Result<NexusImageSource> {
-        let master_path = &master.path;
-        let ds = master.dataset(data_path)?;
-        let master_label = format!("{}//{data_path}", master_path.display());
-        let shape = ds.shape();
-        if shape.len() != 3 {
-            return Err(ierr(format!(
-                "{master_label}: image data has shape {shape:?}; only (N, H, W) is supported"
-            )));
-        }
-        let frame = (shape[1], shape[2]);
-        let declared = match chunk::elem_type(&ds)? {
-            ElemType::Unsigned(n) => DeclaredType::Unsigned(n),
-            ElemType::Signed(n) => DeclaredType::Signed(n),
-            t @ (ElemType::Float(_) | ElemType::Bool) => {
-                return Err(ierr(format!(
-                    "{master_label}: {t} image data is not supported"
-                )));
-            }
-        };
+        Self::from_datasets(master, &[data_path], bit_depth)
+    }
 
+    /// The image stacks at `data_paths` in `master`, concatenated in that order (an
+    /// Eiger filewriter's `data_000001`, `data_000002`, …): each `(N_i, H, W)` with the
+    /// same frame size and type, and each a chunked dataset or a whole-frame VDS.
+    pub fn from_datasets(
+        master: &File,
+        data_paths: &[&str],
+        bit_depth: Option<u32>,
+    ) -> Result<NexusImageSource> {
+        let master_path = &master.path;
+        let Some(&data_path) = data_paths.first() else {
+            return Err(ierr(format!("{}: no image data", master_path.display())));
+        };
         let mut sources = Vec::new();
         let mut segments = Vec::new();
-        match chunk::layout(&ds)? {
-            Layout::Virtual => {
-                let dir = master_path.parent().unwrap_or(Path::new("."));
-                for (i, m) in chunk::virtual_mappings(&ds)?.iter().enumerate() {
-                    let (src_ds, src_label) = open_mapping_source(master, dir, m)
-                        .map_err(|e| ierr(format!("{master_label}: VDS mapping {i}: {e}")))?;
-                    let rule = |e: String| {
-                        ierr(format!(
-                            "{master_label}: VDS mapping {i} ({src_label}) has {e}; only \
-                             mappings of whole frames are supported"
-                        ))
-                    };
-                    let (start, len) = whole_frames(
-                        &m.vds,
-                        &shape.iter().map(|&x| x as u64).collect::<Vec<_>>(),
-                        frame,
-                    )
-                    .map_err(rule)?;
-                    // An `All` source selection covers the source's current extent,
-                    // which the mapping does not record.
-                    let src_extent: Vec<u64> = match m.src {
-                        chunk::Selection::All => src_ds.shape().iter().map(|&x| x as u64).collect(),
-                        _ => m.src_shape.clone(),
-                    };
-                    let (src_start, src_len) =
-                        whole_frames(&m.src, &src_extent, frame).map_err(rule)?;
-                    if len != src_len {
-                        return Err(rule(format!(
-                            "{len} virtual frames mapped from {src_len} source frames"
-                        )));
+        let mut frame = None;
+        let mut declared = None;
+        let mut offset = 0;
+        for &path in data_paths {
+            let ds = master.dataset(path)?;
+            let master_label = format!("{}//{path}", master_path.display());
+            let shape = ds.shape();
+            if shape.len() != 3 {
+                return Err(ierr(format!(
+                    "{master_label}: image data has shape {shape:?}; only (N, H, W) is supported"
+                )));
+            }
+            let this_frame = (shape[1], shape[2]);
+            if *frame.get_or_insert(this_frame) != this_frame {
+                return Err(ierr(format!(
+                    "{master_label}: frames are {} × {}, not {} × {} as in {data_path}",
+                    this_frame.0,
+                    this_frame.1,
+                    frame.unwrap().0,
+                    frame.unwrap().1
+                )));
+            }
+            let this_declared = match chunk::elem_type(&ds)? {
+                ElemType::Unsigned(n) => DeclaredType::Unsigned(n),
+                ElemType::Signed(n) => DeclaredType::Signed(n),
+                t @ (ElemType::Float(_) | ElemType::Bool) => {
+                    return Err(ierr(format!(
+                        "{master_label}: {t} image data is not supported"
+                    )));
+                }
+            };
+            if *declared.get_or_insert(this_declared) != this_declared {
+                return Err(ierr(format!(
+                    "{master_label}: {this_declared:?} images, not {:?} as in {data_path}",
+                    declared.unwrap()
+                )));
+            }
+            let frame = this_frame;
+            match chunk::layout(&ds)? {
+                Layout::Virtual => {
+                    let dir = master_path.parent().unwrap_or(Path::new("."));
+                    for (i, m) in chunk::virtual_mappings(&ds)?.iter().enumerate() {
+                        let (src_ds, src_label) = open_mapping_source(master, dir, m)
+                            .map_err(|e| ierr(format!("{master_label}: VDS mapping {i}: {e}")))?;
+                        let rule = |e: String| {
+                            ierr(format!(
+                                "{master_label}: VDS mapping {i} ({src_label}) has {e}; only \
+                                 mappings of whole frames are supported"
+                            ))
+                        };
+                        let (start, len) = whole_frames(
+                            &m.vds,
+                            &shape.iter().map(|&x| x as u64).collect::<Vec<_>>(),
+                            frame,
+                        )
+                        .map_err(rule)?;
+                        // An `All` source selection covers the source's current extent,
+                        // which the mapping does not record.
+                        let src_extent: Vec<u64> = match m.src {
+                            chunk::Selection::All => {
+                                src_ds.shape().iter().map(|&x| x as u64).collect()
+                            }
+                            _ => m.src_shape.clone(),
+                        };
+                        let (src_start, src_len) =
+                            whole_frames(&m.src, &src_extent, frame).map_err(rule)?;
+                        if len != src_len {
+                            return Err(rule(format!(
+                                "{len} virtual frames mapped from {src_len} source frames"
+                            )));
+                        }
+                        let source = sources.len();
+                        sources.push(check_source(src_ds, src_label, frame)?);
+                        segments.push(Segment {
+                            start: offset + start,
+                            len,
+                            source,
+                            src_start,
+                        });
                     }
+                }
+                _ => {
                     let source = sources.len();
-                    sources.push(check_source(src_ds, src_label, frame)?);
+                    sources.push(check_source(ds.clone(), master_label.clone(), frame)?);
                     segments.push(Segment {
-                        start,
-                        len,
+                        start: offset,
+                        len: shape[0],
                         source,
-                        src_start,
+                        src_start: 0,
                     });
                 }
             }
-            _ => {
-                sources.push(check_source(ds.clone(), master_label.clone(), frame)?);
-                segments.push(Segment {
-                    start: 0,
-                    len: shape[0],
-                    source: 0,
-                    src_start: 0,
-                });
-            }
+            offset += shape[0];
         }
+        let (frame, declared) = (frame.expect("one dataset"), declared.expect("one dataset"));
+        let master_label = format!("{}//{data_path}", master_path.display());
+        let shape = [offset, frame.0, frame.1];
         segments.sort_by_key(|s| s.start);
         for w in segments.windows(2) {
             if w[0].start + w[0].len > w[1].start {

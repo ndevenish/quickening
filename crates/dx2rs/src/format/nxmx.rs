@@ -846,11 +846,47 @@ impl Nxmx {
         Ok(join_path(d, &name))
     }
 
+    /// Whether dxtbx reads this file as `FormatNXmxEigerFilewriter`.
+    fn eiger_filewriter(&self) -> bool {
+        let p = format!("{}/detectorSpecific/eiger_fw_version", self.detector);
+        h5::exists(&self.file.root(), &p)
+    }
+
+    /// The image datasets, concatenated in this order. Eiger filewriter files
+    /// (`FormatNXmxEigerFilewriter`) write no VDS: every NXdata member whose name starts
+    /// with `data_` and six digits (dxtbx's `DATA_FILE_RE.match`), sorted by name, each
+    /// usually an external link to one data file. Otherwise the one [`Self::data_path`].
+    pub fn data_paths(&self) -> Result<Vec<String>> {
+        if self.eiger_filewriter()
+            && let Some(d) = &self.data
+        {
+            let g = self.file.group(d)?;
+            let mut names: Vec<String> = g
+                .member_names()
+                .map_err(|e| ferr(e.to_string()))?
+                .into_iter()
+                .filter(|n| {
+                    n.strip_prefix("data_").is_some_and(|r| {
+                        r.len() >= 6 && r.bytes().take(6).all(|b| b.is_ascii_digit())
+                    })
+                })
+                .collect();
+            names.sort();
+            if !names.is_empty() {
+                return Ok(names.iter().map(|n| join_path(d, n)).collect());
+            }
+        }
+        Ok(vec![self.data_path()?])
+    }
+
     /// Number of images in the data.
     fn data_images(&self) -> Result<usize> {
-        let path = self.data_path()?;
-        let ds = self.file.dataset(&path)?;
-        Ok(ds.shape().first().copied().unwrap_or(0))
+        let mut n = 0;
+        for path in self.data_paths()? {
+            let ds = self.file.dataset(&path)?;
+            n += ds.shape().first().copied().unwrap_or(0);
+        }
+        Ok(n)
     }
 
     /// The bit depth dxtbx uses to map the top two values to -1/-2 (ingest §4), following
@@ -875,8 +911,7 @@ impl Nxmx {
             }
             return read("bit_depth_readout");
         }
-        let eiger_fw = format!("{}/detectorSpecific/eiger_fw_version", self.detector);
-        if h5::exists(&self.file.root(), &eiger_fw)
+        if self.eiger_filewriter()
             && let Some(b) = read("bit_depth_image")?
             && b != 0
         {
