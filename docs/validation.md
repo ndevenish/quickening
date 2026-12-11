@@ -279,8 +279,9 @@ For `screen` and non-DIALS algorithms:
   one 2×2 cell at (1596, 1680) held 949 of the 116,534 spots (0.8%; a fixed feature near
   the beam on almost every frame), and its spots reflect onto themselves when the
   candidate centre sits on them, in both halves alike. Fixed by leaving out recurrent
-  cells and spots near the header centre (spotfinding §4); a numpy reproduction of the
-  estimator then gives (+3, 0) px; `quicken-screen`'s
+  cells and spots near the header centre (spotfinding §4): `quicken screen` now gives
+  (+2.75, +0.00) ± 0.25 px, 0.47 px from the reference (about 2σ: the even/odd σ is
+  still optimistic, as it can't see systematic error); `quicken-screen`'s
   `point_symmetry_ignores_a_fixed_cluster_near_the_beam` covers it. The ring,
   background and virtual-powder estimates rightly declined (no rings).
   `dials.search_beam_position` gave nothing usable: it refuses a still sequence (one
