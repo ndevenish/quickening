@@ -18,6 +18,24 @@ use crate::model::{
     Scan, scan::Column,
 };
 
+/// Eiger module sizes (slow, fast) that dxtbx's `FormatNXmxEigerFilewriter` knows
+/// (`KNOWN_MODULE_SLOW_FAST_DIMS`): Eiger2, then Eiger1.
+const EIGER_MODULES_SLOW_FAST: &[(i64, i64)] = &[
+    (4362, 4148),
+    (3262, 3108),
+    (2162, 2068),
+    (1062, 1028),
+    (512, 4148),
+    (512, 2068),
+    (512, 1028),
+    (514, 1030),
+    (1065, 1030),
+    (2167, 2070),
+    (3269, 3110),
+    (4371, 4150),
+    (2180, 2073),
+];
+
 fn ferr(m: impl Into<String>) -> FormatError {
     FormatError(m.into())
 }
@@ -583,7 +601,8 @@ impl Nxmx {
         let legacy = self.dls_legacy()?;
         let underload = match read_scalar_f64(f, &format!("{det}/underload_value"))? {
             Some(u) => u,
-            None if dls => 0.0,
+            // FormatNXmxDLS and FormatNXmxEigerFilewriter default it to 0.
+            None if dls || self.eiger_filewriter() => 0.0,
             None => -(0x7FFF_FFFF as f64),
         };
         let overload =
@@ -630,10 +649,7 @@ impl Nxmx {
             let fast = Axis::load(f, &format!("{m}/fast_pixel_direction"))?;
             let slow = Axis::load(f, &format!("{m}/slow_pixel_direction"))?;
             let pixel_size = [fast.values_in("mm")?[0], slow.values_in("mm")?[0]];
-            let mut data_size = h5::read_i64(&f.dataset(&format!("{m}/data_size"))?)?;
-            if legacy {
-                data_size.reverse();
-            }
+            let data_size = self.module_data_size(m, legacy)?;
             if data_size.len() < 2 {
                 return Err(ferr(format!("{m}/data_size: expected at least 2 values")));
             }
@@ -852,6 +868,30 @@ impl Nxmx {
         h5::exists(&self.file.root(), &p)
     }
 
+    /// A module's `data_size`, slow then fast, as the dxtbx format class reads it:
+    /// reversed for legacy DLS files; for Eiger filewriter files
+    /// (`FormatNXmxEigerFilewriter._get_nxmx`), swapped when it is a known Eiger module
+    /// shape written (fast, slow) by some firmware, and an error when not a known shape.
+    fn module_data_size(&self, module: &str, legacy: bool) -> Result<Vec<i64>> {
+        let mut size = h5::read_i64(&self.file.dataset(&format!("{module}/data_size"))?)?;
+        if legacy {
+            size.reverse();
+        }
+        if self.eiger_filewriter() && !self.is_dls() {
+            if let [a, b] = size[..]
+                && EIGER_MODULES_SLOW_FAST.contains(&(b, a))
+            {
+                size.reverse();
+            }
+            if !matches!(size[..], [a, b] if EIGER_MODULES_SLOW_FAST.contains(&(a, b))) {
+                return Err(ferr(format!(
+                    "{module}/data_size: unknown Eiger module size {size:?}"
+                )));
+            }
+        }
+        Ok(size)
+    }
+
     /// The image datasets, concatenated in this order. Eiger filewriter files
     /// (`FormatNXmxEigerFilewriter`) write no VDS: every NXdata member whose name starts
     /// with `data_` and six digits (dxtbx's `DATA_FILE_RE.match`), sorted by name, each
@@ -957,10 +997,7 @@ impl Nxmx {
         let legacy = self.dls_legacy()?;
         let mut slices = Vec::new();
         for m in self.modules()? {
-            let mut size = h5::read_i64(&self.file.dataset(&format!("{m}/data_size"))?)?;
-            if legacy {
-                size.reverse();
-            }
+            let size = self.module_data_size(&m, legacy)?;
             let origin_path = format!("{m}/data_origin");
             let origin = if h5::exists(&self.file.root(), &origin_path) {
                 h5::read_i64(&self.file.dataset(&origin_path)?)?

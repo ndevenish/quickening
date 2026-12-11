@@ -84,6 +84,20 @@ opens the file:
   chunks never written, are errors when read, not zeros.
 - Chunks that a writer stored unfiltered (the filter mask's bit set, allowed when the
   filter is optional, as on thaumatin) are read as raw pixels.
+- **Eiger filewriter masters** (`detectorSpecific/eiger_fw_version`, dxtbx's
+  `FormatNXmxEigerFilewriter`; non-DLS Eigers such as MAX IV's and NSLS-II's) hold no
+  VDS: NXdata has `data_000001`, `data_000002`, … (names matching `data_\d{6}`), each
+  usually an external link to one data file. They are concatenated in name order,
+  each a dataset of the first kind or a whole-frame VDS, all of one frame size and
+  type. As dxtbx does for these files, a missing `underload_value` is 0, a module
+  `data_size` that is a known Eiger module shape written (fast, slow) by some firmware
+  is swapped, and an unknown module shape is an error. Checked 2026-12-11 on the HDRMX
+  sets 9S04 (MAX IV Eiger1 16M, 18 data files) and 9XYK (NSLS-II Eiger1 9M):
+  `quicken import` identical to `dials.import`, `find_spots` identical to DIALS
+  (979,398 and 81,264 spots).
+
+Not handled: pre-NXmx Eiger files without an NXmx `definition` (e.g. HDRMX 36GK,
+firmware 1.6.6), which dxtbx reads with `FormatHDF5EigerNearlyNexus`.
 
 **Anything else aborts with a clear error** naming the dataset and the rule it breaks.
 That covers VDS mappings that split a frame across sources (e.g. Jungfrau modules assembled
