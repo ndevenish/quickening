@@ -147,7 +147,9 @@ pub fn orthogonalisation(cell: [f64; 6]) -> M3 {
 pub fn cell_of_a(a_mat: &M3) -> [f64; 6] {
     let r = inverse(a_mat);
     let (a, b, c) = (r[0], r[1], r[2]);
-    let ang = |u: V3, v: V3| libm::acos((dot(u, v) / (norm(u) * norm(v))).clamp(-1.0, 1.0)) * (180.0 / PI);
+    let ang = |u: V3, v: V3| {
+        libm::acos((dot(u, v) / (norm(u) * norm(v))).clamp(-1.0, 1.0)) * (180.0 / PI)
+    };
     [norm(a), norm(b), norm(c), ang(b, c), ang(a, c), ang(a, b)]
 }
 

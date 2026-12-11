@@ -24,9 +24,7 @@ pub struct Preset {
 impl Preset {
     /// The image size (fast, slow).
     pub fn size(&self) -> [usize; 2] {
-        [0, 1].map(|i| {
-            self.modules[i] * self.module_size[i] + (self.modules[i] - 1) * self.gap[i]
-        })
+        [0, 1].map(|i| self.modules[i] * self.module_size[i] + (self.modules[i] - 1) * self.gap[i])
     }
 
     /// Whether pixel `(x, y)` is in a gap between modules.

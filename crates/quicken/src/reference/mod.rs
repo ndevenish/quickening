@@ -357,7 +357,9 @@ pub fn sim_intensities(
         .strip_suffix("(+)")
         .map(|stem| format!("{stem}(-)"))
         .filter(|m| mtz.column(m).is_some());
-    let square = mtz.column(&label).is_some_and(|c| matches!(c.kind, 'F' | 'G'));
+    let square = mtz
+        .column(&label)
+        .is_some_and(|c| matches!(c.kind, 'F' | 'G'));
     let indices = mtz.miller_indices().map_err(|e| at(e.to_string()))?;
     let mut out = SimIntensities {
         hall,

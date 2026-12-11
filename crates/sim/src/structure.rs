@@ -160,7 +160,9 @@ pub fn expand(input: &Input, opt: &Options) -> Result<P1, String> {
             continue;
         }
         let (a, minus) = asu.map_friedel(h);
-        let e = table.entry((a, minus && input.anomalous)).or_insert((0.0, 0));
+        let e = table
+            .entry((a, minus && input.anomalous))
+            .or_insert((0.0, 0));
         e.0 += v;
         e.1 += 1;
     }
@@ -186,8 +188,7 @@ pub fn expand(input: &Input, opt: &Options) -> Result<P1, String> {
     };
     let max_sq = 1.0 / (opt.d_min * opt.d_min);
     // |h_i| = |a_i · r| ≤ |a_i| d*_max.
-    let bound: [i32; 3] =
-        std::array::from_fn(|i| (input.cell[i] / opt.d_min).floor() as i32 + 1);
+    let bound: [i32; 3] = std::array::from_fn(|i| (input.cell[i] / opt.d_min).floor() as i32 + 1);
     let mut reflections = Vec::new();
     let mut asu_of = Vec::new();
     let mut n_from_input = 0;
@@ -261,7 +262,13 @@ mod tests {
         )
         .unwrap();
         let find = |h: [i32; 3]| p.reflections.iter().find(|r| r.0 == h).map(|r| r.1);
-        for h in [[1, 2, 3], [-1, 2, -3], [1, -2, -3], [-1, -2, 3], [-1, -2, -3]] {
+        for h in [
+            [1, 2, 3],
+            [-1, 2, -3],
+            [1, -2, -3],
+            [-1, -2, 3],
+            [-1, -2, -3],
+        ] {
             assert_eq!(find(h), Some(100.0), "{h:?}");
         }
         assert_eq!(find([-2, 0, 0]), Some(50.0));

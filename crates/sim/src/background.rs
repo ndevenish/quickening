@@ -64,7 +64,9 @@ impl Maps {
                         let t = dot(d, u);
                         let along = [d[0] - u[0] * t, d[1] - u[1] * t, d[2] - u[2] * t];
                         if norm(d) <= b.radius_mm
-                            || (b.arm_width_mm > 0.0 && t >= 0.0 && norm(along) <= b.arm_width_mm / 2.0)
+                            || (b.arm_width_mm > 0.0
+                                && t >= 0.0
+                                && norm(along) <= b.arm_width_mm / 2.0)
                         {
                             flag |= SHADOW;
                         }

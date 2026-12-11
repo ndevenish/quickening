@@ -226,8 +226,7 @@ pub fn poisson_ptrs(lambda: f64, s: &mut Stream) -> u32 {
         if k < 0.0 || (us < 0.013 && v > us) {
             continue;
         }
-        if log(v) + log(invalpha) - log(a / (us * us) + b)
-            <= -lambda + k * loglam - lgamma(k + 1.0)
+        if log(v) + log(invalpha) - log(a / (us * us) + b) <= -lambda + k * loglam - lgamma(k + 1.0)
         {
             return k as u32;
         }
@@ -308,9 +307,6 @@ mod tests {
         let k = key(1);
         assert_eq!(first[..4], block(k, Domain::Still, 5, 0));
         assert_eq!(first[4..8], block(k, Domain::Still, 5, 1));
-        assert_ne!(
-            block(k, Domain::Still, 5, 0),
-            block(k, Domain::Noise, 5, 0)
-        );
+        assert_ne!(block(k, Domain::Still, 5, 0), block(k, Domain::Noise, 5, 0));
     }
 }

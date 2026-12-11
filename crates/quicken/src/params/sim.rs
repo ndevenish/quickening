@@ -144,6 +144,9 @@ mod tests {
         assert_eq!(p.mode, "stills");
         assert_eq!(p.background.ring, vec![[3.5, 0.05, 0.5], [2.0, 0.01, 1.0]]);
         assert_eq!(p.output.bit_depth, "16");
-        assert_eq!(p.structure.unit_cell, Some([10.0, 20.0, 30.0, 90.0, 90.0, 90.0]));
+        assert_eq!(
+            p.structure.unit_cell,
+            Some([10.0, 20.0, 30.0, 90.0, 90.0, 90.0])
+        );
     }
 }

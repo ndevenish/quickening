@@ -392,7 +392,9 @@ fn main() -> ExitCode {
         Command::Sim(_) => params::sim::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| {
-                let phil = resolved.as_ref().map_or(String::new(), |r| r.as_phil(0, None));
+                let phil = resolved
+                    .as_ref()
+                    .map_or(String::new(), |r| r.as_phil(0, None));
                 commands::sim::run(&p, &classified.inputs, common.nproc, &phil)
             }),
     };

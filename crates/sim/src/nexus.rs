@@ -116,7 +116,12 @@ pub struct Writer {
 
 impl Writer {
     /// Create `path` with all metadata and an empty `data` dataset for `cfg`.
-    pub fn create(path: &Path, cfg: &Config, panel: &Panel, pixel_mask: &[u32]) -> Result<Writer, String> {
+    pub fn create(
+        path: &Path,
+        cfg: &Config,
+        panel: &Panel,
+        pixel_mask: &[u32],
+    ) -> Result<Writer, String> {
         let file = hdf5::File::with_options()
             .with_fcpl(|p| p.obj_track_times(false))
             .create(path)
@@ -148,11 +153,17 @@ impl Writer {
         string(&det, "sensor_material", cfg.detector.sensor_material)?;
         let t = scalar(&det, "sensor_thickness", cfg.detector.thickness_mm / 1000.0)?;
         attr_str(&t, "units", "m")?;
-        for (n_, v) in [("x_pixel_size", panel.pixel_mm), ("y_pixel_size", panel.pixel_mm)] {
+        for (n_, v) in [
+            ("x_pixel_size", panel.pixel_mm),
+            ("y_pixel_size", panel.pixel_mm),
+        ] {
             let d = scalar(&det, n_, v / 1000.0)?;
             attr_str(&d, "units", "m")?;
         }
-        for (n_, v) in [("beam_center_x", panel.beam_centre[0]), ("beam_center_y", panel.beam_centre[1])] {
+        for (n_, v) in [
+            ("beam_center_x", panel.beam_centre[0]),
+            ("beam_center_y", panel.beam_centre[1]),
+        ] {
             let d = scalar(&det, n_, v)?;
             attr_str(&d, "units", "pixels")?;
         }
@@ -168,9 +179,21 @@ impl Writer {
         scalar(&det, "bit_depth_image", cfg.bit_depth)?;
         array(&det, "pixel_mask", &[h, w], pixel_mask)?;
         let det_path = "/entry/instrument/detector";
-        string(&det, "depends_on", &format!("{det_path}/transformations/det_z"))?;
+        string(
+            &det,
+            "depends_on",
+            &format!("{det_path}/transformations/det_z"),
+        )?;
         let tr = group(&det, "transformations", "NXtransformations")?;
-        transformation(&tr, "det_z", &[panel.distance], "translation", "mm", [0.0, 0.0, -1.0], ".")?;
+        transformation(
+            &tr,
+            "det_z",
+            &[panel.distance],
+            "translation",
+            "mm",
+            [0.0, 0.0, -1.0],
+            ".",
+        )?;
         let module = group(&det, "module", "NXdetector_module")?;
         array(&module, "data_origin", &[2], &[0u32, 0])?;
         array(&module, "data_size", &[2], &[h as u32, w as u32])?;
@@ -194,7 +217,10 @@ impl Writer {
         }
         attr_f64s(&mo, "vector", &mcstas(dir))?;
         let mo_path = format!("{det_path}/module/module_offset");
-        for (name, v) in [("fast_pixel_direction", panel.fast), ("slow_pixel_direction", panel.slow)] {
+        for (name, v) in [
+            ("fast_pixel_direction", panel.fast),
+            ("slow_pixel_direction", panel.slow),
+        ] {
             let d = scalar(&module, name, panel.pixel_mm)?;
             for (k, val) in [
                 ("transformation_type", "translation"),
@@ -228,7 +254,10 @@ impl Writer {
         let elem = cfg.bit_depth / 8;
         let dcpl = dcpl_with_filter(bslz4::FILTER_ID as i32, &[0, 4, elem, 0, 2])
             .map_err(|x| x.to_string())?;
-        let builder = data.new_dataset_builder().set_dcpl(&dcpl).obj_track_times(false);
+        let builder = data
+            .new_dataset_builder()
+            .set_dcpl(&dcpl)
+            .obj_track_times(false);
         let ds = if cfg.bit_depth == 16 {
             builder.empty::<u16>()
         } else {
@@ -261,9 +290,16 @@ impl Writer {
         string(&g, "program", "quicken sim")?;
         scalar(&g, "scale_k", k)?;
         let n = truth.len();
-        let a: Vec<f64> = truth.iter().flat_map(|t| t.a_matrix.into_iter().flatten()).collect();
+        let a: Vec<f64> = truth
+            .iter()
+            .flat_map(|t| t.a_matrix.into_iter().flatten())
+            .collect();
         let ds = array(&g, "crystal_A", &[n, 3, 3], &a)?;
-        attr_str(&ds, "description", "dxtbx A = UB (lab frame, 1/Å); rotation: at omega = 0")?;
+        attr_str(
+            &ds,
+            "description",
+            "dxtbx A = UB (lab frame, 1/Å); rotation: at omega = 0",
+        )?;
         let cells: Vec<f64> = truth.iter().flat_map(|t| t.cell).collect();
         array(&g, "unit_cell", &[n, 6], &cells)?;
         let s: Vec<f64> = truth.iter().map(|t| t.scale).collect();

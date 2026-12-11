@@ -143,15 +143,7 @@ impl Simulation {
             .enumerate()
             .map(|(ci, chunk)| {
                 let mut out = Vec::new();
-                predict::rotation(
-                    &self.cfg,
-                    r,
-                    &self.panel,
-                    c,
-                    chunk,
-                    (lo, hi),
-                    &mut out,
-                );
+                predict::rotation(&self.cfg, r, &self.panel, c, chunk, (lo, hi), &mut out);
                 let base = (ci << 14) as u32;
                 for o in &mut out {
                     o.refl += base;
@@ -214,10 +206,13 @@ impl Simulation {
                     .flat_map(|b| {
                         let f0 = b * ROTATION_BATCH;
                         let f1 = (f0 + ROTATION_BATCH).min(r.n_images);
-                        let (blo, bhi) = (r.start + f0 as f64 * r.width, r.start + f1 as f64 * r.width);
+                        let (blo, bhi) =
+                            (r.start + f0 as f64 * r.width, r.start + f1 as f64 * r.width);
                         self.rotation_obs(f0, f1)
                             .iter()
-                            .filter(|o| o.phi >= blo && o.phi < bhi && o.phi >= start && o.phi < end)
+                            .filter(|o| {
+                                o.phi >= blo && o.phi < bhi && o.phi >= start && o.phi < end
+                            })
                             .filter(|o| in_shell(o))
                             .map(shell)
                             .collect::<Vec<_>>()
@@ -311,7 +306,9 @@ impl Simulation {
                             let b = a + r.width;
                             let fps: Vec<Footprint> = obs
                                 .iter()
-                                .filter(|o| o.phi + 5.0 * o.sigma_phi >= a && o.phi - 5.0 * o.sigma_phi < b)
+                                .filter(|o| {
+                                    o.phi + 5.0 * o.sigma_phi >= a && o.phi - 5.0 * o.sigma_phi < b
+                                })
                                 .map(|o| Footprint {
                                     xy: o.xy,
                                     cov: o.cov,
@@ -326,10 +323,13 @@ impl Simulation {
                     }
                     progress(f1);
                     if let Some(t) = truth.as_deref_mut() {
-                        let (blo, bhi) = (r.start + f0 as f64 * r.width, r.start + f1 as f64 * r.width);
+                        let (blo, bhi) =
+                            (r.start + f0 as f64 * r.width, r.start + f1 as f64 * r.width);
                         t.extend(
                             obs.iter()
-                                .filter(|o| o.phi >= blo && o.phi < bhi && o.phi >= start && o.phi < end)
+                                .filter(|o| {
+                                    o.phi >= blo && o.phi < bhi && o.phi >= start && o.phi < end
+                                })
                                 .map(|o| TruthObs {
                                     experiment: 0,
                                     hkl: o.hkl,

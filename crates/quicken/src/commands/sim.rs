@@ -109,7 +109,10 @@ fn config(p: &Params, d_min: f64) -> Result<Config, String> {
             .detector
             .beam_centre
             .unwrap_or_else(|| default_beam_centre(preset.size())),
-        saturation_value: p.detector.saturation_value.unwrap_or(preset.saturation_value),
+        saturation_value: p
+            .detector
+            .saturation_value
+            .unwrap_or(preset.saturation_value),
         detector: preset,
         distance: p.detector.distance,
         bit_depth,
@@ -228,12 +231,8 @@ fn run_in_pool(p: &Params, input: &Path, phil: &str) -> CommandResult {
     }
 
     let nexus = PathBuf::from(&p.output.nexus);
-    let writer = quicken_sim::nexus::Writer::create(
-        &nexus,
-        &sim.cfg,
-        &sim.panel,
-        &sim.maps.pixel_mask(),
-    )?;
+    let writer =
+        quicken_sim::nexus::Writer::create(&nexus, &sim.cfg, &sim.panel, &sim.maps.pixel_mask())?;
     let mut truth_obs = p.output.reflections.as_ref().map(|_| Vec::new());
     let t1 = Instant::now();
     let last = std::sync::atomic::AtomicUsize::new(0);
@@ -265,7 +264,10 @@ fn run_in_pool(p: &Params, input: &Path, phil: &str) -> CommandResult {
         let mut l2 = l.clone();
         dx2rs::serialize::write(&mut l2, Path::new(out), "quicken.sim", crate::VERSION)
             .map_err(|e| format!("{out}: {e}"))?;
-        info!("Saved {} experiments with their true crystals to {out}", l.len());
+        info!(
+            "Saved {} experiments with their true crystals to {out}",
+            l.len()
+        );
         list = Some(l);
     }
     if let (Some(out), Some(obs)) = (&p.output.reflections, &truth_obs) {
@@ -322,12 +324,7 @@ fn truth_experiments(
             }
             let base_beam = list.experiments[0].beam;
             let mut kept = Vec::new();
-            for (i, (mut e, t)) in list
-                .experiments
-                .drain(..)
-                .zip(truth)
-                .enumerate()
-            {
+            for (i, (mut e, t)) in list.experiments.drain(..).zip(truth).enumerate() {
                 if !t.hit {
                     continue;
                 }
@@ -365,7 +362,9 @@ fn write_reflections(
             next += 1;
         }
     }
-    let rotation = list.experiments.len() == 1 && truth.len() > 1 && !list.scans.is_empty()
+    let rotation = list.experiments.len() == 1
+        && truth.len() > 1
+        && !list.scans.is_empty()
         && list.kind(&list.experiments[0]) == dx2rs::ExperimentKind::Rotation;
     let mut t = ReflectionTable::new();
     let ids: Vec<i32> = obs
@@ -377,7 +376,10 @@ fn write_reflections(
         "miller_index",
         Column::MillerIndex(obs.iter().map(|o| o.hkl).collect()),
     )?;
-    t.insert("xyzcal.px", Column::Vec3Double(obs.iter().map(|o| o.xyz).collect()))?;
+    t.insert(
+        "xyzcal.px",
+        Column::Vec3Double(obs.iter().map(|o| o.xyz).collect()),
+    )?;
     t.insert(
         "intensity.sim.value",
         Column::Double(obs.iter().map(|o| o.photons).collect()),
