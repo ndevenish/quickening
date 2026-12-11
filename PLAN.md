@@ -17,6 +17,7 @@ This file is the top-level plan. Detailed designs live in `docs/`:
 | [docs/indexing.md](docs/indexing.md) | Candidate-cell choice in `screen` (powder likelihood), `quicken index` |
 | [docs/validation.md](docs/validation.md) | Reference datasets, parity harness, usefulness metrics, benchmarks |
 | [docs/formats.md](docs/formats.md) | On-disk formats: `.expt`, `.refl`, `.reflex` notes, Eiger chunks |
+| [docs/sim.md](docs/sim.md) | `quicken sim`: synthetic rotation and stills data, determinism, resolution calibration |
 | [docs/plan-review-2026-11-26.md](docs/plan-review-2026-11-26.md) | Historical review snapshot, superseded by this plan |
 
 ---
@@ -117,6 +118,7 @@ quickening/
     integrate/               # stills integration, ellipsoid model (docs/integration.md)
     nxsubset/                # NeXus file of selected frames (VDS over the data files);
                              #   HDF5/NeXus only, independent of the other crates
+    sim/                     # synthetic NXmx data: rotation and stills (docs/sim.md)
     accel/                   # backend trait, CPU feature detection, dispatch, buffer pools
     quicken/                 # the binary: CLI, subcommand resolution, pipelines, reporting
   external/phil-rs/          # git submodule → github.com/ndevenish/phil-rs (docs/phil.md)
@@ -127,7 +129,7 @@ quickening/
 Package names: `dx2rs` and `quicken` keep their names. The other crates are published
 under a `quicken-` prefix (`quicken-h5io`, `quicken-codecs`, `quicken-accel`,
 `quicken-reflection`, `quicken-spotfinder`, `quicken-screen`, `quicken-nxsubset`,
-`quicken-index`, `quicken-integrate`) so their generic directory names don't read as
+`quicken-index`, `quicken-integrate`, `quicken-sim`) so their generic directory names don't read as
 third-party crates. Workspace settings: edition 2024, `rust-version = "1.100"` (no
 `rust-toolchain.toml` pin; use the current stable), release profile with fat LTO and one
 codegen unit, and dependencies optimised in dev builds.
@@ -404,6 +406,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M12 ✅ (2026-11-29: indexing §4.3) | `screen index.sample=`: cell suggestion from indexing a sample of hits ([indexing §4.3](docs/indexing.md#43-in-screen-an-opt-in-cell-suggestion)) | Suggests albion's cell |
 | M13 ✅ (2026-11-29: [integration](docs/integration.md); albion identical to DIALS, and in xia2.ssx: integration §4, validation) | `quicken integrate` for stills: the ellipsoid integrator (`simple6`, `simple1`) as `dials.ssx_integrate` runs it for xia2.ssx, and an `integration.backend` in xia2.ssx | Crystals and reflections integrated, intensity and partiality correlation with DIALS on albion; `xia2.ssx_reduce` merging statistics from both backends ([integration §4](docs/integration.md#4-validation)) |
 | M14 (studied 2026-11-29: [dials-reduction](docs/dials-reduction.md); scale matches DIALS on the full Helsinki job, [scale plan](docs/quicken-scale-plan.md); merge under way, packets 1–4 of 9 done, [merge plan](docs/quicken-merge-plan.md)) | `quicken scale` (KB scaling of stills, as xia2.ssx_reduce runs `dials.scale`) and `quicken merge` (merging, statistics, French–Wilson, MTZ), and a `reduction.backend` in xia2.ssx; cosym stays in DIALS | Scales, error model, scaled and merged intensities and table 1 against DIALS on albion (I23) and dtpb ([dials-reduction §8.2](docs/dials-reduction.md#82-the-parity-bar)) |
+| M15 (started 2026-12-10: [sim](docs/sim.md)) | `quicken sim`: synthetic NXmx rotation sweeps and stills from a PDB or MTZ, Poisson counts, air/ring/ice background and beamstop, the true models alongside, bit-reproducible across machines and thread counts | DIALS imports, indexes and processes the data; recovered models match the truth; DIALS' CC½ = 0.3 point near the requested resolution ([sim §6](docs/sim.md#6-validation-and-open-points)) |
 | M9 | General image layouts: split-frame VDS (e.g. Jungfrau module mosaics), sub-frame chunks, further filters ([ingest §3](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical vs dxtbx on a split-frame VDS dataset; streaming and fused paths still bit-identical |
 
 M1–M3 can partly run in parallel. `screen` (M4) comes first because rapid feedback is the

@@ -50,6 +50,9 @@ enum Command {
     /// Merge scaled intensities (as dials.merge).
     #[command(name = "merge")]
     Merge(CommonArgs),
+    /// Simulate NXmx data of a crystal (rotation or stills) from a PDB or MTZ file.
+    #[command(name = "sim")]
+    Sim(CommonArgs),
 }
 
 /// Subcommand names for the resolver. A test checks this matches the clap definitions.
@@ -86,6 +89,10 @@ const COMMANDS: &[CommandName] = &[
         name: "merge",
         aliases: &[],
     },
+    CommandName {
+        name: "sim",
+        aliases: &["simulate"],
+    },
 ];
 
 /// Program-level flags shared by every subcommand. Algorithm parameters are PHIL only.
@@ -118,7 +125,7 @@ struct CommonArgs {
     /// Attributes level for parameter display.
     #[arg(short = 'a', long, default_value_t = 0)]
     attributes_level: u32,
-    /// Input files (.nxs, .h5, .expt, .refl), parameter files (.phil) and key=value
+    /// Input files (.nxs, .h5, .expt, .refl; sim: .pdb, .mtz), parameter files (.phil) and key=value
     /// assignments.
     #[arg(value_name = "ARGS")]
     args: Vec<String>,
@@ -134,7 +141,8 @@ impl Command {
             | Command::Integrate(c)
             | Command::Bench(c)
             | Command::Scale(c)
-            | Command::Merge(c) => c,
+            | Command::Merge(c)
+            | Command::Sim(c) => c,
         }
     }
     fn master(&self) -> Option<params::Master> {
@@ -150,6 +158,7 @@ impl Command {
             "bench" => Some(params::bench::MASTER),
             "scale" => Some(params::scale::MASTER),
             "merge" => Some(params::merge::MASTER),
+            "sim" => Some(params::sim::MASTER),
             _ => None,
         }
     }
@@ -163,6 +172,7 @@ impl Command {
             Command::Bench(_) => "bench",
             Command::Scale(_) => "scale",
             Command::Merge(_) => "merge",
+            Command::Sim(_) => "sim",
         }
     }
 }
@@ -379,6 +389,12 @@ fn main() -> ExitCode {
         Command::Merge(_) => params::merge::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::merge::run(&p, &classified.inputs, common.nproc)),
+        Command::Sim(_) => params::sim::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| {
+                let phil = resolved.as_ref().map_or(String::new(), |r| r.as_phil(0, None));
+                commands::sim::run(&p, &classified.inputs, common.nproc, &phil)
+            }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -444,6 +460,8 @@ mod tests {
             ("ssx_scale", "scale"),
             ("merge", "merge"),
             ("dials.merge", "merge"),
+            ("sim", "sim"),
+            ("simulate", "sim"),
         ] {
             assert_eq!(
                 cli::resolve_typo(input, COMMANDS),

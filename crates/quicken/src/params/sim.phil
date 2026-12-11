@@ -1,0 +1,181 @@
+# quicken sim master parameters (docs/sim.md). quicken-only: no DIALS equivalent.
+mode = *rotation stills
+  .help = "Simulate a rotation sweep of one crystal, or stills of random crystals."
+  .type = choice
+seed = 0
+  .help = "Random seed. The same seed and parameters give the same data on any"
+          "machine and thread count."
+  .type = int(value_min=0)
+structure {
+  d_min = None
+    .help = "Predict reflections to this resolution (Å). Default: the smaller of"
+            "the detector corner and 0.8 × intensity.cc_half_resolution."
+    .type = float(value_min=0, allow_none=True)
+  labels = None
+    .help = "MTZ column to take (an intensity or amplitude label, e.g. F-model)."
+            "Default: the first of I(+)/I(-), I, IMEAN, IOBS, F(+)/F(-), F, FP,"
+            "FOBS, F-obs, F-model, FC."
+    .type = str
+  fill_missing = True
+    .help = "Give reflections missing from the input (incomplete data, beyond its"
+            "resolution) Wilson-distributed intensities."
+    .type = bool
+  b_extra = 0
+    .help = "An extra overall B factor (Å²) applied to the intensities."
+    .type = float
+  k_sol = 0.35
+    .help = "PDB input: bulk-solvent scale."
+    .type = float
+    .expert_level = 1
+  b_sol = 46.0
+    .help = "PDB input: bulk-solvent B (Å²)."
+    .type = float
+    .expert_level = 1
+  unit_cell = None
+    .help = "Override the input's unit cell (a b c α β γ)."
+    .type = floats(size=6)
+    .expert_level = 1
+}
+intensity {
+  scale = None
+    .help = "Photons per unit intensity (× polarisation, Lorentz, partiality). When"
+            "unset, the scale is calibrated from cc_half_resolution."
+    .type = float(value_min=0, allow_none=True)
+  cc_half_resolution = 2.0
+    .help = "The resolution (Å) at which ideal processing reaches CC½ = cc_half;"
+            "sets the scale."
+    .type = float(value_min=0)
+  cc_half = 0.3
+    .help = "The CC½ at cc_half_resolution."
+    .type = float(value_min=0, value_max=1)
+  relative_error = 0
+    .help = "A relative error added to each observation in the calibration, for"
+            "errors beyond counting statistics (partiality and scale models)."
+    .type = float(value_min=0)
+    .expert_level = 1
+}
+beam {
+  wavelength = 0.9762
+    .help = "Wavelength (Å)."
+    .type = float(value_min=0)
+  polarization_fraction = 0.999
+    .type = float(value_min=0, value_max=1)
+  divergence = 0.02
+    .help = "Beam divergence σ (degrees): the angular size of the spots."
+    .type = float(value_min=0)
+  size = 0.01
+    .help = "Beam size σ at the sample (mm)."
+    .type = float(value_min=0)
+    .expert_level = 1
+}
+detector {
+  name = *eiger2_16m eiger2_9m eiger2_4m eiger2_1m pilatus_6m
+    .type = choice
+  distance = 200
+    .help = "Sample to detector distance (mm)."
+    .type = float(value_min=0)
+  beam_centre = None
+    .help = "Beam centre (px, fast slow). Default: 20 px off the detector centre."
+    .type = floats(size=2)
+  saturation_value = None
+    .help = "Default: the detector's (46051 for an Eiger2)."
+    .type = int(value_min=1, allow_none=True)
+  exposure_time = 0.01
+    .help = "Frame time (s), recorded in the file."
+    .type = float(value_min=0)
+}
+crystal {
+  mosaicity = 0.05
+    .help = "Mosaic spread σ (degrees)."
+    .type = float(value_min=0)
+}
+rotation {
+  axis = 1 0 0
+    .help = "Rotation axis (dxtbx lab frame)."
+    .type = floats(size=3)
+  start = 0
+    .help = "Start angle (degrees)."
+    .type = float
+  width = 0.1
+    .help = "Oscillation width per image (degrees)."
+    .type = float(value_min=0)
+  n_images = 900
+    .type = int(value_min=1)
+  orientation = None
+    .help = "The crystal's U matrix, row-major (9 numbers). Default: random from the"
+            "seed."
+    .type = floats(size=9)
+  scale_variation = 0.2
+    .help = "Amplitude of the illuminated-volume variation over the sweep (0 for"
+            "none; at most 0.9)."
+    .type = float(value_min=0, value_max=0.9)
+}
+stills {
+  n_images = 1000
+    .type = int(value_min=1)
+  hit_rate = 1.0
+    .help = "The fraction of frames with a crystal."
+    .type = float(value_min=0, value_max=1)
+  size_sigma = 0.5
+    .help = "Lognormal σ of the crystal volume factor (mean 1)."
+    .type = float(value_min=0)
+  cell_sigma = 0.002
+    .help = "Relative σ of each cell length per crystal (equal lengths stay equal)."
+    .type = float(value_min=0)
+  domain_size = 2000
+    .help = "Mosaic domain size (Å); 0 for none. Sets the partiality width."
+    .type = float(value_min=0)
+  bandwidth = 0.0003
+    .help = "Relative σ of the spectrum within one shot."
+    .type = float(value_min=0)
+  wavelength_sigma = 0
+    .help = "Relative σ of the shot-to-shot wavelength (XFEL jitter)."
+    .type = float(value_min=0)
+}
+background {
+  air = 0.2
+    .help = "Air scatter (counts/pixel/image at the beam, normal incidence); 0 for"
+            "none."
+    .type = float(value_min=0)
+  ice = False
+    .help = "Add hexagonal ice rings."
+    .type = bool
+  ice_intensity = 2.0
+    .help = "Peak counts/pixel/image of the strongest ice ring."
+    .type = float(value_min=0)
+  ice_width = 0.003
+    .help = "Ice ring σ in d* (Å⁻¹)."
+    .type = float(value_min=0)
+  ring = None
+    .help = "Another ring: d (Å), σ in d* (Å⁻¹), peak counts/pixel/image. Repeat"
+            "for several, e.g. ring=3.5,0.05,0.5 for a solvent ring."
+    .type = floats(size=3)
+    .multiple = True
+  beamstop = True
+    .help = "Shadow of a beamstop and its arm."
+    .type = bool
+  beamstop_radius = 2.5
+    .help = "Beamstop shadow radius on the detector (mm)."
+    .type = float(value_min=0)
+  beamstop_arm_angle = 45
+    .help = "Arm direction on the detector (degrees from the fast axis)."
+    .type = float
+  beamstop_arm_width = 1.5
+    .help = "Arm shadow width (mm); 0 for no arm."
+    .type = float(value_min=0)
+}
+output {
+  nexus = sim.nxs
+    .help = "The NXmx data file."
+    .type = str
+  experiments = sim.expt
+    .help = "The true models: the imported data with its crystal(s)."
+    .type = str
+  reflections = None
+    .help = "Every predicted observation with its expected photons (.refl)."
+    .type = str
+  bit_depth = 16 *32
+    .type = choice
+  log = 'quicken.sim.log'
+    .type = str
+}

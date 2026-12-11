@@ -10,7 +10,8 @@ quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and
 its commands take DIALS' PHIL parameters. You can mix quicken and DIALS programs in one
 workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`,
 `quicken fs …`). One binary holds every subcommand: `import`, `find_spots`, `screen`,
-`index`, `integrate`, `scale`, `merge` and `bench`.
+`index`, `integrate`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
+PDB or MTZ, [docs/sim.md](docs/sim.md)).
 
 Status: **in progress**. Only Nexus/HDF5 (NXmx) input is supported. See
 [PLAN.md](PLAN.md) for the plan and milestones, and [docs/](docs/) for the designs and

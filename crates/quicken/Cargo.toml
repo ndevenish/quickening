@@ -17,6 +17,7 @@ quicken-screen.workspace = true
 quicken-index.workspace = true
 quicken-integrate.workspace = true
 quicken-nxsubset.workspace = true
+quicken-sim.workspace = true
 quicken-spotfinder.workspace = true
 quicken-reflection.workspace = true
 rayon.workspace = true

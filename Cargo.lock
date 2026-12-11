@@ -1400,6 +1400,7 @@ dependencies = [
  "quicken-nxsubset",
  "quicken-reflection",
  "quicken-screen",
+ "quicken-sim",
  "quicken-spotfinder",
  "rayon",
  "realfft",
@@ -1484,6 +1485,17 @@ dependencies = [
  "parquet",
  "png",
  "quicken-spotfinder",
+]
+
+[[package]]
+name = "quicken-sim"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "quicken-codecs",
+ "quicken-h5io",
+ "quicken-index",
+ "rayon",
 ]
 
 [[package]]

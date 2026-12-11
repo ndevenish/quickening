@@ -26,36 +26,26 @@ fn check(len_in: usize, len_out: usize, n: usize, elem_size: usize) {
     assert_eq!(len_out, n * elem_size, "bitshuffle output length");
 }
 
-/// Bitshuffle `n` elements of `elem_size` bytes (`bshuf_trans_bit_elem_scal`).
+/// Bitshuffle `n` elements of `elem_size` bytes: the result of
+/// `bshuf_trans_bit_elem_scal`, in one pass. For each group of 8 elements and each byte
+/// position, the 8 bytes are gathered into a `u64`, bit-transposed, and the 8 result
+/// bytes scattered to their bit rows (`output[(8j + k)·n/8 + g]`). Tests check it
+/// against the three-stage port.
 pub fn shuffle(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
     check(input.len(), output.len(), n, elem_size);
-    let nbyte = n * elem_size;
-    // 1. Byte transpose: element-major → byte-plane-major.
-    let mut planes = vec![0u8; nbyte];
-    for i in 0..n {
-        for j in 0..elem_size {
-            planes[j * n + i] = input[i * elem_size + j];
-        }
-    }
-    // 2. Bit transpose within each group of 8 bytes of a plane.
-    let nbyte_bitrow = nbyte / 8;
-    let mut bitrows = vec![0u8; nbyte];
-    for ii in 0..nbyte_bitrow {
-        let mut x = trans_bit_8x8(u64::from_le_bytes(
-            planes[ii * 8..ii * 8 + 8].try_into().unwrap(),
-        ));
-        for kk in 0..8 {
-            bitrows[kk * nbyte_bitrow + ii] = x as u8;
-            x >>= 8;
-        }
-    }
-    // 3. Reorder rows: (8 × elem_size) rows of n/8 bytes, transposed (trans_bitrow_eight).
     let row = n / 8;
-    for ii in 0..8 {
-        for jj in 0..elem_size {
-            let src = (ii * elem_size + jj) * row;
-            let dst = (jj * 8 + ii) * row;
-            output[dst..dst + row].copy_from_slice(&bitrows[src..src + row]);
+    for g in 0..row {
+        let elems = &input[8 * g * elem_size..8 * (g + 1) * elem_size];
+        for j in 0..elem_size {
+            let mut bytes = [0u8; 8];
+            for (p, b) in bytes.iter_mut().enumerate() {
+                *b = elems[p * elem_size + j];
+            }
+            let mut x = trans_bit_8x8(u64::from_le_bytes(bytes));
+            for k in 0..8 {
+                output[(8 * j + k) * row + g] = x as u8;
+                x >>= 8;
+            }
         }
     }
 }
@@ -413,6 +403,51 @@ pub mod avx2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The three-stage port of `bshuf_trans_bit_elem_scal`, for checking [`shuffle`].
+    fn shuffle_staged(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
+        check(input.len(), output.len(), n, elem_size);
+        let nbyte = n * elem_size;
+        // 1. Byte transpose: element-major → byte-plane-major.
+        let mut planes = vec![0u8; nbyte];
+        for i in 0..n {
+            for j in 0..elem_size {
+                planes[j * n + i] = input[i * elem_size + j];
+            }
+        }
+        // 2. Bit transpose within each group of 8 bytes of a plane.
+        let nbyte_bitrow = nbyte / 8;
+        let mut bitrows = vec![0u8; nbyte];
+        for ii in 0..nbyte_bitrow {
+            let mut x = trans_bit_8x8(u64::from_le_bytes(
+                planes[ii * 8..ii * 8 + 8].try_into().unwrap(),
+            ));
+            for kk in 0..8 {
+                bitrows[kk * nbyte_bitrow + ii] = x as u8;
+                x >>= 8;
+            }
+        }
+        // 3. Reorder rows: (8 × elem_size) rows of n/8 bytes, transposed (trans_bitrow_eight).
+        let row = n / 8;
+        for ii in 0..8 {
+            for jj in 0..elem_size {
+                let src = (ii * elem_size + jj) * row;
+                let dst = (jj * 8 + ii) * row;
+                output[dst..dst + row].copy_from_slice(&bitrows[src..src + row]);
+            }
+        }
+    }
+
+    #[test]
+    fn shuffle_matches_staged_port() {
+        for (n, es) in [(8, 1), (64, 2), (2048, 4), (1024, 2), (24, 8)] {
+            let input = pseudo_random(n * es, (n * es) as u64);
+            let (mut a, mut b) = (vec![0u8; n * es], vec![0u8; n * es]);
+            shuffle(&input, &mut a, n, es);
+            shuffle_staged(&input, &mut b, n, es);
+            assert_eq!(a, b, "n={n} elem_size={es}");
+        }
+    }
 
     fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
         let mut s = seed;

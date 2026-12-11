@@ -24,6 +24,7 @@ quicken-reflection = { path = "crates/reflection" }
 quicken-spotfinder = { path = "crates/spotfinder" }
 quicken-screen = { path = "crates/screen" }
 quicken-nxsubset = { path = "crates/nxsubset" }
+quicken-sim = { path = "crates/sim" }
 quicken-index = { path = "crates/index" }
 quicken-integrate = { path = "crates/integrate" }
 #
@@ -87,4 +88,8 @@ opt-level = 2
 
 [profile.dev.package.quicken-index]
 # The likelihood fits, likewise (the tests fit synthetic datasets).
+opt-level = 2
+
+[profile.dev.package.quicken-sim]
+# The renderer, likewise (the determinism tests draw whole frames).
 opt-level = 2

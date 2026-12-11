@@ -277,6 +277,119 @@ fn complete_set(
     Ok(out)
 }
 
+/// Intensities to simulate from (`quicken sim`, docs/sim.md §2): an asymmetric-unit
+/// array with its space group and cell.
+#[derive(Debug, Clone)]
+pub struct SimIntensities {
+    pub hall: String,
+    pub cell: [f64; 6],
+    pub anomalous: bool,
+    pub hkl: Vec<[i32; 3]>,
+    pub intensity: Vec<f64>,
+    /// What the values came from (MTZ column labels, or "F_calc + F_mask").
+    pub source: String,
+}
+
+/// The MTZ labels tried, in order, when none are given: intensities, then amplitudes.
+const SIM_LABELS: &[&str] = &[
+    "I(+)", "I", "IMEAN", "IOBS", "F(+)", "F", "FP", "FOBS", "F-obs", "F-model", "FC",
+];
+
+/// Intensities from an MTZ file (column `labels`, or the first of [`SIM_LABELS`]
+/// present; `X(+)` pairs with `X(-)`) or a PDB model (F_calc plus bulk solvent to
+/// `d_min`, with Sasaki f′/f″ at `wavelength`), for simulation.
+pub fn sim_intensities(
+    path: &Path,
+    labels: Option<&str>,
+    wavelength: f64,
+    d_min: f64,
+    k_sol: f64,
+    b_sol: f64,
+) -> Result<SimIntensities, String> {
+    let name = path.to_string_lossy().to_lowercase();
+    let at = |e: String| format!("{}: {e}", path.display());
+    if name.ends_with(".pdb") || name.ends_with(".ent") {
+        let text = std::fs::read_to_string(path).map_err(|e| at(e.to_string()))?;
+        let cell = pdb::read(&text).map_err(at)?.cell.params;
+        let a = model_intensities(
+            &text,
+            &ModelOptions {
+                wavelength,
+                d_min,
+                k_sol,
+                b_sol,
+            },
+        )
+        .map_err(at)?;
+        return Ok(SimIntensities {
+            hall: a.hall,
+            cell,
+            anomalous: a.anomalous,
+            hkl: a.hkl,
+            intensity: a.data,
+            source: "F_calc + F_mask".into(),
+        });
+    }
+    if !name.ends_with(".mtz") {
+        return Err(at("expected a .pdb or .mtz file".into()));
+    }
+    let mtz = mtz_read::read(path).map_err(|e| at(e.to_string()))?;
+    let hall = mtz_space_group(&mtz).map_err(at)?;
+    let label = match labels {
+        Some(l) => {
+            if mtz.column(l).is_none() {
+                return Err(at(format!("no column {l}")));
+            }
+            l.to_string()
+        }
+        None => SIM_LABELS
+            .iter()
+            .find(|l| mtz.column(l).is_some())
+            .ok_or_else(|| {
+                at(format!(
+                    "no intensity or amplitude column (tried {}); set structure.labels",
+                    SIM_LABELS.join(", ")
+                ))
+            })?
+            .to_string(),
+    };
+    let minus = label
+        .strip_suffix("(+)")
+        .map(|stem| format!("{stem}(-)"))
+        .filter(|m| mtz.column(m).is_some());
+    let square = mtz.column(&label).is_some_and(|c| matches!(c.kind, 'F' | 'G'));
+    let indices = mtz.miller_indices().map_err(|e| at(e.to_string()))?;
+    let mut out = SimIntensities {
+        hall,
+        cell: mtz.cell,
+        anomalous: minus.is_some(),
+        hkl: Vec::new(),
+        intensity: Vec::new(),
+        source: match &minus {
+            Some(m) => format!("{label}, {m}"),
+            None => label.clone(),
+        },
+    };
+    let mut columns = vec![(&mtz.column(&label).unwrap().values, 1)];
+    if let Some(m) = &minus {
+        columns.push((&mtz.column(m).unwrap().values, -1));
+    }
+    for (row, h) in indices.iter().enumerate() {
+        for &(values, sign) in &columns {
+            let v = f64::from(values[row]);
+            if v.is_nan() {
+                continue;
+            }
+            out.hkl.push(h.map(|x| sign * x));
+            out.intensity.push(if square { v * v } else { v });
+        }
+    }
+    if out.hkl.is_empty() {
+        return Err(at(format!("column {label} has no values")));
+    }
+    Ok(out)
+}
+
 /// numpy's `mean` of the experiments' wavelengths (DIALS' `np.mean`): numpy's
 /// pairwise summation, then division by the count.
 pub fn mean_wavelength(values: &[f64]) -> f64 {
