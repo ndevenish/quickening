@@ -275,8 +275,14 @@ For `screen` and non-DIALS algorithms:
   free) of the 32 crystals `dials.ssx_index` indexes with the header geometry:
   (+2.63, +0.45) px from the header (1595, 1692); with it 50 frames index, RMSD X 3 → ~1 px.
   `screen`'s point symmetry gave (+3.50, −11.00) ± 0.25 px: fast within 0.9 px, **slow
-  11.5 px off** (0 frames index there), with an uncertainty that hides it: a bug to
-  find. The ring, background and virtual-powder estimates rightly declined (no rings).
+  11.5 px off** (0 frames index there), with an uncertainty that hides it. The cause:
+  one 2×2 cell at (1596, 1680) held 949 of the 116,534 spots (0.8%; a fixed feature near
+  the beam on almost every frame), and its spots reflect onto themselves when the
+  candidate centre sits on them, in both halves alike. Fixed by leaving out recurrent
+  cells and spots near the header centre (spotfinding §4); a numpy reproduction of the
+  estimator then gives (+3, 0) px; `quicken-screen`'s
+  `point_symmetry_ignores_a_fixed_cluster_near_the_beam` covers it. The ring,
+  background and virtual-powder estimates rightly declined (no rings).
   `dials.search_beam_position` gave nothing usable: it refuses a still sequence (one
   imageset, one reflection table per experiment), its default method finds no solution
   on single frames (20/20), and `midpoint`/`maximum`/`inversion` on pooled spots give

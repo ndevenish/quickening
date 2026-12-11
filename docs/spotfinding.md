@@ -438,6 +438,13 @@ uncertainty; `quicken-screen` `rings` and `beam`):
    usable-pixel mask; a 1 px search with σ = 2 px, then ¼ px with σ = 1 px); a maximum
    on the edge of the search is no estimate. Pairing Friedel mates within one still
    doesn't work: an exact h, −h pair can't both be in diffraction on the same still.
+   Two kinds of spot are left out, since each pulls `c` onto itself and does so in
+   both halves alike (so the even/odd uncertainty can't show it): spots in recurrent
+   2×2 cells (the recurrence rule below, applied per spot: a fixed feature such as
+   direct-beam leakage, however small a fraction of all spots), and spots within
+   `max_offset` + 6 px of the header centre, which reflect onto themselves for some
+   candidate. Without them, one cell 11 px from the header holding 0.8% of the spots
+   drew the estimate onto it, at ± 0.25 px (validation §3, beam centre).
 
 4. **Median of the per-frame ring fits (dataset):** the median of step 1's offsets,
    with the standard error of the median from the MAD. Free, but limited to

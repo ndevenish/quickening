@@ -69,6 +69,12 @@ impl SpotCloud {
     /// orientation (or fixed-pattern pixels) spots repeat at the same few positions,
     /// and the dataset estimates, which assume the symmetry, do not apply.
     pub fn recurrence(&self, centre: (f64, f64)) -> f64 {
+        let n = self.recurrent(centre).iter().filter(|&&r| r).count();
+        n as f64 / self.points.len().max(1) as f64
+    }
+
+    /// Per point, whether it is in a recurrent cell ([`Self::recurrence`]'s rule).
+    pub fn recurrent(&self, centre: (f64, f64)) -> Vec<bool> {
         const ANNULUS: f64 = 8.0;
         let cell = |p: &(f32, f32, bool)| ((p.0 / 2.0).floor() as i32, (p.1 / 2.0).floor() as i32);
         let annulus = |p: &(f32, f32, bool)| {
@@ -90,15 +96,24 @@ impl SpotCloud {
             let (r0, r1) = (b as f64 * ANNULUS, (b + 1) as f64 * ANNULUS);
             4.0 * radial[b] / (std::f64::consts::PI * (r1 * r1 - r0 * r0))
         };
-        let n = self
-            .points
+        self.points
             .iter()
-            .filter(|p| {
+            .map(|p| {
                 let c = f64::from(cells[&cell(p)]);
                 c >= 5.0 && c > 20.0 * mean(annulus(p))
             })
-            .count();
-        n as f64 / self.points.len().max(1) as f64
+            .collect()
+    }
+
+    /// The points of the even frames, the odd frames, or all, leaving out those where
+    /// `keep` is false.
+    fn points_where(&self, odd: Option<bool>, keep: &[bool]) -> Vec<(f64, f64)> {
+        self.points
+            .iter()
+            .zip(keep)
+            .filter(|(p, k)| **k && odd.is_none_or(|o| p.2 == o))
+            .map(|(p, _)| (f64::from(p.0), f64::from(p.1)))
+            .collect()
     }
 
     /// The points of the even frames, the odd frames, or all.
@@ -125,13 +140,14 @@ pub struct Estimate {
 
 fn with_halves(
     cloud: &SpotCloud,
+    keep: &[bool],
     f: impl Fn(&[(f64, f64)]) -> Option<(f64, f64)>,
 ) -> Option<Estimate> {
-    let all = cloud.points(None);
+    let all = cloud.points_where(None, keep);
     let (dx, dy) = f(&all)?;
     let halves: Vec<Option<(f64, f64)>> = [false, true]
         .iter()
-        .map(|&o| f(&cloud.points(Some(o))))
+        .map(|&o| f(&cloud.points_where(Some(o), keep)))
         .collect();
     let sigma = match (halves[0], halves[1]) {
         (Some(a), Some(b)) => (a.0 - b.0).hypot(a.1 - b.1) / 2.0,
@@ -148,7 +164,7 @@ fn with_halves(
 /// The virtual-powder estimate: rings in the accumulated spots, fitted as concentric
 /// circles.
 pub fn virtual_powder(geometry: &RingGeometry, cloud: &SpotCloud) -> Option<Estimate> {
-    with_halves(cloud, |pts| {
+    with_halves(cloud, &vec![true; cloud.len()], |pts| {
         let (rings, members, start) = geometry.spot_rings(pts);
         let mut obs = Vec::new();
         for (k, m) in members.into_iter().enumerate() {
@@ -227,6 +243,13 @@ impl Field {
 /// maximises `Σ D(2c − p) / Σ M(2c − p)` over the points `p`, with `D` the blurred spot
 /// density and `M` the blurred usable-pixel mask. A coarse search (σ = 2 px, 1 px
 /// steps) then a fine one (σ = 1 px, ¼ px steps).
+///
+/// Two kinds of point are left out, because each can pull `c` onto itself rather than
+/// onto the symmetry centre, and does so identically in both halves, so the even/odd
+/// uncertainty would not show it: points in recurrent cells ([`SpotCloud::recurrent`];
+/// a fixed feature such as direct-beam leakage, however small a fraction of all
+/// spots), and points close enough to `centre` to reflect onto themselves for some
+/// candidate (`|c − p| ≲ 3σ`), within `max_offset + 6` px.
 pub fn point_symmetry(
     width: usize,
     height: usize,
@@ -242,7 +265,18 @@ pub fn point_symmetry(
         Field::blurred(width, height, mask.clone(), 2.0),
         Field::blurred(width, height, mask, 1.0),
     ];
-    with_halves(cloud, |pts| {
+    let exclusion = max_offset + 6.0;
+    let near = cloud
+        .points_where(None, &vec![true; cloud.len()])
+        .into_iter()
+        .map(|(x, y)| (x - centre.0).hypot(y - centre.1) <= exclusion);
+    let keep: Vec<bool> = cloud
+        .recurrent(centre)
+        .into_iter()
+        .zip(near)
+        .map(|(r, n)| !r && !n)
+        .collect();
+    with_halves(cloud, &keep, |pts| {
         if pts.len() < 100 {
             return None;
         }
@@ -366,6 +400,32 @@ mod tests {
             "{e:?}"
         );
         assert!(e.sigma < 1.0);
+    }
+
+    /// A fixed feature near the beam (direct-beam leakage, a beamstop edge) found on
+    /// most frames: one pixel with ~1% of all spots, 11 px from the header centre.
+    /// Points there reflect onto themselves when the candidate centre sits on them, so
+    /// unless they are dropped the search locks onto the cluster (as on dials_data
+    /// lysozyme_ssx_25keV: (+3.5, −11) px against a refined (+2.6, +0.5), docs/
+    /// validation.md), and both halves agree, so the uncertainty hides it.
+    #[test]
+    fn point_symmetry_ignores_a_fixed_cluster_near_the_beam() {
+        let truth = (306.0, 295.0);
+        let (mut c, mask) = cloud(truth, 300);
+        let hot = (301.3f32, 289.2f32);
+        for f in 0..300 {
+            c.add(f, &[hot; 3]);
+        }
+        assert!(
+            c.recurrence(truth) < 0.3,
+            "the dataset check must not catch it"
+        );
+        let e = point_symmetry(W, W, Some(&mask), (300.0, 300.0), &c, 16.0).unwrap();
+        eprintln!("{e:?}");
+        assert!(
+            (e.dx - 6.0).abs() < 0.5 && (e.dy + 5.0).abs() < 0.5,
+            "{e:?}"
+        );
     }
 
     #[test]
