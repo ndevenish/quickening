@@ -578,29 +578,24 @@ mod tests {
     }
 
     /// The chain is bit-exact against cctbx on the reference machine; elsewhere
-    /// the same arithmetic through different libm/FMA codegen differs by a ULP
-    /// in the near-zero components. Exact on x86_64 (where the goldens were
-    /// verified), a few-ULP tolerance elsewhere — never a silent pass: the
-    /// tolerance is relative to the largest component, so a real regression
-    /// still fails.
+    /// the same arithmetic through a different libm or FMA codegen differs by an
+    /// ULP in the near-zero components (another x86_64 with a different glibc
+    /// does too). So every platform gets a few-ULP tolerance — never a silent
+    /// pass: the tolerance is relative to the largest component, so a real
+    /// regression still fails.
     #[test]
     fn e2_unit_cell_averaging_chain_is_bit_exact() {
         for (got, want) in golden_averaging_chain() {
-            #[cfg(target_arch = "x86_64")]
-            assert_eq!(got, want);
-            #[cfg(not(target_arch = "x86_64"))]
-            {
-                let scale = got
-                    .iter()
-                    .chain(want.iter())
-                    .fold(0.0_f64, |m, v| m.max(v.abs()));
-                let tol = 64.0 * f64::EPSILON * scale;
-                for (g, w) in got.iter().zip(want.iter()) {
-                    assert!(
-                        (g - w).abs() <= tol,
-                        "averaging chain off by more than 64 ULPs of the largest component: got {got:?} want {want:?} tol {tol:e}"
-                    );
-                }
+            let scale = got
+                .iter()
+                .chain(want.iter())
+                .fold(0.0_f64, |m, v| m.max(v.abs()));
+            let tol = 64.0 * f64::EPSILON * scale;
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!(
+                    (g - w).abs() <= tol,
+                    "averaging chain off by more than 64 ULPs of the largest component: got {got:?} want {want:?} tol {tol:e}"
+                );
             }
         }
     }
