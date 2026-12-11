@@ -298,10 +298,14 @@ For `screen` and non-DIALS algorithms:
   (−6, +4) from it so (+5.83, −4.17) is right: point symmetry (+6.00, −3.75) ± 0.18,
   0.45 px off; virtual powder (+12.12, +0.26) ± 0.07, 7.6 px off, and the consensus took
   it on the conflict (smaller σ). So rotation data uses point symmetry only (spotfinding
-  §4). Open: the consensus preferring the smaller σ on a conflict, which trusts the
-  even/odd σ against systematic error; and 9S04 (−4.92, −0.21) and 36GK (+2.30, +5.19),
-  real offsets in the HDRMX baselines, wait on reading Eiger filewriter data
-  (`data_00000N` without a VDS) and several sweeps.
+  §4). Real header offsets, unshifted (HDRMX, with Eiger filewriter data now read):
+  9S04 (MAX IV Eiger 16M, 360°) refined (−4.92, −0.21), point symmetry (−5.25, −0.25)
+  ± 0.12, 0.33 px off; 9XYK (NSLS-II Eiger 9M, 360°) refined (+0.46, +0.11), point
+  symmetry (+0.50, +0.00), 0.12 px off. On 9S04 the average background took accumulated
+  Bragg spots for 19 "rings" (RMS 38 px, ± 5.8 px): it should not run, or should mask
+  spots, on rotation data. 36GK (+2.30, +5.19) is a pre-NXmx Eiger file quicken does
+  not read (ingest §3). Open: the consensus preferring the smaller σ on a conflict,
+  which trusts the even/odd σ against systematic error.
 - **FWHM:** synthetic Gaussian spots with known σ, Poisson noise and random sub-pixel centres.
   Measure bias curves, especially for σ < 1 px. Measured (`quicken-screen` `shape` tests, 2026-11-27):
   strong-pixel moments are truncated by the threshold (FWHM −22% at σ = 1 px, −43% at
