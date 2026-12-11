@@ -270,6 +270,18 @@ For `screen` and non-DIALS algorithms:
   dataset estimates (96% recurring spots), and `thaumatin_i03_rotation` is one
   crystal. The grid scans are one crystal too (38–45% of spots recur; `screen` declines
   a dataset estimate), so a serial set with ice or random orientations is still needed.
+  **2026-12-11, dials_data `lysozyme_ssx_25keV`** (Eiger2 9M CdTe, 420 mm, 25 keV, 1000
+  stills, 820 with ≥ 30 spots, no rings): reference centre from `dials.refine` (detector
+  free) of the 32 crystals `dials.ssx_index` indexes with the header geometry:
+  (+2.63, +0.45) px from the header (1595, 1692); with it 50 frames index, RMSD X 3 → ~1 px.
+  `screen`'s point symmetry gave (+3.50, −11.00) ± 0.25 px: fast within 0.9 px, **slow
+  11.5 px off** (0 frames index there), with an uncertainty that hides it: a bug to
+  find. The ring, background and virtual-powder estimates rightly declined (no rings).
+  `dials.search_beam_position` gave nothing usable: it refuses a still sequence (one
+  imageset, one reflection table per experiment), its default method finds no solution
+  on single frames (20/20), and `midpoint`/`maximum`/`inversion` on pooled spots give
+  (+33, +212), (−59, −11), (+76, −61) px. Only 5% of the hits index even with the
+  refined geometry, so this set is a weak reference for anything beyond the centre.
 - **FWHM:** synthetic Gaussian spots with known σ, Poisson noise and random sub-pixel centres.
   Measure bias curves, especially for σ < 1 px. Measured (`quicken-screen` `shape` tests, 2026-11-27):
   strong-pixel moments are truncated by the threshold (FWHM −22% at σ = 1 px, −43% at
