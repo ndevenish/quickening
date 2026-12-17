@@ -260,6 +260,11 @@ pub fn filter_stills(input: &InputData) -> Result<FilteredTable, String> {
         .filter(|&i| counts2.get(input.group[i]) as f64 >= input.min_multiplicity as f64)
         .collect();
 
+    finish_filter(input, idx3)
+}
+
+fn finish_filter(input: &InputData, idx3: Vec<usize>) -> Result<FilteredTable, String> {
+    let counter = GroupCounter::new(&input.group);
     // Step 6: minimum reflection count.
     let min_reflections_required = 250usize;
     if idx3.len() < min_reflections_required {
@@ -295,6 +300,57 @@ pub fn filter_stills(input: &InputData) -> Result<FilteredTable, String> {
             .map(|&i| positions.get(input.group[i]))
             .collect(),
     })
+}
+
+/// Rotation data use a group signal/background screen and an internal
+/// variance screen. Ih is held at the value before filtering.
+pub fn filter_rotation(t: &InputData) -> Result<FilteredTable, String> {
+    let n = t.intensity.len();
+    if [t.g.len(), t.group.len(), t.variance.len(), t.ih.len()]
+        .iter()
+        .any(|&k| k != n)
+        || t.partiality.as_ref().is_some_and(|p| p.len() != n)
+        || t.group.iter().any(|&g| g < 0 || g as usize >= t.n_groups)
+    {
+        return Err("inconsistent rotation error model input".into());
+    }
+    let mut stats = vec![(0usize, 0., 0.); t.n_groups];
+    let mut rows: Vec<_> = (0..n)
+        .filter(|&i| {
+            t.partiality
+                .as_ref()
+                .is_none_or(|p| p[i] > t.min_partiality)
+        })
+        .collect();
+    for &i in &rows {
+        let s = &mut stats[t.group[i] as usize];
+        s.0 += 1;
+        s.1 += t.intensity[i] / t.variance[i];
+    }
+    rows.retain(|&i| {
+        let (count, sum, _) = stats[t.group[i] as usize];
+        count > 1
+            && sum / count as f64 > 0.85
+            && t.ih[i] * t.g[i] > t.min_ih
+            && t.intensity[i] > 0.001
+    });
+    stats.fill((0, 0., 0.));
+    for &i in &rows {
+        let s = &mut stats[t.group[i] as usize];
+        s.0 += 1;
+        s.1 += (t.intensity[i] / t.g[i] - t.ih[i]).powi(2);
+        s.2 += t.variance[i] / t.g[i].powi(2);
+    }
+    let limit = rows
+        .iter()
+        .filter(|&&i| stats[t.group[i] as usize].0 > 1)
+        .map(|&i| t.ih[i] / 40.)
+        .fold(50., f64::max);
+    rows.retain(|&i| {
+        let (n, ss, v) = stats[t.group[i] as usize];
+        n > 1 && ss / (n - 1) as f64 / (v / n as f64) < limit
+    });
+    finish_filter(t, rows)
 }
 
 /// Counts rows per group id: in an array when the ids are small
@@ -885,7 +941,12 @@ fn fail_outcome(msg: &str, a: f64, b: f64) -> FitOutcome {
 
 /// Filter + binner init + sorted deviations + the refinement loop.
 pub fn fit_error_model(input: &InputData) -> FitOutcome {
-    let filtered = match filter_stills(input) {
+    let filter = if input.use_stills_filtering {
+        filter_stills
+    } else {
+        filter_rotation
+    };
+    let filtered = match filter(input) {
         Ok(t) => t,
         Err(msg) => return fail_outcome(&msg, input.initial_a, input.initial_b),
     };

@@ -1,0 +1,245 @@
+//! Population passes between rotation refinements.
+use super::input::Sweep;
+use crate::scaling::{
+    Observation, Prepared, error_model, groups::Groups, outlier, pipeline::Layout,
+};
+use quicken_reflection::flags;
+use rayon::prelude::*;
+
+fn reject_group(members: &[u32], obs: impl Fn(usize) -> (f64, f64, f64)) -> Vec<usize> {
+    let mut accepted: Vec<_> = members
+        .iter()
+        .map(|&m| {
+            let (i, g, w) = obs(m as usize);
+            (m as usize, i, g, w)
+        })
+        .collect();
+    let mut weights: Vec<_> = accepted.iter().map(|r| r.3).collect();
+    weights.sort_unstable_by(f64::total_cmp);
+    let n = weights.len();
+    let cap = 5. * (weights[n / 2] + weights[(n - 1) / 2]);
+    for r in &mut accepted {
+        r.3 = r.3.min(cap);
+    }
+    let mut rejected = vec![];
+    while accepted.len() > 2 {
+        let mut num = 0.;
+        let mut den = 0.;
+        for &(_, i, g, w) in &accepted {
+            num += w * g * i;
+            den += w * g * g;
+        }
+        let mut largest = 6.;
+        let mut worst = None;
+        for (k, &(_, i, g, w)) in accepted.iter().enumerate() {
+            let d = den - w * g * g;
+            let z = if d <= 0. {
+                1000.
+            } else {
+                (i - g * (num - w * g * i) / d).abs() / (1. / w + g * g / d).sqrt()
+            };
+            if z > largest {
+                largest = z;
+                worst = Some(k);
+            }
+        }
+        let Some(k) = worst else {
+            break;
+        };
+        rejected.push(accepted.remove(k).0);
+    }
+    rejected
+}
+
+pub fn reject(
+    data: &mut Prepared,
+    groups: &Groups,
+    l: &Layout,
+    error: [f64; 2],
+) -> Result<(), String> {
+    let bad: Vec<_> = (0..groups.group_asu.len())
+        .into_par_iter()
+        .flat_map_iter(|g| {
+            reject_group(groups.members(g), |f| {
+                let o = l.obs(data, f);
+                (
+                    o.intensity,
+                    o.inverse_scale,
+                    1. / (error[0].powi(2) * (o.variance + (error[1] * o.intensity).powi(2))),
+                )
+            })
+        })
+        .collect();
+    let asu = quicken_index::scale_asu::entry(&data.space_group_hall_symbol)
+        .ok_or("unknown space group")?;
+    let mut indices = Vec::with_capacity(groups.group_members.len());
+    let mut intensities = Vec::with_capacity(groups.group_members.len());
+    for &r in &groups.group_members {
+        let o = l.obs(data, r as usize);
+        indices.push(groups.obs_asu[r as usize]);
+        intensities.push(o.intensity / o.inverse_scale);
+    }
+    let wilson = outlier::e2_outliers(
+        &indices,
+        &intensities,
+        data.datasets[0].unit_cell,
+        &asu,
+        10.,
+    )?;
+    for (&r, flag) in groups.group_members.iter().zip(wilson) {
+        let f = r as usize;
+        data.datasets[l.dataset_of[f]].observations[l.pos_in_dataset[f]].outlier = flag;
+    }
+    for f in bad {
+        data.datasets[l.dataset_of[f]].observations[l.pos_in_dataset[f]].outlier = true;
+    }
+    Ok(())
+}
+
+fn both(o: &Observation) -> bool {
+    let mask = flags::INTEGRATED_SUM | flags::INTEGRATED_PRF;
+    o.suitable() && !o.outlier && o.inverse_scale > 0. && o.flags & mask == mask
+}
+
+pub fn combine(data: &mut Prepared, sweeps: &[Sweep], groups: &Groups, l: &Layout) -> f64 {
+    let (mut count, mut sum, mut max) = (0usize, 0., 0_f64);
+    for (s, d) in sweeps.iter().zip(&data.datasets) {
+        if s.profile.is_empty() {
+            continue;
+        }
+        for (i, o) in d.observations.iter().enumerate().filter(|(_, o)| both(o)) {
+            count += 1;
+            sum += s.sum[i];
+            max = max.max(s.sum[i]);
+        }
+    }
+    if count == 0 {
+        return if sweeps.iter().all(|s| s.profile.is_empty()) {
+            1.
+        } else {
+            0.
+        };
+    }
+    let mean = (sum / count as f64).max(10.);
+    let mut mid = max / 10.;
+    let mut candidates = vec![0., 1., mean, mid];
+    while mid > mean {
+        mid /= 10.;
+        candidates.push(mid);
+    }
+    let scores: Vec<_> = candidates
+        .par_iter()
+        .map(|&mid| {
+            let (mut num, mut den) = (0., 0.);
+            let mut values = vec![];
+            for g in 0..groups.group_asu.len() {
+                values.clear();
+                let (mut wi, mut w) = (0., 0.);
+                for &f in groups.members(g) {
+                    let f = f as usize;
+                    let o = l.obs(data, f);
+                    let s = &sweeps[l.dataset_of[f]];
+                    if !both(o) || s.profile.is_empty() {
+                        continue;
+                    }
+                    let (i, v) = s.combined(l.pos_in_dataset[f], o.flags, mid);
+                    if i <= v.sqrt() || v <= 0. {
+                        continue;
+                    }
+                    let u = i / o.inverse_scale;
+                    let weight = o.inverse_scale.powi(2) / v;
+                    values.push(u);
+                    wi += weight * u;
+                    w += weight;
+                }
+                let n = values.len() as f64;
+                if n > 1. {
+                    let mu = wi / w;
+                    num +=
+                        (n / (n - 1.)).sqrt() * values.iter().map(|v| (v - mu).abs()).sum::<f64>();
+                    den += values.iter().sum::<f64>();
+                }
+            }
+            num / den
+        })
+        .collect();
+    let chosen = candidates
+        .into_iter()
+        .zip(scores)
+        .filter(|(_, v)| v.is_finite() && *v >= 0.)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(-1., |x| x.0);
+    if chosen >= 0. {
+        for (s, d) in sweeps.iter().zip(&mut data.datasets) {
+            for (i, o) in d
+                .observations
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, o)| o.suitable())
+            {
+                (o.intensity, o.variance) = s.combined(i, o.flags, chosen);
+            }
+        }
+    }
+    chosen
+}
+
+pub fn error_fit(data: &Prepared, groups: &Groups, l: &Layout, initial: [f64; 2]) -> [f64; 2] {
+    let mut t = error_model::InputData {
+        n_rows: 0,
+        n_groups: groups.anomalous_groups,
+        min_partiality: 0.25,
+        use_stills_filtering: false,
+        n_bins: 10,
+        min_isigma: 0.,
+        min_multiplicity: 2,
+        min_ih: 25.,
+        initial_a: initial[0],
+        initial_b: initial[1],
+        key_pair: vec![],
+        key_source: vec![],
+        group: vec![],
+        intensity: vec![],
+        variance: vec![],
+        g: vec![],
+        ih: vec![],
+        partiality: None,
+    };
+    for g in 0..groups.anomalous_groups {
+        let members = groups.anomalous_members(g);
+        let start = t.g.len();
+        let (mut num, mut den) = (0., 0.);
+        for &f in members {
+            let o = l.obs(data, f as usize);
+            if o.outlier || o.partiality <= 0.25 {
+                continue;
+            }
+            let scale = o.inverse_scale;
+            num += scale * o.intensity / o.variance;
+            den += scale * scale / o.variance;
+            t.g.push(scale);
+            t.intensity.push(o.intensity);
+            t.variance.push(o.variance);
+            t.group.push(g as i64);
+        }
+        if t.g.len() > start {
+            t.ih.resize(t.g.len(), num / den);
+        }
+    }
+    t.n_rows = t.g.len();
+    let fit = error_model::fit_error_model(&t);
+    if fit.error.is_some() {
+        initial
+    } else {
+        [fit.final_a, fit.final_b]
+    }
+}
+
+#[test]
+fn reject_only_largest_then_recompute() {
+    assert_eq!(
+        reject_group(&[0, 1, 2, 3], |i| ([2., 3., 4., 100.][i], 1., 1.)),
+        [3]
+    );
+    assert!(reject_group(&[0, 1], |i| (100. * i as f64, 1., 1.)).is_empty());
+}
