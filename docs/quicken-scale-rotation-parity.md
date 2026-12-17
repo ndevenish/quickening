@@ -89,3 +89,8 @@ axes. The inverse cyclic permutation is `P 2bc 2`. Run
 `pixi run cargo test -p quicken-index --lib alternate_orthorhombic_settings`.
 DIALS assigns SCALED before making the automatic resolution cut, so a
 row can have both SCALED and USER_EXCLUDED_IN_SCALING set.
+
+Rotation output reads 65,536 input rows at a time. The five columns
+required to combine partials remain available across chunk boundaries.
+Original indices are computed by merging the sorted absorbed row numbers
+with representative row numbers within each dataset.

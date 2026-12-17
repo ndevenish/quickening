@@ -546,6 +546,92 @@ fn write_refl(
     if flat != layout.total {
         return Err("prepared observations are not grouped by input pair".into());
     }
+    if let Some(variance) = rotation_var {
+        for (path, range) in ranges {
+            let reader = refl::TableReader::open(path, |key| {
+                !REWRITTEN_COLUMNS.contains(&key) && key != "shoebox"
+            })
+            .map_err(|e| e.to_string())?;
+            let mut start = range.start;
+            while start < range.end {
+                let dataset = layout.dataset_of[start];
+                let d = &prepared.datasets[dataset];
+                let mut absorbed: Vec<_> =
+                    d.combined_partials.values().flatten().copied().collect();
+                absorbed.sort_unstable();
+                // A split can straddle any chunk. Only the five additive or
+                // weighted columns need random access to absorbed rows.
+                let mut partials = ReflectionTable::new();
+                if !absorbed.is_empty() {
+                    for name in [
+                        "intensity.sum.value",
+                        "intensity.sum.variance",
+                        "intensity.prf.value",
+                        "intensity.prf.variance",
+                        "partiality",
+                    ] {
+                        if reader.has(name) {
+                            partials.insert(
+                                name,
+                                reader
+                                    .read(name, 0..reader.nrows())
+                                    .map_err(|e| e.to_string())?,
+                            )?;
+                        }
+                    }
+                }
+                let base = start;
+                let mut skip = 0;
+                while start < range.end && layout.dataset_of[start] == dataset {
+                    let first = layout.obs(prepared, start).source.row;
+                    let mut rows = Vec::new();
+                    let mut ranks = Vec::new();
+                    while start < range.end && layout.dataset_of[start] == dataset {
+                        let row = layout.obs(prepared, start).source.row;
+                        if row - first >= 65536 {
+                            break;
+                        }
+                        while skip < absorbed.len() && absorbed[skip] < row {
+                            skip += 1;
+                        }
+                        ranks.push((start - base + skip) as u64);
+                        rows.push(row - first);
+                        start += 1;
+                    }
+                    let flats = start - rows.len()..start;
+                    let end = first + rows.last().unwrap() + 1;
+                    let mut part = ReflectionTable::new();
+                    for name in reader.names() {
+                        let column = reader.read(name, first..end).map_err(|e| e.to_string())?;
+                        part.insert(
+                            name,
+                            if column.len() == rows.len() {
+                                column
+                            } else {
+                                column.select(&rows)
+                            },
+                        )?;
+                    }
+                    sum_partials(&mut part, &partials, prepared, layout, flats.clone())?;
+                    let part = finish_part(
+                        part,
+                        prepared,
+                        layout,
+                        per_dataset_imageset,
+                        fitted,
+                        (error_a, error_b),
+                        cutoff,
+                        Some(variance),
+                        flats,
+                        ranks,
+                    )?;
+                    writer.append(&part).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+        return Ok(layout.total);
+    }
     // Build a window of pairs' output rows in parallel, and append them in
     // order while the next window is built. The window bounds the decoded
     // input tables held at once.
@@ -563,7 +649,6 @@ fn write_refl(
                         fitted,
                         (error_a, error_b),
                         cutoff,
-                        rotation_var,
                         flats.clone(),
                     )
                     .map_err(|e| format!("{}: {e}", refl_path.display()))
@@ -608,7 +693,6 @@ fn output_part(
     fitted: &[(f64, f64)],
     (error_a, error_b): (f64, f64),
     cutoff: f64,
-    rotation_var: Option<&[f64]>,
     flats: std::ops::Range<usize>,
 ) -> Result<ReflectionTable, String> {
     let input = refl::read_table(refl_path, |name| {
@@ -627,13 +711,46 @@ fn output_part(
     drop(input);
     let experiment_rows = experiment_row_ranks(prepared, layout, flats.clone());
 
-    let n = rows.len();
+    let ranks = flats
+        .clone()
+        .map(|f| {
+            experiment_rows[&(layout.dataset_of[f], layout.obs(prepared, f).source.row)] as u64
+        })
+        .collect();
+    finish_part(
+        part,
+        prepared,
+        layout,
+        per_dataset_imageset,
+        fitted,
+        (error_a, error_b),
+        cutoff,
+        None,
+        flats,
+        ranks,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_part(
+    mut part: ReflectionTable,
+    prepared: &quicken::scaling::Prepared,
+    layout: &Layout,
+    per_dataset_imageset: &[usize],
+    fitted: &[(f64, f64)],
+    (error_a, error_b): (f64, f64),
+    cutoff: f64,
+    rotation_var: Option<&[f64]>,
+    flats: std::ops::Range<usize>,
+    original_index: Vec<u64>,
+) -> Result<ReflectionTable, String> {
+    let n = flats.len();
     let scale_var = rotation_var.map_or_else(|| vec![0.; n], |v| v[flats.clone()].to_vec());
     let mut variances = Vec::with_capacity(n);
     let mut intensities = Vec::with_capacity(n);
     let mut id = Vec::with_capacity(n);
     let mut imageset_id = Vec::with_capacity(n);
-    let mut original_index = Vec::with_capacity(n);
+
     let mut inverse_scale = Vec::with_capacity(n);
     let mut flags_v = Vec::with_capacity(n);
     let mut next = layout.suitable.partition_point(|&i| i < flats.start);
@@ -651,7 +768,7 @@ fn output_part(
         intensities.push(obs.intensity);
         id.push(dataset as i32);
         imageset_id.push(per_dataset_imageset[dataset] as i32);
-        original_index.push(experiment_rows[&(dataset, obs.source.row)] as u64);
+
         inverse_scale.push(isf);
         // DIALS marks rows SCALED before applying the automatic resolution
         // cut. A later USER_EXCLUDED flag leaves that original bit intact.
