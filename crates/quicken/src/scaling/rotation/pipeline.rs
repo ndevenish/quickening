@@ -147,7 +147,11 @@ pub fn scale(
     best: Option<&str>,
 ) -> Result<ResultData, String> {
     let groups = groups::build(data, false)?;
-    selection::select(data, &groups, 42)?;
+    if sweeps.len() == 1 {
+        selection::select(data, &groups, 42)?;
+    } else {
+        selection::multi(data, &groups, l, 42)?;
+    }
     let mut p = Parameters::new(sweeps.iter().map(|s| s.model));
     let mut error = [1., 0.02];
     rounds::reject(data, &groups, l, error)?;
