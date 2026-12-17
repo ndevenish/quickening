@@ -41,16 +41,35 @@ pub fn quasi_normalised(
     unit_cell: [f64; 6],
     asu_space_group: &Asu,
 ) -> Result<Vec<f64>, String> {
+    if intensities.len() != indices.len() {
+        return Err("E² requires matching non-empty indices/intensities".into());
+    }
+    let normal = normalisations(indices, intensities, unit_cell, asu_space_group, |i| {
+        i..i + 1
+    })?;
+    Ok(normal
+        .into_par_iter()
+        .zip(intensities)
+        .map(|(n, &i)| i / n)
+        .collect())
+}
+
+/// Bin once per unique Miller index. Contributions to each shell still
+/// follow the original Ih-table row order, including all repeats.
+pub(super) fn normalisations(
+    indices: &[[i32; 3]],
+    intensities: &[f64],
+    unit_cell: [f64; 6],
+    asu_space_group: &Asu,
+    rows: impl Fn(usize) -> std::ops::Range<usize>,
+) -> Result<Vec<f64>, String> {
     let smx = asu_space_group.smx();
     let centric = asu_space_group.centric();
-    if indices.is_empty() || intensities.len() != indices.len() {
+    if indices.is_empty() {
         return Err("E² requires matching non-empty indices/intensities".into());
     }
     let r_metr = averaged_cell(unit_cell, smx)?;
-
-    let n = indices.len();
-    let work: Vec<f64> = intensities.par_iter().map(|&v| v.max(0.0)).collect();
-
+    let n = intensities.len();
     // d_star_sq of the (averaged) cell, in cctbx's exact order.
     let qs: Vec<f64> = indices.par_iter().map(|h| d_star_sq(h, &r_metr)).collect();
 
@@ -77,6 +96,9 @@ pub fn quasi_normalised(
     };
 
     let span = q_max - q_min;
+    if !span.is_finite() || span <= 0. || q_min <= span * 1e-6 {
+        return Err("E²: degenerate binning".into());
+    }
     let q_min = q_min - span * 1e-6;
     let q_max = q_max + span * 1e-6;
     let step = (q_max - q_min) / n_refl_shells as f64;
@@ -125,8 +147,11 @@ pub fn quasi_normalised(
     let mut counts = vec![0usize; n_bins_used];
     for (i, &bin) in bins.iter().enumerate() {
         if bin >= 1 && bin <= n_bins_used {
-            per_bin[bin - 1] += work[i] / eps[i] as f64;
-            counts[bin - 1] += 1;
+            let values = &intensities[rows(i)];
+            for &value in values {
+                per_bin[bin - 1] += value.max(0.) / eps[i] as f64;
+            }
+            counts[bin - 1] += values.len();
         }
     }
     // flex.mean: sequential sum then multiply by the reciprocal.
@@ -146,8 +171,8 @@ pub fn quasi_normalised(
         a = b;
     }
 
-    // Interpolate (bins.h:193) and return the original intensities / N.
-    (0..n)
+    // Interpolate (bins.h:193).
+    (0..indices.len())
         .into_par_iter()
         .map(|i| {
             let i_bin = bins[i];
@@ -171,7 +196,7 @@ pub fn quasi_normalised(
             let dx = x2 - x1;
             let dy = y2 - y1;
             let n_factor = y1 + dy * (x - x1) / dx;
-            Ok(intensities[i] / n_factor)
+            Ok(n_factor)
         })
         .collect()
 }
@@ -583,6 +608,20 @@ mod tests {
     /// does too). So every platform gets a few-ULP tolerance — never a silent
     /// pass: the tolerance is relative to the largest component, so a real
     /// regression still fails.
+    #[test]
+    fn grouped_normalisation_preserves_repeated_rows() {
+        let keys: Vec<_> = (1..=40).map(|i| [i, 2, 3]).collect();
+        let expanded: Vec<_> = keys.iter().flat_map(|&k| [k; 3]).collect();
+        let values: Vec<_> = (0..expanded.len()).map(|i| (i % 17) as f64 - 2.).collect();
+        let cell = [40., 50., 60., 90., 90., 90.];
+        let asu = quicken_index::scale_asu::entry("P 2ac 2ab").unwrap();
+        let expected = quasi_normalised(&expanded, &values, cell, asu).unwrap();
+        let factors = normalisations(&keys, &values, cell, asu, |i| 3 * i..3 * i + 3).unwrap();
+        for (i, &v) in values.iter().enumerate() {
+            assert_eq!((v / factors[i / 3]).to_bits(), expected[i].to_bits());
+        }
+    }
+
     #[test]
     fn e2_unit_cell_averaging_chain_is_bit_exact() {
         for (got, want) in golden_averaging_chain() {
