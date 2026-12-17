@@ -463,7 +463,7 @@ Each item: what it does, its size in DIALS, and an assessment.
 
    About 2–3k lines of Rust. DIALS' scaling package is ~15k lines, but most of it is
    rotation-data models (physical, array), full-matrix refinement, free sets, plots and
-   generality that the stills path doesn't use. **Moderate.** Speed: DIALS' cost is
+   generality that the stills path doesn't use (rotation data: [quicken-scale-rotation-plan.md](quicken-scale-rotation-plan.md)). **Moderate.** Speed: DIALS' cost is
    per-crystal Python overhead (Ih-table rebuilds through pandas, per-crystal basis
    functions; §7), not arithmetic. One evaluation is a few sums over ~10⁵–10⁶
    reflections, so a Rust port with one flat Ih table should take the 2400-crystal job
