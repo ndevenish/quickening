@@ -92,7 +92,10 @@ impl ImageSource for FileSequence {
             .ok_or_else(|| ImageError(format!("image {}: truncated data", chunk.index + 1)))?;
         out.reset(self.pixel_type(), layout.width * layout.height);
         match (layout.encoding, out) {
-            (Encoding::ByteOffset, ImageBuf::U32(dst)) => byte_offset(bytes, dst)?,
+            (Encoding::ByteOffset, ImageBuf::U32(dst)) => {
+                quicken_codecs::cbf::decode(bytes, dst)
+                    .map_err(|e| ImageError(format!("image {}: {e}", chunk.index + 1)))?
+            }
             (Encoding::U16 { bias: 0 }, ImageBuf::U16(dst)) => {
                 bytemuck::cast_slice_mut(dst).copy_from_slice(bytes);
                 #[cfg(target_endian = "big")]
@@ -108,55 +111,5 @@ impl ImageSource for FileSequence {
             _ => unreachable!(),
         }
         Ok(())
-    }
-}
-
-/// CBF byte-offset deltas use the minimum signed value to escape to
-/// the next wider integer. Accumulate modulo 2^32 for signed 32-bit data.
-fn byte_offset(mut src: &[u8], dst: &mut [u32]) -> Result<()> {
-    #[inline]
-    fn take<const N: usize>(src: &mut &[u8]) -> Result<[u8; N]> {
-        let (v, rest) = src
-            .split_first_chunk()
-            .ok_or_else(|| ImageError("truncated CBF delta".into()))?;
-        *src = rest;
-        Ok(*v)
-    }
-    let mut prev = 0u32;
-    for x in dst {
-        let mut d = i32::from(i8::from_le_bytes(take(&mut src)?));
-        if d == -128 {
-            d = i32::from(i16::from_le_bytes(take(&mut src)?));
-            if d == -32768 {
-                d = i32::from_le_bytes(take(&mut src)?);
-                if d == i32::MIN {
-                    d = i64::from_le_bytes(take(&mut src)?) as i32;
-                }
-            }
-        }
-        prev = prev.wrapping_add(d as u32);
-        *x = prev;
-    }
-    if !src.is_empty() {
-        return Err(ImageError("extra CBF deltas".into()));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn escapes_and_truncation() {
-        let mut bytes = vec![255, 1, 128, 128, 0, 128, 0, 128];
-        bytes.extend((-70000i32).to_le_bytes());
-        bytes.extend([128, 0, 128, 0, 0, 0, 128]);
-        bytes.extend(70000i64.to_le_bytes());
-        let mut dst = [0; 5];
-        byte_offset(&bytes, &mut dst).unwrap();
-        assert_eq!(dst, [u32::MAX, 0, 128, (-69872i32) as u32, 128]);
-        for n in 0..bytes.len() {
-            assert!(byte_offset(&bytes[..n], &mut dst).is_err());
-        }
     }
 }

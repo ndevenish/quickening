@@ -1,6 +1,6 @@
 [package]
 name = "quicken-codecs"
-description = "Bitshuffle and LZ4 encode/decode with runtime SIMD dispatch"
+description = "Bitshuffle, LZ4 and CBF codecs with runtime SIMD dispatch"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
