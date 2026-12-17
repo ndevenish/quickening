@@ -813,12 +813,32 @@ impl TableReader {
         self.columns.contains_key(name)
     }
 
-    /// Rows `rows` of column `name`.
     /// The names of the columns opened, in name order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.columns.keys().map(String::as_str)
     }
 
+    /// A row count of at least `target` rounded down to a whole number of every
+    /// opened column's chunks, so that consecutive ranges of it starting at a
+    /// multiple of it decode each chunk once. `target` itself if the chunk rows
+    /// have no common multiple of at most `4·target`.
+    pub fn aligned_rows(&self, target: usize) -> usize {
+        fn gcd(a: usize, b: usize) -> usize {
+            if b == 0 { a } else { gcd(b, a % b) }
+        }
+        let mut lcm = 1;
+        for c in self.columns.values() {
+            if let Some((rows, _)) = c.chunk {
+                lcm = lcm / gcd(lcm, rows) * rows;
+                if lcm > 4 * target {
+                    return target;
+                }
+            }
+        }
+        (target / lcm).max(1) * lcm
+    }
+
+    /// Rows `rows` of column `name`.
     pub fn read(&self, name: &str, rows: std::ops::Range<usize>) -> Result<Column> {
         let column = self
             .columns
