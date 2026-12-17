@@ -8,6 +8,8 @@ top-level plan is [PLAN.md](../PLAN.md) (M13); how results are judged is
 Status (2026-11-29): implemented, in `crates/integrate` (`quicken-integrate`) and
 `crates/quicken/src/commands/integrate.rs`. On albion its intensities are identical to
 DIALS' (§4).
+Rotation data (`dials.integrate`) is planned separately:
+[quicken-integrate-rotation-plan.md](quicken-integrate-rotation-plan.md).
 
 ---
 
