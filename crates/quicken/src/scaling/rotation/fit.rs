@@ -1,0 +1,460 @@
+//! Joint profile least squares. Eliminate each shared intensity analytically,
+//! retaining its derivatives in the normal matrix across all sweeps.
+use super::{Local, Model, harmonics, input::Sweep};
+use crate::scaling::{
+    Prepared,
+    groups::Groups,
+    pipeline::Layout,
+    refinery::{self, Objective},
+};
+use rayon::prelude::*;
+
+#[derive(Debug)]
+pub struct Parameters {
+    pub x: Vec<f64>,
+    pub offsets: Vec<usize>,
+    pub covariance: Vec<f64>,
+    restraints: Vec<f64>,
+}
+impl Parameters {
+    pub fn new(models: impl Iterator<Item = Model>) -> Self {
+        let mut x = vec![];
+        let mut offsets = vec![];
+        let mut restraints = vec![];
+        for model in models {
+            offsets.push(x.len());
+            let [s, d, a] = model.counts();
+            x.resize(x.len() + s, 1.);
+            x.resize(x.len() + d + a, 0.);
+            restraints.extend(model.restraints());
+        }
+        Self {
+            x,
+            offsets,
+            restraints,
+            covariance: vec![],
+        }
+    }
+    pub fn esds(&self) -> Vec<f64> {
+        (0..self.x.len())
+            .map(|i| self.covariance[i * self.x.len() + i].max(0.).sqrt())
+            .collect()
+    }
+}
+
+impl Sweep {
+    fn basis(&self, i: usize) -> [f64; 24] {
+        let mut dirs = self.directions(i);
+        // DIALS uses a half-degree table on large sweeps.
+        if self.z.len() > 100000 {
+            for v in &mut dirs {
+                let [x, y, z] = *v;
+                let step = std::f64::consts::PI / 360.;
+                let theta = (x.hypot(y).atan2(z) / step).floor() * step;
+                let phi = (y.atan2(x).rem_euclid(std::f64::consts::TAU) / step).floor() * step;
+                let (s, c) = theta.sin_cos();
+                *v = [s * phi.cos(), s * phi.sin(), c];
+            }
+        }
+        harmonics(dirs)
+    }
+}
+
+fn range(s: &Sweep, data: &crate::scaling::Dataset, fit: bool) -> [f64; 2] {
+    s.z.iter()
+        .zip(&data.observations)
+        .filter(|(_, o)| if fit { o.fit() } else { o.suitable() })
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], (&z, _)| {
+            [lo.min(z), hi.max(z)]
+        })
+}
+
+#[derive(Debug)]
+struct Row {
+    local: Local,
+    offset: usize,
+    basis: std::ops::Range<usize>,
+    intensity: f64,
+    weight: f64,
+}
+#[derive(Debug)]
+struct Target<'a> {
+    rows: Vec<Row>,
+    basis: Vec<f64>,
+    ends: Vec<usize>,
+    restraints: &'a [f64],
+}
+struct System {
+    f: f64,
+    grad: Vec<f64>,
+    normal: Vec<f64>,
+}
+impl System {
+    fn new(n: usize, matrix: bool) -> Self {
+        Self {
+            f: 0.,
+            grad: vec![0.; n],
+            normal: vec![0.; if matrix { n * n } else { 0 }],
+        }
+    }
+}
+impl Target<'_> {
+    fn system(&self, x: &[f64], matrix: bool) -> System {
+        let n = x.len();
+        let mut total = System::new(n, matrix);
+        // Fixed group partitions and accumulation order, including on one worker.
+        let chunks = self.ends.len().div_ceil(256);
+        for start in (0..chunks).step_by(32) {
+            let parts: Vec<_> = (start..chunks.min(start + 32))
+                .into_par_iter()
+                .map(|block| {
+                    let mut sys = System::new(n, matrix);
+                    let mut values = vec![];
+                    let mut derivatives = vec![];
+                    let mut dh = vec![0.; n];
+                    let mut jac = vec![0.; n];
+                    let mut begin = if block == 0 {
+                        0
+                    } else {
+                        self.ends[block * 256 - 1]
+                    };
+                    for &end in self.ends.iter().skip(block * 256).take(256) {
+                        let rows = &self.rows[begin..end];
+                        begin = end;
+                        if rows.len() < 2 {
+                            continue;
+                        }
+                        values.clear();
+                        derivatives.clear();
+                        let (mut num, mut den) = (0., 0.);
+                        for row in rows {
+                            let first = derivatives.len();
+                            let g = row.local.evaluate(
+                                &x[row.offset..],
+                                &self.basis[row.basis.clone()],
+                                |j, v| derivatives.push((row.offset + j, v)),
+                            );
+                            num += row.weight * g * row.intensity;
+                            den += row.weight * g * g;
+                            values.push((g, first..derivatives.len()));
+                        }
+                        let h = num / den;
+                        if matrix {
+                            dh.fill(0.);
+                            for (row, (g, r)) in rows.iter().zip(&values) {
+                                let factor = row.weight * (row.intensity - 2. * g * h) / den;
+                                for &(j, v) in &derivatives[r.clone()] {
+                                    dh[j] += factor * v;
+                                }
+                            }
+                        }
+                        for (row, (g, r)) in rows.iter().zip(&values) {
+                            let residual = row.intensity - g * h;
+                            sys.f += row.weight * residual * residual;
+                            // At the profiled optimum sum(w*g*residual) vanishes.
+                            let factor = -2. * row.weight * residual * h;
+                            for &(j, v) in &derivatives[r.clone()] {
+                                sys.grad[j] += factor * v;
+                            }
+                            if matrix {
+                                for (j, d) in jac.iter_mut().zip(&dh) {
+                                    *j = g * d;
+                                }
+                                for &(j, v) in &derivatives[r.clone()] {
+                                    jac[j] += h * v;
+                                }
+                                for (j, dest) in sys.normal.chunks_exact_mut(n).enumerate() {
+                                    let w = row.weight * jac[j];
+                                    if w != 0. {
+                                        for (a, &b) in dest[..=j].iter_mut().zip(&jac) {
+                                            *a += w * b;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    sys
+                })
+                .collect();
+            for part in parts {
+                total.f += part.f;
+                for (v, w) in total.grad.iter_mut().zip(part.grad) {
+                    *v += w;
+                }
+                for (v, w) in total.normal.iter_mut().zip(part.normal) {
+                    *v += w;
+                }
+            }
+        }
+        for (i, &r) in self.restraints.iter().enumerate() {
+            total.f += r * x[i] * x[i];
+            total.grad[i] += 2. * r * x[i];
+            if matrix {
+                total.normal[i * n + i] += r;
+            }
+        }
+        total
+    }
+
+    fn lm(&self, x: &mut [f64], fixed: &[usize], steps: usize) -> Result<Vec<f64>, String> {
+        let n = x.len();
+        let mut damping = 1e-3;
+        let mut sys = self.system(x, true);
+        for _ in 0..steps {
+            let mut accepted = false;
+            for _ in 0..16 {
+                let Some(l) = factor(&sys.normal, n, fixed, damping) else {
+                    damping *= 10.;
+                    continue;
+                };
+                let mut delta: Vec<_> = sys.grad.iter().map(|&g| -0.5 * g).collect();
+                for &i in fixed {
+                    delta[i] = 0.;
+                }
+                solve(&l, &mut delta);
+                let trial: Vec<_> = x.iter().zip(delta).map(|(v, d)| v + d).collect();
+                let f = self.system(&trial, false).f;
+                if f < sys.f {
+                    let change = 1. - (f / sys.f).sqrt();
+                    x.copy_from_slice(&trial);
+                    damping /= 3.;
+                    sys = self.system(x, true);
+                    accepted = change > refinery::RMSD_TOLERANCE;
+                    break;
+                }
+                damping *= 10.;
+            }
+            if !accepted {
+                break;
+            }
+        }
+        if fixed.is_empty() {
+            return Ok(vec![]);
+        }
+        let l = factor(&sys.normal, n, fixed, 0.).ok_or("singular joint scaling normal matrix")?;
+        let mut cov = vec![0.; n * n];
+        let reduced = sys.f / (self.rows.len() + fixed.len()).saturating_sub(n).max(1) as f64;
+        for (i, col) in cov.chunks_exact_mut(n).enumerate() {
+            if !fixed.contains(&i) {
+                col[i] = reduced;
+                solve(&l, col);
+            }
+        }
+        Ok(cov)
+    }
+}
+
+impl Objective for Target<'_> {
+    fn n_rows(&self) -> usize {
+        self.rows.len()
+    }
+    fn evaluate(&mut self, x: &[f64]) -> (f64, Vec<f64>) {
+        let sys = self.system(x, false);
+        (sys.f, sys.grad)
+    }
+}
+
+// Lower-triangular Cholesky with identity rows at fixed parameters.
+fn factor(a: &[f64], n: usize, fixed: &[usize], lambda: f64) -> Option<Vec<f64>> {
+    let mut l = vec![0.; n * n];
+    for i in 0..n {
+        if fixed.contains(&i) {
+            l[i * n + i] = 1.;
+            continue;
+        }
+        for j in 0..=i {
+            if fixed.contains(&j) {
+                continue;
+            }
+            let mut v = a[i * n + j];
+            if i == j {
+                v += lambda * v.max(1.);
+            }
+            for k in 0..j {
+                v -= l[i * n + k] * l[j * n + k];
+            }
+            l[i * n + j] = if i == j {
+                if v <= 0. || !v.is_finite() {
+                    return None;
+                }
+                v.sqrt()
+            } else {
+                v / l[j * n + j]
+            };
+        }
+    }
+    Some(l)
+}
+fn solve(l: &[f64], b: &mut [f64]) {
+    let n = b.len();
+    for i in 0..n {
+        for j in 0..i {
+            b[i] -= l[i * n + j] * b[j];
+        }
+        b[i] /= l[i * n + i];
+    }
+    for i in (0..n).rev() {
+        for j in i + 1..n {
+            b[i] -= l[j * n + i] * b[j];
+        }
+        b[i] /= l[i * n + i];
+    }
+}
+
+pub fn refine(
+    p: &mut Parameters,
+    data: &Prepared,
+    sweeps: &[Sweep],
+    groups: &Groups,
+    layout: &Layout,
+    error: [f64; 2],
+    full: bool,
+) -> Result<(), String> {
+    let ranges: Vec<_> = sweeps
+        .iter()
+        .zip(&data.datasets)
+        .map(|(s, d)| range(s, d, true))
+        .collect();
+    if ranges.iter().any(|r| !r[0].is_finite()) {
+        return Err("sweep has no reflections for refinement".into());
+    }
+    let mut target = Target {
+        rows: vec![],
+        basis: vec![],
+        ends: vec![],
+        restraints: &p.restraints,
+    };
+    for group in 0..groups.group_asu.len() {
+        let start = target.rows.len();
+        for &f in groups.members(group) {
+            let f = f as usize;
+            let o = layout.obs(data, f);
+            if !o.fit() {
+                continue;
+            }
+            let j = layout.dataset_of[f];
+            let i = layout.pos_in_dataset[f];
+            let s = &sweeps[j];
+            let first = target.basis.len();
+            if s.model.counts()[2] > 0 {
+                target.basis.extend(s.basis(i));
+            }
+            target.rows.push(Row {
+                local: s.model.local(s.z[i], ranges[j], o.d),
+                offset: p.offsets[j],
+                basis: first..target.basis.len(),
+                intensity: o.intensity,
+                weight: 1. / (error[0].powi(2) * (o.variance + (error[1] * o.intensity).powi(2))),
+            });
+        }
+        if target.rows.len() > start {
+            target.ends.push(target.rows.len());
+        }
+    }
+    if target.rows.len() <= p.x.len() {
+        return Err("insufficient reflections for joint refinement".into());
+    }
+    if full {
+        target.lm(&mut p.x, &[], 20)?;
+        let mut fixed = p.offsets.clone();
+        for (j, s) in sweeps.iter().enumerate() {
+            if matches!(s.model, Model::Kb) && j == 0 {
+                fixed.push(1);
+            }
+        }
+        p.covariance = target.lm(&mut p.x, &fixed, 1)?;
+    } else {
+        p.x = refinery::refine(&mut target, &p.x, refinery::RMSD_TOLERANCE)
+            .map_err(|e| format!("rotation refinement: {e:?}"))?
+            .x;
+    }
+    Ok(())
+}
+
+pub fn expand(p: &Parameters, data: &mut Prepared, sweeps: &[Sweep]) -> Vec<f64> {
+    let n = p.x.len();
+    let mut variances = vec![];
+    for (j, (s, d)) in sweeps.iter().zip(&mut data.datasets).enumerate() {
+        let bounds = range(s, d, false);
+        let offset = p.offsets[j];
+        let size = s.model.counts().iter().sum::<usize>();
+        let cov = !p.covariance.is_empty();
+        let mut output = vec![0.; d.observations.len()];
+        d.observations
+            .par_iter_mut()
+            .zip(&mut output)
+            .enumerate()
+            .for_each_init(
+                || Vec::with_capacity(30),
+                |grad, (i, (o, v))| {
+                    if !o.suitable() {
+                        return;
+                    }
+                    let basis;
+                    let h = if s.model.counts()[2] > 0 {
+                        basis = s.basis(i);
+                        &basis[..]
+                    } else {
+                        &[]
+                    };
+                    grad.clear();
+                    o.inverse_scale = s.model.local(s.z[i], bounds, o.d).evaluate(
+                        &p.x[offset..offset + size],
+                        h,
+                        |k, w| {
+                            if cov {
+                                grad.push((offset + k, w))
+                            }
+                        },
+                    );
+                    for &(k, w) in grad.iter() {
+                        let mut sum = 0.;
+                        for &(l, u) in grad.iter() {
+                            sum += p.covariance[k * n + l] * u;
+                        }
+                        *v += w * sum;
+                    }
+                    *v = v.max(0.);
+                },
+            );
+        if cov {
+            variances.append(&mut output);
+        }
+    }
+    variances
+}
+
+#[test]
+fn shared_intensity() {
+    let rows = (0..8)
+        .map(|i| Row {
+            local: Model::Kb.local(0., [0., 1.], 1. + (i / 2) as f64),
+            offset: (i % 2) * 2,
+            basis: 0..0,
+            intensity: 10. + i as f64,
+            weight: 0.5,
+        })
+        .collect();
+    let target = Target {
+        rows,
+        basis: vec![],
+        ends: vec![2, 4, 6, 8],
+        restraints: &[0.; 4],
+    };
+    let mut x = [1., 0., 1.1, 0.02];
+    let sys = target.system(&x, true);
+    assert!(sys.normal[8] < 0.);
+    for i in 0..4 {
+        let f = |v| {
+            let mut t = x;
+            t[i] += v;
+            target.system(&t, false).f
+        };
+        assert!(((f(1e-6) - f(-1e-6)) / 2e-6 - sys.grad[i]).abs() < 1e-7);
+    }
+    let c = target.lm(&mut x, &[0, 1], 10).unwrap();
+    assert!(target.system(&x, false).f < sys.f);
+    assert_eq!(&c[..8], &[0.; 8]);
+    assert!(c[10] > 0. && c[15] > 0.);
+}

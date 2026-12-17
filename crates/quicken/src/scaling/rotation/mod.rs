@@ -1,4 +1,5 @@
 //! Rotation scaling. All scan ranges and intervals are in degrees.
+pub mod fit;
 pub mod input;
 pub mod selection;
 #[derive(Clone, Copy, Debug)]
