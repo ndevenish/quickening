@@ -176,42 +176,7 @@ pub fn combine(data: &mut Prepared, sweeps: &[Sweep], groups: &Groups, l: &Layou
         mid /= 10.;
         candidates.push(mid);
     }
-    let scores: Vec<_> = candidates
-        .par_iter()
-        .map(|&mid| {
-            let (mut num, mut den) = (0., 0.);
-            let mut values = vec![];
-            for g in 0..groups.group_asu.len() {
-                values.clear();
-                let (mut wi, mut w) = (0., 0.);
-                for &f in groups.members(g) {
-                    let f = f as usize;
-                    let o = l.obs(data, f);
-                    let s = &sweeps[l.dataset_of[f]];
-                    if !both(o) || s.profile.is_empty() {
-                        continue;
-                    }
-                    let (i, v) = s.combined(l.pos_in_dataset[f], o.flags, mid);
-                    if i <= v.sqrt() || v <= 0. {
-                        continue;
-                    }
-                    let u = i / o.inverse_scale;
-                    let weight = o.inverse_scale.powi(2) / v;
-                    values.push(u);
-                    wi += weight * u;
-                    w += weight;
-                }
-                let n = values.len() as f64;
-                if n > 1. {
-                    let mu = wi / w;
-                    num +=
-                        (n / (n - 1.)).sqrt() * values.iter().map(|v| (v - mu).abs()).sum::<f64>();
-                    den += values.iter().sum::<f64>();
-                }
-            }
-            num / den
-        })
-        .collect();
+    let scores = candidate_scores(&candidates, data, sweeps, groups, l);
     let chosen = candidates
         .into_iter()
         .zip(scores)
@@ -231,6 +196,87 @@ pub fn combine(data: &mut Prepared, sweeps: &[Sweep], groups: &Groups, l: &Layou
         }
     }
     chosen
+}
+
+/// The Rmeas-like score of each Imid candidate. Each group's eligible rows are
+/// gathered once and scored for every candidate; the per-group terms are summed
+/// in group order, so the result does not depend on the thread count.
+fn candidate_scores(
+    candidates: &[f64],
+    data: &Prepared,
+    sweeps: &[Sweep],
+    groups: &Groups,
+    l: &Layout,
+) -> Vec<f64> {
+    use super::input::{mix, profile_weight};
+    const BATCH: usize = 1 << 14;
+    let k = candidates.len();
+    let (mut num, mut den) = (vec![0.; k], vec![0.; k]);
+    let n_groups = groups.group_asu.len();
+    let mut terms = vec![0.; BATCH.min(n_groups) * 2 * k];
+    for start in (0..n_groups).step_by(BATCH) {
+        let end = (start + BATCH).min(n_groups);
+        let terms = &mut terms[..(end - start) * 2 * k];
+        terms.par_chunks_mut(2 * k).enumerate().for_each_init(
+            || (Vec::new(), Vec::new()),
+            |(rows, values): &mut (Vec<[f64; 6]>, Vec<f64>), (j, out)| {
+                rows.clear();
+                for &f in groups.members(start + j) {
+                    let f = f as usize;
+                    let o = l.obs(data, f);
+                    let s = &sweeps[l.dataset_of[f]];
+                    if !both(o) || s.profile.is_empty() {
+                        continue;
+                    }
+                    let i = l.pos_in_dataset[f];
+                    rows.push([
+                        s.sum[i],
+                        s.sum_var[i],
+                        s.profile[i],
+                        s.profile_var[i],
+                        s.correction[i],
+                        o.inverse_scale,
+                    ]);
+                }
+                for (c, &mid) in candidates.iter().enumerate() {
+                    values.clear();
+                    let (mut wi, mut w) = (0., 0.);
+                    for &[sum, sum_var, prf, prf_var, corr, scale] in rows.iter() {
+                        let (i, v) =
+                            mix(profile_weight(sum, mid), sum, sum_var, prf, prf_var, corr);
+                        if i <= v.sqrt() || v <= 0. {
+                            continue;
+                        }
+                        let u = i / scale;
+                        let weight = scale.powi(2) / v;
+                        values.push(u);
+                        wi += weight * u;
+                        w += weight;
+                    }
+                    let n = values.len() as f64;
+                    let (a, b) = if n > 1. {
+                        let mu = wi / w;
+                        (
+                            (n / (n - 1.)).sqrt()
+                                * values.iter().map(|v| (v - mu).abs()).sum::<f64>(),
+                            values.iter().sum::<f64>(),
+                        )
+                    } else {
+                        (0., 0.)
+                    };
+                    out[2 * c] = a;
+                    out[2 * c + 1] = b;
+                }
+            },
+        );
+        for out in terms.chunks(2 * k) {
+            for c in 0..k {
+                num[c] += out[2 * c];
+                den[c] += out[2 * c + 1];
+            }
+        }
+    }
+    num.iter().zip(&den).map(|(n, d)| n / d).collect()
 }
 
 pub fn error_fit(data: &Prepared, groups: &Groups, l: &Layout, initial: [f64; 2]) -> [f64; 2] {

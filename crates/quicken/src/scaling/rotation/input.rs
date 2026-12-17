@@ -48,26 +48,49 @@ impl Sweep {
     pub fn combined(&self, i: usize, flags: u64, mid: f64) -> (f64, f64) {
         let w = if self.profile.is_empty() || flags & flags::INTEGRATED_PRF == 0 {
             0.
-        } else if flags & flags::INTEGRATED_SUM == 0 || mid == 0. {
+        } else if flags & flags::INTEGRATED_SUM == 0 {
             1.
-        } else if mid == 1. {
-            0.
         } else {
-            1. / (1. + (self.sum[i].max(0.) / mid).powi(3))
+            profile_weight(self.sum[i], mid)
         };
-        let c = self.correction[i];
-        let mix = |sum: f64, prf: &[f64]| {
-            if w == 0. {
-                sum
-            } else {
-                w * prf[i] + (1. - w) * sum
-            }
-        };
-        (
-            mix(self.sum[i], &self.profile) * c,
-            mix(self.sum_var[i], &self.profile_var) * c * c,
-        )
+        if w == 0. {
+            mix(w, self.sum[i], self.sum_var[i], 0., 0., self.correction[i])
+        } else {
+            mix(
+                w,
+                self.sum[i],
+                self.sum_var[i],
+                self.profile[i],
+                self.profile_var[i],
+                self.correction[i],
+            )
+        }
     }
+}
+
+/// The profile weight of a row with both intensities at the candidate `mid`
+/// (0 selects profile fitting, 1 summation).
+pub fn profile_weight(sum: f64, mid: f64) -> f64 {
+    if mid == 0. {
+        1.
+    } else if mid == 1. {
+        0.
+    } else {
+        1. / (1. + (sum.max(0.) / mid).powi(3))
+    }
+}
+
+/// The corrected combined intensity and variance at profile weight `w`.
+#[inline]
+pub fn mix(w: f64, sum: f64, sum_var: f64, prf: f64, prf_var: f64, c: f64) -> (f64, f64) {
+    let m = |sum: f64, prf: f64| {
+        if w == 0. {
+            sum
+        } else {
+            w * prf + (1. - w) * sum
+        }
+    };
+    (m(sum, prf) * c, m(sum_var, prf_var) * c * c)
 }
 
 pub fn prepare(

@@ -161,6 +161,14 @@ pub struct Local {
 }
 impl Local {
     /// Derivatives are emitted only for the local support of each smoother.
+    /// The scale with the absorption term `1 + Σ h·x` supplied as `surface`.
+    pub fn evaluate_surface(self, p: &[f64], surface: f64) -> f64 {
+        let [s, d, _] = self.counts;
+        let k = self.scale.dot(&p[..s]);
+        let b = (self.decay.dot(&p[s..s + d]) * self.q).exp();
+        k * b * surface
+    }
+
     pub fn evaluate(self, p: &[f64], basis: &[f64], mut derivative: impl FnMut(usize, f64)) -> f64 {
         let [s, d, a] = self.counts;
         assert_eq!(basis.len(), a);
