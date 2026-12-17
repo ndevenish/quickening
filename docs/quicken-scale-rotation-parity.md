@@ -134,6 +134,25 @@ and stops fixing parameters after the first physical model. With these
 steps the final outlier sets are identical. The median relative scale
 difference is 5.8e-11. Both choose sum and a 2.13 Å limit.
 
+### 36GK
+
+The two 1800-image CLS Eiger series (`CLS-0074_5-1`, `CLS-0074_5-3`) were
+unpacked from the proteindiffraction archive with indexed_bzip2 and all 43
+files matched the hdrbench manifest. `/tmp/qr-data/full.sh full36` ran the
+standard sequence (find_spots, integrate and symmetry with nproc=24). The
+baseline was 292.45 s and 22,615,929,856 bytes of PSS, memory target
+2,262 MB.
+
+    d69e6e549064c5d2aede44671ace15828df316ae0e04b1796353be4bc5a14774  36GK/symmetrized.expt
+    3957d20da071cc125bb931046cafb15afc35310b21cfb3ef00fad5211711b47e  36GK/symmetrized.refl
+
+The first Quicken run matched both sweeps' Imid (sum), outlier and SCALED
+sets and error models. The median relative scale difference is 5.9e-12.
+The resolution estimates are 2.08999 Å for Quicken and 2.09458 Å for DIALS,
+read from the cut in best-cell d, so DIALS excludes 23,694 more rows.
+dials.merge on both outputs gives overall Rmerge 0.178 and 3,698,541
+against 3,722,137 observations. The suggested limits are 2.16 and 2.15 Å.
+
 ## Checkpoint
 
 The three single sweeps matched Imid, SCALED and outlier masks. Median
@@ -157,8 +176,8 @@ PAL pairs gave identical HDF5 datasets and experiment JSON from the 21:24
 pre-1VQR build and 0a0e7a6, with each fixture's scale.phil.
 verify_all.sh and merge_parity.sh also passed at 0a0e7a6.
 
-Remaining work includes 36GK, weak or disconnected sweep cases, short
-rotation end-to-end fixtures, independent frozen solver replay, model
+Remaining work includes weak or disconnected sweep cases, short rotation
+end-to-end fixtures, independent frozen solver replay, model
 re-evaluation and ESD checks, seed and split noise estimates, thread
 comparisons, and meeting the performance goals on both architectures. See
 [validation](validation.md#rotation-scaling-checkpoint-2026-12-17).
@@ -167,5 +186,5 @@ The local working directory is /tmp/qr-data. Single sweep references
 are in the named directories, with q5 for Quicken at 0a0e7a6 (q4 before
 the Wilson change), guard2 for the stills pairs and b1/b72 for timing.
 1VQR/full contains the two-sweep reference and debug the Quicken output.
-full36 holds 36GK, unpacked with indexed_bzip2 and checked against the
-hdrbench manifest, and its DIALS reference run (full.sh full36).
+full36 holds 36GK and its DIALS reference run, q8 the Quicken output at
+f18b691 for every dataset and bench the timing runs below.
