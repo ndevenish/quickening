@@ -6,6 +6,7 @@ pub mod objective;
 pub mod outlier;
 pub mod pipeline;
 pub mod refinery;
+pub mod rotation;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

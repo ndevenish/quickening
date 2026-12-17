@@ -27,3 +27,11 @@ record for the 9XYK common-cut check.
     f111c95ed9bea65b52c3023cf09ed3f295eed4f3270bf3e8ff2c8338be179935  8BXT/symmetrized.refl
     d22b1c628b883aa07788033cd6e53f28dae81d77b8b4e2d528aeefbd5cf45604  9XYK/symmetrized.expt
     a692e2f0c89826bd866fcb4d2d88990458867c02736c6fd4db8358f325050aac  9XYK/symmetrized.refl
+
+## Model
+
+`pixi run cargo test -p quicken --lib scaling::rotation` passes the DIALS
+weight and harmonic comparisons, span and scattering thresholds and central
+differences (step 1e-6, absolute tolerance 1e-8). The local model stores only
+two three-entry stencils per fit observation. The caller supplies the harmonic
+slice, empty when disabled.
