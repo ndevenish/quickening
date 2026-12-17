@@ -636,6 +636,7 @@ fn output_part(
     let mut original_index = Vec::with_capacity(n);
     let mut inverse_scale = Vec::with_capacity(n);
     let mut flags_v = Vec::with_capacity(n);
+    let mut next = layout.suitable.partition_point(|&i| i < flats.start);
     for f in flats {
         let dataset = layout.dataset_of[f];
         let obs = layout.obs(prepared, f);
@@ -652,13 +653,15 @@ fn output_part(
         imageset_id.push(per_dataset_imageset[dataset] as i32);
         original_index.push(experiment_rows[&(dataset, obs.source.row)] as u64);
         inverse_scale.push(isf);
-        flags_v.push(scaled_flags(
-            obs.flags,
-            obs.suitable() || rotation_var.is_some(),
-            obs.outlier,
-            isf,
-            cutoff,
-        ));
+        // DIALS marks rows SCALED before applying the automatic resolution
+        // cut. A later USER_EXCLUDED flag leaves that original bit intact.
+        let suitable = layout.suitable.get(next) == Some(&f);
+        next += usize::from(suitable);
+        let mut output_flags = scaled_flags(obs.flags, suitable, obs.outlier, isf, cutoff);
+        if rotation_var.is_some() && suitable && !obs.outlier && isf >= cutoff {
+            output_flags |= flags::SCALED;
+        }
+        flags_v.push(output_flags);
     }
     let adjusted = error_model::output_adjusted_variance(
         error_a,
