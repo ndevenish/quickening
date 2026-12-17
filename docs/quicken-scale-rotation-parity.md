@@ -94,3 +94,11 @@ Rotation output reads 65,536 input rows at a time. The five columns
 required to combine partials remain available across chunk boundaries.
 Original indices are computed by merging the sorted absorbed row numbers
 with representative row numbers within each dataset.
+
+## Multiple sweeps
+
+Selection first covers the least represented sweep with the most connected
+available group in each of 20 resolution bins. Within-sweep and global
+random draws then share a single flex generator. Run
+`pixi run cargo test -p quicken --lib scaling::rotation::selection` for the
+seed and connected coverage checks.
