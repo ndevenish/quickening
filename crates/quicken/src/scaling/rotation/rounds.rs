@@ -56,39 +56,56 @@ pub fn reject(
     groups: &Groups,
     l: &Layout,
     error: [f64; 2],
+    separate: bool,
 ) -> Result<(), String> {
     let bad: Vec<_> = (0..groups.group_asu.len())
         .into_par_iter()
         .flat_map_iter(|g| {
-            reject_group(groups.members(g), |f| {
+            let obs = |f| {
                 let o = l.obs(data, f);
                 (
                     o.intensity,
                     o.inverse_scale,
                     1. / (error[0].powi(2) * (o.variance + (error[1] * o.intensity).powi(2))),
                 )
-            })
+            };
+            let members = groups.members(g);
+            if separate {
+                members
+                    .chunk_by(|&a, &b| l.dataset_of[a as usize] == l.dataset_of[b as usize])
+                    .flat_map(|m| reject_group(m, obs))
+                    .collect()
+            } else {
+                reject_group(members, obs)
+            }
         })
         .collect();
+    tracing::debug!("Standard rejection found {} outliers", bad.len());
     let asu = quicken_index::scale_asu::entry(&data.space_group_hall_symbol)
         .ok_or("unknown space group")?;
-    let mut indices = Vec::with_capacity(groups.group_members.len());
-    let mut intensities = Vec::with_capacity(groups.group_members.len());
-    for &r in &groups.group_members {
-        let o = l.obs(data, r as usize);
-        indices.push(groups.obs_asu[r as usize]);
-        intensities.push(o.intensity / o.inverse_scale);
-    }
-    let wilson = outlier::e2_outliers(
-        &indices,
-        &intensities,
-        data.datasets[0].unit_cell,
-        &asu,
-        10.,
-    )?;
-    for (&r, flag) in groups.group_members.iter().zip(wilson) {
-        let f = r as usize;
-        data.datasets[l.dataset_of[f]].observations[l.pos_in_dataset[f]].outlier = flag;
+    let sets = if separate { data.datasets.len() } else { 1 };
+    for d in 0..sets {
+        let members = if separate {
+            groups.dataset_sorted(d)
+        } else {
+            &groups.group_members
+        };
+        if members.is_empty() {
+            continue;
+        }
+        let mut indices = Vec::with_capacity(members.len());
+        let mut intensities = Vec::with_capacity(members.len());
+        for &r in members {
+            let o = l.obs(data, r as usize);
+            indices.push(groups.obs_asu[r as usize]);
+            intensities.push(o.intensity / o.inverse_scale);
+        }
+        let wilson =
+            outlier::e2_outliers(&indices, &intensities, data.datasets[d].unit_cell, asu, 10.)?;
+        for (&r, flag) in members.iter().zip(wilson) {
+            let f = r as usize;
+            data.datasets[l.dataset_of[f]].observations[l.pos_in_dataset[f]].outlier = flag;
+        }
     }
     for f in bad {
         data.datasets[l.dataset_of[f]].observations[l.pos_in_dataset[f]].outlier = true;
@@ -203,7 +220,8 @@ pub fn error_fit(data: &Prepared, groups: &Groups, l: &Layout, initial: [f64; 2]
         variance: vec![],
         g: vec![],
         ih: vec![],
-        partiality: None,
+        // MultiScaler requests the additional partiality column for binning.
+        partiality: (data.datasets.len() > 1).then(Vec::new),
     };
     for g in 0..groups.anomalous_groups {
         let members = groups.anomalous_members(g);
@@ -211,13 +229,16 @@ pub fn error_fit(data: &Prepared, groups: &Groups, l: &Layout, initial: [f64; 2]
         let (mut num, mut den) = (0., 0.);
         for &f in members {
             let o = l.obs(data, f as usize);
-            if o.outlier || o.partiality <= 0.25 {
+            if o.outlier {
                 continue;
             }
             let scale = o.inverse_scale;
             num += scale * o.intensity / o.variance;
             den += scale * scale / o.variance;
             t.g.push(scale);
+            if let Some(p) = &mut t.partiality {
+                p.push(o.partiality);
+            }
             t.intensity.push(o.intensity);
             t.variance.push(o.variance);
             t.group.push(g as i64);
