@@ -1,4 +1,6 @@
 //! Rotation scaling. All scan ranges and intervals are in degrees.
+pub mod input;
+pub mod selection;
 #[derive(Clone, Copy, Debug)]
 pub struct Grid {
     pub count: usize,

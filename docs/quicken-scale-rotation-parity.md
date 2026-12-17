@@ -35,3 +35,17 @@ weight and harmonic comparisons, span and scattering thresholds and central
 differences (step 1e-6, absolute tolerance 1e-8). The local model stores only
 two three-entry stencils per fit observation. The caller supplies the harmonic
 slice, empty when disabled.
+
+## Preparation and selection
+
+The single-core observations (one run each with other jobs on the host)
+were 101.63 s and 8,116,115,456 bytes PSS for 8BXT and 117.34 s and
+10,240,362,496 bytes for 9XYK. Use 812 MB and 1,024 MB decimal as the
+respective memory targets. The standalone merge_parity.sh passed all captures.
+
+Run `pixi run cargo run -p quicken --example rotation_prepared -- CAPTURE_DIR`.
+On 9XYK there are 3,307,883 rows after combining 31,490 partials, 3,270,142
+suitable rows and 9,125 sampled groups. Probe all suitable row indices,
+intensities, variances and d (1e-10 absolute and relative tolerance).
+The selection comparison applies the captured initial outlier mask to
+isolate sampling. DIALS skips the variance cut for an unintegrated channel.
