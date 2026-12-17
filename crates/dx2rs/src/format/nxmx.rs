@@ -566,29 +566,6 @@ impl Nxmx {
         }
     }
 
-    fn panel_template(name: String, kind: &str) -> PanelData {
-        PanelData {
-            name,
-            kind: kind.into(),
-            fast_axis: [1.0, 0.0, 0.0],
-            slow_axis: [0.0, 1.0, 0.0],
-            origin: [0.0, 0.0, 0.0],
-            raw_image_offset: [0, 0],
-            image_size: [0, 0],
-            pixel_size: [0.0, 0.0],
-            trusted_range: [0.0, 0.0],
-            thickness: 0.0,
-            material: String::new(),
-            mu: 0.0,
-            identifier: String::new(),
-            mask: Vec::new(),
-            gain: 1.0,
-            pedestal: 0.0,
-            px_mm_strategy: PxMmStrategy::SimplePxMmStrategy,
-            extra: Map::new(),
-        }
-    }
-
     /// `get_dxtbx_detector` (+ the DLS adjustments).
     fn detector(&self, wavelength: f64) -> Result<Detector> {
         let f = &self.file;
@@ -640,7 +617,7 @@ impl Nxmx {
 
         let hierarchical = modules.len() > 1;
         let mut root = Group {
-            data: Self::panel_template(String::new(), ""),
+            data: PanelData::template(String::new(), ""),
             children: Vec::new(),
         };
         let mut panels = Vec::new();
@@ -709,7 +686,7 @@ impl Nxmx {
                             Some(i) => i,
                             None => {
                                 let mut g = Group {
-                                    data: Self::panel_template(name, ""),
+                                    data: PanelData::template(name, ""),
                                     children: Vec::new(),
                                 };
                                 g.data.fast_axis = frame.0;
@@ -776,7 +753,7 @@ impl Nxmx {
                 origin = o;
                 group_path = Vec::new();
             }
-            let mut p = Self::panel_template(m.clone(), "SENSOR_PAD");
+            let mut p = PanelData::template(m.clone(), "SENSOR_PAD");
             p.fast_axis = fast_axis;
             p.slow_axis = slow_axis;
             p.origin = origin;

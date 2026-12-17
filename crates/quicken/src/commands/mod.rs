@@ -64,9 +64,12 @@ pub(crate) fn with_external_masks(
     Ok(mask)
 }
 
-/// Load models from the single input (PLAN §5): an `.expt` file, or raw data imported in
+/// Load models from an `.expt` file, or raw data imported in
 /// memory.
 pub fn load_experiments(inputs: &[PathBuf]) -> Result<ExperimentList, String> {
+    if !inputs.is_empty() && inputs.iter().all(|p| dx2rs::format::sequence::accepts(p)) {
+        return dx2rs::format::sequence::import(inputs).map_err(|e| e.to_string());
+    }
     let input = match inputs {
         [one] => one,
         [] => return Err("no input file given".into()),

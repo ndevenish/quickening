@@ -65,6 +65,29 @@ pub struct Detector {
 }
 
 impl PanelData {
+    pub(crate) fn template(name: String, kind: &str) -> PanelData {
+        PanelData {
+            name,
+            kind: kind.into(),
+            fast_axis: [1.0, 0.0, 0.0],
+            slow_axis: [0.0, 1.0, 0.0],
+            origin: [0.0, 0.0, 0.0],
+            raw_image_offset: [0, 0],
+            image_size: [0, 0],
+            pixel_size: [0.0, 0.0],
+            trusted_range: [0.0, 0.0],
+            thickness: 0.0,
+            material: String::new(),
+            mu: 0.0,
+            identifier: String::new(),
+            mask: Vec::new(),
+            gain: 1.0,
+            pedestal: 0.0,
+            px_mm_strategy: PxMmStrategy::SimplePxMmStrategy,
+            extra: Map::new(),
+        }
+    }
+
     /// Scalar (gain, pedestal) used by dxtbx when there are no external calibration maps.
     pub fn pixel_correction(&self) -> (f64, f64) {
         // dxtbx treats non-positive gains as unset and skips near-identity corrections.

@@ -394,3 +394,59 @@ every DIALS `merged.mtz` of the merge captures ([merge parity, packet 3](quicken
   ties up and prints `NaN`/`Inf` (`mtz/stb.rs`, a port checked against the C). `RESO`
   is computed from the full-precision cell, so a writer given the cell from a `CELL`
   record (4 decimals) writes a different `RESO`.
+
+## Numbered rotation images
+
+Use one hash per digit, including any leading zeroes. Give each sweep its own
+template, either as a positional argument or with `template=`. Quote templates
+to protect them from the shell. For example, in the 3OUT image directory run
+
+```sh
+quicken import 'template=anomalous_IDP00335-1.###' \
+               'template=anomalous_IDP00335-1a.###' \
+               'template=non-anomalous_IDP00335-1.###' \
+               'template=non-anomalous_IDP00335-1b.###'
+quicken find_spots imported.expt
+quicken screen imported.expt output.table=frames.csv
+```
+
+`find_spots` and `screen` also accept templates directly. Explicit filenames
+select just those frames, so a shell glob works for subsets.
+
+```sh
+quicken find_spots 'run_1_#####.cbf' 'run_2_#####.cbf' output.experiments=runs.expt
+quicken screen scan_00[123].img
+```
+
+Numbering starts at one or higher. The importer groups paths by their final
+number field, preserves template order, sorts within each group, and starts
+a separate scan at each gap. Each contiguous group gets an experiment and
+imageset. As with DIALS template import, the first frame supplies the models,
+angular increment and initial timing. Further timing entries are zero.
+Use distinct templates for changes in geometry or scan settings. Each frame's
+pixel layout is checked during decoding. Spot labelling stops at sweep
+boundaries. Screening assigns a separate `file` number per sweep. When
+screening different image sizes together set `hot_pixels.fraction=None`.
+NeXus copy outputs require NeXus input.
+
+The native single-panel readers cover the following rotation layouts.
+
+- PILATUS and EIGER miniCBF with little-endian signed 32-bit byte-offset
+  data, rectangular module gaps and a positive angular increment. The
+  APS 19-ID PILATUS3 serial 60-0132 uses the reversed rotation axis.
+- ADSC SMV (`.img` or `.smv`) with uncompressed little-endian unsigned
+  16-bit pixels. The ADSC 905 reader uses DENZO beam coordinates and
+  a pedestal of 40.
+- Rayonix MMX with a numeric extension or numbered `.mccd`, `.tif` or
+  `.tiff`, a 4096-byte header, one uncompressed little-endian 16-bit strip,
+  and an untilted detector. The reader subtracts the recorded bias.
+
+NXmx keeps its parallel chunk decoder and sequential streaming path.
+Numbered images reuse the same thresholding kernels. CBF and bias-corrected
+MMX values retain signed bit patterns in the 32-bit buffers. A trusted range
+with many valid negative values can trigger the general value mapper.
+
+For local parity tests, use DIALS Python to run
+`tools/parity/numbered_frames.py REF_DIR IMAGE ...` with one representative
+file per sweep, then run
+`QUICKEN_NUMBERED_REF_DIR=REF_DIR cargo test -p dx2rs --release --test numbered`.

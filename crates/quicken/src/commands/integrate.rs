@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
+use dx2rs::image::{ImageBuf, ImageSource, RawChunk, Source, ValueMap};
 use dx2rs::{ExperimentKind, ExperimentList};
 use quicken_index::crystal::Crystal;
 use quicken_index::known::KnownSymmetry;
@@ -279,22 +279,19 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         by_image.entry((iset, frame)).or_default().push(k);
     }
     let mut sources = Vec::new();
-    for iset in &list.imagesets {
+    for (index, iset) in list.imagesets.iter().enumerate() {
         if iset.gain.as_ref().is_some_and(|p| !p.is_empty())
             || iset.pedestal.as_ref().is_some_and(|p| !p.is_empty())
         {
             return Err("integrate supports scalar panel gain and pedestal only. The imageset specifies a per-pixel gain or pedestal map.".into());
         }
-        let path = Path::new(&iset.template);
-        let source = NexusImageSource::open(path).map_err(|e| e.to_string())?;
-        let nx = dx2rs::format::nxmx::Nxmx::open(path).map_err(|e| e.to_string())?;
-        let pixel_mask = nx
-            .static_mask()
-            .map_err(|e| e.to_string())?
-            .and_then(|mut m| (!m.is_empty()).then(|| m.swap_remove(0)));
+        let (source, pixel_mask) = Source::open(&list, index).map_err(|e| e.to_string())?;
+        let source = source.boxed();
         let det = list
-            .detectors
-            .first()
+            .experiments
+            .iter()
+            .find(|e| e.imageset == Some(index))
+            .and_then(|e| list.detector(e))
             .ok_or("the experiments have no detector")?;
         let [panel] = &det.panels[..] else {
             return Err("integrate supports single-panel detectors for now".into());
@@ -337,7 +334,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 let (source, mask) = &sources[*iset];
                 let mut decode = None;
                 let load = profile.then(std::time::Instant::now);
-                let buf = read_image(source, *frame, profile.then_some(&mut decode));
+                let buf = read_image(source.as_ref(), *frame, profile.then_some(&mut decode));
                 if let Some(t) = load {
                     let elapsed = t.elapsed();
                     let decode = decode.unwrap_or_default();
@@ -520,7 +517,7 @@ impl PanelImage for Frame<'_> {
 }
 
 fn read_image(
-    source: &NexusImageSource,
+    source: &dyn ImageSource,
     frame: usize,
     decode: Option<&mut Option<std::time::Duration>>,
 ) -> Result<ImageBuf, String> {

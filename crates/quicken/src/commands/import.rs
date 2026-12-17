@@ -1,4 +1,4 @@
-//! `quicken import`: build an experiment list from NeXus data (PLAN §4.3, M2).
+//! `quicken import`: build an experiment list from image data (PLAN §4.3, M2).
 
 use std::path::{Path, PathBuf};
 
@@ -19,9 +19,10 @@ pub fn run(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         list.len(),
         stills,
         list.len() - stills,
-        list.imagesets
+        list.experiments
             .iter()
-            .map(|i| i.single_file_indices.as_ref().map_or(0, Vec::len))
+            .filter_map(|e| list.scan(e))
+            .map(dx2rs::Scan::num_images)
             .sum::<usize>()
     );
     let Some(out) = &params.output.experiments else {

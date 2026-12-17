@@ -1,8 +1,7 @@
-//! Image formats. Phase 1 implements NXmx only; the [`Format`] trait and the registry
-//! order leave room for CBF and other NeXus layouts (PLAN §4.3).
-
+//! Model readers for NXmx and numbered rotation images.
 pub mod attenuation;
 pub mod nxmx;
+pub mod sequence;
 pub mod units;
 
 use std::fmt;
@@ -47,17 +46,30 @@ type Opener = fn(&Path) -> Result<Box<dyn Format>>;
 type Understand = fn(&Path) -> Confidence;
 
 /// Registered formats, most specific first: `(name, understand, open)`.
-const REGISTRY: &[(&str, Understand, Opener)] = &[(
-    "NXmx",
-    |p| {
-        if nxmx::Nxmx::understand(p) {
-            Confidence::Specific
-        } else {
-            Confidence::No
-        }
-    },
-    |p| Ok(Box::new(nxmx::Nxmx::open(p)?)),
-)];
+const REGISTRY: &[(&str, Understand, Opener)] = &[
+    (
+        "sequence",
+        |p| {
+            if sequence::accepts(p) {
+                Confidence::Specific
+            } else {
+                Confidence::No
+            }
+        },
+        |p| Ok(Box::new(sequence::Sequence(p.into()))),
+    ),
+    (
+        "NXmx",
+        |p| {
+            if !sequence::accepts(p) && nxmx::Nxmx::understand(p) {
+                Confidence::Specific
+            } else {
+                Confidence::No
+            }
+        },
+        |p| Ok(Box::new(nxmx::Nxmx::open(p)?)),
+    ),
+];
 
 /// Open `path` with the most specific format that understands it.
 pub fn open(path: &Path) -> Result<Box<dyn Format>> {
@@ -69,7 +81,7 @@ pub fn open(path: &Path) -> Result<Box<dyn Format>> {
     match best {
         Some((_, _, open)) => open(path),
         None => Err(FormatError(format!(
-            "{}: not a supported image format (NXmx NeXus files only)",
+            "{}: not a supported image format",
             path.display()
         ))),
     }

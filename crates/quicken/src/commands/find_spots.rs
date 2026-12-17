@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use dx2rs::ExperimentKind;
-use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, RawChunk, ValueMap};
+use dx2rs::image::{ImageBuf, RawChunk, SequentialSource, Source, ValueMap};
 use quicken_integrate::{integrator::more_flags::OVERLOADED, shoebox::check_overload};
 use quicken_reflection::table::{MASK_FOREGROUND, MASK_VALID, Shoebox};
 use quicken_reflection::{Column, ReflectionTable, flags, refl};
@@ -245,6 +245,28 @@ fn find_imageset(
     hits_out: &mut Option<TableWriter>,
     spots_out: &mut Option<TableWriter>,
 ) -> Result<ImagesetSpots, String> {
+    let (source, mask) = Source::open(list, iset).map_err(|e| e.to_string())?;
+    match source {
+        Source::Nexus(n) => {
+            find_with_source(params, list, iset, pool, hits_out, spots_out, *n, mask)
+        }
+        Source::Files(f) => {
+            find_with_source(params, list, iset, pool, hits_out, spots_out, f, mask)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_with_source(
+    params: &Params,
+    list: &dx2rs::ExperimentList,
+    iset: usize,
+    pool: &rayon::ThreadPool,
+    hits_out: &mut Option<TableWriter>,
+    spots_out: &mut Option<TableWriter>,
+    source: impl SequentialSource,
+    pixel_mask: Option<Vec<bool>>,
+) -> Result<ImagesetSpots, String> {
     let imageset = &list.imagesets[iset];
     let experiments: Vec<usize> = (0..list.len())
         .filter(|&i| list.experiments[i].imageset == Some(iset))
@@ -295,7 +317,7 @@ fn find_imageset(
     }
     let panel = &detector.panels[0];
     let path = Path::new(&imageset.template);
-    let source = NexusImageSource::open(path).map_err(|e| e.to_string())?;
+
     // Fail now, not partway through: the experiments ask for images the data lacks.
     if let Some(&(_, k)) = images.iter().max_by_key(|&&(_, k)| k)
         && k >= source.n_images()
@@ -314,11 +336,7 @@ fn find_imageset(
             panel.image_size
         ));
     }
-    let nx = dx2rs::format::nxmx::Nxmx::open(path).map_err(|e| e.to_string())?;
-    let pixel_mask = nx
-        .static_mask()
-        .map_err(|e| e.to_string())?
-        .and_then(|mut m| (!m.is_empty()).then(|| m.swap_remove(0)));
+
     let external: Vec<&Path> = [
         imageset.mask.as_deref(),
         params.spotfinder.lookup.mask.as_deref(),
@@ -332,9 +350,7 @@ fn find_imageset(
     let f = &params.spotfinder.filter;
     if f.d_min.is_some() || f.d_max.is_some() || !f.resolution_range.is_empty() {
         let s0 = list
-            .experiments
-            .first()
-            .and_then(|e| list.beam(e))
+            .beam(&list.experiments[experiments[0]])
             .map(|b| b.s0())
             .ok_or("resolution masking requires an experiment with a beam")?;
         let masked = resolution_mask(
@@ -371,7 +387,14 @@ fn find_imageset(
     let min_spot_size = match f.min_spot_size {
         Some(phil_rs::Auto::Value(v)) => v,
         _ => {
-            let v = SpotFilter::auto_min_spot_size(&panel.kind);
+            // DIALS resolves Auto once from the first detector for the entire run.
+            let first = list
+                .experiments
+                .first()
+                .and_then(|e| list.detector(e))
+                .and_then(|d| d.panels.first())
+                .unwrap_or(panel);
+            let v = SpotFilter::auto_min_spot_size(&first.kind);
             info!("Setting spotfinder.filter.min_spot_size={v}");
             v
         }
@@ -494,11 +517,11 @@ fn find_imageset(
                 reference::label_3d(&pixels)
             }
             (Threshold::PoissonLocal(params), correction) => {
-                let mut chunk = source.chunk_pixels(&raw).map_err(err)?;
+                let mut chunk = source.pixels(&raw, &mut image).map_err(err)?;
                 let (spots, n) = cpu::poisson_components(
                     (h, w),
                     z,
-                    || chunk.read().map(|stored| map.value(stored)),
+                    || chunk().map(|stored| map.value(stored)),
                     &mask,
                     correction.unwrap_or((1.0, 0.0)),
                     params,
@@ -514,11 +537,11 @@ fn find_imageset(
                 },
                 Some(correction),
             ) => {
-                let mut chunk = source.chunk_pixels(&raw).map_err(err)?;
+                let mut chunk = source.pixels(&raw, &mut image).map_err(err)?;
                 let (spots, n) = cpu::corrected_extended_components(
                     (h, w),
                     z,
-                    || chunk.read().map(|stored| map.value(stored)),
+                    || chunk().map(|stored| map.value(stored)),
                     &mask,
                     correction,
                     params,

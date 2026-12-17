@@ -1,7 +1,7 @@
 # DIALS: The Quickening
 
 A CPU-first Rust reimplementation of [DIALS](https://dials.github.io) processing for
-serial (stills) and rotation Nexus data: fast enough on an ordinary many-core machine,
+serial (stills) and rotation diffraction data: fast enough on an ordinary many-core machine,
 using runtime-dispatched SIMD, without needing a GPU. It started as a very fast
 `find_spots`, for rapid feedback during collection. It now covers the serial pipeline
 that `xia2.ssx` runs: spotfinding, indexing, integration, scaling and merging.
@@ -13,7 +13,12 @@ workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`
 `index`, `integrate`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
 PDB or MTZ, [docs/sim.md](docs/sim.md)).
 
-Status: **in progress**. Only Nexus/HDF5 (NXmx) input is supported. See
+**Input support.** NXmx is the primary high-throughput format. For rotation
+data, `import`, `find_spots` and `screen` also read numbered PILATUS and EIGER
+miniCBF, ADSC SMV and Rayonix MMX images directly. See
+[Numbered rotation images](docs/formats.md#numbered-rotation-images) for
+multi-sweep examples and supported layouts. Indexing and integration are
+still limited to stills. See
 [PLAN.md](PLAN.md) for the plan and milestones, and [docs/](docs/) for the designs and
 validation records.
 

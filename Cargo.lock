@@ -564,6 +564,7 @@ name = "dx2rs"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "chrono",
  "hdf5-metno-sys",
  "ndarray",
  "quicken-codecs",

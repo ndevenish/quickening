@@ -1,15 +1,15 @@
 //! Positional-argument classification (PLAN §5).
 //!
 //! Every positional argument is one of: an input file (data or models), a `.phil`
-//! parameter file, or a `key=value` PHIL assignment. Anything else is an error. This
-//! module has no quicken-specific dependencies (docs/phil.md §1).
+//! parameter file, or a `key=value` PHIL assignment. Anything else is an error. See docs/phil.md §1.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Extensions recognised as input data or models.
 pub const INPUT_EXTENSIONS: &[&str] = &[
-    "expt", "refl", "nxs", "h5", "nx5", "hdf5", "parquet", "pq", "csv", "json", "pdb", "ent", "mtz",
+    "img", "smv", "cbf", "mccd", "tif", "tiff", "expt", "refl", "nxs", "h5", "nx5", "hdf5",
+    "parquet", "pq", "csv", "json", "pdb", "ent", "mtz",
 ];
 
 /// A classified positional argument.
@@ -46,7 +46,17 @@ fn has_extension(path: &Path, exts: &[&str]) -> bool {
 
 /// Classify one positional argument.
 pub fn classify(arg: &str) -> Result<Positional, ClassifyError> {
-    let path = Path::new(arg);
+    let raw = arg.strip_prefix("template=").unwrap_or(arg);
+    let path = Path::new(raw);
+    if dx2rs::format::sequence::accepts(path)
+        && !raw.contains('=')
+        && (path.is_file()
+            || path
+                .file_name()
+                .is_some_and(|s| s.to_string_lossy().contains('#')))
+    {
+        return Ok(Positional::Input(path.to_owned()));
+    }
     let err = |reason: &str| ClassifyError {
         arg: arg.to_string(),
         reason: reason.to_string(),
@@ -125,6 +135,23 @@ mod tests {
         assert!(classify("missing.nxs").is_err());
         assert!(classify("=4").is_err());
         assert!(classify("banana").is_err());
+    }
+
+    #[test]
+    fn numbered_templates() {
+        let args = [
+            "template=run_#####.cbf",
+            "template=other_###.img",
+            "sweep.###",
+            "output.experiments=out.expt",
+        ]
+        .map(str::to_owned);
+        let parsed = classify_all(&args).unwrap();
+        assert_eq!(
+            parsed.inputs,
+            ["run_#####.cbf", "other_###.img", "sweep.###"].map(PathBuf::from)
+        );
+        assert_eq!(parsed.assignments, ["output.experiments=out.expt"]);
     }
 
     #[test]

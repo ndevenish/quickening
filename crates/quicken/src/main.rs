@@ -25,7 +25,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Import Nexus data into an experiment list.
+    /// Import NXmx or numbered miniCBF, ADSC SMV and Rayonix MMX sweeps.
     #[command(name = "import")]
     Import(CommonArgs),
     /// Find strong spots on images.
@@ -125,7 +125,7 @@ struct CommonArgs {
     /// Attributes level for parameter display.
     #[arg(short = 'a', long, default_value_t = 0)]
     attributes_level: u32,
-    /// Input files (.nxs, .h5, .expt, .refl; sim: .pdb, .mtz), parameter files (.phil) and key=value
+    /// Input files, numbered image templates (e.g. run_#####.cbf), parameter files (.phil) and key=value
     /// assignments.
     #[arg(value_name = "ARGS")]
     args: Vec<String>,

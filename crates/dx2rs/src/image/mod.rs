@@ -5,7 +5,10 @@
 //! ([`ImageSource::decode_into`]: CPU, parallel, no HDF5). Pixels stay in their stored
 //! type ([`ImageBuf`]); [`ValueMap`] defines the values dxtbx would produce from them.
 
+pub mod files;
 pub mod nexus;
+mod source;
+pub use source::{SequentialSource, Source};
 
 use std::fmt;
 

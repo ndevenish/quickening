@@ -46,8 +46,7 @@ This file is the top-level plan. Detailed designs live in `docs/`:
 
 **Non-goals (for now)**
 
-- Image formats other than Nexus/HDF5 (CBF etc.). The `Format` abstraction must still allow
-  adding them later.
+- General CBF, SMV and TIFF support beyond the [numbered rotation layouts](docs/formats.md#numbered-rotation-images).
 - `ImageSet` and `ImageSweep`. Serial data uses still sequences (§4.2).
 - The Python API, PHIL compatibility beyond the subset of parameters we implement, and
   multi-process (`mp.method`) emulation.

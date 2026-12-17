@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use dx2rs::image::{ImageBuf, ImageSource, NexusImageSource, PixelType, RawChunk, ValueMap};
+use dx2rs::image::{ImageBuf, ImageSource, PixelType, RawChunk, Source, ValueMap};
 use dx2rs::{Detector, ExperimentList};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use quicken_screen::background::BackgroundSum;
@@ -90,6 +90,8 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         }
         return select_from_table(one, params);
     }
+    let (paths, sweeps) = screen_inputs(inputs)?;
+    let inputs = paths.as_slice();
     let multi = inputs.len() > 1;
     let names = table_columns(multi);
     let select = params
@@ -143,18 +145,12 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     let mut sampler = super::suggest::Sampler::new(&params.index);
     let mut n_frames = 0usize;
     let start = Instant::now();
-    // All the models first, so a file that can't be screened with the others is refused
-    // before any screening.
-    let lists = inputs
-        .iter()
-        .map(|i| super::load_experiments(std::slice::from_ref(i)))
-        .collect::<Result<Vec<_>, _>>()?;
     if params.hot_pixels.fraction.is_some() {
-        check_same_size(inputs, &lists)?;
+        check_same_size(inputs, &sweeps)?;
     }
-    for (k, list) in lists.iter().enumerate() {
+    for (k, sweep) in sweeps.iter().enumerate() {
         let file = multi.then_some(k as u32 + 1);
-        let mut job = Job::for_file(list, params, file)?;
+        let mut job = Job::for_file(&sweep.list, sweep.index, params, file)?;
         if params.output.nxs.is_some() && job.rotation {
             return Err(
                 "output.nxs: a subset of a rotation sweep is not a valid sweep; \
@@ -391,17 +387,19 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
 
 /// Hot pixels are counted over all the files, into one mask: refuse files whose
 /// detectors differ in size.
-fn check_same_size(inputs: &[PathBuf], lists: &[ExperimentList]) -> CommandResult {
-    let size = |l: &ExperimentList| -> Vec<[usize; 2]> {
-        l.experiments
-            .first()
-            .and_then(|e| e.detector)
-            .map(|d| l.detectors[d].panels.iter().map(|p| p.image_size).collect())
+fn check_same_size(inputs: &[PathBuf], sweeps: &[Sweep]) -> CommandResult {
+    let size = |s: &Sweep| -> Vec<[usize; 2]> {
+        s.list
+            .experiments
+            .iter()
+            .find(|e| e.imageset == Some(s.index))
+            .and_then(|e| s.list.detector(e))
+            .map(|d| d.panels.iter().map(|p| p.image_size).collect())
             .unwrap_or_default()
     };
-    let first = size(&lists[0]);
-    for (input, list) in inputs.iter().zip(lists).skip(1) {
-        let this = size(list);
+    let first = size(&sweeps[0]);
+    for (input, sweep) in inputs.iter().zip(sweeps).skip(1) {
+        let this = size(sweep);
         if this != first {
             let show = |s: &[[usize; 2]]| {
                 s.iter()
@@ -421,6 +419,52 @@ fn check_same_size(inputs: &[PathBuf], lists: &[ExperimentList]) -> CommandResul
         }
     }
     Ok(())
+}
+
+struct Sweep {
+    list: Arc<ExperimentList>,
+    index: usize,
+}
+
+/// Assign one file number to each sweep, retaining the shared model arenas.
+fn screen_inputs(inputs: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<Sweep>), String> {
+    let numbered = !inputs.is_empty() && inputs.iter().all(|p| dx2rs::format::sequence::accepts(p));
+    let mut paths = Vec::new();
+    let mut sweeps = Vec::new();
+    for group in inputs.chunks(if numbered { inputs.len() } else { 1 }) {
+        let list = Arc::new(super::load_experiments(group)?);
+        if list.imagesets.is_empty() {
+            return Err("no imagesets in input".into());
+        }
+        for (index, set) in list.imagesets.iter().enumerate() {
+            let path = if !numbered && list.imagesets.len() == 1 {
+                group[0].clone()
+            } else if list
+                .imagesets
+                .iter()
+                .filter(|s| s.template == set.template)
+                .count()
+                > 1
+            {
+                let [a, b] = list
+                    .experiments
+                    .iter()
+                    .find(|e| e.imageset == Some(index))
+                    .and_then(|e| list.scan(e))
+                    .ok_or("missing sweep range")?
+                    .image_range;
+                PathBuf::from(format!("{}[{a}-{b}]", set.template))
+            } else {
+                PathBuf::from(&set.template)
+            };
+            paths.push(path);
+            sweeps.push(Sweep {
+                list: Arc::clone(&list),
+                index,
+            });
+        }
+    }
+    Ok((paths, sweeps))
 }
 
 /// Checks for screening several files: no NeXus outputs (which input would they copy?),
@@ -1121,25 +1165,25 @@ thread_local! {
 
 impl Job {
     pub fn new(list: &ExperimentList, params: &Params) -> Result<Job, String> {
-        Job::for_file(list, params, None)
+        if list.imagesets.len() != 1 {
+            return Err("expected one imageset".into());
+        }
+        Job::for_file(list, 0, params, None)
     }
 
     /// The job for input `file` (1-based) of several, or the only one (`None`).
-    pub fn for_file(
+    fn for_file(
         list: &ExperimentList,
+        index: usize,
         params: &Params,
         file: Option<u32>,
     ) -> Result<Job, String> {
-        let [imageset] = &list.imagesets[..] else {
-            return Err(format!(
-                "screen needs exactly one imageset, found {}",
-                list.imagesets.len()
-            ));
-        };
+        let imageset = &list.imagesets[index];
         let expt = list
             .experiments
-            .first()
-            .ok_or("no experiments in the input")?;
+            .iter()
+            .find(|e| e.imageset == Some(index))
+            .ok_or("no experiment for imageset")?;
         let mut detector =
             list.detectors[expt.detector.ok_or("experiment without a detector")?].clone();
         let beam = &list.beams[expt.beam.ok_or("experiment without a beam")?];
@@ -1153,7 +1197,13 @@ impl Job {
             set_beam_centre(&mut detector, beam.s0(), (fx, fy))?;
         }
         let path = Path::new(&imageset.template);
-        let source = NexusImageSource::open(path).map_err(|e| e.to_string())?;
+        let (source, mut pixel_mask) = Source::open(list, index).map_err(|e| e.to_string())?;
+        if matches!(source, Source::Files(_))
+            && (params.output.nxs.is_some() || params.output.masked_nxs.is_some())
+        {
+            return Err("NeXus copy outputs require NeXus input".into());
+        }
+        let source = source.boxed();
         let frames: Vec<usize> = match &imageset.single_file_indices {
             Some(ix) => ix.clone(),
             None => match expt.scan.map(|i| &list.scans[i]) {
@@ -1182,11 +1232,7 @@ impl Job {
             ));
         }
         // Static mask: the file's pixel mask and the panel's mask rectangles.
-        let nx = dx2rs::format::nxmx::Nxmx::open(path).map_err(|e| e.to_string())?;
-        let mut pixel_mask = nx
-            .static_mask()
-            .map_err(|e| e.to_string())?
-            .and_then(|mut m| (!m.is_empty()).then(|| m.swap_remove(0)));
+
         if pixel_mask.as_ref().is_some_and(|m| m.len() != w * h) {
             warn!("the static mask does not match the image size; ignoring it");
             pixel_mask = None;
@@ -1240,7 +1286,10 @@ impl Job {
             name: path.display().to_string(),
             file,
             map: source.value_map(),
-            classifier: classifier(&source, (panel.trusted_range[0], panel.trusted_range[1])),
+            classifier: classifier(
+                source.as_ref(),
+                (panel.trusted_range[0], panel.trusted_range[1]),
+            ),
             frames,
             static_mask,
             trusted_range: (panel.trusted_range[0], panel.trusted_range[1]),
@@ -1255,7 +1304,7 @@ impl Job {
                 .fraction
                 .map(|_| Arc::new(StrongCounts::new(w * h))),
             geometry: Some((detector.clone(), beam.s0())),
-            source: Box::new(source),
+            source,
         })
     }
 
