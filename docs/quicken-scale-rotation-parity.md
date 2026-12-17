@@ -128,3 +128,37 @@ joint rejection, includes partiality in the shared error-model bins,
 and stops fixing parameters after the first physical model. With these
 steps the final outlier sets are identical. The median relative scale
 difference is 5.8e-11. Both choose sum and a 2.13 Å limit.
+
+## Checkpoint
+
+The three single sweeps matched Imid, SCALED and outlier masks. Median
+relative scale differences on 8BXT, 9XYK and 9S04 were 6.4e-9, 9.9e-13
+and 1.3e-11. The estimates were 1.46493, 1.85122 and 1.42164 Å, within
+0.02 Å of the references. The independent CC½ splits excluded an extra
+12,771, 1,174 and 4,726 rows respectively. Both mergers accepted these
+outputs and agreed on overall observation counts (2,105,774, 1,231,549,
+3,859,242) and displayed overall Rmerge (0.317, 0.362, 0.068).
+dials.export also produced MTZ files.
+
+The stills verify_all.sh and merge_parity.sh runs passed. All five PAL
+pairs matched the baseline at the HDF5 dataset byte level. HDF5 object
+timestamps and checksums differ. Experiment JSON matched after removing
+the last history entry, which contains the timestamp and build revision.
+These comparisons preceded the last optimisation. After grouping Wilson
+normalisation, 1VQR again matched, and
+`pixi run cargo test -p quicken --lib --bin quicken` passed all 191 tests.
+
+Remaining work includes 36GK, weak or disconnected sweep cases, short
+rotation end-to-end fixtures, independent frozen solver replay, model
+re-evaluation and ESD checks, seed and split noise estimates, thread
+comparisons, and meeting the performance goals on both architectures.
+Repeat the single sweeps and stills guard after optimisation. See
+[validation](validation.md#rotation-scaling-checkpoint-2026-12-17).
+
+The local working directory is /tmp/qr-data. Single sweep references
+are in the named directories, with q4 for Quicken and b1/b72 for timing.
+1VQR/full contains the two-sweep reference and debug the Quicken output.
+The 36GK download uses the temporary hdrbench config bench.toml under
+that root. Check /tmp/qr-download and verify the manifest before running
+the standard hdrbench rotation sequence on the two master files. No
+36GK DIALS processing is scheduled.

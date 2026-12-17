@@ -9,7 +9,7 @@ quicken can replace that step of the standard pipeline (… → integrate → sy
 [PLAN.md](../PLAN.md) (M17). Rotation integration is
 [quicken-integrate-rotation-plan.md](quicken-integrate-rotation-plan.md).
 
-Status (2026-12-17): plan only.
+Status (2026-12-17): rotation path implemented, validation and performance work in progress. See the [checkpoint](quicken-scale-rotation-parity.md#checkpoint).
 
 ---
 

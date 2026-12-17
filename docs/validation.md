@@ -816,3 +816,23 @@ buffer, rotating the order between frames and checking the pixels against
 the scalar result after every decode. Across three runs on eight datasets,
 the median change in elapsed time relative to the single block was +0.8%
 for two blocks and +1.4% for four. Neither justified a larger loop.
+
+### Rotation scaling checkpoint (2026-12-17)
+
+On the 72-core aarch64 host with the same symmetrized pairs, the release
+build through 4ef5201 plus the lookup and normal update changes in 4db2a8d
+gave these results before the grouped Wilson optimisation. Wall times
+include I/O. DIALS was measured once and Quicken twice, pinned to CPU 2
+or CPUs 0–71. Other jobs were active. PSS is the larger peak in decimal MB.
+
+| Sweep | DIALS s | Quicken 1 core s | Quicken 72 cores s | Speedup 1 core | Additional parallel speedup | PSS 1 / 72 cores MB |
+|---|---:|---:|---:|---:|---:|---:|
+| 8BXT | 101.63 | 14.52, 14.51 | 7.05, 7.53 | 7.0× | 2.0× | 898 / 1254 |
+| 9XYK | 117.34 | 19.01, 19.12 | 9.14, 9.29 | 6.2× | 2.1× | 1088 / 1532 |
+| 9S04 | 175.14 | 26.43, 26.30 | 12.32, 13.04 | 6.6× | 2.1× | 1327 / 1583 |
+
+The 10× speed goal remains open. Only 9S04 on one core met the PSS target.
+See [rotation parity](quicken-scale-rotation-parity.md) for input hashes,
+commands and limitations. Substitute the release binary and its scale
+subcommand for dials.scale in the benchmark command and append nproc=1
+or nproc=72, changing taskset accordingly.
