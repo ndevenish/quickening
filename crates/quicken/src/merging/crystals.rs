@@ -100,7 +100,7 @@ fn summarise(list: List) -> Result<Summary, String> {
             .crystal
             .get(crystal)
             .ok_or_else(|| format!("{}: crystal index {crystal} out of range", name()))?;
-        let group = model.space_group_hall_symbol.trim();
+        let group = quicken_index::scale_asu::canonical_hall(&model.space_group_hall_symbol);
         if *hall.get_or_insert(group) != group {
             return Err(format!(
                 "{}: space group {group:?} differs from {:?}; the crystals must share one",
