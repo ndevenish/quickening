@@ -172,7 +172,8 @@ locate numerical differences. Keep three levels of verification.
   with Quicken on one core. Report additional all-core speedup relative to Quicken
   on one core. Measure on the aarch64 and x86-64 AVX2 hosts.
 - **Memory.** Aim for peak PSS at most one tenth of DIALS'. Set a firm budget per
-  dataset after packet 1 measures comparable peaks (§6).
+  dataset after packet 1 measures comparable peaks (§6). Decided 2026-12-17: below
+  about 2 GB, do not trade wall time (one core or many) for memory.
 
 ## 5. Work packets
 

@@ -832,6 +832,23 @@ or CPUs 0–71. Other jobs were active. PSS is the larger peak in decimal MB.
 | 9S04 | 175.14 | 26.43, 26.30 | 12.32, 13.04 | 6.6× | 2.1× | 1327 / 1583 |
 
 The 10× speed goal remains open. Only 9S04 on one core met the PSS target.
+After the optimisations through f18b691 (fused Imid scoring, tabulated
+absorption sums, NEON bitshuffle for 8-byte elements, batched input reads
+and stored lookup cells), with the same harness and host:
+
+| Sweep | DIALS s | Quicken 1 core s | Quicken 72 cores s | Speedup 1 core | PSS 1 / 72 cores MB | Target MB |
+|---|---:|---:|---:|---:|---:|---:|
+| 1VQR | 48.31 | 1.70, 1.71 | 1.15, 1.25 | 28× | 219 / 346 | 113 |
+| 8BXT | 101.63 | 8.80, 8.92 | 5.02, 5.05 | 11.5× | 854 / 1292 | 812 |
+| 9XYK | 117.34 | 11.75, 12.13 | 6.68, 6.64 | 9.8× | 1088 / 1655 | 1024 |
+| 9S04 | 175.14 | 16.38, 16.90 | 8.68, 8.45 | 10.5× | 1207 / 1955 | 1329 |
+| 36GK | 292.45 | 30.06, 30.91 | 15.48, 15.11 | 9.6× | 2383 / 3086 | 2262 |
+
+The harness samples PSS on the pinned core, which costs Quicken 9–13% of
+its wall time: unsampled single-core runs took 8.0, 10.7, 14.8 and 27.3 s
+on 8BXT, 9XYK, 9S04 and 36GK. jemalloc and mimalloc were no faster than
+glibc.
+
 See [rotation parity](quicken-scale-rotation-parity.md) for input hashes,
 commands and limitations. Substitute the release binary and its scale
 subcommand for dials.scale in the benchmark command and append nproc=1
