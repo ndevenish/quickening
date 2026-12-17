@@ -60,18 +60,28 @@ fn harmonic_table() -> &'static [[f64; 24]] {
 }
 
 impl Sweep {
-    fn basis(&self, i: usize) -> [f64; 24] {
+    /// Whether the harmonics come from the shared lookup table.
+    fn tabulated(&self) -> bool {
+        self.z.len() > 100000
+    }
+
+    /// The lookup table cells of the two directions of row `i`.
+    fn cells(&self, i: usize) -> [usize; 2] {
         // scaler_factory aligns the laboratory x axis with z.
-        let dirs = self.directions(i).map(|[x, y, z]| [-z, y, x]);
-        if self.z.len() <= 100000 {
-            return harmonics(dirs);
-        }
-        let table = harmonic_table();
-        let [a, b] = dirs.map(|[x, y, z]| {
+        self.directions(i).map(|[x, y, z]| {
+            let [x, y, z] = [-z, y, x];
             let theta = (x.hypot(y).atan2(z) / STEP) as usize;
             let phi = (y.atan2(x).rem_euclid(std::f64::consts::TAU) / STEP) as usize;
-            &table[theta * 720 + phi % 720]
-        });
+            theta * 720 + phi % 720
+        })
+    }
+
+    fn basis(&self, i: usize) -> [f64; 24] {
+        if !self.tabulated() {
+            return harmonics(self.directions(i).map(|[x, y, z]| [-z, y, x]));
+        }
+        let table = harmonic_table();
+        let [a, b] = self.cells(i).map(|c| &table[c]);
         std::array::from_fn(|k| a[k] + b[k])
     }
 }
@@ -445,42 +455,84 @@ pub fn expand(p: &Parameters, data: &mut Prepared, sweeps: &[Sweep]) -> Vec<f64>
         let offset = p.offsets[j];
         let size = s.model.counts().iter().sum::<usize>();
         let cov = !p.covariance.is_empty();
+        let params = &p.x[offset..offset + size];
+        // Without variances only the absorption sum is needed: take it from
+        // each table cell's dot product with the coefficients.
+        let [ns, nd, na] = s.model.counts();
+        if !cov && na > 0 && s.tabulated() {
+            let coefficients = &params[ns + nd..];
+            let dots: Vec<f64> = harmonic_table()
+                .par_iter()
+                .map(|h| h.iter().zip(coefficients).map(|(h, x)| h * x).sum())
+                .collect();
+            d.observations
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(i, o)| {
+                    if o.suitable() {
+                        let [a, b] = s.cells(i).map(|c| dots[c]);
+                        o.inverse_scale = s
+                            .model
+                            .local(s.z[i], bounds, o.d)
+                            .evaluate_surface(params, 1. + (a + b));
+                    }
+                });
+            continue;
+        }
         let mut output = vec![0.; d.observations.len()];
         d.observations
             .par_iter_mut()
             .zip(&mut output)
             .enumerate()
             .for_each_init(
-                || Vec::with_capacity(30),
-                |grad, (i, (o, v))| {
+                || (Vec::with_capacity(30), Vec::with_capacity(30)),
+                |(grad, t): &mut (Vec<(usize, f64)>, Vec<f64>), (i, (o, v))| {
                     if !o.suitable() {
                         return;
                     }
                     let basis;
-                    let h = if s.model.counts()[2] > 0 {
+                    let h = if na > 0 {
                         basis = s.basis(i);
                         &basis[..]
                     } else {
                         &[]
                     };
                     grad.clear();
-                    o.inverse_scale = s.model.local(s.z[i], bounds, o.d).evaluate(
-                        &p.x[offset..offset + size],
-                        h,
-                        |k, w| {
-                            if cov {
-                                grad.push((offset + k, w))
-                            }
-                        },
-                    );
-                    for &(k, w) in grad.iter() {
-                        let mut sum = 0.;
-                        for &(l, u) in grad.iter() {
-                            sum += p.covariance[k * n + l] * u;
-                        }
-                        *v += w * sum;
+                    o.inverse_scale =
+                        s.model
+                            .local(s.z[i], bounds, o.d)
+                            .evaluate(params, h, |k, w| {
+                                if cov {
+                                    grad.push((offset + k, w))
+                                }
+                            });
+                    if !cov {
+                        return;
                     }
-                    *v = v.max(0.);
+                    // v = uᵀCu with t = Cu accumulated row by row: the
+                    // harmonic derivatives come last and are contiguous, so
+                    // their accumulators are independent of each other.
+                    let first = offset + ns + nd;
+                    let m = grad.len() - na;
+                    debug_assert!(grad[m..].iter().enumerate().all(|(j, g)| g.0 == first + j));
+                    t.clear();
+                    t.resize(grad.len(), 0.);
+                    let (tl, th) = t.split_at_mut(m);
+                    for &(k, w) in grad.iter() {
+                        let row = &p.covariance[k * n..(k + 1) * n];
+                        for (t, &(l, _)) in tl.iter_mut().zip(&grad[..m]) {
+                            *t += w * row[l];
+                        }
+                        for (t, &c) in th.iter_mut().zip(&row[first..first + na]) {
+                            *t += w * c;
+                        }
+                    }
+                    *v = grad
+                        .iter()
+                        .zip(t.iter())
+                        .map(|(&(_, u), t)| u * t)
+                        .sum::<f64>()
+                        .max(0.);
                 },
             );
         if cov {
