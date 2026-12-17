@@ -30,22 +30,38 @@ fn check(len_in: usize, len_out: usize, n: usize, elem_size: usize) {
 /// `bshuf_trans_bit_elem_scal`, in one pass. For each group of 8 elements and each byte
 /// position, the 8 bytes are gathered into a `u64`, bit-transposed, and the 8 result
 /// bytes scattered to their bit rows (`output[(8j + k)·n/8 + g]`). Tests check it
-/// against the three-stage port.
+/// against the three-stage port. Uses the NEON kernel for 8-byte elements on
+/// aarch64, bit-identical to [`shuffle_scalar`].
 pub fn shuffle(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
     check(input.len(), output.len(), n, elem_size);
+    #[cfg(target_arch = "aarch64")]
+    if elem_size == 8 && quicken_accel::level() == quicken_accel::Level::Neon {
+        return neon::shuffle(input, output, n);
+    }
+    shuffle_scalar(input, output, n, elem_size);
+}
+
+/// The scalar reference for [`shuffle`].
+pub fn shuffle_scalar(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
+    check(input.len(), output.len(), n, elem_size);
+    for g in 0..n / 8 {
+        shuffle_group(input, output, n, elem_size, g);
+    }
+}
+
+/// Shuffle the 8 elements of group `g` (scalar).
+fn shuffle_group(input: &[u8], output: &mut [u8], n: usize, elem_size: usize, g: usize) {
     let row = n / 8;
-    for g in 0..row {
-        let elems = &input[8 * g * elem_size..8 * (g + 1) * elem_size];
-        for j in 0..elem_size {
-            let mut bytes = [0u8; 8];
-            for (p, b) in bytes.iter_mut().enumerate() {
-                *b = elems[p * elem_size + j];
-            }
-            let mut x = trans_bit_8x8(u64::from_le_bytes(bytes));
-            for k in 0..8 {
-                output[(8 * j + k) * row + g] = x as u8;
-                x >>= 8;
-            }
+    let elems = &input[8 * g * elem_size..8 * (g + 1) * elem_size];
+    for j in 0..elem_size {
+        let mut bytes = [0u8; 8];
+        for (p, b) in bytes.iter_mut().enumerate() {
+            *b = elems[p * elem_size + j];
+        }
+        let mut x = trans_bit_8x8(u64::from_le_bytes(bytes));
+        for k in 0..8 {
+            output[(8 * j + k) * row + g] = x as u8;
+            x >>= 8;
         }
     }
 }
@@ -57,21 +73,23 @@ pub fn unshuffle(input: &[u8], output: &mut [u8], n: usize, elem_size: usize) {
     unshuffle_with(input, output, &mut tmp, n, elem_size);
 }
 
-/// [`unshuffle`] with a caller-provided scratch buffer of `n·elem_size` bytes. For 2-
-/// and 4-byte elements uses the SIMD kernel of the SIMD level in use
-/// ([`quicken_accel::level`]): `neon` on aarch64, [`avx2`] on x86-64. Each is
-/// bit-identical to [`unshuffle_scalar`].
+/// [`unshuffle`] with a caller-provided scratch buffer of `n·elem_size` bytes. Uses
+/// the SIMD kernel of the SIMD level in use ([`quicken_accel::level`]): `neon` on
+/// aarch64 for 2-, 4- and 8-byte elements, [`avx2`] on x86-64 for 2- and 4-byte
+/// ones. Each is bit-identical to [`unshuffle_scalar`].
 pub fn unshuffle_with(input: &[u8], output: &mut [u8], tmp: &mut [u8], n: usize, elem_size: usize) {
     check(input.len(), output.len(), n, elem_size);
-    if matches!(elem_size, 2 | 4) {
-        use quicken_accel::Level;
-        match quicken_accel::level() {
-            #[cfg(target_arch = "aarch64")]
-            Level::Neon => return neon::unshuffle(input, output, n, elem_size),
-            #[cfg(target_arch = "x86_64")]
-            Level::Avx2 => return avx2::unshuffle(input, output, n, elem_size),
-            _ => {}
+    use quicken_accel::Level;
+    match quicken_accel::level() {
+        #[cfg(target_arch = "aarch64")]
+        Level::Neon if matches!(elem_size, 2 | 4 | 8) => {
+            return neon::unshuffle(input, output, n, elem_size);
         }
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 if matches!(elem_size, 2 | 4) => {
+            return avx2::unshuffle(input, output, n, elem_size);
+        }
+        _ => {}
     }
     unshuffle_scalar(input, output, tmp, n, elem_size);
 }
@@ -179,10 +197,10 @@ pub mod neon {
         // the `(8·g0 + 128)·es ≤ n·es` bytes of the 16 groups.
         unsafe {
             for g0 in (0..full).step_by(16) {
-                if elem_size == 2 {
-                    groups::<2>(input, output, row, g0);
-                } else {
-                    groups::<4>(input, output, row, g0);
+                match elem_size {
+                    2 => groups::<2>(input, output, row, g0),
+                    4 => groups::<4>(input, output, row, g0),
+                    _ => groups::<8>(input, output, row, g0),
                 }
             }
         }
@@ -218,6 +236,44 @@ pub mod neon {
                         vst1q_u16(out.add((half * 8 + g) * 16).cast(), *t);
                     }
                 }
+            } else if ES == 8 {
+                // u64 of elements 8g + k: d[k][m] holds g = 2m, 2m + 1. Zip byte
+                // pairs to u16, u16 pairs to u32 and u32 pairs to u64.
+                let mut d = [[vdupq_n_u64(0); 8]; 8];
+                for (k, dk) in d.iter_mut().enumerate() {
+                    // h[i][half]: bytes 2i, 2i + 1 of g = 8·half … 8·half + 7.
+                    let h: [[uint16x8_t; 2]; 4] = core::array::from_fn(|i| {
+                        [
+                            vreinterpretq_u16_u8(vzip1q_u8(v[2 * i][k], v[2 * i + 1][k])),
+                            vreinterpretq_u16_u8(vzip2q_u8(v[2 * i][k], v[2 * i + 1][k])),
+                        ]
+                    });
+                    for half in 0..2 {
+                        // [bytes 0–3, bytes 4–7] of g = 8·half + 4q … 8·half + 4q + 3.
+                        let w = [
+                            [
+                                vreinterpretq_u32_u16(vzip1q_u16(h[0][half], h[1][half])),
+                                vreinterpretq_u32_u16(vzip1q_u16(h[2][half], h[3][half])),
+                            ],
+                            [
+                                vreinterpretq_u32_u16(vzip2q_u16(h[0][half], h[1][half])),
+                                vreinterpretq_u32_u16(vzip2q_u16(h[2][half], h[3][half])),
+                            ],
+                        ];
+                        for (q, [lo, hi]) in w.into_iter().enumerate() {
+                            let m = 4 * half + 2 * q;
+                            dk[m] = vreinterpretq_u64_u32(vzip1q_u32(lo, hi));
+                            dk[m + 1] = vreinterpretq_u64_u32(vzip2q_u32(lo, hi));
+                        }
+                    }
+                }
+                for m in 0..8 {
+                    for k in (0..8).step_by(2) {
+                        let o = out.add((2 * m * 8 + k) * 8);
+                        vst1q_u64(o.cast(), vzip1q_u64(d[k][m], d[k + 1][m]));
+                        vst1q_u64(o.add(64).cast(), vzip2q_u64(d[k][m], d[k + 1][m]));
+                    }
+                }
             } else {
                 // u32 of elements 8g + k: q[k][m] holds g = 4m … 4m+3.
                 let mut q = [[vdupq_n_u32(0); 4]; 8];
@@ -244,6 +300,69 @@ pub mod neon {
                     }
                 }
             }
+        }
+    }
+
+    /// NEON shuffle of 8-byte elements, 16 groups at a time: the inverse of
+    /// `groups::<8>` (unzip the elements into byte planes, bit-transpose, store rows).
+    pub fn shuffle(input: &[u8], output: &mut [u8], n: usize) {
+        super::check(input.len(), output.len(), n, 8);
+        let row = n / 8;
+        let full = row / 16 * 16;
+        // SAFETY: NEON is always present on aarch64; every load reads 16 bytes within
+        // the 1024 bytes of groups g0 … g0 + 15, at most n·8, and every store writes
+        // 16 bytes at `(8j + p)·row + g0 + 16 ≤ 64·row`.
+        unsafe {
+            for g0 in (0..full).step_by(16) {
+                let src = input.as_ptr().add(64 * g0);
+                // d[k][m]: u64 of element 8g + k for g = 2m, 2m + 1.
+                let mut d = [[vdupq_n_u64(0); 8]; 8];
+                for m in 0..8 {
+                    for k in (0..8).step_by(2) {
+                        let x = vld1q_u64(src.add((2 * m * 8 + k) * 8).cast());
+                        let y = vld1q_u64(src.add((2 * m * 8 + k) * 8 + 64).cast());
+                        d[k][m] = vzip1q_u64(x, y);
+                        d[k + 1][m] = vzip2q_u64(x, y);
+                    }
+                }
+                let mut v = [[vdupq_n_u8(0); 8]; 8];
+                for (k, dk) in d.iter().enumerate() {
+                    // h[i][half]: bytes 2i, 2i + 1 of g = 8·half … 8·half + 7.
+                    let mut h = [[vdupq_n_u16(0); 2]; 4];
+                    for half in 0..2 {
+                        // [bytes 0–3, bytes 4–7] of g = 8·half + 4q … 8·half + 4q + 3.
+                        let w: [[uint16x8_t; 2]; 2] = core::array::from_fn(|q| {
+                            let m = 4 * half + 2 * q;
+                            let a = vreinterpretq_u32_u64(dk[m]);
+                            let b = vreinterpretq_u32_u64(dk[m + 1]);
+                            [
+                                vreinterpretq_u16_u32(vuzp1q_u32(a, b)),
+                                vreinterpretq_u16_u32(vuzp2q_u32(a, b)),
+                            ]
+                        });
+                        for lh in 0..2 {
+                            h[2 * lh][half] = vuzp1q_u16(w[0][lh], w[1][lh]);
+                            h[2 * lh + 1][half] = vuzp2q_u16(w[0][lh], w[1][lh]);
+                        }
+                    }
+                    for (i, hi) in h.iter().enumerate() {
+                        let a = vreinterpretq_u8_u16(hi[0]);
+                        let b = vreinterpretq_u8_u16(hi[1]);
+                        v[2 * i][k] = vuzp1q_u8(a, b);
+                        v[2 * i + 1][k] = vuzp2q_u8(a, b);
+                    }
+                }
+                for (j, vj) in v.iter_mut().enumerate() {
+                    let mut r = [vj[0], vj[1], vj[2], vj[3], vj[4], vj[5], vj[6], vj[7]];
+                    transpose(&mut r);
+                    for (p, r) in r.iter().enumerate() {
+                        vst1q_u8(output.as_mut_ptr().add((8 * j + p) * row + g0), *r);
+                    }
+                }
+            }
+        }
+        for g in full..row {
+            super::shuffle_group(input, output, n, 8, g);
         }
     }
 
@@ -477,9 +596,24 @@ mod tests {
 
     /// The SIMD unshuffle (NEON, AVX2) equals the scalar reference, bit for bit,
     /// including block tails of fewer than 16 (NEON) or 32 (AVX2) groups.
+    /// The SIMD shuffle (NEON, 8-byte elements) equals the scalar reference.
+    #[test]
+    fn shuffle_matches_scalar() {
+        for elem_size in [1, 2, 4, 8] {
+            for n in [8, 64, 128, 136, 256, 264, 384, 1024, 4104, 8192] {
+                let data = pseudo_random(n * elem_size, (n * 17 + elem_size) as u64);
+                let mut a = vec![0; data.len()];
+                let mut b = vec![0; data.len()];
+                shuffle_scalar(&data, &mut a, n, elem_size);
+                shuffle(&data, &mut b, n, elem_size);
+                assert_eq!(a, b, "elem_size {elem_size}, n {n}");
+            }
+        }
+    }
+
     #[test]
     fn unshuffle_matches_scalar() {
-        for elem_size in [2, 4] {
+        for elem_size in [2, 4, 8] {
             for n in [8, 64, 128, 136, 256, 264, 384, 1024, 2048, 4096, 4104, 8192] {
                 let data = pseudo_random(n * elem_size, (n * 31 + elem_size) as u64);
                 let mut a = vec![0; data.len()];
@@ -489,7 +623,7 @@ mod tests {
                 unshuffle_with(&data, &mut b, &mut tmp, n, elem_size);
                 assert_eq!(a, b, "elem_size {elem_size}, n {n}");
                 #[cfg(target_arch = "x86_64")]
-                if quicken_accel::avx2() {
+                if quicken_accel::avx2() && elem_size != 8 {
                     b.fill(0);
                     avx2::unshuffle(&data, &mut b, n, elem_size);
                     assert_eq!(a, b, "AVX2: elem_size {elem_size}, n {n}");
