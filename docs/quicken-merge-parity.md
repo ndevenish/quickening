@@ -1066,3 +1066,22 @@ The x86-64 expectations of `merging::cell::tests::d_star_sq_bit_for_bit` had nev
 run on x86-64 and were wrong for three of the four indices (`cargo test` failed on PAL).
 They are now PAL's cctbx 2026.10 x86-64 values, which `Cell::d_star_sq`'s plain sum
 already gave: the code was right, the test was not.
+
+### 9XYK rotation merge (2026-12-17)
+
+The 0.333 vs 0.334 Rmerge difference is in the **Suggested** column.
+Overall Rmerge is 0.362 in both programs. Both remove 1,568 observations
+and merge 1,232,717 into 176,312. The two CC½ splits give limits displayed
+as 1.92 Å but retain 1,100,343 and 1,105,352 observations respectively.
+To reproduce the DIALS subset without relying on rounded limits, sort
+the DIALS merged.mtz d spacings descending, repeating each by column N.
+Observations 1,105,352 and 1,105,353 bracket the cut at 1.9206454 and
+1.920637 Å. In a separate output directory run
+
+    quicken merge ../scaled.expt ../scaled.refl merging.cut_d_min=1.920641
+
+This reproduces the DIALS suggested, low, high and overall counts
+(1105352, 59338, 55661, 1232717), multiplicities (7.0, 7.2, 7.1, 7.0),
+Rmerge (0.334, 0.109, 2.334, 0.362) and anomalous Rmerge
+(0.309, 0.105, 2.148, 0.335). No change to partial combination or
+cell handling was required. Use a common cut for scaler comparisons.
