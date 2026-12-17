@@ -552,6 +552,8 @@ fn write_refl(
                 !REWRITTEN_COLUMNS.contains(&key) && key != "shoebox"
             })
             .map_err(|e| e.to_string())?;
+            let names: Vec<&str> = reader.names().collect();
+            let window = reader.aligned_rows(65536);
             let mut start = range.start;
             while start < range.end {
                 let dataset = layout.dataset_of[start];
@@ -584,11 +586,13 @@ fn write_refl(
                 let mut skip = 0;
                 while start < range.end && layout.dataset_of[start] == dataset {
                     let first = layout.obs(prepared, start).source.row;
+                    // Windows end on multiples of the aligned length.
+                    let limit = (first / window + 1) * window;
                     let mut rows = Vec::new();
                     let mut ranks = Vec::new();
                     while start < range.end && layout.dataset_of[start] == dataset {
                         let row = layout.obs(prepared, start).source.row;
-                        if row - first >= 65536 {
+                        if row >= limit {
                             break;
                         }
                         while skip < absorbed.len() && absorbed[skip] < row {
@@ -601,7 +605,7 @@ fn write_refl(
                     let flats = start - rows.len()..start;
                     let end = first + rows.last().unwrap() + 1;
                     let mut part = ReflectionTable::new();
-                    for name in reader.names() {
+                    for &name in &names {
                         let column = reader.read(name, first..end).map_err(|e| e.to_string())?;
                         part.insert(
                             name,

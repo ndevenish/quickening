@@ -65,15 +65,29 @@ impl Sweep {
         self.z.len() > 100000
     }
 
+    /// For a tabulated sweep, store each row's lookup cells and drop `s1`.
+    pub(super) fn tabulate(&mut self) {
+        if !self.tabulated() {
+            return;
+        }
+        self.cells = (0..self.z.len())
+            .into_par_iter()
+            .map(|i| {
+                // scaler_factory aligns the laboratory x axis with z.
+                self.directions(i).map(|[x, y, z]| {
+                    let [x, y, z] = [-z, y, x];
+                    let theta = (x.hypot(y).atan2(z) / STEP) as usize;
+                    let phi = (y.atan2(x).rem_euclid(std::f64::consts::TAU) / STEP) as usize;
+                    (theta * 720 + phi % 720) as u32
+                })
+            })
+            .collect();
+        self.s1 = Vec::new();
+    }
+
     /// The lookup table cells of the two directions of row `i`.
     fn cells(&self, i: usize) -> [usize; 2] {
-        // scaler_factory aligns the laboratory x axis with z.
-        self.directions(i).map(|[x, y, z]| {
-            let [x, y, z] = [-z, y, x];
-            let theta = (x.hypot(y).atan2(z) / STEP) as usize;
-            let phi = (y.atan2(x).rem_euclid(std::f64::consts::TAU) / STEP) as usize;
-            theta * 720 + phi % 720
-        })
+        self.cells[i].map(|c| c as usize)
     }
 
     fn basis(&self, i: usize) -> [f64; 24] {
