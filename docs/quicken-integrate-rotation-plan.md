@@ -16,8 +16,8 @@ Status (2026-12-17): plan only.
 quicken integrate refined.expt refined.refl [nproc=N] [PHIL]
 ```
 
-- **Input:** `dials.refine`'s `refined.expt` and `refined.refl`, with a scan-varying
-  crystal (`A_at_scan_points`). The reflections carry the strong spots' shoeboxes, which
+- **Input:** `dials.refine`'s `refined.expt` and `refined.refl`, by default with a
+  scan-varying crystal (`A_at_scan_points`). The reflections carry the strong spots' shoeboxes, which
   the profile model needs.
 - **Output:** `integrated.expt` and `integrated.refl` that `dials.symmetry`,
   `dials.scale`, `dials.export` and `dials.merge` accept, with DIALS' columns and flags.
@@ -27,10 +27,10 @@ quicken integrate refined.expt refined.refl [nproc=N] [PHIL]
   for Lorentz–polarisation, detector efficiency and partiality.
 - **First cut:** one or more sweeps (decided 2026-12-17), each with its own imageset,
   scan and crystal, as `dials.index joint_indexing=False` and `dials.refine` leave them;
-  one panel; a scan-varying or static crystal. Sweeps are independent: each is predicted,
+  one panel; static or scan-varying crystal, beam and goniometer (decided 2026-12-17). Sweeps are independent: each is predicted,
   streamed and integrated on its own, and their rows are concatenated with the
   experiment ids in the output. Refuse anything else clearly: several crystals on one
-  sweep, a scan-varying beam or goniometer (§8), several panels, `scan_range`,
+  sweep, several panels, `scan_range`,
   `exclude_images`, the absorption corrections, and non-default algorithms.
 - **Selection:** `command_line/integrate.py`'s `create_integrator` routes rotation
   experiments to the new path. Stills keep the ellipsoid integrator.
@@ -194,9 +194,9 @@ reproduces the check. Packets 2–4 depend only on packet 1; 5–8 run in order;
 | Packet | Deliverable | Completion check |
 |---|---|---|
 | **0. Stills guard** | Before any shared code changes: golden outputs of `quicken index` and `quicken integrate` on stills fixtures (an albion subset and CuNiR), checked by a cargo test (§7). | The test passes on `main` as it is, and fails when a stills output column is perturbed. |
-| **1. Baselines and fixtures** | Run DIALS refine → integrate at `nproc=1` and `nproc=24` on 8BXT and 9XYK, then 9S04. Write a `dials.python` capture script for the checkpoints of §3: predictions, σ_b and σ_m, bounding boxes, masks and shoeboxes for a sample of reflections, background, sums, reference profiles, profile-fitted intensities. Cut a small fixture (about 50 images of 9XYK) small enough for `cargo test`. Record the run-to-run noise of the downstream statistics. Measure the lower bound (§6): quicken decoding each sweep once, at 1 and all threads. Agree the CLI. | Captures and commands committed outside `target/`, bulk data outside Git. Fixture captured twice gives the same checkpoints. |
-| **2. Models** | Read and write the scan-varying crystal (`A_at_scan_points`) and `B_covariance` in `quicken-index`'s `Crystal`. Give dx2rs typed access to what the corrections need: detector sensor material, thickness and μ; beam polarisation fraction and normal. Read the `refined.refl` columns, shoeboxes included. | DIALS' `refined.expt` round-trips. The interpolated `A` at every image matches dxtbx's `get_A_at_scan_point` to 1e-12. |
-| **3. Prediction** | The scan-varying predictor: Reeke index generation, ray prediction with linear `A` interpolation, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture and on 9XYK. `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
+| **1. Baselines and fixtures** | Run DIALS refine → integrate at `nproc=1` and `nproc=24` on 8BXT and 9XYK, then 9S04. Also run `dials.refine beam.force_static=False goniometer.fix=None goniometer.force_static=False` on 8BXT, then integrate: the fixture with a scan-varying beam and goniometer (check both scan-point fields are written). Write a `dials.python` capture script for the checkpoints of §3: predictions, σ_b and σ_m, bounding boxes, masks and shoeboxes for a sample of reflections, background, sums, reference profiles, profile-fitted intensities. Cut a small fixture (about 50 images of 9XYK) small enough for `cargo test`. Record the run-to-run noise of the downstream statistics. Measure the lower bound (§6): quicken decoding each sweep once, at 1 and all threads. Agree the CLI. | Captures and commands committed outside `target/`, bulk data outside Git. Fixture captured twice gives the same checkpoints. |
+| **2. Models** | Read and write the scan-varying crystal (`A_at_scan_points`) and `B_covariance` in `quicken-index`'s `Crystal`, and the scan-varying beam (`s0_at_scan_points`) and goniometer (`setting_rotation_at_scan_points`) in dx2rs. Give dx2rs typed access to what the corrections need: detector sensor material, thickness and μ; beam polarisation fraction and normal. Read the `refined.refl` columns, shoeboxes included. | DIALS' `refined.expt` round-trips, the scan-varying beam and goniometer fixture included. The values at every scan point match dxtbx's `get_A_at_scan_point`, `get_s0_at_scan_point` and `get_setting_rotation_at_scan_point` to 1e-12. |
+| **3. Prediction** | The scan-varying predictor, DIALS' `for_varying_models(A, s0, S)`: `A`, `s0` and `S` given per image boundary (a static model repeated), Reeke index generation, ray prediction with linear interpolation within each image, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture, on 9XYK and on the scan-varying beam and goniometer fixture, and with a static crystal (`force_static`). `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
 | **4. Profile model** | `filter_reference_pixels`, σ_b, and σ_m with the `extended` estimator. The simplex is a small 1D port of scitbx's `simplex_opt`. Then the input without shoeboxes (§8): sampled frame windows, and shoeboxes rebuilt with `fs`'s threshold. | σ_b and σ_m within 0.5 % on all three datasets, both from the input shoeboxes and from the rebuilt sample. Rebuilt shoeboxes identical to `dials.find_spots`' on the spots that have both. |
 | **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Shoeboxes use §6.1's layout from the start (padded f32 and u8 planes, mask weights). Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. The memory accounting (the up-front estimate from the bounding boxes) is implemented here; the modes that use it come in packet 9b. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS on 9XYK is within 10 % between its first 900 images and all 1800, and within 10 % of the up-front estimate. |
 | **6. Background, summation, centroids** | The robust Poisson GLM, `constant3d` (IRLS, Huber 1.345, at least 10 pixels), its fallbacks and flags: reuse the stills integrator's (`crates/integrate/src/shoebox.rs`) as it is. Summed intensity and variance, `xyzobs.px` centroids and variances, `num_pixels.*`. Pass 1 needs all of these on the reference spots. | `background.mean` within 1e-4 relative and `intensity.sum` within 0.01 σ on 99.9 % of reflections. Centroids within 0.01 px. |
@@ -445,21 +445,15 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
 - **Fused decode** (§6.2), for Eiger NXmx; other formats keep the staged
   decode-then-copy path.
 
-Open:
-
-- **Scan-varying beam and goniometer.** DIALS uses scan-varying models only in its
-  predictor (`algorithms/spot_prediction/reflection_predictor.py`):
+- **Scan-varying beam and goniometer** (in the first cut). DIALS uses scan-varying
+  models only in its predictor (`algorithms/spot_prediction/reflection_predictor.py`):
   - It predicts with varying models when the crystal or the beam has one scan point per
     image boundary (number of images + 1).
   - The beam (`s0`) and the goniometer setting rotation (`S`) then vary alongside `A`,
-    through `for_varying_models(A, s0, S)`. Models without scan points are repeated as
-    static.
-  - The predictor has no path for a varying detector.
+    through `for_varying_models(A, s0, S)`, and models without scan points are repeated
+    as static.
+  - The predictor has no path for a varying detector, so neither does quicken.
   - Everything after prediction (bounding boxes, masks, the profile frame, σ_b and σ_m,
-    corrections) uses the static beam and goniometer.
+    corrections) uses the static beam and goniometer. quicken does the same.
 
-  So supporting them is small: dx2rs reads `s0_at_scan_points` and
-  `setting_rotation_at_scan_points`, and the packet 3 predictor takes `(A, s0, S)` per
-  image boundary, with the crystal-only case as a special case of the same code. The
-  fixture is `dials.refine` run with a scan-varying beam on 8BXT. The question is whether
-  to include it in the first cut.
+  Packets 1–3 carry it.
