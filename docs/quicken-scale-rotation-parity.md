@@ -49,3 +49,9 @@ suitable rows and 9,125 sampled groups. Probe all suitable row indices,
 intensities, variances and d (1e-10 absolute and relative tolerance).
 The selection comparison applies the captured initial outlier mask to
 isolate sampling. DIALS skips the variance cut for an unintegrated channel.
+
+The 9XYK initial selection matches at every suitable row after applying
+the captured initial outlier mask. The joint solver test
+`pixi run cargo test -p quicken --lib scaling::rotation::fit` checks the
+gradient by central differences, a nonzero cross-sweep normal block,
+descent and covariance after fixing a reference pair of parameters.
