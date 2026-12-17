@@ -38,11 +38,16 @@ The `hdrmx-nxs-subset` of `../hdrbench` (`bench.toml`): 8BXT, 9S04 and 9XYK, all
 Eiger. Measured with `../dist` DIALS on the 72-core aarch64 host, `nproc=24`,
 2026-12-17:
 
-| | Detector / scan | Predicted | Integrated | σ_b, σ_m (°) | `dials.integrate` wall, peak RSS |
+| | Detector / scan | Predicted | Integrated | σ_b, σ_m (°) | `dials.integrate` wall, largest process RSS |
 |---|---|---|---|---|---|
 | 8BXT | Eiger 16M, 720 × 0.5° | 2.85 M | 2.59 M | 0.0171, 0.0494 | 2:04, 3.0 GB |
 | 9XYK | Eiger 9M, 1800 × 0.2° | 3.55 M | 3.34 M | 0.0298, 0.403 | 3:30, 4.3 GB |
 | 9S04 | Eiger 16M, 1800 × 0.2° | not yet run | | | |
+
+The RSS column is `/usr/bin/time`'s largest single process, not the sum over DIALS' 24
+workers. Packet 1 measures the total with hdrbench (`peak_pss_bytes`). DIALS' memory
+grows with the dataset: the bench notes give an integrate peak of 85 GB on 9HG3 and
+156 GB on 6NKQ, on 24 cores.
 
 Where the time goes (CPU seconds summed over the 24 workers; pass 1 builds the reference
 profiles, pass 2 integrates everything):
@@ -152,8 +157,14 @@ models, but not necessarily its arithmetic order, random draws or job layout. Th
   integrate …' --to merge` on each dataset. Space group, CC½, ⟨I/σ⟩, completeness,
   Rpim and resolution all agree with the baseline within the run-to-run noise. Record
   that noise by repeating the DIALS baseline with a different `nproc`.
-- **Performance:** wall time and peak RSS at least as good as DIALS on the same cores,
-  reported for 1 thread and all threads.
+- **Performance:** wall time at least as good as DIALS on the same cores, reported for
+  1 thread and all threads.
+- **Memory:** peak PSS of the whole process at most DIALS' total on the same cores, and
+  set by the window and thread count, not by the sweep. It must not grow with the number
+  of images or reflections: integrating the first half of a sweep and the whole sweep
+  peak within 10 % of each other. A `memory_limit` (default: a fraction of RAM, as
+  DIALS' `max_memory_usage`) is respected by shrinking the decode-ahead and the window,
+  never by failing. Peak PSS is reported per stage.
 
 Comparisons use the DIALS run at `nproc=1`, which has no split partials (§3 step 5).
 quicken does not split reflections at thread boundaries: its output must not depend on
@@ -175,7 +186,7 @@ reproduces the check. Packets 2–4 depend only on packet 1; 5–9 run in order.
 | **2. Models** | Read and write the scan-varying crystal (`A_at_scan_points`) and `B_covariance` in `quicken-index`'s `Crystal`. Give dx2rs typed access to what the corrections need: detector sensor material, thickness and μ; beam polarisation fraction and normal. Read the `refined.refl` columns, shoeboxes included. | DIALS' `refined.expt` round-trips. The interpolated `A` at every image matches dxtbx's `get_A_at_scan_point` to 1e-12. |
 | **3. Prediction** | The scan-varying predictor: Reeke index generation, ray prediction with linear `A` interpolation, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture and on 9XYK. `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
 | **4. Profile model** | `filter_reference_pixels`, σ_b, and σ_m with the `extended` estimator. The simplex is a small 1D port of scitbx's `simplex_opt`. Then the input without shoeboxes (§8): sampled frame windows, and shoeboxes rebuilt with `fs`'s threshold. | σ_b and σ_m within 0.5 % on all three datasets, both from the input shoeboxes and from the rebuilt sample. Rebuilt shoeboxes identical to `dials.find_spots`' on the spots that have both. |
-| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep. Each thread takes a frame range, and reflections are owned whole by the range that holds their first frame. Set the memory bound here. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. RSS stays bounded on 9XYK. |
+| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. The memory budget and `memory_limit` are implemented here. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS meets the §4 memory bar on 9XYK, and is within 10 % between its first 900 images and all 1800. |
 | **6. Background, summation, centroids** | The robust Poisson GLM, `constant3d` (IRLS, Huber 1.345, at least 10 pixels), its fallbacks and flags: reuse the stills integrator's (`crates/integrate/src/shoebox.rs`) as it is. Summed intensity and variance, `xyzobs.px` centroids and variances, `num_pixels.*`. Pass 1 needs all of these on the reference spots. | `background.mean` within 1e-4 relative and `intensity.sum` within 0.01 σ on 99.9 % of reflections. Centroids within 0.01 px. |
 | **7a. Reference profiles** | The coordinate system and forward transform (`map_frames`, `beam_vector_map` with sub-pixel division), the regular grid in x, y and φ (5° steps), the weighted accumulation and normalisation, `threshold = 0.02`, the minimum spot count per profile, and the summary table. Write a staged scalar reference first; the transform is the hot loop. | Correlation with DIALS' profiles > 0.999 per grid point. Same profiles marked as created. |
 | **7b. Profile fitting** | Fit in reciprocal space with background: profile choice, the iterative Poisson ML fitter, `intensity.prf`, `profile.correlation`, `integrated_prf` and the failure flags. | §4 intensity bar for `prf` on the fixture and on 8BXT and 9XYK. |
@@ -207,10 +218,22 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   go to a work-stealing pool. No frame is read twice, and no reflection is split (§4).
   Reflection cost varies a lot with box size (σ_m is 0.05° on 8BXT, 0.40° on 9XYK), so
   per-reflection work stealing balances better than per-block jobs.
-- **Memory.** Shoeboxes live in pooled arenas (structure of arrays, no allocation per
-  reflection), are freed when a reflection is done, and finished rows stream to
-  `integrated.refl` through `refl::TableWriter`. Peak RSS is then set by the window,
-  not by the sweep.
+- **Memory.** Everything that scales with the sweep is streamed, and what remains is
+  bounded:
+  - *Frames:* decoded into a bounded pool (a 16M u32 frame is 64 MB, so a decode-ahead
+    of 2 frames per thread on 24 threads would already be 3 GB). The pool size comes
+    from `memory_limit`, not from the thread count. A frame is freed once its pixels
+    have been copied into the open shoeboxes.
+  - *Predictions:* generated per frame range just ahead of the pass. 3.5 M predictions
+    with DIALS' columns would be several hundred MB as a whole-sweep table.
+  - *Shoeboxes:* in pooled arenas (structure of arrays, no allocation per reflection),
+    held only for the open reflections and the profile window, and freed as each
+    reflection finishes.
+  - *Output:* finished rows stream to `integrated.refl` through `refl::TableWriter`,
+    with the columns DIALS writes and no shoeboxes.
+  - *Reference profiles:* small (9 detector regions × 72 scan steps × 11³ × 8 B, about
+    7 MB on 9XYK).
+  Peak memory is then set by the window and the thread count, not by the sweep.
 - **Geometry.** The panels are flat, so a pixel's lab position and beam vector are
   linear in (x, y). The mask, σ_b and the transform compute them incrementally instead
   of per pixel through the panel model. Prediction runs in parallel over image steps.
