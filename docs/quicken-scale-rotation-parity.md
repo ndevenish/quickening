@@ -55,3 +55,11 @@ the captured initial outlier mask. The joint solver test
 `pixi run cargo test -p quicken --lib scaling::rotation::fit` checks the
 gradient by central differences, a nonzero cross-sweep normal block,
 descent and covariance after fixing a reference pair of parameters.
+
+## Population passes
+
+`pixi run cargo test -p quicken --lib scaling::` passed 34 tests after adding
+the rotation error filter and intensity/outlier rounds. The rejection test
+covers recomputation after removing the largest standardised residual and
+the minimum multiplicity. Population comparisons still require the complete
+pipeline and are distinct from the frozen selection check above.
