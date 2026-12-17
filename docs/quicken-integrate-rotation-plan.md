@@ -25,10 +25,13 @@ quicken integrate refined.expt refined.refl [nproc=N] [PHIL]
   `sigma_m_algorithm = extended`, `glm` background with `constant3d` model, profile
   fitting in reciprocal space on a `regular_grid`, `use_dynamic_mask`, and corrections
   for Lorentz–polarisation, detector efficiency and partiality.
-- **First cut:** one sweep, one crystal, one panel, scan-varying crystal only. Refuse
-  anything else clearly: a scan-varying beam or detector, several panels, several
-  experiments, `scan_range`, `exclude_images`, the absorption corrections, and
-  non-default algorithms.
+- **First cut:** one or more sweeps (decided 2026-12-17), each with its own imageset,
+  scan and crystal, as `dials.index joint_indexing=False` and `dials.refine` leave them;
+  one panel; a scan-varying or static crystal. Sweeps are independent: each is predicted,
+  streamed and integrated on its own, and their rows are concatenated with the
+  experiment ids in the output. Refuse anything else clearly: several crystals on one
+  sweep, a scan-varying beam or goniometer (§8), several panels, `scan_range`,
+  `exclude_images`, the absorption corrections, and non-default algorithms.
 - **Selection:** `command_line/integrate.py`'s `create_integrator` routes rotation
   experiments to the new path. Stills keep the ellipsoid integrator.
 
@@ -157,12 +160,14 @@ models, but not necessarily its arithmetic order, random draws or job layout. Th
   integrate …' --to merge` on each dataset. Space group, CC½, ⟨I/σ⟩, completeness,
   Rpim and resolution all agree with the baseline within the run-to-run noise. Record
   that noise by repeating the DIALS baseline with a different `nproc`.
-- **Performance:** wall time at least as good as DIALS on the same cores, reported for
-  1 thread and all threads.
+- **Performance** (decided 2026-12-17): as fast as possible, and at least 3–4× faster
+  than `dials.integrate` in wall time on the same cores. Reported at 1 thread and all
+  threads, on this 72-core aarch64 host (NEON) and on an x86-64 AVX2 host. AVX-512 kernels
+  are not written until there is a machine to test them on.
 - **Memory.** Speed comes first; memory is the second goal and must scale down:
   - *Default:* the fastest mode that fits `memory_limit` (§6.3). The goal is a peak PSS
-    far below DIALS' total on the same cores: at most a quarter on all three datasets,
-    revised once packet 1 has measured DIALS' totals.
+    far below DIALS' total on the same cores: at most a quarter on all three datasets
+    (decided 2026-12-17).
   - *Independent of the sweep:* memory does not grow with the number of images or
     reflections. Integrating the first half of a sweep and the whole sweep peak within
     10 % of each other.
@@ -184,7 +189,7 @@ every kernel (CLAUDE.md).
 ## 5. Work packets
 
 Each packet commits its code, tests and verification notes, and records the command that
-reproduces the check. Packets 2–4 depend only on packet 1; 5–8 run in order; 9a–9c follow 8 in any order.
+reproduces the check. Packets 2–4 depend only on packet 1; 5–8 run in order; 9a–9c and 10 follow 8 in any order.
 
 | Packet | Deliverable | Completion check |
 |---|---|---|
@@ -201,6 +206,7 @@ reproduces the check. Packets 2–4 depend only on packet 1; 5–8 run in order;
 | **9a. Fused decode** | Block-streamed decode fused with mask bits, f32 widening and the shoebox copy, parallel within a frame, block skipping (§6.2). | Bit-identical to the staged path. Read time, DRAM traffic and peak PSS against the staged path on all three datasets. |
 | **9b. Memory modes** | Up-front memory estimate, modes B and C, automatic choice from `memory_limit` (§6.3). | Bit-identical output across modes and thread counts. The §4 memory bar, floor included, with speed and peak PSS per mode. |
 | **9c. Kernels** | SIMD kernels for the transform, fit, background and mask (§6.1), bit-identical to their staged references, with `quicken bench` entries. | §4 performance bar on all three datasets, with time above the decode lower bound per stage. Timings written up in `docs/validation.md`. |
+| **10. Multiple sweeps** | Acceptance on multi-sweep datasets of the hdrmx-15 set: 1VQR (ADSC SMV, 2 sweeps, small; staged decode path) and 36GK (Eiger HDF5, 2 sweeps, 8.3 M reflections). Download with `./bench download`. Multi-sweep support itself is built into packets 2–8. | The §4 bar on both, downstream statistics included. |
 
 ## 6. Performance
 
@@ -248,8 +254,8 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   of per pixel through the panel model. Prediction runs in parallel over image steps.
 - **Kernels.** Hot loops: the forward transform (`map_frames`, `beam_vector_map` with
   sub-pixel division), the ML profile fit over the 11³ grid, the GLM's IRLS loop, and the
-  mask. Each starts as a staged scalar reference, and its NEON, AVX2 and AVX-512 versions
-  are bit-identical to it (CLAUDE.md). Store pixels and profiles as f32 and accumulate in
+  mask. Each starts as a staged scalar reference, and its NEON and AVX2 versions are
+  bit-identical to it (CLAUDE.md). AVX-512 is pending a machine to test on. Store pixels and profiles as f32 and accumulate in
   f64, wherever §4 still holds.
 - **SIMD-friendly by construction** (below): data layouts and algorithm shapes are chosen
   so the hot loops vectorise, from packet 5 on, not retrofitted in packet 9.
@@ -264,7 +270,8 @@ The conventions are spotfinding's ([spotfinding §3.2](spotfinding.md#32-cpu-fir
 dispatched by `quicken_accel::multiversion!`, written so the compiler can vectorise them
 (no branches in inner loops, fixed-width lane chunks, slices re-sliced to the loop
 length), and hand-written intrinsics only where measured to be needed. Every kernel has
-a staged scalar reference that its NEON, AVX2 and AVX-512 versions match bit for bit.
+a staged scalar reference that its NEON and AVX2 versions match bit for bit (AVX-512:
+pending a test machine; the layouts below already suit its 16 lanes).
 For integration that means:
 
 - **Reductions have a fixed shape.** Rust neither reorders float sums nor fuses
@@ -402,15 +409,17 @@ Packet 0 makes this a cargo test before anything shared is touched. If the rotat
 needs a shared routine to change, for example a SIMD version of the GLM, the stills
 golden outputs must stay byte-identical, or the change is a separate, recorded decision.
 
-## 8. Decisions to confirm
+## 8. Decisions
 
-- **No split partials** (§4). Proposed: quicken integrates each reflection whole,
-  independent of `nproc`, and is compared with DIALS at `nproc=1`. The alternative,
-  DIALS' block layout, makes the output depend on the thread count.
+Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
+
+- **No split partials** (§4). quicken integrates each reflection whole,
+  independent of `nproc`, and is compared with DIALS at `nproc=1`. DIALS' block layout
+  would make the output depend on the thread count.
 - **Input from `dials.refine` only.** quicken's rotation indexing and refinement are
   deferred; `quicken integrate` must also accept `refined.refl` from a later quicken
   refiner without changes.
-- **Input shoeboxes optional** (§3). Proposed: use them for σ_b and σ_m when present,
+- **Input shoeboxes optional** (§3). Use them for σ_b and σ_m when present,
   as DIALS does. When they are absent, rebuild them from the images instead of failing
   as DIALS does, so a `quicken fs` run at its default `output.shoeboxes=False` can be
   integrated. What the rebuild needs:
@@ -428,10 +437,29 @@ golden outputs must stay byte-identical, or the change is a separate, recorded d
   Packet 4 checks that the sampled σ_b and σ_m stay within the §4 bar of DIALS' values
   from all spots, on all three datasets. It also checks the rebuilt shoeboxes against
   the saved ones where both exist. That path is then judged by §4 like the rest.
-- **One decode per frame** (§6). Proposed: the single streaming pass as the default
+- **One decode per frame** (§6). The single streaming pass as the default
   (mode A), with the two-pass and row-strip modes (B, C, §6.3) chosen automatically when
   memory is short. It is a departure from DIALS' two full passes, allowed by the §4 bar,
   and it depends on the locality check in packet 7a. If that check fails, mode B becomes
   the default.
-- **Fused decode** (§6.2). Proposed for Eiger NXmx; other formats keep the staged
+- **Fused decode** (§6.2), for Eiger NXmx; other formats keep the staged
   decode-then-copy path.
+
+Open:
+
+- **Scan-varying beam and goniometer.** DIALS uses scan-varying models only in its
+  predictor (`algorithms/spot_prediction/reflection_predictor.py`):
+  - It predicts with varying models when the crystal or the beam has one scan point per
+    image boundary (number of images + 1).
+  - The beam (`s0`) and the goniometer setting rotation (`S`) then vary alongside `A`,
+    through `for_varying_models(A, s0, S)`. Models without scan points are repeated as
+    static.
+  - The predictor has no path for a varying detector.
+  - Everything after prediction (bounding boxes, masks, the profile frame, σ_b and σ_m,
+    corrections) uses the static beam and goniometer.
+
+  So supporting them is small: dx2rs reads `s0_at_scan_points` and
+  `setting_rotation_at_scan_points`, and the packet 3 predictor takes `(A, s0, S)` per
+  image boundary, with the crystal-only case as a special case of the same code. The
+  fixture is `dials.refine` run with a scan-varying beam on 8BXT. The question is whether
+  to include it in the first cut.
