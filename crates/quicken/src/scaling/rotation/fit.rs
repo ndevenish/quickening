@@ -42,22 +42,68 @@ impl Parameters {
     }
 }
 
+// One shared table of single-direction contributions, 49.8 MB for
+// lmax=4 regardless of the number of sweeps or observations.
+const STEP: f64 = std::f64::consts::PI / 360.;
+fn harmonic_table() -> &'static [[f64; 24]] {
+    static TABLE: std::sync::OnceLock<Vec<[f64; 24]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..361 * 720)
+            .into_par_iter()
+            .map(|i| {
+                let (s, c) = (STEP * ((i / 720) as f64)).sin_cos();
+                let (y, x) = (STEP * ((i % 720) as f64)).sin_cos();
+                harmonics([[s * x, s * y, c]; 2]).map(|v| 0.5 * v)
+            })
+            .collect()
+    })
+}
+
 impl Sweep {
     fn basis(&self, i: usize) -> [f64; 24] {
         // scaler_factory aligns the laboratory x axis with z.
-        let mut dirs = self.directions(i).map(|[x, y, z]| [-z, y, x]);
-        // DIALS uses a half-degree table on large sweeps.
-        if self.z.len() > 100000 {
-            for v in &mut dirs {
-                let [x, y, z] = *v;
-                let step = std::f64::consts::PI / 360.;
-                let theta = (x.hypot(y).atan2(z) / step).floor() * step;
-                let phi = (y.atan2(x).rem_euclid(std::f64::consts::TAU) / step).floor() * step;
-                let (s, c) = theta.sin_cos();
-                *v = [s * phi.cos(), s * phi.sin(), c];
+        let dirs = self.directions(i).map(|[x, y, z]| [-z, y, x]);
+        if self.z.len() <= 100000 {
+            return harmonics(dirs);
+        }
+        let table = harmonic_table();
+        let [a, b] = dirs.map(|[x, y, z]| {
+            let theta = (x.hypot(y).atan2(z) / STEP) as usize;
+            let phi = (y.atan2(x).rem_euclid(std::f64::consts::TAU) / STEP) as usize;
+            &table[theta * 720 + phi % 720]
+        });
+        std::array::from_fn(|k| a[k] + b[k])
+    }
+}
+
+quicken_accel::multiversion! {
+    fn add_normal(normal:&mut [f64],jac:&[f64],weight:f64){
+        for (j,dest) in normal.chunks_exact_mut(jac.len()).enumerate(){
+            let w=weight*jac[j];
+            if w!=0.{
+                for (a,&b) in dest[..=j].iter_mut().zip(jac){*a+=w*b;}
             }
         }
-        harmonics(dirs)
+    }
+}
+
+#[test]
+fn normal_kernel_matches_scalar() {
+    for n in [1, 2, 3, 7, 24, 69, 70, 140] {
+        let jac: Vec<_> = (0..n)
+            .map(|i| if i % 3 == 0 { 0. } else { (i as f64).sin() })
+            .collect();
+        let mut a = vec![1.; n * n];
+        let mut b = a.clone();
+        for w in [0.125, 2.7, 0.0] {
+            add_normal(&mut a, &jac, w);
+            for j in 0..n {
+                for k in 0..=j {
+                    b[j * n + k] += w * jac[j] * jac[k];
+                }
+            }
+        }
+        assert_eq!(a, b);
     }
 }
 
@@ -164,14 +210,7 @@ impl Target<'_> {
                                 for &(j, v) in &derivatives[r.clone()] {
                                     jac[j] += h * v;
                                 }
-                                for (j, dest) in sys.normal.chunks_exact_mut(n).enumerate() {
-                                    let w = row.weight * jac[j];
-                                    if w != 0. {
-                                        for (a, &b) in dest[..=j].iter_mut().zip(&jac) {
-                                            *a += w * b;
-                                        }
-                                    }
-                                }
+                                add_normal(&mut sys.normal, &jac, row.weight);
                             }
                         }
                     }
