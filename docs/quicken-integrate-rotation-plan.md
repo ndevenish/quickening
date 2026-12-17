@@ -186,9 +186,9 @@ reproduces the check. Packets 2–4 depend only on packet 1; 5–9 run in order.
 | **2. Models** | Read and write the scan-varying crystal (`A_at_scan_points`) and `B_covariance` in `quicken-index`'s `Crystal`. Give dx2rs typed access to what the corrections need: detector sensor material, thickness and μ; beam polarisation fraction and normal. Read the `refined.refl` columns, shoeboxes included. | DIALS' `refined.expt` round-trips. The interpolated `A` at every image matches dxtbx's `get_A_at_scan_point` to 1e-12. |
 | **3. Prediction** | The scan-varying predictor: Reeke index generation, ray prediction with linear `A` interpolation, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture and on 9XYK. `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
 | **4. Profile model** | `filter_reference_pixels`, σ_b, and σ_m with the `extended` estimator. The simplex is a small 1D port of scitbx's `simplex_opt`. Then the input without shoeboxes (§8): sampled frame windows, and shoeboxes rebuilt with `fs`'s threshold. | σ_b and σ_m within 0.5 % on all three datasets, both from the input shoeboxes and from the rebuilt sample. Rebuilt shoeboxes identical to `dials.find_spots`' on the spots that have both. |
-| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. The memory budget and `memory_limit` are implemented here. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS meets the §4 memory bar on 9XYK, and is within 10 % between its first 900 images and all 1800. |
+| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Shoeboxes use §6.1's layout from the start (padded f32 and u8 planes, mask weights). Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. The memory budget and `memory_limit` are implemented here. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS meets the §4 memory bar on 9XYK, and is within 10 % between its first 900 images and all 1800. |
 | **6. Background, summation, centroids** | The robust Poisson GLM, `constant3d` (IRLS, Huber 1.345, at least 10 pixels), its fallbacks and flags: reuse the stills integrator's (`crates/integrate/src/shoebox.rs`) as it is. Summed intensity and variance, `xyzobs.px` centroids and variances, `num_pixels.*`. Pass 1 needs all of these on the reference spots. | `background.mean` within 1e-4 relative and `intensity.sum` within 0.01 σ on 99.9 % of reflections. Centroids within 0.01 px. |
-| **7a. Reference profiles** | The coordinate system and forward transform (`map_frames`, `beam_vector_map` with sub-pixel division), the regular grid in x, y and φ (5° steps), the weighted accumulation and normalisation, `threshold = 0.02`, the minimum spot count per profile, and the summary table. Write a staged scalar reference first; the transform is the hot loop. | Correlation with DIALS' profiles > 0.999 per grid point. Same profiles marked as created. |
+| **7a. Reference profiles** | The coordinate system and forward transform (`map_frames`, `beam_vector_map` with sub-pixel division), the regular grid in x, y and φ (5° steps), the weighted accumulation and normalisation, `threshold = 0.02`, the minimum spot count per profile, and the summary table. The staged scalar reference already has §6.1's shape: sparse clipping table, then dense products, with fixed-shape reductions. | Correlation with DIALS' profiles > 0.999 per grid point. Same profiles marked as created. |
 | **7b. Profile fitting** | Fit in reciprocal space with background: profile choice, the iterative Poisson ML fitter, `intensity.prf`, `profile.correlation`, `integrated_prf` and the failure flags. | §4 intensity bar for `prf` on the fixture and on 8BXT and 9XYK. |
 | **8. Corrections and output** | `lp`, `qe`, partiality, the final flags, dropping unintegrated reflections, `integrated.refl` with the §3 columns, and `integrated.expt` with the `gaussian_rs` profile. Log the summary tables DIALS prints (profile model, per-resolution `I/σ`). | `dials.symmetry` → `dials.scale` → `dials.merge` run on the output. hdrbench gives the §4 verdicts on all three datasets. |
 | **9. Performance** | The single streaming pass and the rest of §6, then SIMD kernels for the transform, fit, background and mask, bit-identical to their staged references, with `quicken bench` entries. | §4 performance bar on all three datasets. Time above the decode lower bound reported per stage. Timings written up in `docs/validation.md`. |
@@ -242,10 +242,74 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   mask. Each starts as a staged scalar reference, and its NEON, AVX2 and AVX-512 versions
   are bit-identical to it (CLAUDE.md). Store pixels and profiles as f32 and accumulate in
   f64, wherever §4 still holds.
+- **SIMD-friendly by construction** (below): data layouts and algorithm shapes are chosen
+  so the hot loops vectorise, from packet 5 on, not retrofitted in packet 9.
 - **GPU later.** The transform and fit are the candidates for M8's backend trait. The
   CPU paths come first.
 - **Measurement.** A per-stage timing table like DIALS' (read, extract, process, by pass),
   `quicken bench` entries for each kernel, and hdrbench's per-step CPU, RSS and counters.
+
+### 6.1 SIMD-friendly design
+
+The conventions are spotfinding's ([spotfinding §3.2](spotfinding.md#32-cpu-first-and-always-available)): kernels
+dispatched by `quicken_accel::multiversion!`, written so the compiler can vectorise them
+(no branches in inner loops, fixed-width lane chunks, slices re-sliced to the loop
+length), and hand-written intrinsics only where measured to be needed. Every kernel has
+a staged scalar reference that its NEON, AVX2 and AVX-512 versions match bit for bit.
+For integration that means:
+
+- **Reductions have a fixed shape.** Rust neither reorders float sums nor fuses
+  multiply-adds unless told to, so a plain `sum += …` loop never vectorises. Every
+  reduction in a hot loop (background sums, intensity and variance, profile
+  normalisation, the fit's sums) is written in the scalar reference with 16 interleaved
+  accumulators combined in a fixed tree. NEON (4 × f32 per register), AVX2 (8) and
+  AVX-512 (16) all reproduce that order, which keeps them bit-identical. Fused
+  multiply-adds appear only where the reference writes `mul_add`. This order is not
+  DIALS', which §4 allows.
+- **Structure of arrays, padded.** A shoebox is separate planes: counts as f32 (exact
+  for counts below 2²⁴; larger ones are overloads and masked), background as f32, mask as
+  u8. Rows are padded to a multiple of 16 elements and arenas are 64-byte aligned, so
+  every row loop runs whole lanes with a zero-weight tail and no remainder loop.
+  Per-reflection scalars (bbox, φ, zeta, σ, results) are columns, not structs.
+- **Masks are weights, not branches.** Mask codes are tested with byte-wise bit
+  operations into 0/1 f32 weight planes once per shoebox. Sums such as "valid
+  foreground" become weighted sums, with no branch per pixel.
+- **The transform is split into an irregular part and a dense part.** In DIALS'
+  `TransformForward`, each pixel's quad is clipped against the 2D grid cells (in the
+  local profile frame), and each overlap fraction is pushed through a dense
+  frame-to-grid-φ matrix `zfraction`. quicken does this in two stages:
+  1. Once per reflection, whatever its number of frames: the clipping produces a sparse
+     pixel → cell table, about 4 cells per pixel, as flat arrays of fixed fan-out padded
+     with zero fractions. The clipping is branchy; a branchless fixed-vertex clip over
+     lanes of pixels is an option to measure in packet 9.
+  2. The dense part: `Y[k, cell] = Σ_pix F[pix, cell] · data[k, pix]` for each frame
+     `k`, then `profile[kk, cell] = Σ_k zfraction[k, kk] · Y[k, cell]`. These are small
+     matrix products over the 121 cells of a grid plane, contiguous in the cell index.
+     Data and background go through together, as DIALS' two-input `call` does.
+  The summation order changes from DIALS' per-pixel scatter, which §4 allows. Packet 7a
+  writes the scalar reference in this shape from the start.
+- **The fit and the background loop over contiguous arrays.** The ML profile fit
+  iterates weighted reductions over the 11³ = 1,331 grid points (padded to 1,344), so
+  the lanes are grid points. The robust GLM for `constant3d` iterates weighted reductions
+  over a shoebox's background pixels, so the lanes are pixels. Reflections stop
+  iterating at different counts, so the loop runs per reflection, with the lanes inside
+  it. Many reflections at once, with masked lanes, is a packet-9 option. The stills
+  integrator's GLM stays as it is (§7); a SIMD version is a new kernel beside it.
+- **Transcendental functions.** `erf` (frame fractions, partiality), `exp` and `sqrt`
+  appear per reflection or per grid point, not per pixel. Where they sit in a vector
+  loop, the scalar reference uses the same polynomial approximation as the SIMD
+  version, so they stay bit-identical. Its accuracy is tested against libm.
+- **Pixel copy and masks follow raster order.** Open reflections are kept sorted by
+  their first row. Each decoded frame is walked row by row, copying contiguous row
+  segments into shoebox planes with widening u16/u32 → f32 conversion (one vector
+  conversion per segment). The foreground ellipsoid test and the per-pixel beam vectors
+  are computed along rows from the flat-panel affine form: one start value and one step
+  per row, so the lanes are adjacent pixels.
+- **Prediction runs on lanes of reflections.** The Reeke generator lists the hkl for an
+  image step as arrays. Ray prediction (the φ solution, s1, the panel intersection) then
+  runs over them as structure-of-arrays lanes.
+- **Same layout for the GPU.** Padded planes, the sparse-then-dense transform and the
+  per-grid-point fit are also the shapes a later GPU backend (M8) needs.
 
 ## 7. The stills path stays unchanged
 
