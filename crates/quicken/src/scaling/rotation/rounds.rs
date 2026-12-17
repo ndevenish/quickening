@@ -107,7 +107,7 @@ pub fn combine(data: &mut Prepared, sweeps: &[Sweep], groups: &Groups, l: &Layou
         if s.profile.is_empty() {
             continue;
         }
-        for (i, o) in d.observations.iter().enumerate().filter(|(_, o)| both(o)) {
+        for (i, _) in d.observations.iter().enumerate().filter(|(_, o)| both(o)) {
             count += 1;
             sum += s.sum[i];
             max = max.max(s.sum[i]);

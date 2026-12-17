@@ -44,7 +44,7 @@ enum Command {
     /// with .json result files as input, compare them.
     #[command(name = "bench")]
     Bench(CommonArgs),
-    /// Scale the intensities of stills (as dials.ssx_scale).
+    /// Scale stills or symmetrized rotation sweeps.
     #[command(name = "scale")]
     Scale(CommonArgs),
     /// Merge scaled intensities (as dials.merge).

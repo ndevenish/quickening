@@ -44,7 +44,8 @@ impl Parameters {
 
 impl Sweep {
     fn basis(&self, i: usize) -> [f64; 24] {
-        let mut dirs = self.directions(i);
+        // scaler_factory aligns the laboratory x axis with z.
+        let mut dirs = self.directions(i).map(|[x, y, z]| [-z, y, x]);
         // DIALS uses a half-degree table on large sweeps.
         if self.z.len() > 100000 {
             for v in &mut dirs {
@@ -60,10 +61,10 @@ impl Sweep {
     }
 }
 
-fn range(s: &Sweep, data: &crate::scaling::Dataset, fit: bool) -> [f64; 2] {
+fn range(s: &Sweep, data: &crate::scaling::Dataset) -> [f64; 2] {
     s.z.iter()
         .zip(&data.observations)
-        .filter(|(_, o)| if fit { o.fit() } else { o.suitable() })
+        .filter(|(_, o)| o.suitable())
         .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], (&z, _)| {
             [lo.min(z), hi.max(z)]
         })
@@ -199,8 +200,15 @@ impl Target<'_> {
 
     fn lm(&self, x: &mut [f64], fixed: &[usize], steps: usize) -> Result<Vec<f64>, String> {
         let n = x.len();
-        let mut damping = 1e-3;
         let mut sys = self.system(x, true);
+        // lstbx adds a scalar multiple of the identity. Retain this damping
+        // when inverting the last normal matrix for parameter ESDs.
+        let mut damping = 1e-3
+            * (0..n)
+                .filter(|i| !fixed.contains(i))
+                .map(|i| sys.normal[i * n + i])
+                .fold(0., f64::max);
+        let mut nu = 2.;
         for _ in 0..steps {
             let mut accepted = false;
             for _ in 0..16 {
@@ -213,17 +221,28 @@ impl Target<'_> {
                     delta[i] = 0.;
                 }
                 solve(&l, &mut delta);
-                let trial: Vec<_> = x.iter().zip(delta).map(|(v, d)| v + d).collect();
+                let trial: Vec<_> = x.iter().zip(&delta).map(|(v, d)| v + d).collect();
                 let f = self.system(&trial, false).f;
                 if f < sys.f {
                     let change = 1. - (f / sys.f).sqrt();
                     x.copy_from_slice(&trial);
-                    damping /= 3.;
+                    let predicted: f64 = delta
+                        .iter()
+                        .zip(&sys.grad)
+                        .map(|(h, g)| h * (damping * h - 0.5 * g))
+                        .sum();
+                    let rho = (sys.f - f) / predicted;
+                    damping *= (1. - (2. * rho - 1.).powi(3)).max(1. / 3.);
+                    nu = 2.;
                     sys = self.system(x, true);
                     accepted = change > refinery::RMSD_TOLERANCE;
                     break;
                 }
-                damping *= 10.;
+                if nu >= 8192. {
+                    break;
+                }
+                damping *= nu;
+                nu *= 2.;
             }
             if !accepted {
                 break;
@@ -232,9 +251,13 @@ impl Target<'_> {
         if fixed.is_empty() {
             return Ok(vec![]);
         }
-        let l = factor(&sys.normal, n, fixed, 0.).ok_or("singular joint scaling normal matrix")?;
+        let l =
+            factor(&sys.normal, n, fixed, damping).ok_or("singular joint scaling normal matrix")?;
         let mut cov = vec![0.; n * n];
-        let reduced = sys.f / (self.rows.len() + fixed.len()).saturating_sub(n).max(1) as f64;
+        let reduced = sys.f
+            / (self.rows.len() + fixed.len() + self.restraints.iter().filter(|&&r| r > 0.).count())
+                .saturating_sub(n)
+                .max(1) as f64;
         for (i, col) in cov.chunks_exact_mut(n).enumerate() {
             if !fixed.contains(&i) {
                 col[i] = reduced;
@@ -269,7 +292,7 @@ fn factor(a: &[f64], n: usize, fixed: &[usize], lambda: f64) -> Option<Vec<f64>>
             }
             let mut v = a[i * n + j];
             if i == j {
-                v += lambda * v.max(1.);
+                v += lambda;
             }
             for k in 0..j {
                 v -= l[i * n + k] * l[j * n + k];
@@ -314,7 +337,7 @@ pub fn refine(
     let ranges: Vec<_> = sweeps
         .iter()
         .zip(&data.datasets)
-        .map(|(s, d)| range(s, d, true))
+        .map(|(s, d)| range(s, d))
         .collect();
     if ranges.iter().any(|r| !r[0].is_finite()) {
         return Err("sweep has no reflections for refinement".into());
@@ -376,7 +399,7 @@ pub fn expand(p: &Parameters, data: &mut Prepared, sweeps: &[Sweep]) -> Vec<f64>
     let n = p.x.len();
     let mut variances = vec![];
     for (j, (s, d)) in sweeps.iter().zip(&mut data.datasets).enumerate() {
-        let bounds = range(s, d, false);
+        let bounds = range(s, d);
         let offset = p.offsets[j];
         let size = s.model.counts().iter().sum::<usize>();
         let cov = !p.covariance.is_empty();

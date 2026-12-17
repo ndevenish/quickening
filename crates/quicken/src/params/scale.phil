@@ -5,11 +5,12 @@
 # additional_stats = True; scaling_options.nproc = Auto, 8 for joint scaling and 1
 # against a reference, as xia2 runs them).
 #
-# Only stills with a KB model are implemented. Datasets, datasets selected other
-# than the still default settings reject any options quicken does not implement.
-model = *KB array dose_decay physical
+model = *automatic KB array dose_decay physical
   .type = choice
-  .help = "The scaling model. quicken implements KB only."
+  .help = "Automatic KB for stills and short sweeps, physical for longer sweeps."
+d_min = None
+  .type = float
+  .help = "Set to auto to estimate the rotation resolution limit from CC half."
 
 KB {
   decay_correction = True
