@@ -17,8 +17,8 @@ quicken integrate refined.expt refined.refl [nproc=N] [PHIL]
 ```
 
 - **Input:** `dials.refine`'s `refined.expt` and `refined.refl`, by default with a
-  scan-varying crystal (`A_at_scan_points`). The reflections carry the strong spots' shoeboxes, which
-  the profile model needs.
+  scan-varying crystal (`A_at_scan_points`). Require the strong spots' `shoebox` column.
+  If missing, stop before prediction and explain how to regenerate the input (§3).
 - **Output:** `integrated.expt` and `integrated.refl` that `dials.symmetry`,
   `dials.scale`, `dials.export` and `dials.merge` accept, with DIALS' columns and flags.
 - **Algorithms:** DIALS' defaults only: the `3d` integrator, `gaussian_rs` profile with
@@ -70,10 +70,9 @@ Sources are relative to `dials/src/dials/` in `../dist/modules/dials`.
 1. **Reference spots** (`command_line/integrate.py` `process_reference`,
    `filter_reference_pixels`). Keep the indexed strong spots with shoeboxes, and drop
    the pixels that belong to neighbouring spots.
-2. **Predict** (`from_predictions_multi`, `algorithms/spot_prediction/`
-   `ScanVaryingReflectionPredictor`, `reeke_index_generator.h`,
-   `scan_varying_helpers.h`). On each image step, `A` is interpolated linearly between
-   scan points, and the Reeke generator lists the candidate hkl. The ray predictor
+2. **Predict** (`from_predictions_multi`, `algorithms/spot_prediction/reflection_predictor.py`).
+   Dispatch to the static or varying predictor (§8). For varying models, the Reeke
+   generator lists candidate hkl at each image step and the ray predictor
    solves for φ. `d_min` comes from the detector corners, with `margin = 1` and
    `padding = 1.0`. Then `match_with_reference` pairs the predictions with the
    reference spots.
@@ -122,13 +121,11 @@ the images. Without the column:
 - with no input reflections, σ_b and σ_m must come from
   `profile.gaussian_rs.parameters.{sigma_b, sigma_m}` or from a profile in the `.expt`,
   or DIALS raises;
-- with input reflections but no shoeboxes (the normal pipeline case), DIALS fails even
-  when σ_b and σ_m are given: `process_reference` reads `reference["shoebox"]`
-  unconditionally. This is read from the source and not tested.
+- with input reflections but no shoeboxes, the CLI explicitly rejects the input
+  before integration (`command_line/integrate.py`).
 
-`quicken fs` defaults to `output.shoeboxes=False` (PLAN decision 28). A pipeline that
-starts with `quicken fs` needs `output.shoeboxes=True`, or a `quicken integrate` that
-measures the strong spots from the images itself (§6).
+For pipelines starting with `quicken fs`, set `output.shoeboxes=True` (default False,
+PLAN decision 28) and preserve the column through indexing and refinement.
 
 **Every image is read twice.** Passes 1 and 2 run the same task loop
 (`integration/processor.py` `Task.__call__`). It calls `imageset.get_corrected_data(i)`
@@ -150,16 +147,23 @@ models, but not necessarily its arithmetic order, random draws or job layout. Th
 
 - **Models:** σ_b and σ_m within 0.5 % of DIALS. The reference profiles correlate with
   DIALS' above 0.999 at each grid point.
-- **Reflection set:** predictions match by (hkl, entering, nearest φ). At least 99.9 %
-  of DIALS' integrated reflections are integrated by quicken too, and the reverse.
-  Every flag that differs is listed by name.
-- **Intensities:** for both summation and profile fitting, the median |ΔI|/σ_DIALS
-  ≤ 0.05, and at least 99.5 % of reflections within 1 σ. That is the "minor" verdict
-  of hdrbench's `.refl` comparison.
-- **Downstream (the deciding check):** `./bench test --replace 'integrate=quicken
-  integrate …' --to merge` on each dataset. Space group, CC½, ⟨I/σ⟩, completeness,
-  Rpim and resolution all agree with the baseline within the run-to-run noise. Record
-  that noise by repeating the DIALS baseline with a different `nproc`.
+- **Reflection set:** match one-to-one within (experiment identifier, hkl, entering)
+  by nearest unwrapped φ. Fix a maximum angular separation per fixture in packet 1.
+  Report unmatched and ambiguous rows on both sides. Require ≥99.9 % recovery in
+  each direction for integrated rows overall and separately for `integrated_sum`
+  and `integrated_prf`. List differences by flag and experiment.
+- **Intensities:** on each method's matched successful rows, require median
+  |ΔI|/σ_DIALS ≤ 0.05 and ≥99.5 % within 1 σ. Compare both variances, `lp`, `qe`,
+  partiality and zeta. Report signed normalised residuals, variance ratios and
+  outliers overall and by resolution and DIALS intensity. Flag nonfinite values
+  and nonpositive variances on successful rows.
+- **Downstream (deciding check):** run `./bench test --replace 'integrate=quicken
+  integrate …' --to merge` per dataset. Require the same space group and compare
+  merged intensities on common indices, CC½, ⟨I/σ⟩, completeness, Rpim and resolution.
+  Repeat DIALS at fixed `nproc=1` to measure reproducibility. Report the change from
+  1 to 24 workers separately, including split partials. Before testing quicken, record
+  numerical tolerances for these metrics and the column and residual checks above,
+  with bin edges, minimum sample sizes and the rationale for each tolerance.
 - **Performance** (decided 2026-12-17): as fast as possible, and at least 3–4× faster
   than `dials.integrate` in wall time on the same cores. Reported at 1 thread and all
   threads, on this 72-core aarch64 host (NEON) and on an x86-64 AVX2 host. AVX-512 kernels
@@ -168,20 +172,21 @@ models, but not necessarily its arithmetic order, random draws or job layout. Th
   - *Default:* the fastest mode that fits `memory_limit` (§6.3). The goal is a peak PSS
     far below DIALS' total on the same cores: at most a quarter on all three datasets
     (decided 2026-12-17).
-  - *Independent of the sweep:* memory does not grow with the number of images or
-    reflections. Integrating the first half of a sweep and the whole sweep peak within
-    10 % of each other.
-  - *Scales down at run time:* `memory_limit` (default: a fraction of the RAM or of the
-    cgroup limit, whichever is smaller) is met by choosing a cheaper mode, never by
-    failing. Target floor: 9XYK and 9S04 complete within 2 GB on all threads, at
-    reduced speed. Packet 5 confirms the floor from the measured open-reflection memory.
-  - *Same output:* every mode and thread count gives bit-identical output.
+  - *Bounded working memory:* bound the live integration window and queues independently
+    of sweep length. Report input and model storage separately and include them in
+    total peak PSS. Target ≤10 % difference in peak PSS between half and full sweeps.
+  - *Runtime limit:* default to a fraction of the smaller of host RAM and the cgroup
+    limit. Select the fastest feasible mode (§6.3). Target 9XYK and 9S04 within 2 GB
+    on all threads. Report the minimum feasible estimate if no mode fits.
+  - *Same output:* require identical row order, identifiers, flags and bit patterns
+    of decoded column and profile values across modes and thread counts. Exclude
+    timestamps and physical file layout from this rotation check.
   - Peak PSS and the chosen mode are reported per stage.
 
 Comparisons use the DIALS run at `nproc=1`, which has no split partials (§3 step 5).
 quicken does not split reflections at thread boundaries: its output must not depend on
-`nproc`, as already holds for `quicken scale`. With no splits, `partial_id` is the
-reflection's own index.
+`nproc`, as already holds for `quicken scale`. Assign `partial_id` from the global
+zero-based prediction ordinal before filtering (§6). Dropped rows leave gaps.
 
 quicken's own SIMD and staged scalar references stay bit-identical to each other, as for
 every kernel (CLAUDE.md).
@@ -189,24 +194,28 @@ every kernel (CLAUDE.md).
 ## 5. Work packets
 
 Each packet commits its code, tests and verification notes, and records the command that
-reproduces the check. Packets 2–4 depend only on packet 1; 5–8 run in order; 9a–9c and 10 follow 8 in any order.
+reproduces the check. Packet 0 precedes shared changes. After 1, run 1b and 2
+independently. Packet 3 needs 2 and packet 4 needs matched references from 3.
+Packet 5 needs 1b and 4. Run 5 through 8 in order, then 9a–9c in any order.
+Packet 10 checks the combined result.
 
 | Packet | Deliverable | Completion check |
 |---|---|---|
 | **0. Stills guard** | Before any shared code changes: golden outputs of `quicken index` and `quicken integrate` on stills fixtures (an albion subset and CuNiR), checked by a cargo test (§7). | The test passes on `main` as it is, and fails when a stills output column is perturbed. |
-| **1. Baselines and fixtures** | Run DIALS refine → integrate at `nproc=1` and `nproc=24` on 8BXT and 9XYK, then 9S04. Also run `dials.refine beam.force_static=False goniometer.fix=None goniometer.force_static=False` on 8BXT, then integrate: the fixture with a scan-varying beam and goniometer (check both scan-point fields are written). Write a `dials.python` capture script for the checkpoints of §3: predictions, σ_b and σ_m, bounding boxes, masks and shoeboxes for a sample of reflections, background, sums, reference profiles, profile-fitted intensities. Cut a small fixture (about 50 images of 9XYK) small enough for `cargo test`. Record the run-to-run noise of the downstream statistics. Measure the lower bound (§6): quicken decoding each sweep once, at 1 and all threads. Agree the CLI. | Captures and commands committed outside `target/`, bulk data outside Git. Fixture captured twice gives the same checkpoints. |
+| **1. Baselines and fixtures** | Run DIALS refine → integrate at `nproc=1` and `nproc=24` on 8BXT and 9XYK, then 9S04. Also run `dials.refine beam.force_static=False goniometer.fix=None goniometer.force_static=False` on 8BXT, then integrate: the fixture with a scan-varying beam and goniometer (check both scan-point fields are written). Write a `dials.python` capture script for the checkpoints of §3: predictions, σ_b and σ_m, bounding boxes, masks and shoeboxes for a sample of reflections, background, sums, reference profiles, profile-fitted intensities. Cut a small fixture (about 50 images of 9XYK) small enough for `cargo test`. Capture failures, variances, corrections and sampler assignments. Include static sweeps of 50, 51 and more images. Record both baseline comparisons and freeze §4 tolerances. Measure the decode reference (§6): quicken decoding each sweep once, at 1 and all threads. Agree the CLI. | Captures and commands committed outside `target/`, bulk data outside Git. Fixture captured twice gives the same checkpoints. |
+| **1b. Streaming feasibility** | Replay captured boxes and sampler assignments without decoding. Establish profile readiness and peak live bytes (§6), including sparse profiles and sweep ends. Microbenchmark the transform and fit on representative captured shoeboxes and record stage budgets. | Reproduce full-sweep profile assignments, show no late contributions after finalisation and report the measured window, memory and projected cost per dataset. Resolve any unbounded dependency before packet 5. |
 | **2. Models** | Read and write the scan-varying crystal (`A_at_scan_points`) and `B_covariance` in `quicken-index`'s `Crystal`, and the scan-varying beam (`s0_at_scan_points`) and goniometer (`setting_rotation_at_scan_points`) in dx2rs. Give dx2rs typed access to what the corrections need: detector sensor material, thickness and μ; beam polarisation fraction and normal. Read the `refined.refl` columns, shoeboxes included. | DIALS' `refined.expt` round-trips, the scan-varying beam and goniometer fixture included. The values at every scan point match dxtbx's `get_A_at_scan_point`, `get_s0_at_scan_point` and `get_setting_rotation_at_scan_point` to 1e-12. |
-| **3. Prediction** | The scan-varying predictor, DIALS' `for_varying_models(A, s0, S)`: `A`, `s0` and `S` given per image boundary (a static model repeated), Reeke index generation, ray prediction with linear interpolation within each image, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture, on 9XYK and on the scan-varying beam and goniometer fixture, and with a static crystal (`force_static`). `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
-| **4. Profile model** | `filter_reference_pixels`, σ_b, and σ_m with the `extended` estimator. The simplex is a small 1D port of scitbx's `simplex_opt`. Then the input without shoeboxes (§8): sampled frame windows, and shoeboxes rebuilt with `fs`'s threshold. | σ_b and σ_m within 0.5 % on all three datasets, both from the input shoeboxes and from the rebuilt sample. Rebuilt shoeboxes identical to `dials.find_spots`' on the spots that have both. |
-| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Shoeboxes use §6.1's layout from the start (padded f32 and u8 planes, mask weights). Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. The memory accounting (the up-front estimate from the bounding boxes) is implemented here; the modes that use it come in packet 9b. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS on 9XYK is within 10 % between its first 900 images and all 1800, and within 10 % of the up-front estimate. |
+| **3. Prediction** | Implement §8 dispatch or demonstrate equivalence for each branch. For varying models use `A`, `s0` and `S` given per image boundary (a static model repeated), Reeke index generation, ray prediction with linear interpolation within each image, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture, on 9XYK and on the scan-varying beam and goniometer fixture, and on static fixtures of 50 and 51 images plus a full static sweep. `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
+| **4. Profile model** | Filter neighbouring pixels, estimate σ_b from pixel spread and compute σ_m with the extended estimator and a 1D port of scitbx's `simplex_opt`. | Both estimates within 0.5 % on all three datasets. Test the missing-shoebox diagnostic. |
+| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Shoeboxes use §6.1's layout from the start (padded f32 and u8 planes, mask weights). Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. Implement the up-front box memory estimate and build mode A's bounded queues and lifetime tracking. Benchmark A at each packet from here through 8. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS on 9XYK is within 10 % between its first 900 images and all 1800, and within 10 % of the up-front estimate. |
 | **6. Background, summation, centroids** | The robust Poisson GLM, `constant3d` (IRLS, Huber 1.345, at least 10 pixels), its fallbacks and flags: reuse the stills integrator's (`crates/integrate/src/shoebox.rs`) as it is. Summed intensity and variance, `xyzobs.px` centroids and variances, `num_pixels.*`. Pass 1 needs all of these on the reference spots. | `background.mean` within 1e-4 relative and `intensity.sum` within 0.01 σ on 99.9 % of reflections. Centroids within 0.01 px. |
-| **7a. Reference profiles** | The coordinate system and forward transform (`map_frames`, `beam_vector_map` with sub-pixel division), the regular grid in x, y and φ (5° steps), the weighted accumulation and normalisation, `threshold = 0.02`, the minimum spot count per profile, and the summary table. The staged scalar reference already has §6.1's shape: sparse clipping table, then dense products, with fixed-shape reductions. | Correlation with DIALS' profiles > 0.999 per grid point. Same profiles marked as created. |
-| **7b. Profile fitting** | Fit in reciprocal space with background: profile choice, the iterative Poisson ML fitter, `intensity.prf`, `profile.correlation`, `integrated_prf` and the failure flags. | §4 intensity bar for `prf` on the fixture and on 8BXT and 9XYK. |
-| **8. Corrections and output** | `lp`, `qe`, partiality, the final flags, dropping unintegrated reflections, `integrated.refl` with the §3 columns, and `integrated.expt` with the `gaussian_rs` profile. Log the summary tables DIALS prints (profile model, per-resolution `I/σ`). | `dials.symmetry` → `dials.scale` → `dials.merge` run on the output. hdrbench gives the §4 verdicts on all three datasets. |
+| **7a. Reference profiles** | The coordinate system and forward transform (`map_frames`, `beam_vector_map` with sub-pixel division), the regular grid in x, y and φ (5° steps), the weighted accumulation and normalisation, `threshold = 0.02`, the minimum spot count per profile, and the summary table. Finalise individual profiles using 1b's readiness rule and deterministic accumulation (§6). The staged scalar reference already has §6.1's shape: sparse clipping table, then dense products, with fixed-shape reductions. | Correlation with DIALS' profiles > 0.999 per grid point. Same profiles marked as created. |
+| **7b. Profile fitting** | Fit in reciprocal space with background: profile choice, the iterative Poisson ML fitter, `intensity.prf`, `profile.correlation`, `integrated_prf` and the failure flags. Schedule fits as profiles become ready in A. Exercise B with the same kernels and a pass barrier. | §4 intensity bar for `prf` on the fixture and on 8BXT and 9XYK. Identical profiles and fits for A and B across thread counts. |
+| **8. Corrections and output** | `lp`, `qe`, partiality, the final flags, dropping unintegrated reflections, `integrated.refl` with the §3 columns, and `integrated.expt` with the `gaussian_rs` profile. Implement bounded ordered output (§6). Check identifiers, ordering and filtering across sweeps on 1VQR and 36GK (§5 packet 10). Log the summary tables DIALS prints (profile model, per-resolution `I/σ`). | `dials.symmetry` → `dials.scale` → `dials.merge` run on the output. hdrbench gives the §4 scientific verdicts on all three datasets. Both multi-sweep outputs pass scientific and downstream checks before optimisation. |
 | **9a. Fused decode** | Block-streamed decode fused with mask bits, f32 widening and the shoebox copy, parallel within a frame, block skipping (§6.2). | Bit-identical to the staged path. Read time, DRAM traffic and peak PSS against the staged path on all three datasets. |
-| **9b. Memory modes** | Up-front memory estimate, modes B and C, automatic choice from `memory_limit` (§6.3). | Bit-identical output across modes and thread counts. The §4 memory bar, floor included, with speed and peak PSS per mode. |
-| **9c. Kernels** | SIMD kernels for the transform, fit, background and mask (§6.1), bit-identical to their staged references, with `quicken bench` entries. | §4 performance bar on all three datasets, with time above the decode lower bound per stage. Timings written up in `docs/validation.md`. |
-| **10. Multiple sweeps** | Acceptance on multi-sweep datasets of the hdrmx-15 set: 1VQR (ADSC SMV, 2 sweeps, small; staged decode path) and 36GK (Eiger HDF5, 2 sweeps, 8.3 M reflections). Download with `./bench download`. Multi-sweep support itself is built into packets 2–8. | The §4 bar on both, downstream statistics included. |
+| **9b. Memory modes** | Validate the estimate, add strip scheduling C, automatic choice from `memory_limit` (§6.3). | Bit-identical output across modes and thread counts. The §4 memory bar, floor included, with speed and peak PSS per mode. |
+| **9c. Kernels** | SIMD kernels for the transform, fit, background and mask (§6.1), bit-identical to their staged references, with `quicken bench` entries. | Report stage timings against budgets and the decode reference on all three datasets. Timings written up in `docs/validation.md`. |
+| **10. Combined acceptance** | Repeat §4 checks with all optimisations enabled on the three single sweeps and multi-sweep datasets of the hdrmx-15 set: 1VQR (ADSC SMV, 2 sweeps, small; staged decode path) and 36GK (Eiger HDF5, 2 sweeps, 8.3 M reflections). Download with `./bench download` before packet 8. Multi-sweep support itself is built into packets 2–8. | The §4 bar on all five, downstream statistics included. |
 
 ## 6. Performance
 
@@ -214,26 +223,33 @@ DIALS spends its time in three places: decoding every frame twice, re-reading th
 overlaps between blocks, and the per-reflection transform and fit (§2). The design goal:
 decode each frame once, and spend the rest on the per-reflection arithmetic, in kernels.
 
-- **Lower bound first.** Packet 1 measures quicken decoding each sweep once, at 1 thread
-  and at all threads. Every later timing is reported as time above that bound, per stage.
-  This follows merge packet 10: bounds first, then optimisation.
-- **One decode per frame, in a single streaming pass.** The profile model comes first:
-  from the input shoeboxes when present, or else from shoeboxes rebuilt in a few sampled
-  frame windows (§8), about 14 % of a decode pass. Then one pass in frame order. Decoded frames fill the open
-  shoeboxes, and a reflection is processed as soon as the pass is beyond its last frame.
-  Reference profiles are local in φ (a 5° `scan_step` grid), so a reflection only needs
-  the profiles of nearby grid points. Those are final once the pass has gone past their
-  reference spots. A reflection can be fitted when the profiles around it are final, so
-  only about two scan steps of reflections are held at a time, not the whole sweep. That
-  is about 90k reflections on 9XYK, rather than 3.3 M. Packet 7a must check how DIALS
-  weights neighbouring grid points when it builds and selects profiles; this design
-  depends on that locality.
+- **Timing budgets.** At 24 workers the §2 baselines give 3× and 4× wall-time
+  budgets of 41.3 and 31.0 s for 8BXT, and 70.0 and 52.5 s for 9XYK. Derive the
+  other budgets from matched host and thread counts. Measure a full decode for
+  context. Fusing and skipping blocks can beat that time. Track end-to-end wall
+  time, overlapping stages and throughput from the first mode A prototype.
+- **Single-pass scheduling (A).** Estimate σ_b and σ_m from input shoeboxes. Decode
+  each image once, fill open boxes and process each complete box immediately.
+  Packet 1b traces `nearest_n` for profile contributions and `nearest` for fitting.
+  For each grid point, find the last possible contributing box end, including
+  lookahead for predictions still to come. Finalise only once all contributions
+  have been accepted or rejected and any sparse-profile dependencies are resolved.
+  Fit each waiting reflection as soon as its selected profile is final. Release
+  profiles after their last consumer. Check the estimate of two 5° steps (~90k
+  reflections on 9XYK) against replay, including long boxes and scan boundaries.
+  If locality fails, quantify the dependency and revisit A in packet 1b.
+- **Determinism.** Order predictions by input experiment, image step and a stable
+  within-step order (hkl, entering, φ, deterministic generation order for ties).
+  Assign ordinals before parallel scheduling. Reduce contributions to each profile
+  in ordinal order using fixed logical batches. Bound outstanding batches and
+  apply backpressure while allowing the earliest pending work to finish. Stress
+  with shuffled worker completion, rejected contributions and delayed long boxes.
 - **No block overlaps.** Threads share frames and work, not frame blocks: frames are
   decoded in parallel, fused into the pixel copy (§6.2), and finished reflections go to a
   work-stealing pool. No frame is read twice, and no reflection is split (§4).
   Reflection cost varies a lot with box size (σ_m is 0.05° on 8BXT, 0.40° on 9XYK), so
   per-reflection work stealing balances better than per-block jobs.
-- **Memory.** Everything that scales with the sweep is streamed, and what remains is
+- **Memory.** The integration working set is
   bounded:
   - *Frames:* never materialised in the fused path (§6.2). Only compressed chunks wait
     in a bounded queue (a few MB each), and each thread has a block-sized scratch
@@ -244,14 +260,18 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   - *Shoeboxes:* in pooled arenas (structure of arrays, no allocation per reflection),
     held only for the open reflections and the profile window, and freed as each
     reflection finishes.
-  - *Output:* finished rows stream to `integrated.refl` through `refl::TableWriter`,
-    with the columns DIALS writes and no shoeboxes.
-  - *Reference profiles:* small (9 detector regions × 72 scan steps × 11³ × 8 B, about
-    7 MB on 9XYK).
-  Peak memory is then set by the window and the thread count, not by the sweep.
-- **Geometry.** The panels are flat, so a pixel's lab position and beam vector are
-  linear in (x, y). The mask, σ_b and the transform compute them incrementally instead
-  of per pixel through the panel model. Prediction runs in parallel over image steps.
+  - *Output:* emit surviving rows in ordinal order. The existing `refl::TableWriter`
+    needs the final count at creation. Spool bounded sorted runs to disk, count
+    survivors, then merge with bounded fan-in into the writer. Include strip runs
+    and experiment offsets. Benchmark temporary I/O and report disk usage. For
+    ordered A/B output, benchmark extensible datasets to avoid a second write.
+  - *Reference profiles:* a full grid costs about 7 MB on 9XYK (9 detector regions
+    × 72 scan steps × 11³ × 8 B). Charge retained grids to the selected mode.
+- **Geometry.** Increment only uncorrected flat-panel positions along a row. Apply
+  the panel's pixel-to-mm strategy including parallax where configured, then
+  normalise the lab vector and scale by inverse wavelength for s1. Check σ_b,
+  masks and transform geometry against DIALS at the centre, edges and corners,
+  with and without parallax. Prediction runs in parallel over image steps.
 - **Kernels.** Hot loops: the forward transform (`map_frames`, `beam_vector_map` with
   sub-pixel division), the ML profile fit over the 11³ grid, the GLM's IRLS loop, and the
   mask. Each starts as a staged scalar reference, and its NEON and AVX2 versions are
@@ -274,14 +294,11 @@ a staged scalar reference that its NEON and AVX2 versions match bit for bit (AVX
 pending a test machine; the layouts below already suit its 16 lanes).
 For integration that means:
 
-- **Reductions have a fixed shape.** Rust neither reorders float sums nor fuses
-  multiply-adds unless told to, so a plain `sum += …` loop never vectorises. Every
-  reduction in a hot loop (background sums, intensity and variance, profile
-  normalisation, the fit's sums) is written in the scalar reference with 16 interleaved
-  accumulators combined in a fixed tree. NEON (4 × f32 per register), AVX2 (8) and
-  AVX-512 (16) all reproduce that order, which keeps them bit-identical. Fused
-  multiply-adds appear only where the reference writes `mul_add`. This order is not
-  DIALS', which §4 allows.
+- **Reductions have a fixed shape.** Benchmark candidate accumulator counts
+  (including 16) and combination trees for background, summation, normalisation
+  and fit reductions. Measure f64 register pressure and spills on NEON and AVX2.
+  Fix one order per kernel across scalar and SIMD builds before acceptance.
+  Use fused multiply-adds only where the scalar reference writes `mul_add`.
 - **Structure of arrays, padded.** A shoebox is separate planes: counts as f32 (exact
   for counts below 2²⁴; larger ones are overloads and masked), background as f32, mask as
   u8. Rows are padded to a multiple of 16 elements and arenas are 64-byte aligned, so
@@ -296,7 +313,7 @@ For integration that means:
   frame-to-grid-φ matrix `zfraction`. quicken does this in two stages:
   1. Once per reflection, whatever its number of frames: the clipping produces a sparse
      pixel → cell table, about 4 cells per pixel, as flat arrays of fixed fan-out padded
-     with zero fractions. The clipping is branchy; a branchless fixed-vertex clip over
+     with zero fractions. Route excess entries through an exact overflow path in the same cell order. Test large projected pixels against unrestricted clipping. The clipping is branchy; a branchless fixed-vertex clip over
      lanes of pixels is an option to measure in packet 9.
   2. The dense part: `Y[k, cell] = Σ_pix F[pix, cell] · data[k, pix]` for each frame
      `k`, then `profile[kk, cell] = Σ_k zfraction[k, kk] · Y[k, cell]`. These are small
@@ -318,9 +335,8 @@ For integration that means:
 - **Pixel copy and masks follow raster order.** Open reflections are kept sorted by
   their first row. Each decoded frame is walked row by row, copying contiguous row
   segments into shoebox planes with widening u16/u32 → f32 conversion (one vector
-  conversion per segment). The foreground ellipsoid test and the per-pixel beam vectors
-  are computed along rows from the flat-panel affine form: one start value and one step
-  per row, so the lanes are adjacent pixels.
+  conversion per segment). Vectorise the foreground test and corrected beam-vector
+  calculation across adjacent pixels using §6's geometry.
 - **Prediction runs on lanes of reflections.** The Reeke generator lists the hkl for an
   image step as arrays. Ray prediction (the φ solution, s1, the panel intersection) then
   runs over them as structure-of-arrays lanes.
@@ -356,9 +372,7 @@ Integration uses the same mechanism:
   since geometry and predictions are known before the frame arrives. Anything iterative
   (GLM, transform, fit) needs the whole shoebox and stays after it.
 - **Bit-identity.** Decoding is exact, so the fused path is bit-identical to the staged
-  reference: decode the whole frame, then copy. Tests compare the two. The rebuild of
-  strong-spot shoeboxes for an input without them (§8) reuses `fs`'s fused decode and
-  threshold kernel.
+  reference: decode the whole frame, then copy. Tests compare the two.
 - **Other formats.** CBF and other non-block formats use the staged path: decode the
   frame into a pooled buffer, then copy. That path is slower and needs more memory.
   Eiger NXmx is the case to make fast.
@@ -368,25 +382,33 @@ time, DRAM traffic (hdrbench's counters) and peak PSS.
 
 ### 6.3 Scaling down at run time
 
-Before any image is read, the predictions give each reflection's exact bounding box. So
-the memory of each mode can be computed up front, as DIALS computes its memory report.
-quicken uses that estimate to pick a mode, where DIALS uses it to split its jobs. From
-fastest to smallest:
+Packet 5 implements a bounded prediction prepass after estimating the profile
+model. Sweep box start, completion and release events to estimate peak live bytes
+for each schedule. Regenerate predictions in bounded ranges during integration.
+Include both prediction costs in the timings. Check the estimates against replay
+and measured PSS. Compare feasible modes by measured speed.
 
 | Mode | Image decodes | Held at once | Used when |
 |---|---|---|---|
-| A. Single streaming pass | 1 (+ ~14 % without input shoeboxes) | open reflections + the profile window (~2 scan steps) | it fits (default) |
-| B. Reference pass, then integration pass | 2, the first decoding only rows holding reference spots | open reflections only | the profile window doesn't fit |
-| C. As B, with the integration pass in *k* row strips | about 2 (each strip decodes only its own blocks, plus a halo of the tallest box), compressed chunks read *k* + 1 times | open reflections ÷ *k* | open reflections don't fit |
+| A. Single streaming pass | 1 | open boxes and reflections waiting for profiles | preferred when feasible |
+| B. Reference pass, then integration pass | 2, skipping unused reference blocks where possible | open boxes for each pass and the profile grid | A's window is too large |
+| C. As B, with integration in row strips | reference pass plus one traversal per strip, with block skipping and halos where supported | larger of reference-pass and busiest strip peaks | B's integration pass is too large |
 
-- **Same output in every mode.** A, B and C build the same reference profiles, and each
-  reflection is processed by the same arithmetic. In C, a reflection belongs to the
-  strip that holds its first row, and the strip halo makes its whole box available.
-- **Choosing the mode.** The log reports the estimate and the mode chosen. `mode=` forces
-  one, for tests and benchmarks.
-- **Thread count.** Per-thread memory is a block scratch buffer and the current
-  reflection's working arrays, so the mode does not depend on the thread count. Fewer
-  threads are never needed to fit.
+- **Shared scheduling.** Build A first. B uses the same queues, kernels and ordered
+  reductions with a barrier after the reference pass. C keeps B's reference pass.
+  Assign each box to the strip containing its first in-panel row and extend reads
+  to cover every assigned box. Measure actual strip occupancy and repeated reads,
+  including full-frame decodes for formats without block access.
+- **Accounting.** Estimate the peak across input loading, prediction, each pass and
+  output. Count resident input shoeboxes, scan models, retained profiles, padded
+  boxes, bounded queues, reorder buffers, worker scratch at the requested thread
+  count, staged frame pools, writer buffers and measured allocator overhead.
+  Release input shoeboxes after model estimation. Test dense strips, a single
+  oversized box and a reference pass larger than any integration strip.
+- **Selection.** Log the limit, estimates and chosen mode. Allow `mode=` for testing
+  within the limit. If no allowed schedule fits, fail before image decoding with
+  the minimum estimated requirement and its largest contributors. Check input
+  loading separately before allocating the full reference table.
 
 Packet 9b implements B and C and checks bit-identical output across A, B, C and thread
 counts. It reports the speed and peak PSS of each mode on all three datasets, and the
@@ -419,41 +441,24 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
 - **Input from `dials.refine` only.** quicken's rotation indexing and refinement are
   deferred; `quicken integrate` must also accept `refined.refl` from a later quicken
   refiner without changes.
-- **Input shoeboxes optional** (§3). Use them for σ_b and σ_m when present,
-  as DIALS does. When they are absent, rebuild them from the images instead of failing
-  as DIALS does, so a `quicken fs` run at its default `output.shoeboxes=False` can be
-  integrated. What the rebuild needs:
-  - σ_b uses every valid pixel in the box (`mask != 0`). The input's `bbox` column and
-    the images are enough.
-  - σ_m sums the `Valid | Foreground` pixels on each frame, and that foreground is the
-    spotfinder's strong-pixel mask. Rerun `fs`'s threshold (exact DIALS parity, the
-    input's spotfinding parameters, by default DIALS' defaults) over each reference
-    spot's box plus the kernel margin. That gives the shoebox `dials.find_spots` would
-    have saved.
-  - The extra read is only a sample of frame windows: for example ten windows of 5°
-    spread over the sweep, about 14 % of a 360° sweep's frames, holding about 6,000 of
-    9XYK's 43,000 reference spots. The model uses the reference spots wholly inside the
-    windows.
-  Packet 4 checks that the sampled σ_b and σ_m stay within the §4 bar of DIALS' values
-  from all spots, on all three datasets. It also checks the rebuilt shoeboxes against
-  the saved ones where both exist. That path is then judged by §4 like the rest.
-- **One decode per frame** (§6). The single streaming pass as the default
-  (mode A), with the two-pass and row-strip modes (B, C, §6.3) chosen automatically when
-  memory is short. It is a departure from DIALS' two full passes, allowed by the §4 bar,
-  and it depends on the locality check in packet 7a. If that check fails, mode B becomes
-  the default.
+- **Input shoeboxes required** (§3). Reconstruction from images is deferred beyond
+  this plan. Test missing input explicitly.
+- **Single-pass first** (§6). Verify locality in packet 1b and build A from packet 5.
+  B and C are alternative schedules for the same streaming implementation.
 - **Fused decode** (§6.2), for Eiger NXmx; other formats keep the staged
   decode-then-copy path.
 
-- **Scan-varying beam and goniometer** (in the first cut). DIALS uses scan-varying
-  models only in its predictor (`algorithms/spot_prediction/reflection_predictor.py`):
-  - It predicts with varying models when the crystal or the beam has one scan point per
-    image boundary (number of images + 1).
-  - The beam (`s0`) and the goniometer setting rotation (`S`) then vary alongside `A`,
+- **Prediction dispatch** (packets 1–3). Follow DIALS'
+  `algorithms/spot_prediction/reflection_predictor.py`.
+  - Use varying prediction when the crystal or beam has one scan point per image
+    boundary and static prediction is not forced. With only the crystal varying,
+    call the equivalent of `for_ub` on its scan-point matrices.
+  - Otherwise, for static prediction (including a varying goniometer alone), use
+    `ScanStaticReflectionPredictor.for_ub` through 50 images and
+    `for_ub_old_index_generator` above 50.
+  - For varying prediction with beam or goniometer scan points, the beam (`s0`) and the goniometer setting rotation (`S`) then vary alongside `A`,
     through `for_varying_models(A, s0, S)`, and models without scan points are repeated
     as static.
   - The predictor has no path for a varying detector, so neither does quicken.
   - Everything after prediction (bounding boxes, masks, the profile frame, σ_b and σ_m,
     corrections) uses the static beam and goniometer. quicken does the same.
-
-  Packets 1–3 carry it.
