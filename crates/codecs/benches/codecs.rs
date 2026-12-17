@@ -8,7 +8,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use quicken_codecs::{bitshuffle, bslz4};
+use quicken_codecs::{bitshuffle, bslz4, cbf};
 use quicken_spotfinder::synthetic;
 
 /// Eiger2 16M width, and the rows of the band.
@@ -79,6 +79,16 @@ fn benches(c: &mut Criterion) {
         });
         let mut out = vec![0u8; data.len()];
         let mut scratch = vec![0u8; index.scratch_len()];
+        // Verify outside the timed loop, even when Criterion filters this group out.
+        bslz4::decode_blocks(
+            &chunk,
+            &index,
+            0..index.blocks.len() + 1,
+            &mut out,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(out, data);
         g.bench_function("decode", |b| {
             b.iter(|| {
                 bslz4::decode_blocks(
@@ -91,9 +101,39 @@ fn benches(c: &mut Criterion) {
             })
         });
         g.finish();
-        assert_eq!(out, data);
     }
 }
 
-criterion_group!(codecs, benches);
+/// A PILATUS 6M-sized payload. Separate the common single-byte path
+/// from sparse escapes and a stress case with frequent wide deltas.
+fn cbf_benches(c: &mut Criterion) {
+    const N: usize = 2463 * 2527;
+    for (name, period) in [("single_byte", 0), ("sparse", 4093), ("frequent", 31)] {
+        let mut src = Vec::with_capacity(N);
+        for i in 0..N {
+            if period != 0 && i % period == 0 {
+                src.push(0x80);
+                src.extend(512i16.to_le_bytes());
+            } else {
+                src.push(((i % 7) as u8).wrapping_sub(3));
+            }
+        }
+        let mut out = vec![0; N];
+        let mut reference = vec![0; N];
+        cbf::decode_scalar(&src, &mut reference).unwrap();
+        cbf::decode(&src, &mut out).unwrap();
+        assert_eq!(out, reference);
+        let mut g = c.benchmark_group(format!("cbf/{name}"));
+        g.throughput(Throughput::Elements(N as u64));
+        g.bench_function("scalar", |b| {
+            b.iter(|| cbf::decode_scalar(black_box(&src), black_box(&mut out)).unwrap())
+        });
+        g.bench_function("dispatch", |b| {
+            b.iter(|| cbf::decode(black_box(&src), black_box(&mut out)).unwrap())
+        });
+        g.finish();
+    }
+}
+
+criterion_group!(codecs, benches, cbf_benches);
 criterion_main!(codecs);

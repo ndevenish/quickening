@@ -450,3 +450,24 @@ For local parity tests, use DIALS Python to run
 `tools/parity/numbered_frames.py REF_DIR IMAGE ...` with one representative
 file per sweep, then run
 `QUICKEN_NUMBERED_REF_DIR=REF_DIR cargo test -p dx2rs --release --test numbered`.
+
+### CBF decode performance
+
+The byte-offset decoder selects AVX2 at runtime on supported x86-64 CPUs.
+It checks 16 bytes for the escape marker, scans ordinary deltas in two
+eight-element halves and adds the running total before writing consecutive
+32-bit pixels. The scalar decoder handles escapes, short tails and other
+CPUs. Set `QUICKEN_SIMD=scalar` to force the portable path.
+
+Run `cargo bench -p quicken-codecs --bench codecs -- cbf` to compare
+scalar and dispatched decoding in pixels per second on synthetic frames
+with different escape frequencies. For real data, compare the `decode`
+and `read_raw` medians separately on the same files with a warm cache.
+
+```sh
+quicken bench 'run_#####.cbf' frames=16 pipeline=False reference=False
+QUICKEN_SIMD=scalar quicken bench 'run_#####.cbf' frames=16 pipeline=False reference=False
+```
+
+The environment override also affects other kernels, so the full pipeline
+timing includes changes outside the decoder.
