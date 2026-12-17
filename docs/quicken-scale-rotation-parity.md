@@ -86,7 +86,7 @@ memory target 1,329 MB.
 9S04 uses the Hall spelling `P 2 2ab (y,z,x)`. Verified with
 `cctbx.sgtbx.space_group` that it is equivalent to `P 2ac 2ac` in these
 axes. The inverse cyclic permutation is `P 2bc 2`. Run
-`pixi run cargo test -p quicken-index --lib alternate_orthorhombic_settings`.
+`pixi run cargo test -p quicken-index --lib alternate_hall_settings`.
 DIALS assigns SCALED before making the automatic resolution cut, so a
 row can have both SCALED and USER_EXCLUDED_IN_SCALING set.
 
@@ -102,3 +102,9 @@ available group in each of 20 resolution bins. Within-sweep and global
 random draws then share a single flex generator. Run
 `pixi run cargo test -p quicken --lib scaling::rotation::selection` for the
 seed and connected coverage checks.
+
+1VQR uses the two 90-frame series 12547_5 and 12547_6. The cctbx
+operations for its `C 2y (x,y,-x+z)` setting equal those for `I 2y`.
+The dispatched normal matrix kernel matches the scalar triangular update
+for 1–140 parameters including masked entries and vector tails. Large sweeps
+share a half-degree lookup table instead of storing a full harmonic basis.

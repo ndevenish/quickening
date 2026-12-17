@@ -115,9 +115,10 @@ fn negate(h: [i32; 3]) -> [i32; 3] {
 static TABLE: OnceLock<HashMap<String, Asu>> = OnceLock::new();
 
 /// Change-of-basis spellings emitted by dials.symmetry for the alternate
-/// settings of space group 18. Keep the axes in the input order.
+/// settings of space groups 5 and 18. Keep the axes in the input order.
 pub fn canonical_hall(hall: &str) -> &str {
     match hall.trim() {
+        "C 2y (x,y,-x+z)" => "I 2y",
         "P 2 2ab (y,z,x)" => "P 2ac 2ac",
         "P 2 2ab (z,x,y)" => "P 2bc 2",
         other => other,
@@ -125,8 +126,9 @@ pub fn canonical_hall(hall: &str) -> &str {
 }
 
 #[test]
-fn alternate_orthorhombic_settings() {
+fn alternate_hall_settings() {
     for (alias, hall) in [
+        ("C 2y (x,y,-x+z)", "I 2y"),
         (" P 2 2ab (y,z,x)", "P 2ac 2ac"),
         ("P 2 2ab (z,x,y)", "P 2bc 2"),
     ] {
