@@ -406,6 +406,7 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M13 ✅ (2026-11-29: [integration](docs/integration.md); albion identical to DIALS, and in xia2.ssx: integration §4, validation) | `quicken integrate` for stills: the ellipsoid integrator (`simple6`, `simple1`) as `dials.ssx_integrate` runs it for xia2.ssx, and an `integration.backend` in xia2.ssx | Crystals and reflections integrated, intensity and partiality correlation with DIALS on albion; `xia2.ssx_reduce` merging statistics from both backends ([integration §4](docs/integration.md#4-validation)) |
 | M14 (studied 2026-11-29: [dials-reduction](docs/dials-reduction.md); scale matches DIALS on the full Helsinki job, [scale plan](docs/quicken-scale-plan.md); merge under way, packets 1–4 of 9 done, [merge plan](docs/quicken-merge-plan.md)) | `quicken scale` (KB scaling of stills, as xia2.ssx_reduce runs `dials.scale`) and `quicken merge` (merging, statistics, French–Wilson, MTZ), and a `reduction.backend` in xia2.ssx; cosym stays in DIALS | Scales, error model, scaled and merged intensities and table 1 against DIALS on albion (I23) and dtpb ([dials-reduction §8.2](docs/dials-reduction.md#82-the-parity-bar)) |
 | M15 (started 2026-12-10: [sim](docs/sim.md)) | `quicken sim`: synthetic NXmx rotation sweeps and stills from a PDB or MTZ, Poisson counts, air/ring/ice background and beamstop, the true models alongside, bit-reproducible across machines and thread counts | DIALS imports, indexes and processes the data; recovered models match the truth; DIALS' CC½ = 0.3 point near the requested resolution ([sim §6](docs/sim.md#6-validation-and-open-points)) |
+| M16 (planned 2026-12-17: [rotation integration plan](docs/quicken-integrate-rotation-plan.md)) | `quicken integrate` for rotation sweeps: `dials.integrate` defaults (`gaussian_rs`, GLM background, profile fitting in reciprocal space) on `dials.refine` output | Statistically equivalent to `dials.integrate` and the same merging statistics downstream on 8BXT, 9S04 and 9XYK, as fast as DIALS on the same cores ([plan §4](docs/quicken-integrate-rotation-plan.md#4-parity-bar)) |
 | M9 | General image layouts: split-frame VDS (e.g. Jungfrau module mosaics), sub-frame chunks, further filters ([ingest §3](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical vs dxtbx on a split-frame VDS dataset; streaming and fused paths still bit-identical |
 
 M1–M3 can partly run in parallel. `screen` (M4) comes first because rapid feedback is the
@@ -455,6 +456,10 @@ Decided (2026-11-27):
 Decided (2026-11-28):
 
 32. **`index` starts DIALS-equivalent:** `fft1d`, the stills candidate choice, the greedy multiple-lattice loop, and `real_space_grid_search` as a fallback when a cell is given; other methods are candidate options judged against it ([indexing §4.1, §4.4](docs/indexing.md#41-without-prior-knowledge-the-default)).
+
+Decided (2026-12-17):
+
+33. **Rotation: integration before indexing.** `quicken integrate` for rotation data comes first, on `dials.refine` output; rotation indexing is deferred. Its parity bar is statistical equivalence with DIALS, not ULP parity ([rotation integration plan §4](docs/quicken-integrate-rotation-plan.md#4-parity-bar)).
 
 Open:
 

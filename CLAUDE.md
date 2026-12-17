@@ -5,7 +5,7 @@ quicken: a Rust reimplementation of DIALS processing (first: `quicken screen` fo
 top-level plan), the `docs/` file for the milestone you're working on (`docs/phil.md`,
 `docs/ingest.md`, `docs/spotfinding.md`, `docs/indexing.md` (plus `docs/dials-indexing.md`,
 how DIALS indexes), `docs/integration.md` (plus `docs/dials-integration.md`, how DIALS
-integrates serial data), `docs/dials-reduction.md` (how xia2.ssx_reduce scales and merges, and a
+integrates serial data, and `docs/quicken-integrate-rotation-plan.md`, the rotation plan), `docs/dials-reduction.md` (how xia2.ssx_reduce scales and merges, and a
 quicken port's feasibility; plans in `docs/quicken-scale-plan.md`, with its parity record
 `docs/quicken-scale-parity.md`, and `docs/quicken-merge-plan.md`, with its parity record
 `docs/quicken-merge-parity.md`), `docs/sim.md` (`quicken sim`, synthetic data),
