@@ -83,6 +83,11 @@ pub fn reject(
     tracing::debug!("Standard rejection found {} outliers", bad.len());
     let asu = quicken_index::scale_asu::entry(&data.space_group_hall_symbol)
         .ok_or("unknown space group")?;
+    for d in &mut data.datasets {
+        for o in &mut d.observations {
+            o.outlier = false;
+        }
+    }
     let sets = if separate { data.datasets.len() } else { 1 };
     for d in 0..sets {
         let members = if separate {
@@ -90,21 +95,48 @@ pub fn reject(
         } else {
             &groups.group_members
         };
-        if members.is_empty() {
+        let intensities: Vec<_> = members
+            .par_iter()
+            .map(|&r| {
+                let o = l.obs(data, r as usize);
+                o.intensity / o.inverse_scale
+            })
+            .collect();
+        let (keys, offsets);
+        let (indices, starts) = if separate {
+            offsets = members
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &r)| {
+                    (i == 0
+                        || groups.obs_group[r as usize]
+                            != groups.obs_group[members[i - 1] as usize])
+                        .then_some(i as u32)
+                })
+                .chain(std::iter::once(members.len() as u32))
+                .collect::<Vec<_>>();
+            keys = offsets[..offsets.len() - 1]
+                .iter()
+                .map(|&i| groups.obs_asu[members[i as usize] as usize])
+                .collect::<Vec<_>>();
+            (&keys, &offsets)
+        } else {
+            (&groups.group_asu, &groups.group_offsets)
+        };
+        let rows = |i: usize| starts[i] as usize..starts[i + 1] as usize;
+        let Ok(factors) =
+            outlier::normalisations(indices, &intensities, data.datasets[d].unit_cell, asu, rows)
+        else {
+            // As determine_Esq_outlier_index_arrays on a degenerate shell.
             continue;
-        }
-        let mut indices = Vec::with_capacity(members.len());
-        let mut intensities = Vec::with_capacity(members.len());
-        for &r in members {
-            let o = l.obs(data, r as usize);
-            indices.push(groups.obs_asu[r as usize]);
-            intensities.push(o.intensity / o.inverse_scale);
-        }
-        let wilson =
-            outlier::e2_outliers(&indices, &intensities, data.datasets[d].unit_cell, asu, 10.)?;
-        for (&r, flag) in members.iter().zip(wilson) {
-            let f = r as usize;
-            data.datasets[l.dataset_of[f]].observations[l.pos_in_dataset[f]].outlier = flag;
+        };
+        for (g, n) in factors.into_iter().enumerate() {
+            for i in rows(g) {
+                if intensities[i] / n > 100. {
+                    let f = members[i] as usize;
+                    data.datasets[l.dataset_of[f]].observations[l.pos_in_dataset[f]].outlier = true;
+                }
+            }
         }
     }
     for f in bad {
