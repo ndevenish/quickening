@@ -816,7 +816,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     pool.install(|| run_in_pool(params, inputs))
 }
 
-fn run_rotation(params: &Params, lists: &[ExperimentList], refls: &[PathBuf]) -> CommandResult {
+fn run_rotation(
+    params: &Params,
+    lists: &[ExperimentList],
+    pairs: &[(PathBuf, PathBuf)],
+    started: std::time::Instant,
+    mut tally: Tally,
+) -> CommandResult {
+    let refls: Vec<PathBuf> = pairs.iter().map(|(_, refl)| refl.clone()).collect();
+    let refls = refls.as_slice();
     use quicken::scaling::rotation::{input, pipeline};
     if params.model != "automatic" {
         return Err("rotation data require automatic model selection".into());
@@ -824,9 +832,10 @@ fn run_rotation(params: &Params, lists: &[ExperimentList], refls: &[PathBuf]) ->
     if params.scaling_options.reference.is_some() {
         return Err("reference scaling is unsupported for rotation sweeps".into());
     }
-    if params.anomalous || !params.output.checkpoints.is_empty() || !params.output.timing.is_empty()
-    {
-        return Err("rotation scaling does not support anomalous refinement, stills checkpoints or timing output".into());
+    if params.anomalous || !params.output.checkpoints.is_empty() {
+        return Err(
+            "rotation scaling does not support anomalous refinement or stills checkpoints".into(),
+        );
     }
     let auto = match params.d_min {
         None => false,
@@ -835,6 +844,7 @@ fn run_rotation(params: &Params, lists: &[ExperimentList], refls: &[PathBuf]) ->
     };
     let (mut data, sweeps) = input::prepare(lists, refls)?;
     let layout = Layout::new(&data);
+    tally.stage("prepare");
     info!(
         "Rotation scaling: {} sweeps, {} suitable observations",
         sweeps.len(),
@@ -846,6 +856,7 @@ fn run_rotation(params: &Params, lists: &[ExperimentList], refls: &[PathBuf]) ->
         &layout,
         auto,
         params.reflection_selection.best_unit_cell.as_deref(),
+        &mut |name| tally.stage(name),
     )?;
     drop(sweeps);
     let [a, b] = result.error;
@@ -875,7 +886,18 @@ fn run_rotation(params: &Params, lists: &[ExperimentList], refls: &[PathBuf]) ->
     )?;
     let file = std::fs::File::create(&params.output.experiments).map_err(|e| e.to_string())?;
     dx2rs::serialize::to_writer(&out, file).map_err(|e| e.to_string())?;
-    Ok(())
+    tally.stage("write-outputs");
+    write_timing(
+        &params.output.timing,
+        started,
+        &tally,
+        pairs,
+        scale_timing::Data {
+            n_input_pairs: pairs.len(),
+            n_datasets: data.datasets.len(),
+            n_observations: data.datasets.iter().map(|d| d.observations.len()).sum(),
+        },
+    )
 }
 
 fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
@@ -909,7 +931,7 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         if rotation != lists.iter().map(ExperimentList::len).sum::<usize>() {
             return Err("cannot mix stills and rotation sweeps".into());
         }
-        return run_rotation(params, &lists, &refls);
+        return run_rotation(params, &lists, &pairs, started, tally);
     }
     if params.d_min.is_some() {
         return Err("d_min is only supported for rotation sweeps".into());
@@ -1120,38 +1142,56 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         started.elapsed()
     );
 
-    if !timing_file.is_empty() {
-        let results = TimingResults {
-            schema_id: scale_timing::SCHEMA_ID,
-            schema: scale_timing::SCHEMA_VERSION,
-            timestamp: dx2rs::serialize::history::iso8601(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs() as i64),
-            ),
-            command: "quicken",
-            source: pairs
-                .iter()
-                .map(|(e, r)| format!("{}/{}", e.display(), r.display()))
-                .collect::<Vec<_>>()
-                .join(", "),
-            machine: machine::machine(),
-            build: machine::build(),
-            simd: quicken_accel::level().name().into(),
-            data: scale_timing::Data {
-                n_input_pairs: pairs.len(),
-                n_datasets,
-                n_observations: total,
-            },
-            wall_seconds: started.elapsed().as_secs_f64(),
-            peak_rss_mb: machine::peak_rss_mb(),
-            stages: tally.stages(),
-        };
-        let text =
-            serde_json::to_string_pretty(&results).map_err(|e| format!("timing JSON: {e}"))?;
-        std::fs::write(timing_file, text + "\n").map_err(|e| format!("{timing_file}: {e}"))?;
-        info!("Scale: wrote timing report {timing_file}");
+    write_timing(
+        timing_file,
+        started,
+        &tally,
+        &pairs,
+        scale_timing::Data {
+            n_input_pairs: pairs.len(),
+            n_datasets,
+            n_observations: total,
+        },
+    )?;
+    Ok(())
+}
+
+/// Writes the `output.timing` report when it is requested.
+fn write_timing(
+    timing_file: &str,
+    started: std::time::Instant,
+    tally: &Tally,
+    pairs: &[(PathBuf, PathBuf)],
+    data: scale_timing::Data,
+) -> CommandResult {
+    if timing_file.is_empty() {
+        return Ok(());
     }
+    let results = TimingResults {
+        schema_id: scale_timing::SCHEMA_ID,
+        schema: scale_timing::SCHEMA_VERSION,
+        timestamp: dx2rs::serialize::history::iso8601(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64),
+        ),
+        command: "quicken",
+        source: pairs
+            .iter()
+            .map(|(e, r)| format!("{}/{}", e.display(), r.display()))
+            .collect::<Vec<_>>()
+            .join(", "),
+        machine: machine::machine(),
+        build: machine::build(),
+        simd: quicken_accel::level().name().into(),
+        data,
+        wall_seconds: started.elapsed().as_secs_f64(),
+        peak_rss_mb: machine::peak_rss_mb(),
+        stages: tally.stages(),
+    };
+    let text = serde_json::to_string_pretty(&results).map_err(|e| format!("timing JSON: {e}"))?;
+    std::fs::write(timing_file, text + "\n").map_err(|e| format!("{timing_file}: {e}"))?;
+    info!("Scale: wrote timing report {timing_file}");
     Ok(())
 }
 

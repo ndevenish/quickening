@@ -145,24 +145,30 @@ pub fn scale(
     l: &Layout,
     auto: bool,
     best: Option<&str>,
+    stage: &mut dyn FnMut(&str),
 ) -> Result<ResultData, String> {
     let groups = groups::build(data, false)?;
+    stage("groups");
     if sweeps.len() == 1 {
         selection::select(data, &groups, 42)?;
     } else {
         selection::multi(data, &groups, l, 42)?;
     }
+    stage("selection");
     let mut p = Parameters::new(sweeps.iter().map(|s| s.model));
     let mut error = [1., 0.02];
     rounds::reject(data, &groups, l, error, sweeps.len() > 1)?;
+    stage("initial outliers");
     let mut imid = 0.;
     for pass in 0..2 {
         fit::refine(&mut p, data, sweeps, &groups, l, error, false)?;
+        stage(&format!("refine {}", pass + 1));
         tracing::debug!(
             "LBFGS pass {pass} first scales {:?}",
             p.offsets.iter().map(|&i| p.x[i]).collect::<Vec<_>>()
         );
         fit::expand(&p, data, sweeps);
+        stage(&format!("expand {}", pass + 1));
         // The newly built joint Ih table has inverse-variance weights
         // until the combination round updates it with the error model.
         let rejection = if pass == 0 && sweeps.len() > 1 {
@@ -171,17 +177,25 @@ pub fn scale(
             error
         };
         rounds::reject(data, &groups, l, rejection, false)?;
+        stage(&format!("outliers {}", pass + 1));
         if pass == 0 {
             imid = rounds::combine(data, sweeps, &groups, l);
+            stage("combine");
             rounds::reject(data, &groups, l, error, false)?;
+            stage("combine outliers");
         }
     }
     error = rounds::error_fit(data, &groups, l, error);
+    stage("error model 1");
     tracing::debug!("Initial rotation error model {error:?}");
     fit::refine(&mut p, data, sweeps, &groups, l, error, true)?;
+    stage("full-matrix refine");
     let variances = fit::expand(&p, data, sweeps);
+    stage("expand with variances");
     rounds::reject(data, &groups, l, error, false)?;
+    stage("final outliers");
     error = rounds::error_fit(data, &groups, l, error);
+    stage("error model 2");
     tracing::debug!("Final rotation error model {error:?}");
     let mut limit = None;
     if auto {
@@ -205,6 +219,7 @@ pub fn scale(
             }
         }
     }
+    stage("resolution");
     let models = sweeps
         .iter()
         .enumerate()

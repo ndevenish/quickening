@@ -90,6 +90,11 @@ axes. The inverse cyclic permutation is `P 2bc 2`. Run
 DIALS assigns SCALED before making the automatic resolution cut, so a
 row can have both SCALED and USER_EXCLUDED_IN_SCALING set.
 
+`output.timing=<file>` also works for rotation sweeps, with the stages of
+`scaling::rotation::pipeline::scale` (groups, selection, each refinement,
+expansion and outlier round, combination, both error fits, resolution) and
+writing. `data.n_observations` counts the prepared rows.
+
 Rotation output reads 65,536 input rows at a time. The five columns
 required to combine partials remain available across chunk boundaries.
 Original indices are computed by merging the sorted absorbed row numbers
@@ -144,21 +149,23 @@ The stills verify_all.sh and merge_parity.sh runs passed. All five PAL
 pairs matched the baseline at the HDF5 dataset byte level. HDF5 object
 timestamps and checksums differ. Experiment JSON matched after removing
 the last history entry, which contains the timestamp and build revision.
-These comparisons preceded the last optimisation. After grouping Wilson
-normalisation, 1VQR again matched, and
+After grouping Wilson normalisation, 1VQR again matched, and
 `pixi run cargo test -p quicken --lib --bin quicken` passed all 191 tests.
+The release build at 0a0e7a6 then reproduced every single sweep value
+above and dials.merge logs identical apart from the timestamp. The five
+PAL pairs gave identical HDF5 datasets and experiment JSON from the 21:24
+pre-1VQR build and 0a0e7a6, with each fixture's scale.phil.
+verify_all.sh and merge_parity.sh also passed at 0a0e7a6.
 
 Remaining work includes 36GK, weak or disconnected sweep cases, short
 rotation end-to-end fixtures, independent frozen solver replay, model
 re-evaluation and ESD checks, seed and split noise estimates, thread
-comparisons, and meeting the performance goals on both architectures.
-Repeat the single sweeps and stills guard after optimisation. See
+comparisons, and meeting the performance goals on both architectures. See
 [validation](validation.md#rotation-scaling-checkpoint-2026-12-17).
 
 The local working directory is /tmp/qr-data. Single sweep references
-are in the named directories, with q4 for Quicken and b1/b72 for timing.
+are in the named directories, with q5 for Quicken at 0a0e7a6 (q4 before
+the Wilson change), guard2 for the stills pairs and b1/b72 for timing.
 1VQR/full contains the two-sweep reference and debug the Quicken output.
-The 36GK download uses the temporary hdrbench config bench.toml under
-that root. Check /tmp/qr-download and verify the manifest before running
-the standard hdrbench rotation sequence on the two master files. No
-36GK DIALS processing is scheduled.
+full36 holds 36GK, unpacked with indexed_bzip2 and checked against the
+hdrbench manifest, and its DIALS reference run (full.sh full36).

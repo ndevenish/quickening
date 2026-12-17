@@ -208,7 +208,9 @@ pub fn prepare(
                     f |= flags::USER_EXCLUDED_IN_SCALING;
                 }
                 let valid = |v: f64, var: f64, flag: u64| {
-                    (var > 0. || f & flag == 0) && !(v / var.sqrt() < -5.)
+                    // A NaN ratio (0 / 0) is not below -5, so it passes.
+                    (var > 0. || f & flag == 0)
+                        && (v / var.sqrt()).partial_cmp(&-5.) != Some(std::cmp::Ordering::Less)
                 };
                 if f & (flags::INTEGRATED_SUM | flags::INTEGRATED_PRF) == 0
                     || qe <= 0.
