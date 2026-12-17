@@ -63,3 +63,22 @@ the rotation error filter and intensity/outlier rounds. The rejection test
 covers recomputation after removing the largest standardised residual and
 the minimum multiplicity. Population comparisons still require the complete
 pipeline and are distinct from the frozen selection check above.
+
+## Rotation command
+
+Use `quicken scale symmetrized.expt symmetrized.refl d_min=auto nproc=16`
+in a separate output directory and `cctbx.python tools/parity/compare_rotation_scale.py DIALS_DIR QUICKEN_DIR`.
+The comparison reads both models with dxtbx, matches original rows, and
+reports flag differences and both variance fields. The first uncut
+8BXT and 9XYK runs matched Imid and came within 0.2% on both error
+parameters, but exposed an incorrect normal matrix damping scheme.
+The solver now adds the same damping to every free diagonal, keeps it
+for covariance inversion and uses the suitable-row smoother origin
+throughout. The absorption frame maps x to z before lookup.
+
+9S04 used dials.refine and dials.integrate nproc=24 on its indexed pair,
+then symmetry as above. Baseline 175.14 s, 13,286,381,568 bytes PSS,
+memory target 1,329 MB.
+
+    3caf52996bd7c41885e5ffdc18119356c8ae85d8249509a92ee619eb51806baf  9S04/symmetrized.expt
+    c90f0d6e6eeb51891f939cf33509e3a843274bf6f4c91698092d4776e22d5e79  9S04/symmetrized.refl

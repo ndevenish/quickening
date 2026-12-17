@@ -90,7 +90,7 @@ fn load_pairs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
 /// Options quicken does not implement, rejected up front (the params file
 /// already rejects anything unsupported by the PHIL resolver).
 fn validate(params: &Params) -> Result<(), String> {
-    if params.model != "KB" {
+    if params.model != "KB" && params.model != "automatic" {
         return Err(format!(
             "model={}: quicken implements the KB scaling model only",
             params.model
@@ -521,6 +521,7 @@ fn write_refl(
     fitted: &[(f64, f64)],
     (error_a, error_b): (f64, f64),
     cutoff: f64,
+    rotation_var: Option<&[f64]>,
 ) -> Result<usize, String> {
     let identifiers: BTreeMap<u64, String> = prepared
         .datasets
@@ -562,6 +563,7 @@ fn write_refl(
                         fitted,
                         (error_a, error_b),
                         cutoff,
+                        rotation_var,
                         flats.clone(),
                     )
                     .map_err(|e| format!("{}: {e}", refl_path.display()))
@@ -606,6 +608,7 @@ fn output_part(
     fitted: &[(f64, f64)],
     (error_a, error_b): (f64, f64),
     cutoff: f64,
+    rotation_var: Option<&[f64]>,
     flats: std::ops::Range<usize>,
 ) -> Result<ReflectionTable, String> {
     let input = refl::read_table(refl_path, |name| {
@@ -625,6 +628,7 @@ fn output_part(
     let experiment_rows = experiment_row_ranks(prepared, layout, flats.clone());
 
     let n = rows.len();
+    let scale_var = rotation_var.map_or_else(|| vec![0.; n], |v| v[flats.clone()].to_vec());
     let mut variances = Vec::with_capacity(n);
     let mut intensities = Vec::with_capacity(n);
     let mut id = Vec::with_capacity(n);
@@ -637,7 +641,7 @@ fn output_part(
         let obs = layout.obs(prepared, f);
         let prep_excluded =
             obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
-        let isf = if prep_excluded {
+        let isf = if prep_excluded || rotation_var.is_some() {
             obs.inverse_scale
         } else {
             kb_scale(obs.d, fitted[dataset])
@@ -650,7 +654,7 @@ fn output_part(
         inverse_scale.push(isf);
         flags_v.push(scaled_flags(
             obs.flags,
-            obs.suitable(),
+            obs.suitable() || rotation_var.is_some(),
             obs.outlier,
             isf,
             cutoff,
@@ -661,19 +665,16 @@ fn output_part(
         error_b,
         &variances,
         &intensities,
-        &[],
-        &[],
-        0,
+        &scale_var,
+        &inverse_scale,
+        usize::from(rotation_var.is_some()),
     );
     part.insert("flags", Column::SizeT(flags_v))?;
     part.insert("id", Column::Int(id))?;
     part.insert("imageset_id", Column::Int(imageset_id))?;
     part.insert("original_index", Column::SizeT(original_index))?;
     part.insert("inverse_scale_factor", Column::Double(inverse_scale))?;
-    part.insert(
-        "inverse_scale_factor_variance",
-        Column::Double(vec![0.0; n]),
-    )?;
+    part.insert("inverse_scale_factor_variance", Column::Double(scale_var))?;
     part.insert("intensity.scale.value", Column::Double(intensities))?;
     part.insert("intensity.scale.variance", Column::Double(adjusted))?;
     Ok(part)
@@ -695,6 +696,68 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     pool.install(|| run_in_pool(params, inputs))
 }
 
+fn run_rotation(params: &Params, lists: &[ExperimentList], refls: &[PathBuf]) -> CommandResult {
+    use quicken::scaling::rotation::{input, pipeline};
+    if params.model != "automatic" {
+        return Err("rotation data require automatic model selection".into());
+    }
+    if params.scaling_options.reference.is_some() {
+        return Err("reference scaling is unsupported for rotation sweeps".into());
+    }
+    if params.anomalous || !params.output.checkpoints.is_empty() || !params.output.timing.is_empty()
+    {
+        return Err("rotation scaling does not support anomalous refinement, stills checkpoints or timing output".into());
+    }
+    let auto = match params.d_min {
+        None => false,
+        Some(Auto::Auto) => true,
+        _ => return Err("rotation scaling supports d_min=auto or no cutoff".into()),
+    };
+    let (mut data, sweeps) = input::prepare(lists, refls)?;
+    let layout = Layout::new(&data);
+    info!(
+        "Rotation scaling: {} sweeps, {} suitable observations",
+        sweeps.len(),
+        layout.suitable.len()
+    );
+    let result = pipeline::scale(
+        &mut data,
+        &sweeps,
+        &layout,
+        auto,
+        params.reflection_selection.best_unit_cell.as_deref(),
+    )?;
+    drop(sweeps);
+    let [a, b] = result.error;
+    info!(
+        "Imid {}, error model a={a} b={b}, resolution {:?}",
+        result.imid, result.limit
+    );
+    let fitted = vec![(1., 0.); data.datasets.len()];
+    let mut out = build_expt(lists, &data, &fitted, a, b)?;
+    out.scaling_models = result.models;
+    let imagesets: Vec<_> = out
+        .experiments
+        .iter()
+        .enumerate()
+        .map(|(i, e)| e.imageset.unwrap_or(i))
+        .collect();
+    write_refl(
+        Path::new(&params.output.reflections),
+        refls,
+        &data,
+        &layout,
+        &imagesets,
+        &fitted,
+        (a, b),
+        SMALL_SCALE_CUTOFF,
+        Some(&result.variances),
+    )?;
+    let file = std::fs::File::create(&params.output.experiments).map_err(|e| e.to_string())?;
+    dx2rs::serialize::to_writer(&out, file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     let started = std::time::Instant::now();
     let timing_file = &params.output.timing;
@@ -711,6 +774,26 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         .collect::<Result<_, _>>()?;
     tally.stage("load");
     let refls: Vec<PathBuf> = pairs.iter().map(|(_, refl)| refl.clone()).collect();
+    let rotation = lists
+        .iter()
+        .flat_map(|list| {
+            list.experiments.iter().map(move |e| {
+                e.scan
+                    .and_then(|i| list.scans.get(i))
+                    .is_some_and(|s| s.oscillation_width() != 0.)
+            })
+        })
+        .filter(|&v| v)
+        .count();
+    if rotation > 0 {
+        if rotation != lists.iter().map(ExperimentList::len).sum::<usize>() {
+            return Err("cannot mix stills and rotation sweeps".into());
+        }
+        return run_rotation(params, &lists, &refls);
+    }
+    if params.d_min.is_some() {
+        return Err("d_min is only supported for rotation sweeps".into());
+    }
     let mut prepared = match reference {
         None => quicken::scaling::prepare(&lists, &refls)?,
         Some(_) => quicken::scaling::prepare_for_reference(&lists, &refls)?,
@@ -899,6 +982,7 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         &fitted3,
         (af, bf),
         cutoff,
+        None,
     )
     .map_err(|e| format!("{}: {e}", out_refl_path.display()))?;
     let file = std::fs::File::create(&out_expt_path)
