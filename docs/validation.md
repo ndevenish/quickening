@@ -784,3 +784,35 @@ Tried and dropped: the root table in `dispersion`'s strong test (the loop no lon
 vectorised: 17 → 27 µs a row). Remaining profile (one thread, synthetic 16M u16) is
 flat: the dispersion windows, strong test, ingest and slides at 7–11% each; the
 windows are fully vectorised (W − 1 adds a value); unshuffle 4%, LZ4 3%.
+
+### CBF byte-offset decoding on HDRMX
+
+On a Xeon W-2275, the AVX2 decoder at `589622f` matched the scalar decoder
+pixel for pixel on frames 41–56 of each dataset below (sweep 1 for 6NKQ).
+A separate check against dxtbx used the [numbered frame parity
+harness](formats.md#numbered-rotation-images) with both automatic dispatch
+and `QUICKEN_SIMD=scalar`.
+
+The table shows median milliseconds per frame for an isolated, single-threaded
+Rust decoder test (`rustc -O`). Each payload was already in memory. Both
+decoders first touched their output buffers, then ran twice in opposite
+orders. The timings exclude header parsing, file reads and spot finding.
+
+| HDRMX | Scalar | AVX2 | Speedup |
+|---|---:|---:|---:|
+| 5K7M | 4.021 | 1.611 | 2.50× |
+| 5SP6 | 4.024 | 1.669 | 2.41× |
+| 6NKQ | 4.017 | 1.646 | 2.44× |
+| 7PD5 | 4.015 | 1.617 | 2.48× |
+| 9CN2 | 3.974 | 1.609 | 2.47× |
+| 9HG3 | 4.013 | 1.617 | 2.48× |
+| 9PBX | 11.596 | 5.805 | 2.00× |
+| 9RP2 | 1.585 | 0.507 | 3.13× |
+
+The production loop scans one 16-byte block per iteration. A separate
+experiment compared this with unrolling two or four blocks, checking for
+escapes across the wider input. Each variant wrote to the same pre-touched
+buffer, rotating the order between frames and checking the pixels against
+the scalar result after every decode. Across three runs on eight datasets,
+the median change in elapsed time relative to the single block was +0.8%
+for two blocks and +1.4% for four. Neither justified a larger loop.
