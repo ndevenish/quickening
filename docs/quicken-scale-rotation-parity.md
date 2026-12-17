@@ -108,3 +108,23 @@ operations for its `C 2y (x,y,-x+z)` setting equal those for `I 2y`.
 The dispatched normal matrix kernel matches the scalar triangular update
 for 1–140 parameters including masked entries and vector tails. Large sweeps
 share a half-degree lookup table instead of storing a full harmonic basis.
+
+### 1VQR
+
+The upstream archive contained all 180 benchmark images matching their
+hdrbench hashes. The downloader unpacked and removed a nested archive
+that its manifest also lists, giving 191/192 files. Run dials.import on
+`12547_[56]_*.img`, omitting eight test shots. Use the standard hdrbench
+rotation sequence with joint_indexing=False and nproc=24. The baseline
+was 48.31 s and 1,134,938,112 bytes of PSS, memory target 113 MB.
+
+    3d0c840127e076ee12346442ed8f61775bcbde315e18d15a9090eecd876cb742  1VQR/symmetrized.expt
+    dda0037f18a53ef3d83199568f78c269074a5b2243a3d4a007c639962ee406a1  1VQR/symmetrized.refl
+
+The first fit selects 27,972 and 24,513 rows before removing outliers.
+Both masks and initial per-sweep outliers match the captures. DIALS
+first rejects within sweeps. It uses raw inverse variance for the first
+joint rejection, includes partiality in the shared error-model bins,
+and stops fixing parameters after the first physical model. With these
+steps the final outlier sets are identical. The median relative scale
+difference is 5.8e-11. Both choose sum and a 2.13 Å limit.

@@ -419,12 +419,15 @@ pub fn refine(
     }
     if full {
         target.lm(&mut p.x, &[], 20)?;
-        let mut fixed = p.offsets.clone();
-        for (j, s) in sweeps.iter().enumerate() {
-            if matches!(s.model, Model::Kb) && j == 0 {
-                fixed.push(1);
-            }
-        }
+        // MultiScaler stops at the first model that fixes a parameter.
+        let fixed = if let Some(j) = sweeps
+            .iter()
+            .position(|s| matches!(s.model, Model::Physical { .. }))
+        {
+            vec![p.offsets[j]]
+        } else {
+            vec![0, 1]
+        };
         p.covariance = target.lm(&mut p.x, &fixed, 1)?;
     } else {
         p.x = refinery::refine(&mut target, &p.x, refinery::RMSD_TOLERANCE)

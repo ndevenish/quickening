@@ -154,22 +154,35 @@ pub fn scale(
     }
     let mut p = Parameters::new(sweeps.iter().map(|s| s.model));
     let mut error = [1., 0.02];
-    rounds::reject(data, &groups, l, error)?;
+    rounds::reject(data, &groups, l, error, sweeps.len() > 1)?;
     let mut imid = 0.;
     for pass in 0..2 {
         fit::refine(&mut p, data, sweeps, &groups, l, error, false)?;
+        tracing::debug!(
+            "LBFGS pass {pass} first scales {:?}",
+            p.offsets.iter().map(|&i| p.x[i]).collect::<Vec<_>>()
+        );
         fit::expand(&p, data, sweeps);
-        rounds::reject(data, &groups, l, error)?;
+        // The newly built joint Ih table has inverse-variance weights
+        // until the combination round updates it with the error model.
+        let rejection = if pass == 0 && sweeps.len() > 1 {
+            [1., 0.]
+        } else {
+            error
+        };
+        rounds::reject(data, &groups, l, rejection, false)?;
         if pass == 0 {
             imid = rounds::combine(data, sweeps, &groups, l);
-            rounds::reject(data, &groups, l, error)?;
+            rounds::reject(data, &groups, l, error, false)?;
         }
     }
     error = rounds::error_fit(data, &groups, l, error);
+    tracing::debug!("Initial rotation error model {error:?}");
     fit::refine(&mut p, data, sweeps, &groups, l, error, true)?;
     let variances = fit::expand(&p, data, sweeps);
-    rounds::reject(data, &groups, l, error)?;
+    rounds::reject(data, &groups, l, error, false)?;
     error = rounds::error_fit(data, &groups, l, error);
+    tracing::debug!("Final rotation error model {error:?}");
     let mut limit = None;
     if auto {
         let cell = match best {
