@@ -153,3 +153,18 @@ On the first 50 images of 8BXT (a2_2.nxs, joint_indexing=False) all
 multiple candidates within the window. All 189,937 summation and 178,488
 profile successes agreed within one σ. The median absolute residuals
 were zero and 1.93e-12 σ.
+
+## Rotation box geometry
+
+Run the geometry comparison after the single-sweep checkpoint capture.
+
+```sh
+ROTATION_FIXTURE=$PWD/target/rotation/fixture cargo test -p quicken --bin quicken box_fixture -- --ignored --nocapture
+```
+
+The first 50 images of 9XYK matched all 120,983 bounding boxes in
+unfiltered.refl. Absolute errors stayed below 1e-12 for zeta and 1e-10
+for partiality. The foreground and background bits matched on all
+1,596,925 pixels in sample-*.refl. This check isolates the geometry by
+using DIALS' captured rays and widths. It excludes validity, overload
+and background-used flags.
