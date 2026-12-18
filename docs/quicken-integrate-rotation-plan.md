@@ -25,9 +25,11 @@ an oversized varying sweep before starting Python. The process then executes the
 with DIALS libraries. DIALS supplies static prediction and its reference
 model, bounding boxes, masks, two-pass integration, corrections and output.
 The fit uses a single worker to avoid split partials. Multiple sweeps spool
-prepared tables in the working directory during preflight. The native
-streaming schedules, fused decode, SIMD kernels and performance targets
-below remain open.
+prepared tables in the working directory during preflight. A native
+single-pass summation stream (packets 5 and 6, without profiles) matches
+DIALS on every row of the 50-image fixture but is not yet called by the
+command. Profile modelling and fitting, the other streaming schedules,
+fused decode, SIMD kernels and performance targets below remain open.
 
 ### Current memory policy
 
