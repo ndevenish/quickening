@@ -156,6 +156,17 @@ impl VarianceWindow<'_> {
             )
         };
         #[cfg(target_arch = "x86_64")]
+        if quicken_accel::avx512() && width >= 2 * radius + 8 {
+            let interior = (width - 2 * radius) / 8 * 8;
+            let end = radius + interior;
+            // SAFETY: AVX-512 was detected. All eight lane windows stay inside the row.
+            unsafe { self.background_avx512(values, p, &mut out[radius..end]) };
+            for x in (0..radius).chain(end..width) {
+                out[x] = scalar(x);
+            }
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
         if quicken_accel::avx2() && width >= 2 * radius + 4 {
             let interior = (width - 2 * radius) / 4 * 4;
             let end = radius + interior;
@@ -229,6 +240,67 @@ impl VarianceWindow<'_> {
                 ),
                 _mm256_cmp_pd::<_CMP_GT_OQ>(a, c),
             ));
+            for (lane, flag) in flags.iter_mut().enumerate() {
+                *flag = u32::from(values[l + radius + lane].1 && (dispersed & (1 << lane)) == 0);
+            }
+        }
+    }
+
+    /// [`Self::background_avx2`] with eight lanes and mask-register compares.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn background_avx512(&self, values: &[(f64, bool)], p: &Dispersion, out: &mut [u32]) {
+        use std::arch::x86_64::*;
+        let radius = p.kernel_size.0;
+        let one = _mm512_set1_pd(1.0);
+        let two = _mm512_set1_pd(2.0);
+        let zero = _mm512_setzero_pd();
+        let sigma = _mm512_set1_pd(p.sigma_background);
+        let min_count = _mm512_set1_pd(f64::from(p.min_count()));
+        for (block, flags) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            let l = block * 8;
+            let r = l + 2 * radius + 1;
+            // As in the AVX2 kernel: windows wholly inside the frame, and each
+            // prefix row includes the zero column, so r + 7 can be width.
+            let (count, sum, squares) = unsafe {
+                let (top, bottom) = self.count;
+                let load_n = |row: &[u32], x| _mm256_loadu_si256(row.as_ptr().add(x).cast());
+                let n = _mm256_sub_epi32(
+                    _mm256_add_epi32(load_n(bottom, r), load_n(top, l)),
+                    _mm256_add_epi32(load_n(bottom, l), load_n(top, r)),
+                );
+                let moment = |(top, bottom): PrefixRows<'_, f64>| {
+                    let load = |row: &[f64], x| _mm512_loadu_pd(row.as_ptr().add(x));
+                    _mm512_add_pd(
+                        _mm512_sub_pd(load(top, l), _mm512_add_pd(load(bottom, l), load(top, r))),
+                        load(bottom, r),
+                    )
+                };
+                (
+                    _mm512_cvtepi32_pd(n),
+                    moment(self.sum),
+                    moment(self.squares),
+                )
+            };
+            let degrees = _mm512_sub_pd(count, one);
+            let root = _mm512_sqrt_pd(_mm512_mul_pd(two, degrees));
+            let variance = _mm512_sub_pd(_mm512_mul_pd(count, squares), _mm512_mul_pd(sum, sum));
+            let (a, c) = match p.gain {
+                None => (
+                    _mm512_sub_pd(variance, _mm512_mul_pd(sum, degrees)),
+                    _mm512_mul_pd(_mm512_mul_pd(sum, sigma), root),
+                ),
+                Some(g) => (
+                    variance,
+                    _mm512_mul_pd(
+                        _mm512_mul_pd(_mm512_set1_pd(g), sum),
+                        _mm512_add_pd(degrees, _mm512_mul_pd(sigma, root)),
+                    ),
+                ),
+            };
+            let dispersed = _mm512_cmp_pd_mask::<_CMP_GE_OQ>(count, min_count)
+                & _mm512_cmp_pd_mask::<_CMP_GE_OQ>(sum, zero)
+                & _mm512_cmp_pd_mask::<_CMP_GT_OQ>(a, c);
             for (lane, flag) in flags.iter_mut().enumerate() {
                 *flag = u32::from(values[l + radius + lane].1 && (dispersed & (1 << lane)) == 0);
             }
@@ -344,7 +416,7 @@ mod tests {
     #[test]
     fn row_rings_match_corrected_reference() {
         let mut seed = 1597u64;
-        for (height, width) in [(1, 9), (7, 3), (31, 37)] {
+        for (height, width) in [(1, 9), (7, 3), (31, 37), (9, 75)] {
             let stored: Vec<i32> = (0..height * width)
                 .map(|i| {
                     seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);

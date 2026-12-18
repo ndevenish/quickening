@@ -261,7 +261,13 @@ Output options (PHIL, like `screen`'s `output.table`):
     same parameters (a closure would hide that `&mut` slices don't alias, and the loops
     would not vectorise), and picks at each call from `quicken_accel::level()`. In-house
     rather than the `multiversion` crate, so that `QUICKEN_SIMD` can force every level in
-    tests. On aarch64 the baseline already has NEON. Write kernels in
+    tests. On aarch64 the baseline already has NEON. x86-64 takes AVX-512 whenever the
+    CPU has F/BW/CD/DQ/VL, with no per-generation exception (decided 2026-12-18): even
+    on Cascade Lake, which lowers its clock for 512-bit code, `screen` runs 28% faster
+    on all 28 threads than at AVX2, and scaling loses about 1%
+    ([validation §4](validation.md#4-benchmarks)). If a stage ever loses clearly there,
+    the cutoff would be that one generation (Skylake-SP to Cooper Lake: AVX-512 without
+    VBMI2), not a model table. Write kernels in
     autovectorisation-friendly form (column-sum updates, no branches in inner loops,
     fixed-width lane chunks, every slice re-sliced to the loop length so there are no
     bounds checks), and mark closures they call `#[inline(always)]`: code that is not
@@ -276,6 +282,10 @@ Output options (PHIL, like `screen`'s `output.table`):
     8-byte elements and bit-identical to the scalar reference. Shuffling (writing
     reflection tables) has AVX2 and AVX-512 kernels for 1-, 2-, 4- and 8-byte elements:
     byte planes from in-lane `pshufb` and unpacks, then `vpmovmskb`/`vpmovb2m` per bit.
+    Every hand-written AVX2 kernel has an AVX-512 counterpart: also the CBF
+    byte-offset decoder ([formats](formats.md#cbf-decode-performance)), the corrected
+    `dispersion_extended` background test (`cpu::corrected_extended`, f64 × 8 with
+    mask compares) and the two indexing kernels ([indexing](indexing.md)).
     On one block (one core, W-2275) unshuffle takes 10.8 µs scalar, 1.5–1.65 µs AVX2
     and 1.06 µs AVX-512; shuffle 9.8–12, 1.1–1.7 and 0.8–1.1 µs
     (`cargo bench -p quicken-codecs --bench codecs -- shuffle/`).
@@ -288,10 +298,13 @@ Output options (PHIL, like `screen`'s `output.table`):
       (`strong_row_root_free`: the full window's `√(2(n−1))` as a constant, `b > σ√q` as
       `b² > σ²q` outside a 2⁻⁴⁰ margin, the few pixels left undecided by the direct
       test); `vsqrtpd` is slow there, the NEON `fsqrt` is not.
-    - `dispersion_extended`'s non-background flags: x86-64 looks `√(2(n−1))` up in a
-      per-image table (`Moments::set_roots`) instead of taking a root per pixel. (In
+    - `dispersion_extended`'s non-background flags: x86-64 at AVX2 looks `√(2(n−1))` up
+      in a per-image table (`Moments::set_roots`) instead of taking a root per pixel. (In
       `dispersion`'s strong test the lookup stops the loop vectorising, so that keeps the
-      full window's constant root.)
+      full window's constant root.) At AVX-512 the direct test vectorises whole (8-lane
+      `vsqrtpd`, and DQ converts the `i64` sums), so it takes the root per pixel: 5.7 →
+      3.5 µs a row on Cascade Lake. The strong test stays root-free there (5.6 against
+      7.0 µs a row direct).
     - ingest: x86-64 takes runs of 16 pixels that all lie inside the classifier's
       interval as their own values without testing the special values (none lies
       inside the interval); the check must be branch-free to vectorise.
