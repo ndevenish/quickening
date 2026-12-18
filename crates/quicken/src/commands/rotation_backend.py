@@ -71,7 +71,9 @@ def prepare_sweep(exp, ref, n, params):
             raise ValueError("no indexed reference spots matched predictions")
         exp = ProfileModelFactory.create(params, exp, ref)
     else:
-        sb, sm, size = np.fromfile(sys.stdin.buffer, dtype="<f8,<f8,<u8", count=1)[0]
+        sb, sm, size, estimate = np.fromfile(
+            sys.stdin.buffer, dtype="<f8,<f8,<u8,<u8", count=1
+        )[0]
         flags = np.fromfile(sys.stdin.buffer, dtype="<u8", count=2*int(size)).reshape(-1, 2)
         if len(flags) != size:
             raise ValueError("truncated reference flags")
@@ -79,6 +81,10 @@ def prepare_sweep(exp, ref, n, params):
         values[flags[:, 0]] |= flags[:, 1]
         rows["flags"] = flex.size_t(values)
         exp[0].profile = Model(params.profile, 3.0, float(sb), float(sm))
+        # The integrator initializes boxes at the beginning of the pass.
+        # Rust has already checked this sweep without allocating a full
+        # prediction table or its box columns.
+        return rows, exp[0].profile, int(estimate)
     rows.compute_bbox(exp)
     # The sequential DIALS processor retains every box intersecting a frame.
     # Charge all three planes and allow for table copies and frame conversion.

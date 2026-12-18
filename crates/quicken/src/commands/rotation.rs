@@ -3,7 +3,7 @@ use crate::params::integrate::{BackgroundAlgorithm, Params};
 use quicken_integrate::memory::Budget;
 use rayon::prelude::*;
 use std::{
-    io::{BufWriter, Seek, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
     process::Command,
 };
@@ -159,12 +159,81 @@ impl<'a> Sweep<'a> {
     }
 }
 
+// Each ray has four i32s (hkl and entering), then s1, xyzcal.mm and
+// xyzcal.px as little-endian triples. Keep in sync with predictions().
+const RAY_BYTES: usize = 4 * 4 + 9 * 8;
+
+/// Replay a sweep once the Gaussian widths are known. Only the frame
+/// events and a bounded batch of rays are resident, even for long sweeps.
+fn estimate_sweep(
+    model: quicken_integrate::rotation_box::ScanGeometry<'_>,
+    reader: &mut impl Read,
+    count: u64,
+    reserve: u64,
+    pool: &rayon::ThreadPool,
+) -> Result<u64, String> {
+    let [first, end] = model.frames;
+    let mut events = vec![0i128; (end - first) as usize + 1];
+    let mut buf = vec![0u8; RAY_BYTES * 8192];
+    let mut left = count;
+    while left > 0 {
+        let n = left.min(8192) as usize;
+        let data = &mut buf[..n * RAY_BYTES];
+        reader
+            .read_exact(data)
+            .map_err(|e| format!("reading prediction spool: {e}"))?;
+        let boxes = pool.install(|| {
+            data.par_chunks_exact(RAY_BYTES)
+                .map(|ray| {
+                    let number = |offset: usize| {
+                        f64::from_le_bytes(ray[offset..offset + 8].try_into().unwrap())
+                    };
+                    model
+                        .bounds([number(16), number(24), number(32)], number(80))
+                        .map(|b| b.bbox)
+                })
+                .collect::<Vec<_>>()
+        });
+        for bbox in boxes {
+            let [x, x1, y, y1, z, z1] = bbox?;
+            let pixels = (i128::from(x1) - i128::from(x))
+                * (i128::from(y1) - i128::from(y))
+                * i128::from(z1 - z);
+            events[(z - first) as usize] += pixels;
+            events[(z1 - first) as usize] -= pixels;
+        }
+        left -= n as u64;
+    }
+    let mut live = 0i128;
+    let mut peak = 0;
+    for delta in events {
+        live += delta;
+        peak = peak.max(live);
+    }
+    debug_assert_eq!(live, 0);
+    let boxes =
+        u64::try_from(peak * 16).map_err(|_| "rotation box memory exceeds address space")?;
+    let [w, h] = model.panel.image_size.map(|n| n as u64);
+    let frames = w.saturating_mul(h).saturating_mul(48);
+    let tables = count.saturating_mul(2048);
+    let estimate = reserve
+        .saturating_add(boxes)
+        .saturating_add(tables)
+        .saturating_add(frames);
+    tracing::info!(
+        "  Sweep estimate {estimate} bytes (input {reserve}, live boxes {boxes}, tables {tables}, frames {frames})"
+    );
+    Ok(estimate)
+}
+
 /// Spool fixed-width rays in frame order. Only the current batch of frames is
 /// resident. The file is unlinked immediately and passed via the child's stdin.
 fn spool(
     sweeps: &[Sweep<'_>],
     threads: usize,
     table: &quicken_reflection::table::ReflectionTable,
+    reserve: u64,
+    limit: u64,
 ) -> Result<(std::fs::File, Vec<i64>), String> {
     let path = std::env::temp_dir().join(format!("quicken-rays-{}", dx2rs::identifier::new()));
     let file = std::fs::OpenOptions::new()
@@ -180,6 +249,7 @@ fn spool(
         .build()
         .map_err(|e| e.to_string())?;
     let mut counts = Vec::new();
+    let mut output = 0u64;
     for (id, sweep) in sweeps.iter().enumerate() {
         if sweep.crystal.a_at_scan_points.is_empty() && sweep.beam.s0_at_scan_points.is_empty() {
             // DIALS dispatches static prediction differently above 50 images.
@@ -188,6 +258,7 @@ fn spool(
         }
         use quicken_index::linalg::inverse;
         use quicken_integrate::rotation_profile::{Geometry, References};
+        let start = writer.stream_position().map_err(|e| e.to_string())?;
         let mut reference = References::new(table, id as i32)?;
         let mut count = 0u64;
         let frames = sweep.frames();
@@ -236,11 +307,30 @@ fn spool(
             model.sigma_b.to_degrees(),
             model.sigma_m.to_degrees()
         );
+        writer
+            .seek(SeekFrom::Start(start))
+            .map_err(|e| e.to_string())?;
+        let estimate = estimate_sweep(
+            sweep.box_geometry(model.sigma_b, model.sigma_m),
+            writer.get_mut(),
+            count,
+            reserve,
+            &pool,
+        )?;
+        let required = output.saturating_add(estimate);
+        if required > limit {
+            return Err(format!(
+                "rotation sweep {id} requires an estimated {required} bytes including {output} previous output bytes, memory limit {limit} bytes"
+            ));
+        }
+        output = output.saturating_add(count.saturating_mul(512));
+        // Reading exactly count records leaves the cursor at the append point.
         // Profile parameters and sparse reference flags follow each ray array.
         for bytes in [
             model.sigma_b.to_le_bytes(),
             model.sigma_m.to_le_bytes(),
             (model.flags.len() as u64).to_le_bytes(),
+            estimate.to_le_bytes(),
         ] {
             writer.write_all(&bytes).map_err(|e| e.to_string())?;
         }
@@ -384,7 +474,7 @@ pub(super) fn run(
             return Err(format!("experiment identifier mismatch for sweep {i}"));
         }
     }
-    let (file, counts) = spool(&sweeps, threads, table)?;
+    let (file, counts) = spool(&sweeps, threads, table, floor, limit)?;
     drop(tables);
     #[cfg(unix)]
     {
@@ -528,5 +618,48 @@ mod tests {
         }
         eprintln!("{checks} boxes, {differences} mismatched pixels of {pixels}");
         assert!(checks > 0 && pixels > 0 && differences * 10000 <= pixels);
+    }
+
+    #[test]
+    fn preflight_handles_batches_and_nonzero_scan_starts() {
+        let panel = Panel::new(
+            [-50., 50., -100.],
+            [1., 0., 0.],
+            [0., -1., 0.],
+            [1.; 2],
+            [100; 2],
+            None,
+        )
+        .unwrap();
+        let model = quicken_integrate::rotation_box::ScanGeometry {
+            panel: &panel,
+            beam: [0., 0., -1.],
+            axis: [0., 1., 0.],
+            frames: [20, 30],
+            oscillation: 0.01,
+            sigma_b: 0.005,
+            sigma_m: 0.005,
+        };
+        let mut bytes = Vec::new();
+        let s1 = [0.1, 0., -1.];
+        for z in [21.5f64, 27.5] {
+            let mut row = vec![0u8; 16];
+            for field in s1.into_iter().chain([0., 0., 0., 0., 0., z]) {
+                row.extend(field.to_le_bytes());
+            }
+            bytes.extend(row.repeat(4097));
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let [x0, x1, y0, y1, z0, z1] = model.bounds(s1, 21.5).unwrap().bbox;
+        let pixels = ((x1 - x0) * (y1 - y0) * (z1 - z0)) as u64;
+        let estimate = estimate_sweep(model, &mut &bytes[..], 8194, 123, &pool).unwrap();
+        assert_eq!(
+            estimate,
+            123 + 4097 * pixels * 16 + 8194 * 2048 + 10000 * 48
+        );
+        assert!(estimate_sweep(model, &mut &bytes[..87], 1, 123, &pool).is_err());
     }
 }

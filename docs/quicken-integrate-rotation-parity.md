@@ -168,3 +168,9 @@ for partiality. The foreground and background bits matched on all
 1,596,925 pixels in sample-*.refl. This check isolates the geometry by
 using DIALS' captured rays and widths. It excludes validity, overload
 and background-used flags.
+
+The native preflight gave the same 12,393,672,074-byte estimate as the
+DIALS box replay for the 50-image fixture. With a 2 GiB ceiling it
+rejected the sweep before executing Python. The mixed two-sweep
+fixture completed with 16 GiB. Run the bounded replay unit test with
+`cargo test -p quicken --bin quicken preflight_handles`.
