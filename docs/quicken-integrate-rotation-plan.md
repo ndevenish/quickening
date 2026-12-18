@@ -494,13 +494,42 @@ work done twice is only for what does not fit.
   mixed schedule was slower than either end ([parity record](quicken-integrate-rotation-parity.md#mixed-schedule)).
   `auto` follows the thresholds above.
 
-Open: why the single pass's combined measure-and-fit pass is slower than
-two-pass's integration pass (78 s against 62 s on 9XYK; overlapping fits
-with decode gained 3 s), which decides whether `auto` becomes the
-default; strip mode C below the two-pass minimum; block skipping within
-frames (packet 9a), which matters most to the mixed schedule's second
-pass; and a planned rather than greedy choice of which boxes to defer,
-from the same replay.
+Open, in order:
+
+1. **Why the single pass is slow.** Its pass measures and fits every box,
+   as two-pass's integration pass does, but takes 78 s against 62 s on
+   9XYK (72 cores; [parity record](quicken-integrate-rotation-parity.md#mixed-schedule)).
+   Overlapping its fits with the next frame's decode gained only 3 s, so
+   that was not the main cause. Try, measuring each on the full sweep
+   with `QUICKEN_ROTATION_SCHEDULE=single`:
+   - Profile first (`perf record` on the pass, or per-stage timers in
+     `stream_sweep` and `fit_ready`), comparing time in measurement,
+     `emit`, fitting and the allocator against `two`.
+   - Count page faults and allocator time (`/usr/bin/time -v`, `perf
+     stat`). The single pass allocates and holds 20 GB of waiting
+     shoeboxes, three `Vec`s each; two passes free each shoebox at once.
+     Try one contiguous allocation per waiting shoebox, or a pooled
+     arena, and a different allocator (mimalloc or jemalloc).
+   - Check the fit bursts: profiles finalise in groups, so `fit_ready`
+     may run many small parallel jobs. Log burst sizes, and try batching
+     across frames or keeping fits in flight while measurement continues.
+   - Check cache effects: a shoebox is fitted about 80 frames after it is
+     measured, so its pixels are cold. Compare with fitting from
+     transformed grids computed at measurement time (21 KB each,
+     mask recomputed).
+   If the single pass reaches about the integration pass's 62 s, it saves
+   the reference pass (about 18 s) and `auto` should become the default,
+   per the memory rule (wall time first only below about 2 GB; above it,
+   weigh the 4× memory).
+2. **The mixed schedule's second pass.** It decodes every frame although
+   few boxes per frame are deferred. Block skipping within frames
+   (packet 9a) cuts that; until then, consider deferring boxes in whole
+   frame ranges so the second pass skips frames.
+3. **Planned deferral.** Replace the greedy admission rule (room for the
+   box's planes and wait, plus 1/16 of the limit) with a choice made from
+   the preflight replay, deferring the reflections that would wait
+   longest.
+4. **Strip mode C** below the two-pass minimum, and the 2 GB target.
 
 ## 7. The stills path stays unchanged
 
