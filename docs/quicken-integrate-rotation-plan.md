@@ -26,9 +26,10 @@ with DIALS libraries. DIALS supplies static prediction and its reference
 model, bounding boxes, masks, two-pass integration, corrections and output.
 The fit uses a single worker to avoid split partials. Multiple sweeps spool
 prepared tables in the working directory during preflight. A native
-single-pass summation stream (packets 5 and 6) and reference profile
-modelling (packet 7a) match DIALS on the 50-image fixture but are not yet
-called by the command. Profile fitting, the other streaming schedules,
+summation stream (packets 5 and 6), reference profile modelling (7a)
+and profile fitting (7b, two passes) match DIALS to rounding on the
+50-image fixture and the full 9XYK sweep at nproc=1, but are not yet
+called by the command. Corrections and output (8), mode A, strip mode C,
 fused decode, SIMD kernels and performance targets below remain open.
 
 ### Current memory policy

@@ -204,20 +204,23 @@ impl<T> Window<T> {
     }
 
     /// Copy one frame into every open box, then measure the boxes it
-    /// completes on the current rayon pool and emit them in insertion order,
-    /// whatever the thread count. A wrong frame leaves the window untouched.
+    /// completes and apply `work` to each measurement on the current rayon
+    /// pool. Results are emitted in insertion order, whatever the thread
+    /// count. A wrong frame leaves the window untouched.
     /// Completed boxes are measured in batches of at most [`MEASURE_BYTES`]
     /// of planes (or one larger box), so measurement scratch stays bounded
     /// even when most boxes end on the same frame.
-    pub fn push(
+    pub fn push<R>(
         &mut self,
         frame: i32,
         image: &dyn PanelImage,
         trusted_max: f64,
-        mut emit: impl FnMut(T, Measurement),
+        work: impl Fn(&T, Measurement) -> R + Sync,
+        mut emit: impl FnMut(T, R),
     ) -> Result<(), String>
     where
         T: Send,
+        R: Send,
     {
         use rayon::prelude::*;
         if self.active.iter().any(|(_, b)| b.next != frame) {
@@ -261,7 +264,11 @@ impl<T> Window<T> {
                 .with_max_len(1)
                 .map(|(i, (key, b))| {
                     let bytes = b.data.len() * 5;
-                    (i, b.finish(trusted_max).map(|m| (key, m, bytes)))
+                    let result = b.finish(trusted_max).map(|m| {
+                        let r = work(&key, m);
+                        (key, r, bytes)
+                    });
+                    (i, result)
                 })
                 .collect();
             measured.sort_unstable_by_key(|(i, _)| *i);
@@ -290,10 +297,11 @@ mod tests {
         assert!(queue.start(3, short, &plane).is_err());
         let mut order = vec![];
         let mut record = |key, _| order.push(key);
-        assert!(queue.push(1, &image(), 100., &mut record).is_err());
-        queue.push(0, &image(), 100., &mut record).unwrap();
+        let measure = |_: &i32, m: Measurement| m;
+        assert!(queue.push(1, &image(), 100., measure, &mut record).is_err());
+        queue.push(0, &image(), 100., measure, &mut record).unwrap();
         queue.start(3, [0, 15, 0, 1, 1, 2], &plane).unwrap();
-        queue.push(1, &image(), 100., record).unwrap();
+        queue.push(1, &image(), 100., measure, record).unwrap();
         assert_eq!(order, [2, 1, 3]);
         assert!(queue.is_empty());
         assert_eq!(queue.remaining, 240);
