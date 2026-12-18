@@ -256,21 +256,29 @@ Output options (PHIL, like `screen`'s `output.table`):
 - SIMD with runtime dispatch: the hot kernels are bitshuffle, LZ4 decode, the
   sliding-window box sums, the dispersion compare and mask/threshold packing.
   - First tool: `quicken_accel::multiversion!`. It compiles each kernel once for the
-    baseline target and once for x86-64-v3 (AVX2, FMA, BMI2), as real functions with the
+    baseline target, once for x86-64-v3 (AVX2, FMA, BMI2) and once for x86-64-v4
+    (AVX-512 F, BW, CD, DQ, VL), as real functions with the
     same parameters (a closure would hide that `&mut` slices don't alias, and the loops
     would not vectorise), and picks at each call from `quicken_accel::level()`. In-house
     rather than the `multiversion` crate, so that `QUICKEN_SIMD` can force every level in
-    tests. On aarch64 the baseline already has NEON. x86-64-v4 (AVX-512) is not added
-    yet: no AVX-512 machine to measure or test on. Write kernels in
+    tests. On aarch64 the baseline already has NEON. Write kernels in
     autovectorisation-friendly form (column-sum updates, no branches in inner loops,
     fixed-width lane chunks, every slice re-sliced to the loop length so there are no
     bounds checks), and mark closures they call `#[inline(always)]`: code that is not
     inlined into the dispatched copy runs as the baseline.
   - Hand-written `std::arch` intrinsics only where autovectorisation measurably falls short.
     Bitshuffle needed it: the aarch64 unshuffle is NEON (`codecs::bitshuffle::neon`,
-    16 groups of 8 elements per step) and the x86-64 one AVX2 (`codecs::bitshuffle::avx2`,
+    16 groups of 8 elements per step) and the x86-64 ones AVX2 (`codecs::bitshuffle::avx2`,
     32 groups per step: a 16 × 16 byte transpose per 128-bit lane, then `vpmovmskb` per
-    element bit), both bit-identical to the scalar reference.
+    element bit) and AVX-512 (`codecs::bitshuffle::avx512`, 8 groups per step: each
+    8-byte bit row loaded as a mask register sets its bit in a byte plane with one
+    masked byte add, then the planes interleave into elements), all for 2-, 4- and
+    8-byte elements and bit-identical to the scalar reference. Shuffling (writing
+    reflection tables) has AVX2 and AVX-512 kernels for 1-, 2-, 4- and 8-byte elements:
+    byte planes from in-lane `pshufb` and unpacks, then `vpmovmskb`/`vpmovb2m` per bit.
+    On one block (one core, W-2275) unshuffle takes 10.8 µs scalar, 1.5–1.65 µs AVX2
+    and 1.06 µs AVX-512; shuffle 9.8–12, 1.1–1.7 and 0.8–1.1 µs
+    (`cargo bench -p quicken-codecs --bench codecs -- shuffle/`).
   - Some algorithm choices differ by architecture, each measured where it is used and
     bit-identical (both variants compiled and tested everywhere):
     - window sums: x86-64 sums each window directly for widths 5–13 (`sum_window`,
@@ -301,7 +309,7 @@ Output options (PHIL, like `screen`'s `output.table`):
     which `reference::label_3d` labels directly (one image is the 2D case), so `fs`
     never builds a full-image mask. Measurements: [validation §4](validation.md#4-benchmarks).
   - `quicken -v` logs the SIMD level at startup, and `quicken bench` records it, so
-    benchmarks are reproducible. `QUICKEN_SIMD=scalar|neon|avx2` lowers the level (never
+    benchmarks are reproducible. `QUICKEN_SIMD=scalar|neon|avx2|avx512` lowers the level (never
     above what the CPU has), for testing each path against the scalar reference;
     `scalar` is the baseline build without hand-written intrinsics.
 - Every SIMD kernel has a scalar reference, and property tests require bit-identical
