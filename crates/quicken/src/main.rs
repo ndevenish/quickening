@@ -37,6 +37,8 @@ enum Command {
     /// Index stills: find each image's lattices (as dials.ssx_index).
     #[command(name = "index")]
     Index(CommonArgs),
+    /// Refine indexed stills or rotation sweeps (requires DIALS Python).
+    Refine(CommonArgs),
     /// Integrate indexed stills or refined rotation sweeps (rotation needs DIALS Python).
     #[command(name = "integrate")]
     Integrate(CommonArgs),
@@ -72,6 +74,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "index",
         aliases: &["ssx_index"],
+    },
+    CommandName {
+        name: "refine",
+        aliases: &[],
     },
     CommandName {
         name: "integrate",
@@ -138,6 +144,7 @@ impl Command {
             | Command::FindSpots(c)
             | Command::Screen(c)
             | Command::Index(c)
+            | Command::Refine(c)
             | Command::Integrate(c)
             | Command::Bench(c)
             | Command::Scale(c)
@@ -153,6 +160,7 @@ impl Command {
             "find_spots" => Some(params::find_spots::MASTER),
             "import" => Some(params::import::MASTER),
             "screen" => Some(params::screen::MASTER),
+            "refine" => Some(commands::refinement::MASTER),
             "index" => Some(params::index::MASTER),
             "integrate" => Some(params::integrate::MASTER),
             "bench" => Some(params::bench::MASTER),
@@ -168,6 +176,7 @@ impl Command {
             Command::FindSpots(_) => "find_spots",
             Command::Screen(_) => "screen",
             Command::Index(_) => "index",
+            Command::Refine(_) => "refine",
             Command::Integrate(_) => "integrate",
             Command::Bench(_) => "bench",
             Command::Scale(_) => "scale",
@@ -376,6 +385,7 @@ fn main() -> ExitCode {
         Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),
+        Command::Refine(_) => commands::refinement::run(&classified, common.nproc, common.verbose),
         Command::Index(_) => params::index::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::index::run(&p, &classified.inputs, common.nproc)),
@@ -457,6 +467,7 @@ mod tests {
             ("screen", "screen"),
             ("bench", "bench"),
             ("index", "index"),
+            ("ref", "refine"),
             ("ind", "index"),
             ("dials.ssx_index", "index"),
             ("integrate", "integrate"),

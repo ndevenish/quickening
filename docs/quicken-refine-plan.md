@@ -7,6 +7,22 @@ Reference checkout `../dist/modules/dials` at `f35ecd4b7`, paths relative to
 [Rotation indexing](indexing.md#45-rotation-indexing) needs the static library
 before the full command is ready.
 
+## Implementation status
+
+Build with `cargo build --release -p quicken -p quicken-index` and activate
+DIALS Python. Keep the quicken_index shared library beside the executable.
+The initial static backend uses DIALS for model parameterisations, selection,
+prediction, LevMar control and I/O. Rust resolves PHIL for help and validation.
+The frozen master comes from `working_phil.as_str(attributes_level=2, expert_level=10)`.
+The Python adapter uses the original user settings to preserve multi-choice semantics.
+
+Dense LevMar blocks up to eight million Jacobian entries use the Rust packed
+normal equations with runtime SIMD dispatch. The limit bounds the extra flex
+to NumPy Jacobian copy to 64 MB. Larger blocks, sparse fits and installations
+without the shared library use DIALS accumulation. Run
+`python tools/refinement/check.py target/release/quicken` for synthetic parity.
+The fully native solver and performance targets below remain outstanding.
+
 ## 1. Contract
 
 ```sh
