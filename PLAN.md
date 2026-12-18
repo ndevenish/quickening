@@ -460,7 +460,7 @@ Decided (2026-11-28):
 
 Decided (2026-12-17):
 
-33. **Rotation: integration before indexing.** `quicken integrate` for rotation data comes first, on `dials.refine` output; rotation indexing is deferred. Its parity bar is statistical equivalence with DIALS, not ULP parity ([rotation integration plan §4](docs/quicken-integrate-rotation-plan.md#4-parity-bar)).
+33. **Rotation: integration before indexing.** `quicken integrate` for rotation data comes first, on `dials.refine` output; the follow-on [rotation indexing design](docs/indexing.md#45-rotation-indexing) depends on the static library in the [refinement plan](docs/quicken-refine-plan.md). Its parity bar is statistical equivalence with DIALS, not ULP parity ([rotation integration plan §4](docs/quicken-integrate-rotation-plan.md#4-parity-bar)).
 
 Open:
 
