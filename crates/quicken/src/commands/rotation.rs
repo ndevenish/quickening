@@ -89,6 +89,26 @@ impl<'a> Sweep<'a> {
         })
     }
 
+    fn box_geometry(
+        &self,
+        sigma_b: f64,
+        sigma_m: f64,
+    ) -> quicken_integrate::rotation_box::ScanGeometry<'_> {
+        let g = self.gonio;
+        quicken_integrate::rotation_box::ScanGeometry {
+            panel: &self.panel,
+            beam: self.beam.s0(),
+            axis: quicken_index::linalg::mat_vec(&matrix(g.setting_rotation), g.rotation_axis),
+            frames: [
+                self.scan.image_range[0] as i32 - 1,
+                self.scan.image_range[1] as i32,
+            ],
+            oscillation: self.width,
+            sigma_b,
+            sigma_m,
+        }
+    }
+
     fn frames(&self) -> std::ops::Range<i32> {
         let first = self.scan.image_range[0] as i32 - 1;
         let pad = 1f64.to_radians() / self.width;
@@ -440,5 +460,73 @@ mod tests {
             expected.len()
         );
         assert!(expected.is_empty() && extra == 0 && max < 1e-6);
+    }
+
+    #[test]
+    #[ignore = "requires tools/rotation/capture.py outputs"]
+    fn box_fixture() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ROTATION_FIXTURE").unwrap());
+        let list = dx2rs::serialize::read(&dir.join("integrated.expt")).unwrap();
+        let sweep = Sweep::read(&list, &list.experiments[0]).unwrap();
+        let profile = &list.profiles[0];
+        let width = |k: &str| profile[k].as_f64().unwrap().to_radians();
+        let model = sweep.box_geometry(width("sigma_b"), width("sigma_m"));
+        let mut checks = 0;
+        let mut pixels = 0;
+        let mut differences = 0;
+        for path in std::fs::read_dir(&dir).unwrap() {
+            let path = path.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if name != "unfiltered.refl"
+                && !(name.starts_with("sample-") && name.ends_with(".refl"))
+            {
+                continue;
+            }
+            let tables = refl::read_columns(&path, |k| {
+                matches!(
+                    k,
+                    "s1" | "xyzcal.px" | "bbox" | "partiality" | "zeta" | "shoebox"
+                )
+            })
+            .unwrap();
+            let t = &tables[0];
+            let Some(Column::Vec3Double(s1)) = t.get("s1") else {
+                panic!()
+            };
+            let Some(Column::Vec3Double(px)) = t.get("xyzcal.px") else {
+                panic!()
+            };
+            let Some(Column::Int6(bbox)) = t.get("bbox") else {
+                panic!()
+            };
+            let Some(Column::Double(partiality)) = t.get("partiality") else {
+                panic!()
+            };
+            let Some(Column::Double(zeta)) = t.get("zeta") else {
+                panic!()
+            };
+            for i in 0..s1.len() {
+                let b = model.bounds(s1[i], px[i][2]).unwrap();
+                assert_eq!(b.bbox, bbox[i], "{name} row {i}");
+                assert!((b.zeta - zeta[i]).abs() < 1e-12);
+                assert!(
+                    (b.partiality - partiality[i]).abs() < 1e-10,
+                    "{name} {i} {} vs {}",
+                    b.partiality,
+                    partiality[i]
+                );
+                if let Some(Column::Shoebox(boxes)) = t.get("shoebox") {
+                    let plane = model.mask_plane(s1[i], bbox[i]).unwrap();
+                    for (&code, &expected) in plane.iter().cycle().zip(&boxes[i].mask) {
+                        differences += usize::from(code != expected & 6);
+                        pixels += 1;
+                    }
+                } else {
+                    checks += 1;
+                }
+            }
+        }
+        eprintln!("{checks} boxes, {differences} mismatched pixels of {pixels}");
+        assert!(checks > 0 && pixels > 0 && differences * 10000 <= pixels);
     }
 }

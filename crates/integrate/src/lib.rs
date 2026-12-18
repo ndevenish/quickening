@@ -9,6 +9,7 @@ pub mod model;
 pub mod radial;
 pub mod refiner;
 pub mod rotation;
+pub mod rotation_box;
 pub mod rotation_profile;
 pub mod shoebox;
 pub mod stats;

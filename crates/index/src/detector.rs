@@ -63,6 +63,26 @@ impl Panel {
         1.0 / mu - (t0 / cos_t + 1.0 / mu) * (-mu * t0 / cos_t).exp()
     }
 
+    /// Mean sensor depth at a pixel, used for all corners of a rotation mask.
+    pub fn depth_at_pixel(&self, px: [f64; 2]) -> f64 {
+        let mm = [px[0] * self.pixel_size[0], px[1] * self.pixel_size[1]];
+        self.parallax
+            .map_or(0., |(mu, t)| self.attenuation_length(mu, t, mm))
+    }
+
+    /// Pixel coordinates corrected using a specified mean sensor depth.
+    pub fn px_to_mm_at_depth(&self, px: [f64; 2], depth: f64) -> [f64; 2] {
+        let mm = [px[0] * self.pixel_size[0], px[1] * self.pixel_size[1]];
+        if depth == 0. {
+            return mm;
+        }
+        let ray = normalize(self.mm_to_lab(mm));
+        [
+            mm[0] - dot(ray, self.fast) * depth,
+            mm[1] - dot(ray, self.slow) * depth,
+        ]
+    }
+
     /// Pixel → millimetre coordinate (dxtbx `to_millimeter`; with parallax this is
     /// `parallax_correction_inv`).
     pub fn px_to_mm(&self, px: [f64; 2]) -> [f64; 2] {
