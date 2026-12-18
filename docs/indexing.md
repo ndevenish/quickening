@@ -9,7 +9,7 @@ judged is [validation.md](validation.md).
 Status (2026-11-29): §2 is implemented (M10) in `quicken-index` and `screen`, except
 where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
 (M11): `quicken index` without a cell, and with a known cell and space group. §4.3 is
-implemented (M12). Rotation indexing (§4.5) is planned. §3, the rest of §4.2, and §4.4 are design only.
+implemented (M12). Rotation indexing (§4.5) uses a hybrid backend. §3, the rest of §4.2, and §4.4 are design only.
 
 ---
 
@@ -542,7 +542,15 @@ to worker time and can exceed wall time. Set the same variable on
 
 ### 4.5 Rotation indexing
 
-Proposed 2026-12-18. The existing §4 plan covers independent stills. Running it
+Initial implementation (2026-12-18). Run `quicken index imported.expt strong.refl`
+in a DIALS environment with the [shared library](quicken-refine-plan.md#implementation-status).
+The CLI selects rotation PHIL from the scans. DIALS supplies the sweep driver,
+reciprocal grid, peak finding and candidate evaluation. Rust computes the
+real-input FFT3D with half-spectrum storage and the dense normal equations for
+candidate and shell fits. Without the shared library DIALS handles both.
+The steps below specify the target for the remaining native ports.
+
+The existing §4 plan covers independent stills. Running it
 on successive images would discard the spindle angle, split 3D spots and give
 a different crystal on every frame. Reuse the cell, symmetry, combination,
 FFT1D and known-cell search primitives. Audit assignment for repeated observations

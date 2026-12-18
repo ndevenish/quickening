@@ -92,7 +92,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .iter()
         .any(|e| list.kind(e) == ExperimentKind::Rotation)
     {
-        return Err("index handles still sequences only (rotation data: not yet)".into());
+        return Err("rotation data passed to the stills indexer".into());
     }
     let read_started = profile.then(std::time::Instant::now);
     let tables = refl::read(refl_path).map_err(|e| e.to_string())?;

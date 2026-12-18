@@ -1455,6 +1455,7 @@ dependencies = [
  "quicken-accel",
  "rayon",
  "realfft",
+ "rustfft",
  "serde_json",
  "tracing",
 ]

@@ -97,16 +97,36 @@ def compare(name, command, inputs, settings):
         if prefix == "native" and "dense equations:" not in run.stdout:
             raise AssertionError("Build quicken-index alongside quicken to test SIMD")
 
+    if command == "index":
+        assert "quicken-index FFT3D" in run.stdout
+
     def models(prefix):
         data = json.loads(Path(prefix + name + ".expt").read_text())
         data.pop("history", None)
+        if command == "index":
+            data["experiment"][0].pop("identifier")
         return data
 
     assert models("reference") == models("native"), name
-    assert (
-        Path("reference" + name + ".refl").read_bytes()
-        == Path("native" + name + ".refl").read_bytes()
-    ), name
+
+    def table(prefix):
+        base = prefix + name
+        refl = flex.reflection_table.from_file(base + ".refl")
+        identifier = json.loads(Path(base + ".expt").read_text())["experiment"][0][
+            "identifier"
+        ]
+        assert refl.experiment_identifiers()[0] == identifier
+        return refl
+
+    a, b = table("reference"), table("native")
+    assert set(a.keys()) == set(b.keys())
+    for key in a:
+        left, right = a[key], b[key]
+        if command == "index" and key in ("xyzcal.mm", "xyzcal.px"):
+            # DIALS leaves calculated coordinates undefined for unassigned rows.
+            assigned = a["id"] >= 0
+            left, right = left.select(assigned), right.select(assigned)
+        np.testing.assert_array_equal(list(left), list(right), err_msg=key)
     print(name, "matches DIALS")
 
 
@@ -117,3 +137,13 @@ compare(
     ["beam.fix=all", "detector.fix=all"],
 )
 compare("static", "refine", ["indexed.expt", "indexed.refl"], ["scan_varying=False"])
+
+exp.crystal = None
+ExperimentList([exp]).as_file("imported.expt")
+t = flex.reflection_table()
+for key in ["id", "panel", "xyzobs.px.value", "xyzobs.px.variance"]:
+    t[key] = r[key]
+t["flags"] = flex.size_t(len(t), t.flags.strong)
+t.experiment_identifiers()[0] = "sweep"
+t.as_file("strong.refl")
+compare("rotation", "index", ["imported.expt", "strong.refl"], [])
