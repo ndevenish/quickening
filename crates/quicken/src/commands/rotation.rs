@@ -410,11 +410,22 @@ fn stream_sweep<R: Send>(
             })
             .collect::<Result<Vec<_>, _>>()
     };
+    // Split each frame's decode across the pool: the reference pass decodes
+    // every frame but measures few boxes, so one-thread decodes would bound it.
+    let parts = pool.current_num_threads();
     let decode = |frame: i32| {
-        images
-            .source
-            .image((frame - images.first) as usize)
-            .map_err(|e| format!("decoding frame {frame}: {e}"))
+        let err = |e: dx2rs::image::ImageError| format!("decoding frame {frame}: {e}");
+        let source = images.source;
+        let mut raw = dx2rs::image::RawChunk::default();
+        source
+            .read_raw((frame - images.first) as usize, &mut raw)
+            .map_err(err)?;
+        let (s, f) = source.shape();
+        let mut buf = dx2rs::image::ImageBuf::new(source.pixel_type(), s * f);
+        source
+            .decode_into_parts(&raw, &mut buf, parts)
+            .map_err(err)?;
+        Ok::<_, String>(buf)
     };
     let mut window = Window::new(plane_bytes);
     let mut opened = pool.install(|| open(first))?;
