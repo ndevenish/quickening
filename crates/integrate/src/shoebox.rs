@@ -273,6 +273,19 @@ pub fn glm_background(
     max_iter: usize,
     min_pixels: usize,
 ) -> Result<(), String> {
+    fit_background::<false>(sb, c, max_iter, min_pixels)
+}
+
+pub(crate) fn rotation_background(sb: &mut Shoebox) -> Result<(), String> {
+    fit_background::<true>(sb, 1.345, 100, 10)
+}
+
+fn fit_background<const BATCHED: bool>(
+    sb: &mut Shoebox,
+    c: f64,
+    max_iter: usize,
+    min_pixels: usize,
+) -> Result<(), String> {
     let mut y: Vec<f64> = Vec::new();
     for (d, &m) in sb.data.iter().zip(&sb.mask) {
         if is_background(m) {
@@ -289,7 +302,7 @@ pub fn glm_background(
     let mid = sorted.len() / 2;
     let (_, m, _) = sorted.select_nth_unstable_by(mid, f64::total_cmp);
     let median = if *m == 0.0 { 1.0 } else { *m };
-    let mean = robust_poisson_mean(&y, median, c, 1e-3, max_iter)?;
+    let mean = robust_poisson_mean::<BATCHED>(&y, median, c, 1e-3, max_iter)?;
     let mean32 = mean as f32;
     for (b, m) in sb.background.iter_mut().zip(sb.mask.iter_mut()) {
         *b = mean32;
@@ -301,7 +314,7 @@ pub fn glm_background(
 }
 
 /// DIALS `RobustPoissonMean` (Cantoni & Ronchetti 2001, constant model).
-fn robust_poisson_mean(
+fn robust_poisson_mean<const BATCHED: bool>(
     y: &[f64],
     mean0: f64,
     c: f64,
@@ -316,15 +329,7 @@ fn robust_poisson_mean(
         let svar = mu.sqrt();
         let (epsi1, epsi2) = expectation(mu, svar, c);
         let b = epsi2 * dmu * dmu / svar;
-        let mut u = 0.0;
-        let mut h = 0.0;
-        for &yi in y {
-            let res = (yi - mu) / svar;
-            let psi = if res.abs() < c { res } else { res.signum() * c };
-            u += (psi - epsi1) * dmu / svar;
-            h += b;
-        }
-        u /= h;
+        let u = poisson_step::<BATCHED>(y, mu, svar, c, epsi1, b);
         let error = (u * u / (beta * beta).max(1e-10)).sqrt();
         beta += u;
         if error < tolerance {
@@ -339,6 +344,44 @@ fn robust_poisson_mean(
         return Err("background fit diverged".into());
     }
     Ok(beta.exp())
+}
+
+// Group independent pixel operations for LLVM's SIMD vectorizer. Keep both
+// reductions in pixel order so the convergence test sees the scalar bits.
+fn poisson_step<const BATCHED: bool>(
+    y: &[f64],
+    mu: f64,
+    svar: f64,
+    c: f64,
+    epsi1: f64,
+    b: f64,
+) -> f64 {
+    let mut u = 0.0;
+    let mut h = 0.0;
+    let tail = if BATCHED {
+        let (groups, tail) = y.as_chunks::<4>();
+        for group in groups {
+            let scores = group.map(|yi| {
+                let res = (yi - mu) / svar;
+                let psi = res.clamp(-c, c);
+                (psi - epsi1) * mu / svar
+            });
+            for score in scores {
+                u += score;
+                h += b;
+            }
+        }
+        tail
+    } else {
+        y
+    };
+    for &yi in tail {
+        let res = (yi - mu) / svar;
+        let psi = if res.abs() < c { res } else { res.signum() * c };
+        u += (psi - epsi1) * mu / svar;
+        h += b;
+    }
+    u / h
 }
 
 /// scitbx `glmtbx::expectation<poisson>`: `E[ψ]` and `E[ψ·(Y − μ)]/σ` terms.
@@ -535,6 +578,31 @@ mod tests {
         assert_eq!(mean_background(&sb), 3.0);
         assert_eq!(sb.mask[2] & BACKGROUND_USED, 0);
         assert_eq!(sb.mask[3] & BACKGROUND_USED, 0);
+    }
+
+    #[test]
+    fn rotation_glm_matches_scalar() {
+        let pixels: Vec<_> = (0..513)
+            .map(|i| match i % 7 {
+                0 => 0.0,
+                1 => 1000.0,
+                _ => (i * 37 % 97) as f64 / 8.0,
+            })
+            .collect();
+        for n in (10..40).chain(510..=513) {
+            let y = &pixels[..n];
+            for mu in [0.125_f64, 1.0, 5.0, 100.0] {
+                let (s, c, e, b) = (mu.sqrt(), 1.345, 0.0123, 0.456);
+                assert_eq!(
+                    poisson_step::<true>(y, mu, s, c, e, b).to_bits(),
+                    poisson_step::<false>(y, mu, s, c, e, b).to_bits(),
+                );
+                assert_eq!(
+                    robust_poisson_mean::<true>(y, mu, 1.345, 1e-3, 100).map(f64::to_bits),
+                    robust_poisson_mean::<false>(y, mu, 1.345, 1e-3, 100).map(f64::to_bits),
+                );
+            }
+        }
     }
 
     #[test]
