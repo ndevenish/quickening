@@ -1,4 +1,5 @@
-//! `quicken integrate`: integrate indexed stills with the ellipsoid model, as
+//! `quicken integrate` dispatches refined rotation sweeps to the rotation backend.
+//! It integrates indexed stills with the ellipsoid model, as
 //! `dials.ssx_integrate` does for xia2.ssx (docs/integration.md, M13).
 //!
 //! Each crystal is integrated on its own; crystals on the same image share one read of
@@ -40,7 +41,7 @@ fn inputs_of(inputs: &[PathBuf]) -> Result<(&Path, &Path), String> {
 }
 
 fn integrator_params(p: &Params) -> Result<integrator::Params, String> {
-    if p.algorithm != "ellipsoid" {
+    if !matches!(p.algorithm.as_str(), "auto" | "ellipsoid") {
         return Err(format!(
             "algorithm={}: quicken implements the ellipsoid algorithm only",
             p.algorithm
@@ -160,7 +161,6 @@ fn background_model(algorithm: BackgroundAlgorithm, panel: &dx2rs::Panel) -> Bac
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
     let profile = std::env::var_os("QUICKEN_INTEGRATE_PROFILE").is_some();
     let started = profile.then(std::time::Instant::now);
-    let ip = integrator_params(params)?;
     let (expt_path, refl_path) = inputs_of(inputs)?;
     let list =
         dx2rs::serialize::read(expt_path).map_err(|e| format!("{}: {e}", expt_path.display()))?;
@@ -169,8 +169,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .iter()
         .any(|e| list.kind(e) == ExperimentKind::Rotation)
     {
-        return Err("integrate handles still sequences only".into());
+        return super::rotation::run(params, &list, expt_path, refl_path, nproc);
     }
+    let ip = integrator_params(params)?;
     let tables = refl::read(refl_path).map_err(|e| e.to_string())?;
     let [table] = &tables[..] else {
         return Err(format!(

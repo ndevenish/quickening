@@ -12,6 +12,7 @@ license = "BSD-3-Clause"
 publish = false
 
 [workspace.dependencies]
+rustix = { version = "1.1", features = ["process"] }
 # Uncomment each entry when a crate first uses it (cargo warns about unused ones),
 # then add `<name>.workspace = true` to that crate's [dependencies].
 #

@@ -1,0 +1,444 @@
+//! Input validation and image-by-image sweep geometry.
+use crate::params::integrate::{BackgroundAlgorithm, Params};
+use quicken_integrate::memory::Budget;
+use rayon::prelude::*;
+use std::{
+    io::{BufWriter, Seek, Write},
+    path::Path,
+    process::Command,
+};
+
+use dx2rs::{Beam, Experiment, ExperimentList, Goniometer, Scan};
+use quicken_index::{
+    crystal::RefinedCrystal,
+    detector::Panel,
+    linalg::{M3, axis_angle, mat_mul, normalize},
+    symmetry::SpaceGroup,
+};
+use quicken_integrate::rotation::{Boundary, Image, detector_limit};
+
+fn matrix(flat: [f64; 9]) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| flat[3 * i + j]))
+}
+
+struct Sweep<'a> {
+    beam: &'a Beam,
+    gonio: &'a Goniometer,
+    scan: &'a Scan,
+    crystal: RefinedCrystal,
+    group: SpaceGroup,
+    panel: Panel,
+    start: f64,
+    width: f64,
+    d_min: f64,
+}
+
+impl<'a> Sweep<'a> {
+    fn read(list: &'a ExperimentList, e: &Experiment) -> Result<Self, String> {
+        let scan = list.scan(e).ok_or("missing rotation scan")?;
+        let beam = list.beam(e).ok_or("missing beam")?;
+        let gonio = list.goniometer(e).ok_or("missing goniometer")?;
+        let det = list.detector(e).ok_or("missing detector")?;
+        if det.panels.len() != 1 {
+            return Err("rotation integration requires one detector panel".into());
+        }
+        let panel = super::index::detector_geometry(det, beam.s0())?
+            .panels
+            .remove(0);
+        let crystal = &list.crystals[e.crystal.ok_or("missing refined crystal")?];
+        let hall = crystal["space_group_hall_symbol"]
+            .as_str()
+            .ok_or("missing crystal space group")?;
+        let group = SpaceGroup::from_name(&format!("hall:{}", hall.trim()))?;
+        let crystal = RefinedCrystal::from_json(crystal)?;
+        let n = scan.num_images();
+        let width = scan.oscillation_width().to_radians();
+        if n == 0 || width <= 0. {
+            return Err("expected a positive rotation scan".into());
+        }
+        let start = scan
+            .oscillation()
+            .and_then(|v| v.first())
+            .ok_or("missing scan oscillation")?
+            .to_radians();
+        for (key, len) in [
+            ("A", crystal.a_at_scan_points.len()),
+            ("s0", beam.s0_at_scan_points.len()),
+            (
+                "setting_rotation",
+                gonio.setting_rotation_at_scan_points.len(),
+            ),
+        ] {
+            if len != 0 && len != n + 1 {
+                return Err(format!(
+                    "{key}_at_scan_points has {len} entries for {n} images"
+                ));
+            }
+        }
+        let d_min = detector_limit(&panel, beam.s0());
+        Ok(Self {
+            beam,
+            gonio,
+            scan,
+            crystal,
+            group,
+            panel,
+            start,
+            width,
+            d_min,
+        })
+    }
+
+    fn frames(&self) -> std::ops::Range<i32> {
+        let first = self.scan.image_range[0] as i32 - 1;
+        let pad = 1f64.to_radians() / self.width;
+        first + (0.5 - pad).floor() as i32
+            ..first + self.scan.num_images() as i32 + (0.5 + pad).floor() as i32
+    }
+
+    fn image(&self, frame: i32) -> Image<'_> {
+        let offset = frame - (self.scan.image_range[0] as i32 - 1);
+        let index = offset.clamp(0, self.scan.num_images() as i32 - 1) as usize;
+        let phi = self.start + offset as f64 * self.width;
+        let g = self.gonio;
+        let boundaries = [0, 1].map(|step| {
+            let i = index + step;
+            let s0 = self
+                .beam
+                .s0_at_scan_points
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| self.beam.s0());
+            let setting = matrix(
+                g.setting_rotation_at_scan_points
+                    .get(i)
+                    .copied()
+                    .unwrap_or(g.setting_rotation),
+            );
+            let a = self
+                .crystal
+                .a_at_scan_points
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| self.crystal.basis.a_matrix());
+            let r = axis_angle(normalize(g.rotation_axis), phi + step as f64 * self.width);
+            let sr = mat_mul(&setting, &r);
+            Boundary {
+                a: mat_mul(&mat_mul(&sr, &matrix(g.fixed_rotation)), &a),
+                s0,
+            }
+        });
+        Image {
+            panel: &self.panel,
+            group: &self.group,
+            boundaries,
+            frame,
+            phi: [phi, self.width],
+            d_min: self.d_min,
+        }
+    }
+}
+
+/// Spool fixed-width rays in frame order. Only the current batch of frames is
+/// resident. The file is unlinked immediately and passed via the child's stdin.
+fn spool(
+    sweeps: &[Sweep<'_>],
+    threads: usize,
+    table: &quicken_reflection::table::ReflectionTable,
+) -> Result<(std::fs::File, Vec<i64>), String> {
+    let path = std::env::temp_dir().join(format!("quicken-rays-{}", dx2rs::identifier::new()));
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .read(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    let mut writer = BufWriter::with_capacity(1 << 20, file);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut counts = Vec::new();
+    for (id, sweep) in sweeps.iter().enumerate() {
+        if sweep.crystal.a_at_scan_points.is_empty() && sweep.beam.s0_at_scan_points.is_empty() {
+            // DIALS dispatches static prediction differently above 50 images.
+            counts.push(-1);
+            continue;
+        }
+        use quicken_index::linalg::inverse;
+        use quicken_integrate::rotation_profile::{Geometry, References};
+        let mut reference = References::new(table, id as i32)?;
+        let mut count = 0u64;
+        let frames = sweep.frames();
+        for first in frames.clone().step_by(threads) {
+            let end = frames.end.min(first.saturating_add(threads as i32));
+            let batch = pool.install(|| {
+                (first..end)
+                    .into_par_iter()
+                    .map(|frame| sweep.image(frame).predict())
+                    .collect::<Vec<_>>()
+            });
+            for rows in batch {
+                for row in rows? {
+                    reference.observe(count, row);
+                    for i in row.hkl.into_iter().chain([i32::from(row.entering)]) {
+                        writer
+                            .write_all(&i.to_le_bytes())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    for x in row.s1.into_iter().chain(row.xyz_mm).chain(row.xyz_px) {
+                        writer
+                            .write_all(&x.to_le_bytes())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    count += 1;
+                }
+            }
+        }
+        let g = sweep.gonio;
+        let model = reference.estimate(&Geometry {
+            panel: &sweep.panel,
+            beam: sweep.beam.s0(),
+            axis: normalize(g.rotation_axis),
+            setting_inverse: inverse(&matrix(g.setting_rotation))
+                .ok_or("invalid setting rotation")?,
+            fixed_crystal_inverse: mat_mul(
+                &sweep.crystal.basis.a_inv(),
+                &inverse(&matrix(g.fixed_rotation)).ok_or("invalid fixed rotation")?,
+            ),
+            angle_at_zero: sweep.start - (sweep.scan.image_range[0] - 1) as f64 * sweep.width,
+            width: sweep.width,
+            degrees: sweep.width.to_degrees() * sweep.scan.num_images() as f64,
+        })?;
+        tracing::info!(
+            "Sweep {id}: {count} predictions, sigma_b {:.9}°, sigma_m {:.9}°",
+            model.sigma_b.to_degrees(),
+            model.sigma_m.to_degrees()
+        );
+        // Profile parameters and sparse reference flags follow each ray array.
+        for bytes in [
+            model.sigma_b.to_le_bytes(),
+            model.sigma_m.to_le_bytes(),
+            (model.flags.len() as u64).to_le_bytes(),
+        ] {
+            writer.write_all(&bytes).map_err(|e| e.to_string())?;
+        }
+        for (index, flags) in model.flags {
+            writer
+                .write_all(&index.to_le_bytes())
+                .map_err(|e| e.to_string())?;
+            writer
+                .write_all(&flags.to_le_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        counts.push(count as i64);
+    }
+    writer.rewind().map_err(|e| e.to_string())?;
+    Ok((writer.into_inner().map_err(|e| e.to_string())?, counts))
+}
+
+pub(super) fn run(
+    params: &Params,
+    list: &ExperimentList,
+    expt: &Path,
+    refl: &Path,
+    nproc: Option<usize>,
+) -> Result<(), String> {
+    if !matches!(params.algorithm.as_str(), "auto" | "3d")
+        || !matches!(
+            params.integration.background.algorithm,
+            BackgroundAlgorithm::Auto | BackgroundAlgorithm::Glm
+        )
+        || params.prediction.d_min.is_some()
+        || params.prediction.d_max.is_some()
+    {
+        return Err(
+            "rotation integration supports only 3d, gaussian_rs, GLM and default prediction limits"
+                .into(),
+        );
+    }
+    let defaults = crate::params::integrate::MASTER
+        .resolve(&[], &[])
+        .map_err(|e| e.0)?;
+    let default = Params::from_value(&defaults.value).map_err(|e| e.0)?;
+    if params.profile != default.profile || params.output != default.output {
+        return Err("rotation integration does not accept stills profile or batch settings".into());
+    }
+    let mut budget = Budget::detect(params.memory_limit.as_deref())?;
+    #[cfg(target_os = "linux")]
+    if let Some(existing) = rustix::process::getrlimit(rustix::process::Resource::As).current {
+        budget
+            .limits
+            .push(("inherited address-space limit".into(), existing));
+    }
+    let limit = budget
+        .available()
+        .ok_or("cannot determine available memory, set QUICKEN_MEMORY_LIMIT")?;
+    tracing::info!("Rotation memory preflight (bytes)");
+    for (source, bytes) in &budget.limits {
+        let binding = if *bytes == limit { " (binding)" } else { "" };
+        tracing::info!("  {source}: {bytes}{binding}");
+    }
+    tracing::info!(
+        "  Effective ceiling: {limit} bytes ({:.2} GiB)",
+        limit as f64 / 1073741824.
+    );
+    let requested = nproc
+        .or(match params.nproc {
+            Some(phil_rs::Auto::Value(n)) => Some(n),
+            _ => None,
+        })
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let input = quicken_reflection::refl::rotation_input_bytes(refl).map_err(|e| e.to_string())?;
+    const WORKER: u64 = 16 << 20;
+    let floor = (1u64 << 30).saturating_add(input.saturating_mul(3));
+    tracing::info!(
+        "  Input reserve: {floor} bytes (1 GiB overhead + 3 × {input} decoded shoebox bytes)"
+    );
+    let minimum = floor.saturating_add(WORKER);
+    if limit < minimum {
+        return Err(format!(
+            "rotation needs at least {minimum} bytes including one prediction worker, memory limit {limit} bytes"
+        ));
+    }
+    let threads = requested.max(1).min(((limit - floor) / WORKER) as usize);
+    let decision = if threads < requested {
+        "reduced to fit the memory ceiling"
+    } else {
+        "requested count fits"
+    };
+    tracing::info!(
+        "  Prediction: {threads} of {requested} workers, 16 MiB reserved per worker ({decision})"
+    );
+    tracing::info!(
+        "  Integration: sequential two-pass DIALS backend (only available schedule), one fitting worker. Checking all sweep estimates before decoding images."
+    );
+    // The backend replaces this process and inherits its ceiling.
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        setrlimit(
+            Resource::As,
+            Rlimit {
+                current: Some(limit),
+                maximum: Some(limit),
+            },
+        )
+        .map_err(|e| format!("cannot enforce rotation memory limit: {e}"))?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut sweeps = Vec::new();
+    let mut identifiers = std::collections::HashSet::new();
+    for e in &list.experiments {
+        if e.identifier.is_empty() || !identifiers.insert(&e.identifier) {
+            return Err(
+                "rotation integration needs distinct, nonempty experiment identifiers".into(),
+            );
+        }
+        if !seen.insert(e.imageset.ok_or("missing imageset")?) {
+            return Err("rotation integration requires one crystal per imageset".into());
+        }
+        sweeps.push(Sweep::read(list, e)?);
+    }
+    if sweeps.len() > 1 {
+        tracing::info!(
+            "  Preflight will spool {} sweep tables to disk so only one is resident at a time",
+            sweeps.len()
+        );
+    }
+    let tables = quicken_reflection::refl::read_columns(refl, |name| {
+        matches!(
+            name,
+            "miller_index" | "flags" | "id" | "panel" | "entering" | "xyzcal.px" | "shoebox"
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    let [table] = tables.as_slice() else {
+        return Err("expected one reflection table".into());
+    };
+    for (i, e) in list.experiments.iter().enumerate() {
+        if let Some(id) = table.identifiers.get(&(i as u64))
+            && id != &e.identifier
+        {
+            return Err(format!("experiment identifier mismatch for sweep {i}"));
+        }
+    }
+    let (file, counts) = spool(&sweeps, threads, table)?;
+    drop(tables);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = Command::new("python")
+            .arg("-c")
+            .arg(include_str!("rotation_backend.py"))
+            .arg(limit.to_string())
+            .arg(floor.to_string())
+            .arg(expt)
+            .arg(refl)
+            .args(counts.iter().map(i64::to_string))
+            .env("OPENBLAS_NUM_THREADS", "1")
+            .env("OMP_NUM_THREADS", "1")
+            .stdin(file)
+            .exec();
+        Err(format!(
+            "rotation integration needs Python in the DIALS environment: {error}"
+        ))
+    }
+    #[cfg(not(unix))]
+    Err("rotation integration currently requires Unix".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quicken_reflection::{refl, table::Column};
+    #[test]
+    #[ignore = "requires tools/rotation/capture.py outputs"]
+    fn prediction_fixture() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ROTATION_FIXTURE").unwrap());
+        let list = dx2rs::serialize::read(&dir.join("refined.expt")).unwrap();
+        let sweep = Sweep::read(&list, &list.experiments[0]).unwrap();
+        let tables = refl::read_columns(&dir.join("predictions.refl"), |k| {
+            matches!(k, "miller_index" | "xyzcal.px" | "entering")
+        })
+        .unwrap();
+        let table = &tables[0];
+        let Some(Column::MillerIndex(hkl)) = table.get("miller_index") else {
+            panic!()
+        };
+        let Some(Column::Vec3Double(xyz)) = table.get("xyzcal.px") else {
+            panic!()
+        };
+        let Some(Column::Bool(enter)) = table.get("entering") else {
+            panic!()
+        };
+        let mut expected = std::collections::HashMap::new();
+        for i in 0..hkl.len() {
+            assert!(
+                expected
+                    .insert((xyz[i][2].floor() as i32, hkl[i], enter[i]), xyz[i])
+                    .is_none()
+            );
+        }
+        let mut extra = 0;
+        let mut max = 0f64;
+        for frame in sweep.frames() {
+            for pred in sweep.image(frame).predict().unwrap() {
+                if let Some(point) = expected.remove(&(frame, pred.hkl, pred.entering)) {
+                    for (a, b) in pred.xyz_px.into_iter().zip(point) {
+                        max = max.max((a - b).abs());
+                    }
+                } else {
+                    extra += 1;
+                }
+            }
+        }
+        eprintln!(
+            "d_min {}, missing {}, extra {extra}, max error {max}",
+            sweep.d_min,
+            expected.len()
+        );
+        assert!(expected.is_empty() && extra == 0 && max < 1e-6);
+    }
+}

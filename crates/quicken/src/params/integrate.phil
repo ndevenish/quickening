@@ -1,8 +1,11 @@
 # quicken integrate master parameters (copied from dials.ssx_integrate where they exist
 # there, with its overrides: profile.ellipsoid.refinement.n_cycles = 1).
-algorithm = *ellipsoid stills
+algorithm = *auto ellipsoid stills 3d
   .type = choice
-  .help = "The integration algorithm. quicken implements ellipsoid only."
+  .help = "Auto chooses ellipsoid for stills and 3d for rotation."
+memory_limit = None
+  .type = str
+  .help = "Rotation memory ceiling in bytes or e.g. 2GiB. QUICKEN_MEMORY_LIMIT also applies."
 nproc = Auto
   .type = int(value_min=1, allow_none=True)
 integration {

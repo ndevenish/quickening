@@ -75,3 +75,81 @@ PY
 Run the prediction test again with ROTATION_FIXTURE pointing to the
 varying directory. Each of the crystal, beam and goniometer had 721
 boundary values.
+
+## Native prediction and profile estimates
+
+On the 50-image 9XYK fixture the image-by-image integer rod search matched
+120,983 predictions, with a maximum xyzcal.px difference below 1e-11.
+On 8BXT with varying beam and setting rotation it matched 2,850,209,
+with a maximum difference below 2e-11. Both tests key by frame, Miller
+index and entering flag. The direct simplex calculation gave 0.028966709°
+and 0.533191153° for the two 9XYK fixture widths.
+
+For a full sweep, running with a deliberately low ceiling exercises the
+predictor and model prepass without proceeding to image integration.
+
+```sh
+cargo build -p quicken
+root=$PWD
+for id in 8BXT 9XYK; do
+    (cd target/rotation/$id && QUICKEN_MEMORY_LIMIT=6GiB "$root"/target/debug/quicken integrate refined.expt refined.refl nproc=8)
+done
+```
+
+| Full sweep | Predictions | σ_b (°) | σ_m (°) | Estimated peak (bytes) |
+|---|---:|---:|---:|---:|
+| 8BXT | 2,850,276 | 0.017075863 | 0.049362976 | 7,966,166,019 |
+| 9XYK | 3,545,191 | 0.029799803 | 0.402939523 | 19,759,213,225 |
+
+DIALS on full 8BXT produced 2,585,086 integrated rows in 21m23s at
+nproc=1 and 2,587,141 in 2m01s at nproc=24. These are reference runs
+on a shared host. No speedup or process-group PSS claim follows from them.
+
+## End-to-end checks
+
+From the workspace with DIALS active, after creating the 50-image fixture
+and building quicken, run
+
+```sh
+root=$PWD
+cd target/rotation/fixture
+mkdir -p candidate
+cd candidate
+QUICKEN_MEMORY_LIMIT=16GiB "$root"/target/debug/quicken integrate ../refined.expt ../refined.refl nproc=4
+python "$root"/tools/rotation/compare.py .. . --degrees 0.001
+dials.symmetry integrated.expt integrated.refl nproc=4
+dials.scale symmetrized.expt symmetrized.refl d_min=auto
+dials.merge scaled.expt scaled.refl
+```
+
+The angular window of 0.001° is at most 0.005 of a frame here. The
+comparison uses unwrapped angles and assigns the closest available pair
+first. This is a fixture check. The full acceptance study with frozen
+downstream tolerances, resolution bins and multi-sweep benchmarks is open.
+
+On 9XYK all 111,895 integrated rows matched with equal flags. Twenty
+rows per side had multiple candidates within the window. All 110,470
+summation and 93,510 profile successes agreed within one DIALS σ. The
+median absolute residuals were zero and 5.23e-11 σ. Decoded columns were
+bit-identical at nproc=1 and 4. DIALS symmetry selected P 1 2 1 and
+scaling and merging wrote merged.mtz.
+
+For the 9S04 check import the first 50 images of PYCR1-H9_1_master.h5,
+index with joint_indexing=False and run dials.integrate nproc=1 for
+the reference. All 140,960 rows matched without ambiguity or flag
+differences. All 139,248 sum and 117,692 profile successes agreed within
+one σ. The median absolute residuals were zero and 6.63e-7 σ.
+
+A mixed test used two slices of the refined 9XYK fixture, images 1–10
+and 31–40, with static crystal on the second. The output contained
+36,903 and 36,749 rows, both identifiers, imageset ids equal to experiment
+ids and strictly increasing global partial ids. A 5 GiB limit rejected the
+second sweep's estimate before either sweep's integration pass. At 16 GiB
+both completed. Run `cargo test -p quicken --test rotation_integration`
+for the missing-shoebox, scheduler and explicit ceiling checks.
+
+On the first 50 images of 8BXT (a2_2.nxs, joint_indexing=False) all
+192,539 integrated rows matched with equal flags. Eighteen per side had
+multiple candidates within the window. All 189,937 summation and 178,488
+profile successes agreed within one σ. The median absolute residuals
+were zero and 1.93e-12 σ.

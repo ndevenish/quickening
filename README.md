@@ -17,8 +17,12 @@ PDB or MTZ, [docs/sim.md](docs/sim.md)).
 data, `import`, `find_spots` and `screen` also read numbered PILATUS and EIGER
 miniCBF, ADSC SMV and Rayonix MMX images directly. See
 [Numbered rotation images](docs/formats.md#numbered-rotation-images) for
-multi-sweep examples and supported layouts. Indexing and integration are
-still limited to stills. See
+multi-sweep examples and supported layouts. Rotation integration accepts
+`quicken integrate refined.expt refined.refl` from DIALS refinement with
+shoeboxes. It currently needs an activated DIALS Python environment on Unix.
+Set `QUICKEN_MEMORY_LIMIT=16GiB` or pass `memory_limit=16GiB` to cap the
+run. The [rotation notes](docs/quicken-integrate-rotation-plan.md) describe
+the startup estimates and current backend. Indexing remains limited to stills. See
 [PLAN.md](PLAN.md) for the plan and milestones, and [docs/](docs/) for the designs and
 validation records.
 
