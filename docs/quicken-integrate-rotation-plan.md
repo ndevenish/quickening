@@ -6,7 +6,59 @@ replace that step of the standard pipeline (import → find_spots → index → 
 [integration.md](integration.md); the top-level plan is [PLAN.md](../PLAN.md) (M16).
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
-Status (2026-12-17): plan only.
+Status (2026-12-18) — partial implementation. See the
+[verification record](quicken-integrate-rotation-parity.md). In an activated
+DIALS environment, run for example
+
+```sh
+QUICKEN_MEMORY_LIMIT=16GiB quicken integrate refined.expt refined.refl nproc=4
+```
+
+The current Unix implementation predicts varying sweeps, matches references
+and estimates the Gaussian profile widths in Rust. It enumerates crossings
+by the symmetric difference of Ewald-sphere intervals along integer lattice
+rods. Each worker generates one frame at a time. A temporary file in TMPDIR
+holds ordered predictions (88 bytes per ray plus the profile and sparse
+reference flags). The process then executes the active Python interpreter
+with DIALS libraries. DIALS supplies static prediction and its reference
+model, bounding boxes, masks, two-pass integration, corrections and output.
+The fit uses a single worker to avoid split partials. Multiple sweeps spool
+prepared tables in the working directory during preflight. The native
+streaming schedules, fused decode, SIMD kernels and performance targets
+below remain open.
+
+### Current memory policy
+
+Both `memory_limit=` and `QUICKEN_MEMORY_LIMIT` accept integer bytes or
+units such as `MB`, `GB`, `MiB` and `GiB`. Both are ceilings. The smallest
+applicable value wins, including these additional inputs where available.
+
+- 80% of Linux MemAvailable and 80% of the remaining headroom at each
+  cgroup ancestor under the standard v1 memory or v2 mount.
+- Slurm memory per node and per CPU times CPUs per task (one by default),
+  and HTCondor's numeric RequestMemory from _CONDOR_JOB_AD, in MiB.
+- The inherited Linux address-space limit. Linux enforces the selected
+  ceiling using RLIMIT_AS during prediction and in the Python backend.
+  This also counts virtual mappings and can be stricter than resident memory.
+
+Startup logs each limit and its source, the binding ceiling, input reserve,
+requested and selected prediction workers and the available schedule.
+The input check reserves 1 GiB plus three copies of the decoded shoebox
+data and 16 MiB per prediction worker. Before image processing the backend
+estimates each sweep from the maximum simultaneously open box volume
+(16 bytes per voxel), 2 KiB per prediction, 48 bytes per detector pixel for
+frame buffers and 512 bytes per predicted output row, including a copy
+at write time. It prints the estimates, then either reports headroom or
+refuses the run. These reserves are provisional. The hard limit protects
+against underestimates on Linux. A larger working set requires a measured
+speed advantage before becoming the preferred schedule.
+
+**Future batch submission tool.** Consider `quicken memestimate` or a
+`screen` report that gives an imageset-based estimate and accepts
+`max=` for the largest available allocation. With refined inputs it could
+reuse the prediction and box preflight, print the fastest feasible schedule
+and the minimum allocation, and stop before integration. An imageset-only
+estimate would need to state its assumptions about spot density and mosaicity.
 
 ---
 

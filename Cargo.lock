@@ -1405,6 +1405,7 @@ dependencies = [
  "quicken-spotfinder",
  "rayon",
  "realfft",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

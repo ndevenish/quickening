@@ -14,6 +14,7 @@ pub const MASTER: Master = Master {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Params {
     pub algorithm: String,
+    pub memory_limit: Option<String>,
     pub nproc: Option<Auto<usize>>,
     pub output: Output,
     pub profile: Profile,
@@ -111,7 +112,7 @@ mod tests {
     fn defaults_and_xia2_settings() {
         let r = MASTER.resolve(&[], &[]).unwrap();
         let p = Params::from_value(&r.value).unwrap();
-        assert_eq!(p.algorithm, "ellipsoid");
+        assert_eq!(p.algorithm, "auto");
         assert_eq!(
             p.integration.background.algorithm,
             BackgroundAlgorithm::Auto

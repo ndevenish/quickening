@@ -37,7 +37,7 @@ enum Command {
     /// Index stills: find each image's lattices (as dials.ssx_index).
     #[command(name = "index")]
     Index(CommonArgs),
-    /// Integrate indexed stills with the ellipsoid model (as dials.ssx_integrate).
+    /// Integrate indexed stills or refined rotation sweeps (rotation needs DIALS Python).
     #[command(name = "integrate")]
     Integrate(CommonArgs),
     /// Benchmark the kernels and pipeline on data or synthetic frames, writing JSON;

@@ -1,5 +1,7 @@
 # Integration: `quicken integrate`
 
+For refined rotation sweeps see the [rotation implementation and memory limits](quicken-integrate-rotation-plan.md).
+
 `quicken integrate` integrates indexed stills as `dials.ssx_integrate` does for xia2.ssx:
 the ellipsoid algorithm, described in [dials-integration.md](dials-integration.md). The
 top-level plan is [PLAN.md](../PLAN.md) (M13); how results are judged is
