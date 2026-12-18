@@ -1,7 +1,7 @@
 //! Native rotation integration of scan-varying sweeps: the schedule
 //! (`rotation_schedule.rs`) per sweep, then DIALS' corrections and the
 //! `integrated.refl` / `integrated.expt` output.
-use super::schedule::{self, Context, Policy, flag};
+use super::schedule::{self, Context, flag};
 use super::{Images, RAY_BYTES, Sweep, read_at};
 use dx2rs::ExperimentList;
 use dx2rs::image::Source;
@@ -179,7 +179,6 @@ pub(super) fn run(
         .num_threads(threads)
         .build()
         .map_err(|e| e.to_string())?;
-    let policy = Policy::from_env()?;
     let mut columns = Columns::default();
     let mut out = list.clone();
     let mut offset = 0u64;
@@ -218,7 +217,7 @@ pub(super) fn run(
             model,
             sampler: Sampler::new(sweep.panel.image_size, model.frames, sweep.degrees())?,
         };
-        let need = needs[id];
+        let need = &needs[id];
         let ledger = usize::try_from(limit.saturating_sub(need.outside)).unwrap_or(usize::MAX);
         let clock = std::time::Instant::now();
         let outcome = schedule::integrate(
@@ -230,10 +229,8 @@ pub(super) fn run(
             &trailer.flags,
             ledger,
             &pool,
-            match policy {
-                Policy::Auto if ledger as u64 >= need.single_pass => Policy::Single,
-                p => p,
-            },
+            need.policy,
+            &need.deferred,
         )?;
         let mut rows = outcome.rows;
         rows.sort_unstable_by_key(|r| r.index);

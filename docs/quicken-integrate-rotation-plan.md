@@ -22,8 +22,9 @@ holds ordered predictions (88 bytes per ray plus the profile and sparse
 reference flags). After estimating the widths, Rust replays the rays in
 batches of 8,192 to estimate simultaneous box volume, and rejects an
 oversized sweep before decoding any image. Integration then runs the schedule
-of §6.3: two passes by default, or optionally a single pass where memory
-allows with a second pass only for boxes that did not fit. It applies
+of §6.3. By default each sweep uses a single pass when the memory estimate
+fits and two passes otherwise. Explicit `QUICKEN_ROTATION_SCHEDULE=auto`
+also allows a mixed pass below the single-pass threshold. It applies
 DIALS' corrections and writes `integrated.refl` and `integrated.expt`. Output
 rows are ordered by prediction ordinal (`partial_id`), and boxes are
 never split, so the output does not depend on the thread count.
@@ -275,7 +276,7 @@ Packet 10 checks the combined result.
 | **2. Models** | Read and write the scan-varying crystal (`A_at_scan_points`) and `B_covariance` in `quicken-index`'s `Crystal`, and the scan-varying beam (`s0_at_scan_points`) and goniometer (`setting_rotation_at_scan_points`) in dx2rs. Give dx2rs typed access to what the corrections need: detector sensor material, thickness and μ; beam polarisation fraction and normal. Read the `refined.refl` columns, shoeboxes included. | DIALS' `refined.expt` round-trips, the scan-varying beam and goniometer fixture included. The values at every scan point match dxtbx's `get_A_at_scan_point`, `get_s0_at_scan_point` and `get_setting_rotation_at_scan_point` to 1e-12. |
 | **3. Prediction** | Implement §8 dispatch or demonstrate equivalence for each branch. For varying models use `A`, `s0` and `S` given per image boundary (a static model repeated), Reeke index generation, ray prediction with linear interpolation within each image, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture, on 9XYK and on the scan-varying beam and goniometer fixture, and on static fixtures of 50 and 51 images plus a full static sweep. `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
 | **4. Profile model** | Filter neighbouring pixels, estimate σ_b from pixel spread and compute σ_m with the extended estimator and a 1D port of scitbx's `simplex_opt`. | Both estimates within 0.5 % on all three datasets. Test the missing-shoebox diagnostic. |
-| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Shoeboxes use §6.1's layout from the start (padded f32 and u8 planes, mask weights). Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. Implement the up-front box memory estimate and build mode A's bounded queues and lifetime tracking. Benchmark A at each packet from here through 8. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS on 9XYK is within 10 % between its first 900 images and all 1800, and within 10 % of the up-front estimate. |
+| **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Shoeboxes use packed f32 and u8 planes (§6.3). Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. Implement the up-front box memory estimate and build mode A's bounded queues and lifetime tracking. Benchmark A at each packet from here through 8. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS on 9XYK is within 10 % between its first 900 images and all 1800, and within 10 % of the up-front estimate. |
 | **6. Background, summation, centroids** | The robust Poisson GLM, `constant3d` (IRLS, Huber 1.345, at least 10 pixels), its fallbacks and flags: reuse the stills integrator's (`crates/integrate/src/shoebox.rs`) as it is. Summed intensity and variance, `xyzobs.px` centroids and variances, `num_pixels.*`. Pass 1 needs all of these on the reference spots. | `background.mean` within 1e-4 relative and `intensity.sum` within 0.01 σ on 99.9 % of reflections. Centroids within 0.01 px. |
 | **7a. Reference profiles** | The coordinate system and forward transform (`map_frames`, `beam_vector_map` with sub-pixel division), the regular grid in x, y and φ (5° steps), the weighted accumulation and normalisation, `threshold = 0.02`, the minimum spot count per profile, and the summary table. Finalise individual profiles using 1b's readiness rule and deterministic accumulation (§6). The staged scalar reference already has §6.1's shape: sparse clipping table, then dense products, with fixed-shape reductions. | Correlation with DIALS' profiles > 0.999 per grid point. Same profiles marked as created. |
 | **7b. Profile fitting** | Fit in reciprocal space with background: profile choice, the iterative Poisson ML fitter, `intensity.prf`, `profile.correlation`, `integrated_prf` and the failure flags. Schedule fits as profiles become ready in A. Exercise B with the same kernels and a pass barrier. | §4 intensity bar for `prf` on the fixture and on 8BXT and 9XYK. Identical profiles and fits for A and B across thread counts. |
@@ -367,7 +368,8 @@ For integration that means:
   and fit reductions. Measure f64 register pressure and spills on NEON and AVX2.
   Fix one order per kernel across scalar and SIMD builds before acceptance.
   Use fused multiply-adds only where the scalar reference writes `mul_add`.
-- **Structure of arrays, padded.** A shoebox is separate planes: counts as f32 (exact
+- **Proposed SIMD layout.** The current scalar path uses packed rows
+  (§6.3). Recheck memory charges before adding padding. A shoebox is separate planes: counts as f32 (exact
   for counts below 2²⁴; larger ones are overloads and masked), background as f32, mask as
   u8. Rows are padded to a multiple of 16 elements and arenas are 64-byte aligned, so
   every row loop runs whole lanes with a zero-weight tail and no remainder loop.
@@ -450,32 +452,47 @@ time, DRAM traffic (hdrbench's counters) and peak PSS.
 
 ### 6.3 Scaling down at run time
 
-Decided 2026-12-18, replacing a choice of one mode up front: modes A and B
-are the two ends of one schedule that switches per box as it runs, so the
-work done twice is only for what does not fit.
+Modes A and B share one streaming implementation. Preflight selects the
+schedule for each sweep. A mixed run plans which boxes to defer, then
+uses the ledger to handle any additional pressure at run time.
 
 | Mode | Image decodes | Held at once | Used when |
 |---|---|---|---|
-| A. Single streaming pass | 1 | open boxes and reflections waiting for profiles | `auto` when the limit covers the single-pass peak, or forced with `single` |
+| A. Single streaming pass | 1 | open boxes and reflections waiting for profiles | default and `auto` when the limit covers the single-pass peak, or requested with `single` |
 | A/B. Mixed | 1, then a second pass decoding only frames with deferred or evicted boxes | open boxes, as many waiting reflections as fit, the profiles | `auto` between the two-pass minimum and the single-pass peak |
-| B. Reference pass, then integration pass | 2, the first skipping frames without reference boxes | open boxes for each pass and the profile grid | the default for now (`QUICKEN_ROTATION_SCHEDULE=two`) |
+| B. Reference pass, then integration pass | 2, the first skipping frames without reference boxes | open boxes for each pass and the profile grid | default below the single-pass peak, or forced with `two` |
 | C. As B, with integration in row strips | reference pass plus one traversal per strip, with block skipping and halos where supported | larger of reference-pass and busiest strip peaks | below the two-pass minimum (not implemented) |
 
 - **The schedule** (`rotation_schedule.rs`). The first pass always measures
   reference boxes. A profile is final once its last candidate reference box
   closes; the spool says exactly which boxes those are before any image is
   decoded. Measured reflections wait for their profile and are fitted, in
-  parallel, when it becomes final. Other boxes are admitted only while the
-  ledger has room for their planes and their later wait. Refused boxes are
-  deferred unmeasured. When a box must open and the ledger is full,
+  parallel, when it becomes final. Preflight excludes deferred boxes
+  before opening them. When a box must open and the ledger is full,
   reflections whose profiles are final are fitted at once, then waiting
   reflections are evicted, latest-final profile first. A second pass
   measures and fits the deferred and evicted boxes. Profiles receive the
   same spots in the same order whatever the mix, so the output is
   bit-identical across limits, policies and thread counts.
+- **Planning mixed runs.** The replay tracks open planes until each box
+  closes and the fit input until its profile is ready. Candidates for
+  deferral exclude references and must wait at least as long as they
+  collect pixels. First try to keep all candidates touching a frame in
+  pass one. Each successful group saves that frame in pass two. Where
+  the replay still exceeds the budget, defer candidates from recent
+  opening frames, longest wait first within each frame. The second pass
+  skips empty ranges including the first frame following each active run.
+- **Pixel storage.** Admission charges the whole box in order. Workers
+  allocate packed counts and repeat the geometric mask on the first
+  parallel frame push. In the first pass a measured reflection keeps the
+  smaller of its pixels (9 bytes per voxel) and two transformed 11³ f64
+  grids (21,296 bytes). In the latter case the worker transforms during
+  measurement and recomputes the grid mask at fit time. The second pass
+  transforms and fits immediately. Both paths use the same arithmetic.
 - **Accounting** (`rotation_ledger.rs`). One ledger, sized to the limit
   minus what is held outside the schedule (input reserve, row tables,
-  decoded frames, measurement scratch, earlier sweeps' rows), takes charges
+  decoded frames, measurement scratch, allocator reserve and earlier
+  sweeps' rows), takes charges
   for open-box planes, waiting reflections and profiles, and keeps each
   one's peak. Charges fit whole or fail without effect.
 - **Thresholds.** Before decoding, the preflight replays each sweep's spool
@@ -484,52 +501,20 @@ work done twice is only for what does not fit.
   reflections excluded by the valid-foreground rule do not wait) and the
   regime the limit gives. Below the minimum it fails with that number. At
   or above the single-pass peak the automatic policy admits every box.
-- **Limits.** The native path enforces its limit through the ledger and
-  estimates. It sets no address-space limit, which counts worker threads'
-  virtual reservations, not memory in use; the DIALS backend still gets
-  one before it is executed.
-- **Selection.** `QUICKEN_ROTATION_SCHEDULE=two|auto|single` picks the
-  admission policy. Two passes are the default until the single pass is
-  faster: on 9XYK it was only 5% faster for four times the memory, and the
-  mixed schedule was slower than either end ([parity record](quicken-integrate-rotation-parity.md#mixed-schedule)).
-  `auto` follows the thresholds above.
+- **Limits.** The ledger counts live storage. Preflight also reserves
+  one quarter of peak open plane bytes for memory retained by worker
+  allocators. This estimate is based on 9XYK. It cannot guarantee a
+  hard RSS limit. Only the DIALS backend sets an address-space limit.
+- **Selection.** With the environment variable unset, choose single
+  when the bound fits and two otherwise. Explicit `auto` chooses mixed
+  in the intermediate range. `two` prioritises lower memory. `single`
+  attempts every box and can still evict under pressure. Compare the
+  [measurements](quicken-integrate-rotation-parity.md#scheduling-and-simd-on-9xyk).
 
-Open, in order:
-
-1. **Why the single pass is slow.** Its pass measures and fits every box,
-   as two-pass's integration pass does, but takes 78 s against 62 s on
-   9XYK (72 cores; [parity record](quicken-integrate-rotation-parity.md#mixed-schedule)).
-   Overlapping its fits with the next frame's decode gained only 3 s, so
-   that was not the main cause. Try, measuring each on the full sweep
-   with `QUICKEN_ROTATION_SCHEDULE=single`:
-   - Profile first (`perf record` on the pass, or per-stage timers in
-     `stream_sweep` and `fit_ready`), comparing time in measurement,
-     `emit`, fitting and the allocator against `two`.
-   - Count page faults and allocator time (`/usr/bin/time -v`, `perf
-     stat`). The single pass allocates and holds 20 GB of waiting
-     shoeboxes, three `Vec`s each; two passes free each shoebox at once.
-     Try one contiguous allocation per waiting shoebox, or a pooled
-     arena, and a different allocator (mimalloc or jemalloc).
-   - Check the fit bursts: profiles finalise in groups, so `fit_ready`
-     may run many small parallel jobs. Log burst sizes, and try batching
-     across frames or keeping fits in flight while measurement continues.
-   - Check cache effects: a shoebox is fitted about 80 frames after it is
-     measured, so its pixels are cold. Compare with fitting from
-     transformed grids computed at measurement time (21 KB each,
-     mask recomputed).
-   If the single pass reaches about the integration pass's 62 s, it saves
-   the reference pass (about 18 s) and `auto` should become the default,
-   per the memory rule (wall time first only below about 2 GB; above it,
-   weigh the 4× memory).
-2. **The mixed schedule's second pass.** It decodes every frame although
-   few boxes per frame are deferred. Block skipping within frames
-   (packet 9a) cuts that; until then, consider deferring boxes in whole
-   frame ranges so the second pass skips frames.
-3. **Planned deferral.** Replace the greedy admission rule (room for the
-   box's planes and wait, plus 1/16 of the limit) with a choice made from
-   the preflight replay, deferring the reflections that would wait
-   longest.
-4. **Strip mode C** below the two-pass minimum, and the 2 GB target.
+Remaining work includes block skipping within decoded frames (packet
+9a), strip mode C below the two-pass minimum and the 2 GB target.
+For SIMD, start with the shared background and transformation kernels
+in §6.1. Recheck the schedule choice after measuring those kernels.
 
 ## 7. The stills path stays unchanged
 

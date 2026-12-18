@@ -514,26 +514,54 @@ pub fn fit_reflection(
     xyz_px: V3,
     sb: &quicken_reflection::table::Shoebox,
 ) -> Option<Fit> {
-    use crate::shoebox::{FOREGROUND, VALID};
     let reference = profiles.data[sampler.nearest(xyz_px)?].as_deref()?;
-    let data: Vec<f64> = sb.data.iter().map(|&d| f64::from(d)).collect();
-    let background: Vec<f64> = sb.background.iter().map(|&b| f64::from(b)).collect();
-    let mask: Vec<bool> = sb
-        .mask
-        .iter()
-        .map(|&c| c & (VALID | FOREGROUND) == VALID | FOREGROUND)
-        .collect();
-    let pixels = Pixels {
-        bbox: sb.bbox,
-        data: &data,
-        background: Some(&background),
-        mask: &mask,
-    };
-    let (c, b) = transform(spec, panel, cs, pixels).ok()?;
-    let grid_mask = spec
-        .grid_mask([sb.bbox[4], sb.bbox[5]], cs.phi, cs.zeta)
-        .ok()?;
-    fit_profile(&c, &b?, &grid_mask, reference, 1e-3, 100).ok()
+    FitGrid::transform(spec, panel, cs, sb)?.fit(spec, cs, reference)
+}
+
+/// A measured spot transformed while its pixels are still hot. Only the
+/// final fit requires the reference profile.
+#[derive(Debug)]
+pub struct FitGrid {
+    frames: [i32; 2],
+    counts: Vec<f64>,
+    background: Vec<f64>,
+}
+
+impl FitGrid {
+    pub const BYTES: usize = 2 * POINTS * size_of::<f64>();
+
+    pub fn transform(
+        spec: &Spec,
+        panel: &Panel,
+        cs: &Kabsch,
+        sb: &quicken_reflection::table::Shoebox,
+    ) -> Option<Self> {
+        use crate::shoebox::{FOREGROUND, VALID};
+        let data: Vec<f64> = sb.data.iter().map(|&d| f64::from(d)).collect();
+        let background: Vec<f64> = sb.background.iter().map(|&b| f64::from(b)).collect();
+        let mask: Vec<bool> = sb
+            .mask
+            .iter()
+            .map(|&c| c & (VALID | FOREGROUND) == VALID | FOREGROUND)
+            .collect();
+        let pixels = Pixels {
+            bbox: sb.bbox,
+            data: &data,
+            background: Some(&background),
+            mask: &mask,
+        };
+        let (c, b) = transform(spec, panel, cs, pixels).ok()?;
+        Some(Self {
+            frames: [sb.bbox[4], sb.bbox[5]],
+            counts: c,
+            background: b?,
+        })
+    }
+
+    pub fn fit(&self, spec: &Spec, cs: &Kabsch, reference: &[f64]) -> Option<Fit> {
+        let mask = spec.grid_mask(self.frames, cs.phi, cs.zeta).ok()?;
+        fit_profile(&self.counts, &self.background, &mask, reference, 1e-3, 100).ok()
+    }
 }
 
 /// DIALS `GridSampler`: profiles on a 3 × 3 detector grid × scan steps.

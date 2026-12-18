@@ -283,11 +283,13 @@ fn native_outside(
 /// What native integration of one sweep needs, in bytes: outside the
 /// ledger, and in it for two passes (every box open at once, plus the
 /// profiles) or for a single pass throughout (an upper bound).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Need {
     outside: u64,
     two_pass: u64,
     single_pass: u64,
+    policy: schedule::Policy,
+    deferred: Vec<bool>,
 }
 
 /// A sweep's memory estimates: the DIALS backend's total, and the peak
@@ -371,11 +373,127 @@ fn estimate_sweep(
     })
 }
 
+/// One optional box, in frame offsets relative to the sweep start.
+#[derive(Clone, Copy)]
+struct Candidate {
+    index: u32,
+    close: usize,
+    due: usize,
+    planes: usize,
+}
+
+impl Candidate {
+    /// Charge the open volume until close, then the smaller fit input
+    /// until its reference is ready. Reverse these deltas to defer it.
+    fn charge(self, events: &mut [i128], start: usize, sign: i128) {
+        let planes = self.planes as i128;
+        let wait = schedule::wait_bytes(self.planes / 5) as i128;
+        events[start] += sign * planes;
+        events[self.close] += sign * (wait - planes);
+        events[self.due] -= sign * wait;
+    }
+}
+
+/// Keep whole frames out of pass two. Start with every candidate deferred.
+/// For each frame, try admitting all remaining candidates touching it at
+/// once. A successful group is permanent. A failed group can shrink when
+/// some boxes close, so reconsider the survivors on the next frame.
+fn protect_frames(events: &[i128], openings: &mut [Vec<Candidate>], budget: i128) {
+    let mut load = events.to_vec();
+    for (start, boxes) in openings.iter().enumerate() {
+        for b in boxes {
+            b.charge(&mut load, start, -1);
+        }
+    }
+    for i in 1..load.len() {
+        load[i] += load[i - 1];
+    }
+    let mut delta = vec![0; events.len()];
+    let mut active: Vec<(usize, Candidate)> = Vec::new();
+    let mut begin = 0;
+    for frame in 0..openings.len() {
+        active.retain(|(_, b)| b.close > frame);
+        active.extend(openings[frame].iter().map(|&b| (frame, b)));
+        let Some(&(first, _)) = active.first() else {
+            begin = frame + 1;
+            continue;
+        };
+        let mut end = frame;
+        for &(start, b) in &active {
+            b.charge(&mut delta, start, 1);
+            end = end.max(b.due);
+        }
+        // Scan only the affected part of the sweep.
+        let mut sum = 0;
+        let mut fits = true;
+        for i in first..end {
+            sum += delta[i];
+            delta[i] = sum;
+            fits &= load[i] + sum <= budget;
+        }
+        if fits {
+            for i in first..end {
+                load[i] += delta[i];
+            }
+            for group in &mut openings[begin..=frame] {
+                group.retain(|b| b.close <= frame);
+            }
+            begin = frame + 1;
+            active.clear();
+        }
+        delta[first..=end].fill(0);
+    }
+}
+
+/// Remove optional boxes from the replay until its peaks fit. Prefer
+/// neighbouring opening frames so the next pass can skip whole ranges.
+/// Within a frame take the longest waits first. The ledger remains the
+/// authority if mandatory boxes or transient fit batches exhaust space.
+fn plan_deferred(
+    mut events: Vec<i128>,
+    mut openings: Vec<Vec<Candidate>>,
+    budget: i128,
+    count: usize,
+) -> Vec<bool> {
+    protect_frames(&events, &mut openings, budget);
+    let mut deferred = vec![false; count];
+    let mut active = Vec::new();
+    let mut live = 0;
+    for frame in 0..openings.len() {
+        live += events[frame];
+        if !openings[frame].is_empty() {
+            openings[frame].sort_unstable_by_key(|b| (b.due - b.close, b.index));
+            active.push(frame);
+        }
+        while live > budget {
+            let Some(&start) = active.last() else { break };
+            let Some(b) = openings[start].pop() else {
+                active.pop();
+                continue;
+            };
+            if frame >= b.due {
+                continue;
+            }
+            deferred[b.index as usize] = true;
+            let wait = schedule::wait_bytes(b.planes / 5) as i128;
+            if frame < b.close {
+                live -= b.planes as i128;
+                events[b.close] += b.planes as i128 - wait;
+            } else {
+                live -= wait;
+            }
+            events[b.due] += wait;
+        }
+    }
+    deferred
+}
+
 /// The most bytes native integration's ledger would hold if every box
 /// were measured in the first pass: open planes, reflections waiting for
 /// their profile, and the profiles. An upper bound, since reflections
 /// excluded by the valid-foreground rule do not wait. The sweep's rays
 /// start at `start` in `reader`, which is left after the last.
+#[allow(clippy::too_many_arguments)]
 fn single_pass_peak(
     model: quicken_integrate::rotation_box::ScanGeometry<'_>,
     reader: &mut (impl Read + Seek),
@@ -384,8 +502,10 @@ fn single_pass_peak(
     references: &[(u64, u64)],
     sampler: &quicken_integrate::rotation_reference::Sampler,
     pool: &rayon::ThreadPool,
-) -> Result<u64, String> {
+    mixed_budget: Option<u64>,
+) -> Result<(u64, Vec<bool>), String> {
     let [first, end] = model.frames;
+    u32::try_from(count).map_err(|_| format!("{count} rays exceed one rotation sweep's index"))?;
     let frames = (end - first) as usize;
     // A profile is final once the last reference box adding to it closes.
     let mut due = vec![first; sampler.len()];
@@ -433,26 +553,52 @@ fn single_pass_peak(
         Ok(())
     };
     let mut events = vec![0i128; frames + 1];
-    let mut failed = None;
-    replay(&mut |ray, geometry| {
-        let [x, x1, y, y1, z, z1] = geometry.bbox;
-        match plane_bytes(geometry.bbox) {
-            Ok(b) => {
-                events[(z - first) as usize] += b as i128;
-                events[(z1 - first) as usize] -= b as i128;
-            }
-            Err(e) => {
-                failed.get_or_insert(e);
+    let mut candidates = mixed_budget.map(|_| vec![Vec::new(); frames]);
+    let mut mandatory = Vec::new();
+    if candidates.is_some() {
+        mandatory.resize(count as usize, false);
+        for &(i, flags) in references {
+            if flags & schedule::flag::REFERENCE_SPOT != 0 {
+                mandatory[i as usize] = true;
             }
         }
+    }
+    let mut index = 0usize;
+    let mut failed = None;
+    replay(&mut |ray, geometry| {
+        let i = index;
+        index += 1;
+        let [_, _, _, _, z, z1] = geometry.bbox;
+        let planes = match plane_bytes(geometry.bbox) {
+            Ok(b) => b,
+            Err(e) => {
+                failed.get_or_insert(e);
+                return;
+            }
+        };
+        events[(z - first) as usize] += planes as i128;
+        events[(z1 - first) as usize] -= planes as i128;
         if geometry.zeta.abs() < schedule::MIN_ZETA {
             return;
         }
         if let Some(p) = sampler.nearest(ray.xyz_px)
             && due[p] > z1
         {
-            let voxels = i128::from(x1 - x) * i128::from(y1 - y) * i128::from(z1 - z);
-            let bytes = voxels * 9 + schedule::WAIT_OVERHEAD as i128;
+            // Long boxes would make the second pass decode frames far
+            // outside the selected range. Prefer boxes waiting at least
+            // as long as they take to collect.
+            if let Some(groups) = &mut candidates
+                && !mandatory[i]
+                && due[p] - z1 >= z1 - z
+            {
+                groups[(z - first) as usize].push(Candidate {
+                    index: i as u32,
+                    close: (z1 - first) as usize,
+                    due: (due[p] - first) as usize,
+                    planes,
+                });
+            }
+            let bytes = schedule::wait_bytes(planes / 5) as i128;
             events[(z1 - first) as usize] += bytes;
             events[(due[p] - first) as usize] -= bytes;
         }
@@ -461,13 +607,23 @@ fn single_pass_peak(
         return Err(e);
     }
     let (mut live, mut peak) = (0i128, 0i128);
-    for delta in events {
+    for delta in &events {
         live += delta;
         peak = peak.max(live);
     }
     let profiles = sampler.len() * quicken_integrate::rotation_reference::POINTS * size_of::<f64>();
-    u64::try_from(peak + profiles as i128)
-        .map_err(|_| "rotation memory exceeds address space".into())
+    let bound = u64::try_from(peak + profiles as i128)
+        .map_err(|_| "rotation memory exceeds address space".to_string())?;
+    let deferred = match (mixed_budget, candidates) {
+        (Some(limit), Some(groups)) if limit < bound => plan_deferred(
+            events,
+            groups,
+            i128::from(limit) - profiles as i128,
+            count as usize,
+        ),
+        _ => Vec::new(),
+    };
+    Ok((bound, deferred))
 }
 
 /// Decoding and pixel conversion for one sweep's imageset.
@@ -494,10 +650,6 @@ struct Started {
 trait Sink<R> {
     /// Take one measured box, in a thread-independent order.
     fn emit(&mut self, key: Started, result: R) -> Result<(), String>;
-    /// Whether to open a box now. A refused box is not measured in this pass.
-    fn admit(&mut self, _key: &Started, _plane_bytes: usize) -> bool {
-        true
-    }
     /// Try to leave at least `bytes` of the shared budget available, for a
     /// box about to open.
     fn reclaim(&mut self, _bytes: usize) {}
@@ -517,7 +669,7 @@ impl<R, F: FnMut(Started, R)> Sink<R> for F {
 /// Measure the spooled rays of a sweep by summation in one frame-ordered
 /// pass, apply `work` to each measurement in parallel and pass the results
 /// to `sink` in a thread-independent order. Open boxes charge `budget`.
-/// Only rays for which `keep` holds and that `sink` admits are opened. Rays are spooled by predicted
+/// Only rays for which `keep` holds are opened. Rays are spooled by predicted
 /// frame, but a box may open long before that frame (near the spindle it
 /// spans the scan), so rays are first bucketed by opening frame. Each box
 /// then rereads its ray from the spool when its first frame arrives.
@@ -603,6 +755,7 @@ fn stream_sweep<R: Send>(
     // Split each frame's decode across the pool: the reference pass decodes
     // every frame but measures few boxes, so one-thread decodes would bound it.
     let parts = pool.current_num_threads();
+    let mut decoded_frames = 0;
     let decode = |frame: i32| {
         let err = |e: dx2rs::image::ImageError| format!("decoding frame {frame}: {e}");
         let source = images.source;
@@ -621,18 +774,20 @@ fn stream_sweep<R: Send>(
     let mut opened = pool.install(|| open(first))?;
     // Decoded ahead while the previous frame's boxes were measured.
     let mut decoded = None;
+    let mut open_until = first;
     for frame in first..end {
         for (key, plane) in opened.drain(..) {
             let bytes = plane_bytes(key.geometry.bbox)?;
-            if !sink.admit(&key, bytes) {
-                continue;
-            }
             if ledger.available() < bytes {
                 sink.reclaim(bytes);
             }
-            window.start(key, key.geometry.bbox, &plane)?;
+            open_until = open_until.max(key.geometry.bbox[5]);
+            window.start_owned(key, key.geometry.bbox, plane)?;
         }
-        let ahead = frame + 1 < end;
+        // Do not speculatively decode the first empty frame after a
+        // deferred range. Every box in the opening order is admitted.
+        let next = (frame - first) as usize + 1;
+        let ahead = next < frames && (open_until > frame + 1 || starts[next] != starts[next + 1]);
         if window.is_empty() {
             decoded = None;
             if ahead {
@@ -640,6 +795,7 @@ fn stream_sweep<R: Send>(
             }
             continue;
         }
+        decoded_frames += 1;
         let buf = match decoded.take() {
             Some(buf) => buf,
             None => decode(frame)?,
@@ -673,6 +829,7 @@ fn stream_sweep<R: Send>(
             decoded = Some(buf);
         }
     }
+    tracing::info!("  Decoded {decoded_frames} of {frames} frames");
     if !window.is_empty() {
         return Err("rotation boxes remained open after the last frame".into());
     }
@@ -755,7 +912,14 @@ fn spool(
             let profiles = (sampler.len()
                 * quicken_integrate::rotation_reference::POINTS
                 * size_of::<f64>()) as u64;
-            let single_pass = single_pass_peak(
+            let mut parts = native_outside(geometry, count, reserve).to_vec();
+            // The ledger counts live buffers. Leave room for freed
+            // allocations retained in worker arenas between fit batches.
+            parts.push(("allocator", estimate.planes.div_ceil(4)));
+            let outside = parts.iter().map(|(_, b)| b).sum::<u64>() + output;
+            let budget = limit.saturating_sub(outside);
+            let requested = schedule::Policy::from_env()?;
+            let (single_pass, deferred) = single_pass_peak(
                 geometry,
                 writer.get_mut(),
                 start,
@@ -763,23 +927,21 @@ fn spool(
                 &model.flags,
                 &sampler,
                 &pool,
+                (requested == Some(schedule::Policy::Auto) && budget >= estimate.planes + profiles)
+                    .then_some(budget),
             )?;
-            let parts = native_outside(geometry, count, reserve);
+            let policy = schedule::Policy::select(requested, budget, single_pass);
             let need = Need {
-                outside: parts.iter().map(|(_, b)| b).sum::<u64>() + output,
+                outside,
                 two_pass: estimate.planes + profiles,
                 single_pass,
+                policy,
+                deferred,
             };
-            log_need(
-                id,
-                &parts,
-                output,
-                need,
-                limit,
-                schedule::Policy::from_env()?,
-            )?;
+            log_need(id, &parts, output, &need, limit)?;
+            let required = need.outside + need.two_pass - output;
             needs.push(need);
-            need.outside + need.two_pass - output
+            required
         } else {
             let required = output.saturating_add(estimate.dials);
             if required > limit {
@@ -824,9 +986,8 @@ fn log_need(
     id: usize,
     parts: &[(&str, u64)],
     output: u64,
-    need: Need,
+    need: &Need,
     limit: u64,
-    policy: schedule::Policy,
 ) -> Result<(), String> {
     let gb = |b: u64| format!("{:.2} GB", b as f64 / 1e9);
     let parts: Vec<_> = parts
@@ -844,7 +1005,7 @@ fn log_need(
         parts.join(", ")
     );
     tracing::info!(
-        "  Sweep {id} schedule thresholds: below {} it cannot run (strip mode is not implemented); from {} reference profiles are modelled in a first pass and other reflections are measured in it where memory allows, the rest in a second pass; from {} everything runs in a single pass (an upper bound: reflections the valid-foreground rule excludes do not wait)",
+        "  Sweep {id} schedule thresholds: below {} it cannot run (strip mode is not implemented); from {} two passes fit (auto can mix passes); from {} everything runs in a single pass (an upper bound: reflections the valid-foreground rule excludes do not wait)",
         gb(two),
         gb(two),
         gb(single.max(two))
@@ -855,12 +1016,9 @@ fn log_need(
             gb(two)
         ));
     }
-    let chosen = match policy {
-        schedule::Policy::Two => {
-            "two passes (the default until single-pass scheduling is faster; QUICKEN_ROTATION_SCHEDULE=auto uses the thresholds)"
-        }
+    let chosen = match need.policy {
+        schedule::Policy::Two => "two passes",
         schedule::Policy::Single => "a single pass, evicting reflections if memory runs out",
-        schedule::Policy::Auto if limit >= single => "a single pass",
         schedule::Policy::Auto => "a first pass as memory allows, then a second pass for the rest",
     };
     tracing::info!("  Sweep {id}: limit {} gives {chosen}", gb(limit));
@@ -1028,6 +1186,130 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use quicken_reflection::{refl, table::Column};
+
+    #[test]
+    fn default_skips_mixed_and_explicit_policies_win() {
+        use schedule::Policy::{self, Auto, Single, Two};
+        assert_eq!(Policy::select(None, 100, 100), Single);
+        assert_eq!(Policy::select(None, 99, 100), Two);
+        assert_eq!(Policy::select(Some(Auto), 99, 100), Auto);
+        assert_eq!(Policy::select(Some(Auto), 100, 100), Single);
+        assert_eq!(Policy::select(Some(Two), 101, 100), Two);
+        assert_eq!(Policy::select(Some(Single), 99, 100), Single);
+    }
+
+    #[test]
+    fn defer_longer_wait_and_cancel_its_future_charges() {
+        let planes = 5000;
+        let wait = schedule::wait_bytes(planes / 5) as i128;
+        let mut groups = vec![Vec::new(); 5];
+        for (index, due) in [(0, 5), (1, 3)] {
+            groups[0].push(Candidate {
+                index,
+                close: 1,
+                due,
+                planes,
+            });
+        }
+        let events = vec![10000, 2 * wait - 10000, 0, -wait, 0, -wait];
+        assert_eq!(
+            plan_deferred(events.clone(), groups.clone(), 2 * wait, 3),
+            [false; 3]
+        );
+        // The deficit appears only after both boxes close.
+        assert_eq!(
+            plan_deferred(events, groups, 10000, 3),
+            [true, false, false]
+        );
+    }
+
+    #[test]
+    fn reconsider_a_frame_after_a_short_box_closes() {
+        // Both boxes open together. Only the longer box touches the next
+        // frame, so admitting it saves a decode even though it waits longer.
+        let mut groups = vec![Vec::new(); 6];
+        let mut events = vec![0; 7];
+        for (index, close, due) in [(0, 1, 3), (1, 2, 6)] {
+            let b = Candidate {
+                index,
+                close,
+                due,
+                planes: 30_000,
+            };
+            b.charge(&mut events, 0, 1);
+            groups[0].push(b);
+        }
+        assert_eq!(plan_deferred(events, groups, 30_000, 2), [true, false]);
+    }
+
+    #[test]
+    fn planned_intervals_fit_the_replayed_limit() {
+        // Check the resulting live counts independently of the planner's
+        // event updates, including a nonzero mandatory charge throughout.
+        let mut groups = vec![Vec::new(); 48];
+        let mut events = vec![0; 49];
+        events[0] = 2000;
+        events[48] = -2000;
+        for i in 0..300 {
+            let start = i * 13 % 32;
+            let close = start + 1 + i % 5;
+            let b = Candidate {
+                index: i as u32,
+                close,
+                due: close + 5 + i % 7,
+                planes: 5 * (200 + i * 41 % 9000),
+            };
+            groups[start].push(b);
+            b.charge(&mut events, start, 1);
+        }
+        for limit in [2000, 50_000, 300_000, 1_000_000] {
+            let skipped = plan_deferred(events.clone(), groups.clone(), limit, 300);
+            let mut live = vec![2000_i128; 48];
+            for (start, boxes) in groups.iter().enumerate() {
+                for b in boxes {
+                    if skipped[b.index as usize] {
+                        continue;
+                    }
+                    for v in &mut live[start..b.close] {
+                        *v += b.planes as i128;
+                    }
+                    for v in &mut live[b.close..b.due] {
+                        *v += schedule::wait_bytes(b.planes / 5) as i128;
+                    }
+                }
+            }
+            assert!(live.into_iter().all(|v| v <= limit));
+        }
+    }
+
+    #[test]
+    fn deferring_open_planes_removes_the_later_wait() {
+        let planes = 30000;
+        let wait = schedule::wait_bytes(planes / 5) as i128;
+        let mut groups = vec![Vec::new(); 4];
+        groups[0].push(Candidate {
+            index: 0,
+            close: 1,
+            due: 4,
+            planes,
+        });
+        groups[1].push(Candidate {
+            index: 1,
+            close: 2,
+            due: 4,
+            planes,
+        });
+        let events = vec![30000, wait, wait - 30000, 0, -2 * wait];
+        // A mandatory charge on the first frame forces the first box out.
+        let mut with_reference = events;
+        with_reference[0] += 1000;
+        with_reference[1] -= 1000;
+        assert_eq!(
+            plan_deferred(with_reference, groups, 30000, 2),
+            [true, false]
+        );
+    }
+
     #[test]
     #[ignore = "requires tools/rotation/capture.py outputs"]
     fn prediction_fixture() {
