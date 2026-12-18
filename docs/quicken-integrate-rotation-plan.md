@@ -19,7 +19,9 @@ and estimates the Gaussian profile widths in Rust. It enumerates crossings
 by the symmetric difference of Ewald-sphere intervals along integer lattice
 rods. Each worker generates one frame at a time. A temporary file in TMPDIR
 holds ordered predictions (88 bytes per ray plus the profile and sparse
-reference flags). The process then executes the active Python interpreter
+reference flags). After estimating the profile widths, Rust replays the
+rays in batches of 8,192 to estimate simultaneous box volume. It rejects
+an oversized varying sweep before starting Python. The process then executes the active Python interpreter
 with DIALS libraries. DIALS supplies static prediction and its reference
 model, bounding boxes, masks, two-pass integration, corrections and output.
 The fit uses a single worker to avoid split partials. Multiple sweeps spool
@@ -44,8 +46,8 @@ applicable value wins, including these additional inputs where available.
 Startup logs each limit and its source, the binding ceiling, input reserve,
 requested and selected prediction workers and the available schedule.
 The input check reserves 1 GiB plus three copies of the decoded shoebox
-data and 16 MiB per prediction worker. Before image processing the backend
-estimates each sweep from the maximum simultaneously open box volume
+data and 16 MiB per prediction worker. Before image processing, Rust for varying sweeps and DIALS for static
+sweeps estimate each sweep from the maximum simultaneously open box volume
 (16 bytes per voxel), 2 KiB per prediction, 48 bytes per detector pixel for
 frame buffers and 512 bytes per predicted output row, including a copy
 at write time. It prints the estimates, then either reports headroom or
