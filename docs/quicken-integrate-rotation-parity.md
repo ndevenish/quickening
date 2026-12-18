@@ -214,10 +214,37 @@ Ten keys occur twice. A reflection predicted on both sides of a frame
 boundary in the padding before or after the scan clamps to the same
 edge box, as in DIALS. The test pairs these by nearest partiality.
 
-On 72 cores the pass took 7.3 s (28.6 s with serial measurement), and
-the open planes peaked at 4,438,047,920 bytes (5 bytes per padded
-voxel). The GLM background fit takes about 3 ms per box per thread and
-dominates. Copying frames into the open boxes takes under 10 ms per
-frame and decoding 0.7 s in all. DIALS took 85.1 s for the whole
-integration at nproc=1. The pass is not yet called by `quicken integrate`, which still
-uses the DIALS backend for fitting.
+On 72 cores the pass took 3.2 s (6.2 s on 8 threads), and the open
+planes peaked at 4,438,047,920 bytes (5 bytes per padded voxel). The
+GLM background fit dominates. Measuring completed boxes in byte-capped
+batches, largest first, and decoding the next frame while the current
+one is measured brought the 72-core time down from 28.6 s with serial
+measurement. DIALS took 85.1 s for the whole integration at nproc=1.
+The pass is not yet called by `quicken integrate`, which still uses the
+DIALS backend for fitting.
+
+### Full 9XYK sweep
+
+```sh
+ROTATION_FIXTURE=$PWD/target/rotation/9XYK/24 cargo test --offline --release \
+  -p quicken --bin quicken stream_fixture -- --ignored --nocapture
+```
+
+The comparison uses DIALS' nproc=24 run. Its integration pass split
+77,838 reflections that crossed job boundaries into z pieces. The test
+counts a DIALS row whose box has native xy bounds and lies inside the
+native z range as a block-split piece. Any other row without a native
+box fails the test. The nproc=1 run will remove this allowance.
+
+Both predicted 3,545,191 reflections. Of DIALS' 3,339,373 integrated
+rows, 93,618 were block-split pieces and none was unmatched. All other
+rows matched pixel counts and summation flags. For all 3,195,567
+summation successes, the sums were within 0.01 sigma, background means
+within 1e-4 relative and centroids identical. Partiality differed by at
+most 1.9e-12.
+
+The open planes peaked at 4,810,629,680 bytes, 8% above the 50-image
+wedge, so the window does not grow with sweep length. The test process
+peaked at 9.0 GB resident, including its comparison tables. The pass
+took 102.8 s on 72 cores. DIALS' complete nproc=24 integration, with
+profile fitting, took 205 s wall time.
