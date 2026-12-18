@@ -566,6 +566,28 @@ impl TableWriter {
     }
 }
 
+/// Inspect the reference shoeboxes before allocating their pixel planes.
+pub fn rotation_input_bytes(path: &Path) -> Result<u64> {
+    let (_file, groups) = open_tables(path)?;
+    let [group] = groups.as_slice() else {
+        return Err(e(path.display(), "expected one reflection table"));
+    };
+    let boxes=group.group("shoebox").map_err(|_|e(path.display(),"missing shoebox column: rerun quicken fs output.shoeboxes=True or dials.find_spots, then preserve shoeboxes through indexing and refinement"))?;
+    let mut bytes = 0u64;
+    for name in [
+        "shoebox_data",
+        "shoebox_mask",
+        "shoebox_background",
+        "bbox",
+        "panel",
+    ] {
+        let ds = boxes.dataset(name).ctx(name)?;
+        bytes = bytes
+            .saturating_add((ds.size() as u64).saturating_mul(ds.dtype().ctx(name)?.size() as u64));
+    }
+    Ok(bytes)
+}
+
 /// Read every table of a `.refl` file (the groups of the last group under `/dials`).
 pub fn read(path: &Path) -> Result<Vec<ReflectionTable>> {
     read_columns(path, |_| true)
