@@ -1,35 +1,14 @@
-//! Native rotation integration of scan-varying sweeps: two streamed passes
-//! (reference profiles, then summation and profile fitting), DIALS'
-//! corrections and the `integrated.refl` / `integrated.expt` output.
-use super::{Images, RAY_BYTES, Ray, Started, Sweep, read_at, stream_sweep};
+//! Native rotation integration of scan-varying sweeps: the schedule
+//! (`rotation_schedule.rs`) per sweep, then DIALS' corrections and the
+//! `integrated.refl` / `integrated.expt` output.
+use super::schedule::{self, Context, Policy, flag};
+use super::{Images, RAY_BYTES, Sweep, read_at};
 use dx2rs::ExperimentList;
 use dx2rs::image::Source;
 use quicken_index::linalg::{V3, angle, cross, dot, mat_vec, norm, normalize};
-use quicken_integrate::rotation_box::BoxGeometry;
-use quicken_integrate::rotation_pixels::{Counts, Measurement};
-use quicken_integrate::rotation_reference::{
-    Fit, Kabsch, Profiles, Sampler, Spec, fit_reflection, reference_profile,
-};
-use quicken_integrate::shoebox::{Centroid, Summed, mean_background};
+use quicken_integrate::rotation_reference::{Fit, Sampler, Spec};
 use quicken_reflection::table::{Column, ReflectionTable};
 use std::collections::HashMap;
-
-/// DIALS reflection flags set by rotation integration.
-mod flag {
-    pub const PREDICTED: u64 = 1 << 0;
-    pub const REFERENCE_SPOT: u64 = 1 << 6;
-    pub const INTEGRATED_SUM: u64 = 1 << 8;
-    pub const INTEGRATED_PRF: u64 = 1 << 9;
-    pub const OVERLOADED: u64 = 1 << 10;
-    pub const FOREGROUND_INCLUDES_BAD_PIXELS: u64 = 1 << 14;
-    pub const BACKGROUND_INCLUDES_BAD_PIXELS: u64 = 1 << 15;
-    pub const FAILED_DURING_BACKGROUND_MODELLING: u64 = 1 << 18;
-    pub const FAILED_DURING_SUMMATION: u64 = 1 << 19;
-    pub const FAILED_DURING_PROFILE_FITTING: u64 = 1 << 20;
-}
-
-/// DIALS' `filter.min_zeta`: reflections nearer the spindle are not integrated.
-const MIN_ZETA: f64 = 0.05;
 
 /// One sweep's profile widths and reference flags, as spool() appends
 /// them after the rays.
@@ -64,69 +43,6 @@ fn read_trailer(file: &std::fs::File, offset: u64, count: u64) -> Result<Trailer
         sigma_m: f64::from_le_bytes(word(1)),
         flags,
         end: at + 32 + n * 16,
-    })
-}
-
-/// One integrated reflection, before rows are put in prediction order.
-struct Row {
-    index: u32,
-    ray: Ray,
-    geometry: BoxGeometry,
-    flags: u64,
-    counts: Counts,
-    sum: Summed,
-    background_mean: f64,
-    centroid: Centroid,
-    fit: Option<Fit>,
-}
-
-/// DIALS pass 2 for one measured box: flags, summation and the profile
-/// fit. None for reflections DIALS drops as unintegrated.
-fn finish_row(
-    key: &Started,
-    m: Measurement,
-    inherited: u64,
-    fit: impl FnOnce(&Measurement) -> Option<Fit>,
-) -> Option<Row> {
-    let dont_integrate = m.dont_integrate || key.geometry.zeta.abs() < MIN_ZETA;
-    let summed = m.sum.success && !dont_integrate;
-    let fit = if dont_integrate { None } else { fit(&m) };
-    if !summed && fit.is_none() {
-        return None;
-    }
-    let mut flags = flag::PREDICTED | inherited;
-    flags |= if summed {
-        flag::INTEGRATED_SUM
-    } else {
-        flag::FAILED_DURING_SUMMATION
-    };
-    flags |= if fit.is_some() {
-        flag::INTEGRATED_PRF
-    } else {
-        flag::FAILED_DURING_PROFILE_FITTING
-    };
-    if m.overloaded {
-        flags |= flag::OVERLOADED;
-    }
-    if m.counts.invalid_foreground > 0 {
-        flags |= flag::FOREGROUND_INCLUDES_BAD_PIXELS;
-    }
-    if m.counts.invalid_background > 0 {
-        flags |= flag::BACKGROUND_INCLUDES_BAD_PIXELS;
-    }
-    if !m.background_ok {
-        flags |= flag::FAILED_DURING_BACKGROUND_MODELLING;
-    }
-    Some(Row {
-        index: key.index,
-        ray: key.ray,
-        geometry: key.geometry,
-        flags,
-        counts: m.counts,
-        sum: m.sum,
-        background_mean: mean_background(&m.pixels),
-        centroid: m.centroid,
-        fit,
     })
 }
 
@@ -255,13 +171,15 @@ pub(super) fn run(
     sweeps: &[Sweep<'_>],
     spool: &std::fs::File,
     counts: &[i64],
+    needs: &[super::Need],
     threads: usize,
-    plane_bytes: usize,
+    limit: u64,
 ) -> Result<(), String> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
         .map_err(|e| e.to_string())?;
+    let policy = Policy::from_env()?;
     let mut columns = Columns::default();
     let mut out = list.clone();
     let mut offset = 0u64;
@@ -295,96 +213,29 @@ pub(super) fn run(
             first_angle: sweep.start,
             oscillation: sweep.width,
         };
-        let sampler = Sampler::new(sweep.panel.image_size, model.frames, sweep.degrees())?;
-        let kabsch = |ray: &Ray| Kabsch::new(model.axis, model.beam, ray.s1, ray.xyz_mm[2]);
-        let is_reference = |i: u32| {
-            trailer
-                .flags
-                .get(&i)
-                .is_some_and(|f| f & flag::REFERENCE_SPOT != 0)
+        let cx = Context {
+            spec,
+            model,
+            sampler: Sampler::new(sweep.panel.image_size, model.frames, sweep.degrees())?,
         };
-
-        // Pass 1: model the reference profiles from the reference boxes only.
+        let need = needs[id];
+        let ledger = usize::try_from(limit.saturating_sub(need.outside)).unwrap_or(usize::MAX);
         let clock = std::time::Instant::now();
-        let mut profiles = Profiles::new(sampler.len());
-        let mut modelled = 0usize;
-        let mut failure = None;
-        stream_sweep(
-            model,
+        let outcome = schedule::integrate(
+            &cx,
             spool,
             offset,
             count,
             &images,
-            plane_bytes,
+            &trailer.flags,
+            ledger,
             &pool,
-            is_reference,
-            |key, m| {
-                reference_profile(
-                    &spec,
-                    &sweep.panel,
-                    &kabsch(&key.ray),
-                    key.geometry.partiality,
-                    &m,
-                )
-                .and_then(|spot| {
-                    spot.map(|spot| {
-                        let targets = sampler
-                            .targets(key.ray.xyz_px)
-                            .ok_or("reference outside the scan or image")?;
-                        Ok((targets, spot))
-                    })
-                    .transpose()
-                })
-            },
-            |_, spot| match spot {
-                Ok(Some((targets, spot))) => {
-                    profiles.add(&targets, &spot);
-                    modelled += 1;
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    failure.get_or_insert(e);
-                }
+            match policy {
+                Policy::Auto if ledger as u64 >= need.single_pass => Policy::Single,
+                p => p,
             },
         )?;
-        if let Some(e) = failure {
-            return Err(format!("reference profile modelling failed: {e}"));
-        }
-        profiles.finalize()?;
-        tracing::info!(
-            "Sweep {id}: modelled {} profiles from {modelled} reference spots in {:.1?}",
-            profiles.data.iter().flatten().count(),
-            clock.elapsed()
-        );
-
-        // Pass 2: measure, sum and fit every reflection.
-        let clock = std::time::Instant::now();
-        let mut rows = Vec::new();
-        let peak = stream_sweep(
-            model,
-            spool,
-            offset,
-            count,
-            &images,
-            plane_bytes,
-            &pool,
-            |_| true,
-            |key, m| {
-                let inherited = trailer.flags.get(&key.index).copied().unwrap_or(0);
-                finish_row(key, m, inherited, |m| {
-                    fit_reflection(
-                        &spec,
-                        &sweep.panel,
-                        &kabsch(&key.ray),
-                        &sampler,
-                        &profiles,
-                        key.ray.xyz_px,
-                        m,
-                    )
-                })
-            },
-            |_, row| rows.extend(row),
-        )?;
+        let mut rows = outcome.rows;
         rows.sort_unstable_by_key(|r| r.index);
         let summed = rows
             .iter()
@@ -392,7 +243,9 @@ pub(super) fn run(
             .count();
         let fitted = rows.iter().filter(|r| r.fit.is_some()).count();
         tracing::info!(
-            "Sweep {id}: integrated {} of {count} reflections ({summed} sum, {fitted} prf) in {:.1?}, peak {peak} shoebox bytes",
+            "Sweep {id}: {} profiles from {} reference spots; integrated {} of {count} reflections ({summed} sum, {fitted} prf) in {:.1?}",
+            outcome.profiles,
+            outcome.modelled,
             rows.len(),
             clock.elapsed()
         );

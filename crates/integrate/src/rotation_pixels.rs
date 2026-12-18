@@ -1,7 +1,9 @@
 //! Frame-ordered extraction for rotation shoeboxes. One open box holds
 //! corrected counts and mask codes until its last image has been consumed.
+use crate::rotation_ledger::{Hold, Ledger};
 use crate::shoebox::{self, BACKGROUND, BACKGROUND_USED, FOREGROUND, PanelImage, VALID};
 use quicken_reflection::table::Shoebox;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct OpenBox {
@@ -156,30 +158,33 @@ impl OpenBox {
 /// (background and centroid) is at most this much again.
 pub const MEASURE_BYTES: usize = 256 << 20;
 
-/// The budget covers only open data and mask planes. The caller reserves
-/// space separately for frame decode, metadata and one measurement at a
-/// time, including its background and centroid scratch.
+/// Open boxes charge their data and mask planes to [`Hold::Planes`] of a
+/// shared budget. The caller reserves space separately for frame decode,
+/// metadata and one measurement batch, including its background and
+/// centroid scratch.
 #[derive(Debug)]
 pub struct Window<T> {
     active: std::collections::VecDeque<(T, OpenBox)>,
-    budget: usize,
-    remaining: usize,
-    peak: usize,
+    budget: Arc<Ledger>,
+}
+
+/// Plane bytes an open box with `bbox` charges.
+pub fn plane_bytes(bbox: [i32; 6]) -> Result<usize, String> {
+    let (_, _, _, len) = OpenBox::layout(bbox)?;
+    len.checked_mul(5)
+        .ok_or_else(|| "shoebox byte count overflow".into())
 }
 
 impl<T> Window<T> {
-    pub fn new(plane_bytes: usize) -> Self {
+    pub fn new(budget: Arc<Ledger>) -> Self {
         Self {
             active: Default::default(),
-            budget: plane_bytes,
-            remaining: plane_bytes,
-            peak: 0,
+            budget,
         }
     }
 
-    /// The most plane bytes held at once so far.
-    pub fn peak(&self) -> usize {
-        self.peak
+    pub fn budget(&self) -> &Ledger {
+        &self.budget
     }
 
     pub fn is_empty(&self) -> bool {
@@ -188,18 +193,10 @@ impl<T> Window<T> {
 
     /// Add starts in prediction order immediately before pushing a frame.
     pub fn start(&mut self, key: T, bbox: [i32; 6], plane: &[u8]) -> Result<(), String> {
-        let (_, _, _, len) = OpenBox::layout(bbox)?;
-        let needed = len.checked_mul(5).ok_or("shoebox byte count overflow")?;
-        let remaining = self.remaining.checked_sub(needed).ok_or_else(|| {
-            format!(
-                "open shoebox needs {needed} bytes, {} remaining",
-                self.remaining
-            )
-        })?;
+        let needed = plane_bytes(bbox)?;
         let b = OpenBox::new(bbox, plane)?;
+        self.budget.charge(Hold::Planes, needed)?;
         self.active.push_back((key, b));
-        self.remaining = remaining;
-        self.peak = self.peak.max(self.budget - remaining);
         Ok(())
     }
 
@@ -216,7 +213,7 @@ impl<T> Window<T> {
         image: &dyn PanelImage,
         trusted_max: f64,
         work: impl Fn(&T, Measurement) -> R + Sync,
-        mut emit: impl FnMut(T, R),
+        mut emit: impl FnMut(T, R) -> Result<(), String>,
     ) -> Result<(), String>
     where
         T: Send,
@@ -274,8 +271,8 @@ impl<T> Window<T> {
             measured.sort_unstable_by_key(|(i, _)| *i);
             for (_, result) in measured {
                 let (key, m, bytes) = result?;
-                emit(key, m);
-                self.remaining += bytes;
+                self.budget.release(Hold::Planes, bytes);
+                emit(key, m)?;
             }
         }
         Ok(())
@@ -289,14 +286,18 @@ mod tests {
 
     #[test]
     fn release_planes_on_last_frame() {
-        let mut queue = Window::new(3 * 16 * 5);
+        let budget = Arc::new(Ledger::new(3 * 16 * 5));
+        let mut queue = Window::new(budget.clone());
         let plane = [BACKGROUND; 15];
         let short = [0, 15, 0, 1, 0, 1];
         queue.start(1, [0, 15, 0, 1, 0, 2], &plane).unwrap();
         queue.start(2, short, &plane).unwrap();
         assert!(queue.start(3, short, &plane).is_err());
         let mut order = vec![];
-        let mut record = |key, _| order.push(key);
+        let mut record = |key, _| {
+            order.push(key);
+            Ok(())
+        };
         let measure = |_: &i32, m: Measurement| m;
         assert!(queue.push(1, &image(), 100., measure, &mut record).is_err());
         queue.push(0, &image(), 100., measure, &mut record).unwrap();
@@ -304,8 +305,9 @@ mod tests {
         queue.push(1, &image(), 100., measure, record).unwrap();
         assert_eq!(order, [2, 1, 3]);
         assert!(queue.is_empty());
-        assert_eq!(queue.remaining, 240);
-        assert_eq!(queue.peak(), 3 * 16 * 5);
+        assert_eq!(budget.available(), 240);
+        assert_eq!(budget.peak(Hold::Planes), 3 * 16 * 5);
+        assert_eq!(budget.used(Hold::Planes), 0);
     }
 
     fn image() -> VecImage {

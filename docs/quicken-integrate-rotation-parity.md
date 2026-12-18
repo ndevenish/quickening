@@ -362,3 +362,33 @@ transformed f64 grids instead (21 KB each: data and background, the
 mask being recomputable) would need about 4.5 GB. The replay omits
 unintegrated rays and approximates the sampler, so treat these as
 estimates.
+
+## Mixed schedule
+
+The schedule of plan §6.3 was run on the 50-image fixture at limits from
+7 to 20 GiB and with each policy, and on the full 9XYK sweep as below.
+Every output was bit-identical, column by column, to the committed
+two-pass output, which matches DIALS as recorded above. Compare with a
+throwaway h5py script that checks every column with `np.array_equal`.
+
+```sh
+QUICKEN_ROTATION_SCHEDULE=auto QUICKEN_MEMORY_LIMIT=14GiB quicken integrate refined.expt refined.refl
+```
+
+On the full sweep (72 cores) the preflight put 5.15 GB outside the
+schedule and gave a two-pass minimum of 9.97 GB and a single-pass upper
+bound of 31.49 GB.
+
+| Policy, limit | Passes | Deferred, evicted | Wall | Peak RSS | Ledger peak |
+|---|---|---|---|---|---|
+| `two` (default), 64 GiB | 17.8 s + 61.2 s | 3,501,965, 0 | 85 s | 7.1 GB | 4.8 GB |
+| `auto`, 64 GiB (single) | 77.6 s | 0, 0 | 85 s | 29.5 GB | 24.9 GB |
+| `auto`, 14 GiB (mixed) | 56.8 s + 42.8 s | 1,815,333, 2,101 | 107 s | 13.0 GB | 9.9 GB |
+
+The single pass's actual peak, 24.9 GB in the ledger plus 5.15 GB
+outside, stayed under its 31.49 GB bound. Its pass measures and fits
+every box, as two-pass's integration pass does, but takes 78 s against
+62 s, so it saves only the 18 s reference pass less that difference.
+The mixed run decodes every frame twice, because deferred boxes are
+spread over the whole sweep, and pays the single pass's extra cost on
+the boxes it measures first, so it is slower than either end.

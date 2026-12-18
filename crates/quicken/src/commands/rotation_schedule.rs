@@ -1,0 +1,571 @@
+//! The rotation integration schedule (plan §6.3). One streamed pass
+//! measures every reference box and as many other boxes as memory allows,
+//! models the reference profiles as references close, and fits each
+//! measured reflection once its profile is final. Boxes refused for memory
+//! are not measured at all; reflections evicted while waiting for their
+//! profile lose their pixels. A second pass measures and fits only those.
+//! With room for everything it is a single pass. With room for nothing
+//! but references it is the two-pass schedule. Profiles receive the same
+//! spots in the same order whatever the mix, so the output is identical.
+use super::{Images, RAY_BYTES, Ray, Sink, Started, read_at, stream_sweep};
+use quicken_integrate::rotation_box::{BoxGeometry, ScanGeometry};
+use quicken_integrate::rotation_ledger::{Hold, Ledger};
+use quicken_integrate::rotation_pixels::{Counts, Measurement};
+use quicken_integrate::rotation_reference::{
+    Fit, Kabsch, POINTS, Profiles, Sampler, Spec, fit_reflection, reference_profile,
+};
+use quicken_integrate::shoebox::{Centroid, Summed, mean_background};
+use quicken_reflection::table::Shoebox;
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// DIALS reflection flags set by rotation integration.
+pub(super) mod flag {
+    pub const PREDICTED: u64 = 1 << 0;
+    pub const REFERENCE_SPOT: u64 = 1 << 6;
+    pub const INTEGRATED_SUM: u64 = 1 << 8;
+    pub const INTEGRATED_PRF: u64 = 1 << 9;
+    pub const OVERLOADED: u64 = 1 << 10;
+    pub const FOREGROUND_INCLUDES_BAD_PIXELS: u64 = 1 << 14;
+    pub const BACKGROUND_INCLUDES_BAD_PIXELS: u64 = 1 << 15;
+    pub const FAILED_DURING_BACKGROUND_MODELLING: u64 = 1 << 18;
+    pub const FAILED_DURING_SUMMATION: u64 = 1 << 19;
+    pub const FAILED_DURING_PROFILE_FITTING: u64 = 1 << 20;
+}
+
+/// DIALS' `filter.min_zeta`: reflections nearer the spindle are not integrated.
+pub(super) const MIN_ZETA: f64 = 0.05;
+
+/// Bytes a waiting reflection holds besides its shoebox pixels.
+pub(super) const WAIT_OVERHEAD: usize = size_of::<Pending>();
+
+/// Which boxes the first pass measures besides the references.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Policy {
+    /// As many as the memory limit leaves room for.
+    Auto,
+    /// All of them (reflections are still evicted if memory runs out).
+    Single,
+    /// None: references only, then a second pass, as DIALS does.
+    Two,
+}
+
+impl Policy {
+    /// `QUICKEN_ROTATION_SCHEDULE` (`auto`, `single` or `two`). Two passes
+    /// are the default: on 9XYK a single pass is only 5% faster for four
+    /// times the memory, and the mixed schedule is slower than either.
+    pub(super) fn from_env() -> Result<Self, String> {
+        match std::env::var("QUICKEN_ROTATION_SCHEDULE").as_deref() {
+            Err(_) | Ok("two") => Ok(Self::Two),
+            Ok("auto") => Ok(Self::Auto),
+            Ok("single") => Ok(Self::Single),
+            Ok(other) => Err(format!(
+                "QUICKEN_ROTATION_SCHEDULE={other:?}: expected auto, single or two"
+            )),
+        }
+    }
+}
+
+/// One integrated reflection, before rows are put in prediction order.
+pub(super) struct Row {
+    pub index: u32,
+    pub ray: Ray,
+    pub geometry: BoxGeometry,
+    pub flags: u64,
+    pub counts: Counts,
+    pub sum: Summed,
+    pub background_mean: f64,
+    pub centroid: Centroid,
+    pub fit: Option<Fit>,
+}
+
+/// A measured reflection whose profile fit may still be to come.
+struct Pending {
+    index: u32,
+    ray: Ray,
+    geometry: BoxGeometry,
+    inherited: u64,
+    counts: Counts,
+    sum: Summed,
+    background_mean: f64,
+    centroid: Centroid,
+    overloaded: bool,
+    background_ok: bool,
+    summed: bool,
+    /// The measured pixels, kept only if the reflection is to be fitted.
+    pixels: Option<Shoebox>,
+}
+
+impl Pending {
+    fn new(key: &Started, m: Measurement, inherited: u64) -> Self {
+        let dont_integrate = m.dont_integrate || key.geometry.zeta.abs() < MIN_ZETA;
+        Self {
+            index: key.index,
+            ray: key.ray,
+            geometry: key.geometry,
+            inherited,
+            counts: m.counts,
+            sum: m.sum,
+            background_mean: mean_background(&m.pixels),
+            centroid: m.centroid,
+            overloaded: m.overloaded,
+            background_ok: m.background_ok,
+            summed: m.sum.success && !dont_integrate,
+            pixels: (!dont_integrate).then_some(m.pixels),
+        }
+    }
+
+    /// Bytes held while waiting for a profile.
+    fn bytes(&self) -> usize {
+        WAIT_OVERHEAD
+            + self.pixels.as_ref().map_or(0, |sb| {
+                sb.data.len() * 4 + sb.background.len() * 4 + sb.mask.len()
+            })
+    }
+
+    /// DIALS' flags for the finished reflection. None for reflections DIALS
+    /// drops as unintegrated.
+    fn complete(self, fit: Option<Fit>) -> Option<Row> {
+        if !self.summed && fit.is_none() {
+            return None;
+        }
+        let mut flags = flag::PREDICTED | self.inherited;
+        flags |= if self.summed {
+            flag::INTEGRATED_SUM
+        } else {
+            flag::FAILED_DURING_SUMMATION
+        };
+        flags |= if fit.is_some() {
+            flag::INTEGRATED_PRF
+        } else {
+            flag::FAILED_DURING_PROFILE_FITTING
+        };
+        if self.overloaded {
+            flags |= flag::OVERLOADED;
+        }
+        if self.counts.invalid_foreground > 0 {
+            flags |= flag::FOREGROUND_INCLUDES_BAD_PIXELS;
+        }
+        if self.counts.invalid_background > 0 {
+            flags |= flag::BACKGROUND_INCLUDES_BAD_PIXELS;
+        }
+        if !self.background_ok {
+            flags |= flag::FAILED_DURING_BACKGROUND_MODELLING;
+        }
+        Some(Row {
+            index: self.index,
+            ray: self.ray,
+            geometry: self.geometry,
+            flags,
+            counts: self.counts,
+            sum: self.sum,
+            background_mean: self.background_mean,
+            centroid: self.centroid,
+            fit,
+        })
+    }
+}
+
+/// One sweep's profile model geometry.
+pub(super) struct Context<'a> {
+    pub spec: Spec,
+    pub model: ScanGeometry<'a>,
+    pub sampler: Sampler,
+}
+
+type Spot = (Vec<(usize, f64)>, Vec<f64>);
+
+impl Context<'_> {
+    fn kabsch(&self, ray: &Ray) -> Kabsch {
+        Kabsch::new(self.model.axis, self.model.beam, ray.s1, ray.xyz_mm[2])
+    }
+
+    fn fit(&self, p: &Pending, profiles: &Profiles) -> Option<Fit> {
+        let sb = p.pixels.as_ref()?;
+        fit_reflection(
+            &self.spec,
+            self.model.panel,
+            &self.kabsch(&p.ray),
+            &self.sampler,
+            profiles,
+            p.ray.xyz_px,
+            sb,
+        )
+    }
+
+    /// The transformed reference spot and the profiles it adds to.
+    fn spot(&self, key: &Started, m: &Measurement) -> Result<Option<Spot>, String> {
+        let spot = reference_profile(
+            &self.spec,
+            self.model.panel,
+            &self.kabsch(&key.ray),
+            key.geometry.partiality,
+            m,
+        )?;
+        spot.map(|spot| {
+            let targets = self
+                .sampler
+                .targets(key.ray.xyz_px)
+                .ok_or("reference outside the scan or image")?;
+            Ok((targets, spot))
+        })
+        .transpose()
+    }
+}
+
+struct Measured {
+    pending: Pending,
+    spot: Result<Option<Spot>, String>,
+}
+
+/// The first pass: references always, other boxes as policy and memory
+/// allow, fits as profiles become final.
+struct First<'a> {
+    cx: &'a Context<'a>,
+    ledger: &'a Ledger,
+    pool: &'a rayon::ThreadPool,
+    policy: Policy,
+    reference: &'a [bool],
+    profiles: Profiles,
+    /// Reference boxes still to close, per profile.
+    remaining: Vec<usize>,
+    /// The frame by which each profile's last reference box closes.
+    due: Vec<i32>,
+    is_final: Vec<bool>,
+    queues: Vec<Vec<Pending>>,
+    ready: Vec<Pending>,
+    rows: Vec<Row>,
+    /// Rays left for the second pass, deferred or evicted.
+    later: Vec<u32>,
+    deferred: usize,
+    evicted: usize,
+    modelled: usize,
+    /// Room kept free when admitting optional boxes.
+    reserve: usize,
+}
+
+impl First<'_> {
+    fn finalise(&mut self, p: usize) -> Result<(), String> {
+        self.profiles.finalize_one(p)?;
+        self.is_final[p] = true;
+        let queue = std::mem::take(&mut self.queues[p]);
+        if self.profiles.data[p].is_some() {
+            self.ready.extend(queue);
+        } else {
+            for w in queue {
+                self.ledger.release(Hold::Waiting, w.bytes());
+                self.rows.extend(w.complete(None));
+            }
+        }
+        Ok(())
+    }
+
+    /// The non-final profile with waiting reflections that is final last.
+    fn latest(&self) -> Option<usize> {
+        (0..self.queues.len())
+            .filter(|&p| !self.is_final[p] && !self.queues[p].is_empty())
+            .max_by_key(|&p| (self.due[p], p))
+    }
+
+    fn evict_from(&mut self, p: usize) {
+        let w = self.queues[p].pop().expect("non-empty queue");
+        self.ledger.release(Hold::Waiting, w.bytes());
+        self.later.push(w.index);
+        self.evicted += 1;
+    }
+
+    /// Charge `bytes` of waiting, evicting reflections whose profiles are
+    /// final after `due` if needed.
+    fn make_room(&mut self, bytes: usize, due: i32) -> bool {
+        loop {
+            if self.ledger.try_charge(Hold::Waiting, bytes) {
+                return true;
+            }
+            match self.latest() {
+                Some(p) if self.due[p] > due => self.evict_from(p),
+                _ => return false,
+            }
+        }
+    }
+
+    fn place(&mut self, w: Pending) {
+        let target = w
+            .pixels
+            .as_ref()
+            .and_then(|_| self.cx.sampler.nearest(w.ray.xyz_px));
+        let Some(t) = target else {
+            self.rows.extend(w.complete(None));
+            return;
+        };
+        if self.is_final[t] && self.profiles.data[t].is_none() {
+            self.rows.extend(w.complete(None));
+            return;
+        }
+        let due = if self.is_final[t] {
+            i32::MIN
+        } else {
+            self.due[t]
+        };
+        if !self.make_room(w.bytes(), due) {
+            self.later.push(w.index);
+            self.evicted += 1;
+        } else if self.is_final[t] {
+            self.ready.push(w);
+        } else {
+            self.queues[t].push(w);
+        }
+    }
+
+    /// Fit every reflection whose profile is final.
+    fn fit_ready(&mut self) {
+        if self.ready.is_empty() {
+            return;
+        }
+        let ready = std::mem::take(&mut self.ready);
+        let (cx, profiles) = (self.cx, &self.profiles);
+        let done: Vec<_> = self.pool.install(|| {
+            ready
+                .into_par_iter()
+                .map(|w| {
+                    let bytes = w.bytes();
+                    let fit = cx.fit(&w, profiles);
+                    (bytes, w.complete(fit))
+                })
+                .collect()
+        });
+        for (bytes, row) in done {
+            self.ledger.release(Hold::Waiting, bytes);
+            self.rows.extend(row);
+        }
+    }
+}
+
+impl Sink<Measured> for First<'_> {
+    fn emit(&mut self, key: Started, m: Measured) -> Result<(), String> {
+        if let Some((targets, spot)) = m.spot? {
+            self.profiles.add(&targets, &spot);
+            self.modelled += 1;
+        }
+        if self.reference[key.index as usize] {
+            for p in self
+                .cx
+                .sampler
+                .nearest_n(key.ray.xyz_px)
+                .unwrap_or_default()
+            {
+                self.remaining[p] -= 1;
+                if self.remaining[p] == 0 {
+                    self.finalise(p)?;
+                }
+            }
+        }
+        self.place(m.pending);
+        Ok(())
+    }
+
+    fn admit(&mut self, key: &Started, plane_bytes: usize) -> bool {
+        let admit = self.reference[key.index as usize]
+            || match self.policy {
+                // Two passes never offer other boxes: see `integrate`.
+                Policy::Single | Policy::Two => true,
+                Policy::Auto => {
+                    // Planes now, and (if it will be fitted) a shoebox of
+                    // 9 bytes per voxel to wait for its profile later.
+                    let wait = if key.geometry.zeta.abs() < MIN_ZETA {
+                        0
+                    } else {
+                        plane_bytes / 5 * 9 + WAIT_OVERHEAD
+                    };
+                    self.ledger.available() >= plane_bytes + wait + self.reserve
+                }
+            };
+        if !admit {
+            self.later.push(key.index);
+            self.deferred += 1;
+        }
+        admit
+    }
+
+    fn reclaim(&mut self, bytes: usize) {
+        // Reflections whose profile is final cannot be evicted, but
+        // fitting them now frees their bytes.
+        if self.ledger.available() < bytes {
+            self.fit_ready();
+        }
+        while self.ledger.available() < bytes {
+            match self.latest() {
+                Some(p) => self.evict_from(p),
+                None => break,
+            }
+        }
+    }
+
+    fn frame_done(&mut self) -> Result<(), String> {
+        self.fit_ready();
+        Ok(())
+    }
+}
+
+/// What one sweep's schedule did.
+pub(super) struct Outcome {
+    pub rows: Vec<Row>,
+    pub profiles: usize,
+    pub modelled: usize,
+}
+
+/// Integrate one spooled sweep within `limit` bytes of boxes, waiting
+/// reflections and profiles.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn integrate(
+    cx: &Context<'_>,
+    spool: &std::fs::File,
+    offset: u64,
+    count: u64,
+    images: &Images<'_>,
+    flags: &HashMap<u32, u64>,
+    limit: usize,
+    pool: &rayon::ThreadPool,
+    policy: Policy,
+) -> Result<Outcome, String> {
+    let clock = Instant::now();
+    let n = cx.sampler.len();
+    let ledger = Arc::new(Ledger::new(limit));
+    let profile_bytes = n * POINTS * size_of::<f64>();
+    ledger.charge(Hold::Profiles, profile_bytes)?;
+
+    // Which profiles each reference box adds to, and when each profile's
+    // last reference box closes: a profile is final once all have closed.
+    let mut reference = vec![false; count as usize];
+    let mut indices: Vec<u32> = flags
+        .iter()
+        .filter(|(_, f)| *f & flag::REFERENCE_SPOT != 0)
+        .map(|(&i, _)| i)
+        .collect();
+    indices.sort_unstable();
+    let mut remaining = vec![0usize; n];
+    let mut due = vec![cx.model.frames[0]; n];
+    for &i in &indices {
+        reference[i as usize] = true;
+        let mut raw = [0u8; RAY_BYTES];
+        read_at(spool, &mut raw, offset + u64::from(i) * RAY_BYTES as u64)?;
+        let ray = Ray::parse(&raw);
+        let closes = cx.model.bounds(ray.s1, ray.xyz_px[2])?.bbox[5];
+        for p in cx.sampler.nearest_n(ray.xyz_px).unwrap_or_default() {
+            remaining[p] += 1;
+            due[p] = due[p].max(closes);
+        }
+    }
+    let inherited = |i: u32| flags.get(&i).copied().unwrap_or(0);
+
+    let mut first = First {
+        cx,
+        ledger: &ledger,
+        pool,
+        policy,
+        reference: &reference,
+        profiles: Profiles::new(n),
+        is_final: vec![false; n],
+        queues: (0..n).map(|_| Vec::new()).collect(),
+        ready: Vec::new(),
+        rows: Vec::new(),
+        later: Vec::new(),
+        deferred: 0,
+        evicted: 0,
+        modelled: 0,
+        reserve: limit / 16,
+        remaining,
+        due,
+    };
+    for p in 0..n {
+        if first.remaining[p] == 0 {
+            first.finalise(p)?;
+        }
+    }
+    stream_sweep(
+        cx.model,
+        spool,
+        offset,
+        count,
+        images,
+        &ledger,
+        pool,
+        // Forced two passes open only references, sorted out up front.
+        |i| policy != Policy::Two || reference[i as usize],
+        |key, m| Measured {
+            spot: if reference[key.index as usize] {
+                cx.spot(key, &m)
+            } else {
+                Ok(None)
+            },
+            pending: Pending::new(key, m, inherited(key.index)),
+        },
+        &mut first,
+    )?;
+    for p in 0..n {
+        if !first.is_final[p] {
+            first.finalise(p)?;
+        }
+    }
+    first.fit_ready();
+    let first_pass = clock.elapsed();
+    let First {
+        profiles,
+        mut rows,
+        mut later,
+        mut deferred,
+        evicted,
+        modelled,
+        ..
+    } = first;
+
+    if policy == Policy::Two {
+        let before = later.len();
+        later.extend((0..count as u32).filter(|&i| !reference[i as usize]));
+        deferred += later.len() - before;
+    }
+    let clock = Instant::now();
+    if !later.is_empty() {
+        later.sort_unstable();
+        let mut keep = vec![false; count as usize];
+        for &i in &later {
+            keep[i as usize] = true;
+        }
+        stream_sweep(
+            cx.model,
+            spool,
+            offset,
+            count,
+            images,
+            &ledger,
+            pool,
+            |i| keep[i as usize],
+            |key, m| {
+                let w = Pending::new(key, m, inherited(key.index));
+                let fit = cx.fit(&w, &profiles);
+                w.complete(fit)
+            },
+            &mut |_: Started, row: Option<Row>| rows.extend(row),
+        )?;
+    }
+    let second_pass: Duration = clock.elapsed();
+    ledger.release(Hold::Profiles, profile_bytes);
+    let gb = |b: usize| b as f64 / 1e9;
+    tracing::info!(
+        "  Schedule {policy:?}: first pass {first_pass:.1?}, second pass {second_pass:.1?} for {deferred} deferred and {evicted} evicted of {count} boxes"
+    );
+    tracing::info!(
+        "  Peak bytes within the {:.2} GB limit: {:.2} GB in total, open boxes {:.2} GB, waiting {:.2} GB, profiles {:.3} GB",
+        gb(limit),
+        gb(ledger.peak_total()),
+        gb(ledger.peak(Hold::Planes)),
+        gb(ledger.peak(Hold::Waiting)),
+        gb(ledger.peak(Hold::Profiles)),
+    );
+    Ok(Outcome {
+        rows,
+        profiles: profiles.data.iter().flatten().count(),
+        modelled,
+    })
+}
