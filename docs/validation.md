@@ -801,6 +801,16 @@ AVX-512; 2.69 → 2.24 s and 8.49 → 6.83 s from AVX2 to AVX-512. `index` on
 `cunir_serial_processed` with a cell (both `fft1d` and the real-space fallback):
 identical `indexed.refl` and models at all three levels.
 
+`fs` `poisson_local` kernels (2026-12-18, same W-2275; spotfinding §3.2). Criterion
+`fused/*/poisson_components` (4148 × 256 band, u16, one core pinned, alternated with
+a build of the previous commit), previous / scalar / AVX2 / AVX-512: sparse synthetic
+frame (background 0–2) 3.37 / 3.37 / 3.02 / 3.10 ms; `_bg10` (10 counts added, every
+window tested) 11.8 / 10.4 / 4.65 / 4.12 ms; u32 within a few per cent. `fs`
+(28 threads), `algorithm=poisson_local`, scalar → AVX2 → AVX-512: 9RP2 (CBF, 1800
+images) 8.0 → 6.8 → 6.8 s, 48013 spots; `thaumatin_i03_rotation` 2.7 → 2.4 → 2.5 s,
+8629 spots. Every `.refl` column identical at all three levels (the files differ
+only in HDF5 object timestamps, as two runs at one level do).
+
 ### CBF byte-offset decoding on HDRMX
 
 On a Xeon W-2275, the AVX2 decoder at `589622f` matched the scalar decoder
