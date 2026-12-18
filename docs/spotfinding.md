@@ -286,6 +286,19 @@ Output options (PHIL, like `screen`'s `output.table`):
     byte-offset decoder ([formats](formats.md#cbf-decode-performance)), the corrected
     `dispersion_extended` background test (`cpu::corrected_extended`, f64 × 8 with
     mask compares) and the two indexing kernels ([indexing](indexing.md)).
+    `fs`' row-streamed `poisson_local` (`cpu::poisson_components`) has AVX2 (f64 × 4)
+    and AVX-512 (f64 × 8) window tests for pixels with unclipped windows, in the
+    scalar test's order. They read the interleaved summed-area rows as they are
+    (16-byte entries, `u64` count so there is no padding; an explicit zero pad word
+    slowed the prefix loop 18%): in-lane unpacks split counts from sums, the values
+    are permuted to the unpacked lane order and the strong mask back. A block whose
+    pixels all fail `min_count` is skipped after one 256-bit compare, and the
+    512-bit block test is a separate function, so rows without candidates run no
+    512-bit code: run every row (even just its constant broadcasts), it held the
+    W-2275 at 3.54 instead of 3.86 GHz and slowed a near-empty frame by 5%, since
+    the per-pixel decode and prefix loop dominates there. Splitting by candidate
+    count per row or per block was tried and dropped (counting cost more than it
+    saved; per-block thresholds made no difference).
     On one block (one core, W-2275) unshuffle takes 10.8 µs scalar, 1.5–1.65 µs AVX2
     and 1.06 µs AVX-512; shuffle 9.8–12, 1.1–1.7 and 0.8–1.1 µs
     (`cargo bench -p quicken-codecs --bench codecs -- shuffle/`).
