@@ -169,6 +169,12 @@ impl Local {
         k * b * surface
     }
 
+    /// The smoothed scale times the decay factor, without absorption.
+    pub fn kb(self, p: &[f64]) -> f64 {
+        let [s, d, _] = self.counts;
+        self.scale.dot(&p[..s]) * (self.decay.dot(&p[s..s + d]) * self.q).exp()
+    }
+
     pub fn evaluate(self, p: &[f64], basis: &[f64], mut derivative: impl FnMut(usize, f64)) -> f64 {
         let [s, d, a] = self.counts;
         assert_eq!(basis.len(), a);
