@@ -41,8 +41,10 @@ packet 1b was skipped and run afterwards ([parity record](quicken-integrate-rota
 Its numbers led to the mixed schedule (§6.3), which replaced the
 two-pass driver.
 
-Strip mode C, fused decode with block skipping, SIMD kernels, the 2 GB
-target and the performance targets below remain open.
+Rotation GLM scores and forward profile accumulation now use loops that
+LLVM vectorises on AArch64. Sparse bitshuffle/LZ4 frames use fused decode
+with block skipping. Strip mode C, the 2 GB target and the performance
+targets below remain open.
 
 ### Current memory policy
 
@@ -511,10 +513,17 @@ uses the ledger to handle any additional pressure at run time.
   attempts every box and can still evict under pressure. Compare the
   [measurements](quicken-integrate-rotation-parity.md#scheduling-and-simd-on-9xyk).
 
-Remaining work includes block skipping within decoded frames (packet
-9a), strip mode C below the two-pass minimum and the 2 GB target.
-For SIMD, start with the shared background and transformation kernels
-in §6.1. Recheck the schedule choice after measuring those kernels.
+The current decoder counts open shoebox rows per frame at scheduling
+time. On little-endian hosts it routes row slices directly to compressed
+blocks when the frame has at most eight rows per block on average and
+at most one row per 128 detector pixels. This bounds routing overhead.
+It supports default block sizes and explicit sizes from 1 to 64 KiB.
+Dense frames and other formats retain staged parallel decode-ahead.
+The sparse path reads the whole compressed chunk and checks its block
+layout. Only requested blocks undergo LZ4 decompression, so corruption
+inside unused payloads can go undetected. The frame reserve still covers
+the staged path. Strip mode C below the two-pass minimum and the 2 GB
+target remain open.
 
 ## 7. The stills path stays unchanged
 

@@ -523,3 +523,32 @@ boxes, decoded 1,763 frames again and took 75.46 s at 9.80 GiB peak
 RSS. Every completed variant above matched the original two-pass
 reference on all 32 decoded datasets. Experiment JSON matched apart
 from the timestamp and build history line.
+
+### Forward transform and sparse block decoding
+
+On AArch64 the optimised rotation GLM and forward scatter emitted NEON
+instructions. The forward grid accumulates along contiguous e3 columns
+and returns to plane order before fitting. On the 50-frame 9XYK fixture
+the scalar transform with staged decode and the new two-pass path agreed
+byte for byte on all 32 decoded reflection datasets.
+
+For the three 50-frame fixtures, use `QUICKEN_ROTATION_SCHEDULE=two`,
+`QUICKEN_MEMORY_LIMIT=16GiB` and `quicken integrate -v refined.expt
+refined.refl nproc=8`. The debug log gives block counts for each sparse
+frame. The second pass used staged decoding on all three fixtures.
+
+| Fixture | Reference frames using sparse decode | Blocks decoded on sparse frames | Reflections written |
+| --- | ---: | ---: | ---: |
+| 8BXT | 50 | 121,673 / 441,750 | 192,539 |
+| 9XYK | 50 | 42,416 / 124,200 | 111,895 |
+| 9S04 | 0 | staged | 140,960 |
+
+An initial row-count cutoff alone skipped only 0.32% of blocks on
+48 second-pass frames of 8BXT. Adding a cutoff of four shoebox rows
+per block also excluded 41 reference frames of 9XYK. Eight retained
+all 50 while keeping the dense 8BXT pass staged. All 32 datasets on
+each fixture matched across these cutoff changes. The initial runs
+matched the saved DIALS baselines with zero unmatched rows and zero
+flag differences using `tools/rotation/compare.py --degrees 0.5`.
+These are parity checks with the integration crate optimised in a
+development build. Release throughput and peak PSS still need measuring.

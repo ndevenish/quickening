@@ -523,11 +523,30 @@ impl PanelImage for Frame<'_> {
     }
 
     fn pixel(&self, i: usize) -> (f32, bool) {
-        let raw = f64::from(self.map.value(self.buf.get(i)));
-        let ok = self.mask.is_none_or(|m| m[i]) && self.trusted[0] <= raw && raw <= self.trusted[1];
-        let (gain, pedestal) = self.correction;
-        (((raw - pedestal) / gain) as f32, ok)
+        corrected_pixel(
+            self.buf.get(i),
+            i,
+            self.map,
+            self.mask,
+            self.trusted,
+            self.correction,
+        )
     }
+}
+
+#[inline]
+pub(super) fn corrected_pixel(
+    stored: u32,
+    i: usize,
+    map: ValueMap,
+    mask: Option<&[bool]>,
+    trusted: [f64; 2],
+    correction: (f64, f64),
+) -> (f32, bool) {
+    let raw = f64::from(map.value(stored));
+    let ok = mask.is_none_or(|m| m[i]) && trusted[0] <= raw && raw <= trusted[1];
+    let (gain, pedestal) = correction;
+    (((raw - pedestal) / gain) as f32, ok)
 }
 
 fn read_image(
