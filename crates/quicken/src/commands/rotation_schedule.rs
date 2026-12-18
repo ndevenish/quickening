@@ -7,7 +7,7 @@
 //! With room for everything it is a single pass. With room for nothing
 //! but references it is the two-pass schedule. Profiles receive the same
 //! spots in the same order whatever the mix, so the output is identical.
-use super::{Images, RAY_BYTES, Ray, Sink, Started, read_at, stream_sweep};
+use super::{Images, RAY_BYTES, Ray, Sink, Started, read_at, stream_sweep, strips};
 use quicken_integrate::rotation_box::{BoxGeometry, ScanGeometry};
 use quicken_integrate::rotation_ledger::{Hold, Ledger};
 use quicken_integrate::rotation_pixels::{Counts, Measurement};
@@ -56,6 +56,8 @@ pub(super) enum Policy {
     Single,
     /// None: references only, then a second pass, as DIALS does.
     Two,
+    /// References, then complete boxes in detector row order.
+    Strips,
 }
 
 impl Policy {
@@ -63,6 +65,7 @@ impl Policy {
     /// to a mixed run, which can cost more than two passes.
     pub(super) fn select(requested: Option<Self>, budget: u64, single: u64) -> Self {
         match requested {
+            Some(Self::Strips) => Self::Strips,
             Some(Self::Single) => Self::Single,
             Some(Self::Two) => Self::Two,
             _ if budget >= single => Self::Single,
@@ -74,11 +77,12 @@ impl Policy {
     pub(super) fn from_env() -> Result<Option<Self>, String> {
         match std::env::var("QUICKEN_ROTATION_SCHEDULE").as_deref() {
             Err(_) => Ok(None),
+            Ok("strips") => Ok(Some(Self::Strips)),
             Ok("two") => Ok(Some(Self::Two)),
             Ok("auto") => Ok(Some(Self::Auto)),
             Ok("single") => Ok(Some(Self::Single)),
             Ok(other) => Err(format!(
-                "QUICKEN_ROTATION_SCHEDULE={other:?}: expected auto, single or two"
+                "QUICKEN_ROTATION_SCHEDULE={other:?}: expected auto, single, two or strips"
             )),
         }
     }
@@ -425,6 +429,7 @@ impl Sink<Measured> for First<'_> {
 /// What one sweep's schedule did.
 pub(super) struct Outcome {
     pub rows: Vec<Row>,
+    pub disk: Option<strips::Results>,
     pub profiles: usize,
     pub modelled: usize,
 }
@@ -443,12 +448,87 @@ pub(super) fn integrate(
     pool: &rayon::ThreadPool,
     policy: Policy,
     planned: &[bool],
+    strips: Option<&strips::Plan>,
 ) -> Result<Outcome, String> {
     let clock = Instant::now();
     let n = cx.sampler.len();
     let ledger = Arc::new(Ledger::new(limit));
     let profile_bytes = n * POINTS * size_of::<f64>();
     ledger.charge(Hold::Profiles, profile_bytes)?;
+
+    if let Some(plan) = strips {
+        // Reference contributions must reach each profile in the same
+        // order as a normal pass. Revisit references in their strip so
+        // no measured boxes need to wait for a final profile.
+        struct Model {
+            profiles: Profiles,
+            modelled: usize,
+        }
+        impl Sink<Result<Option<Spot>, String>> for Model {
+            fn emit(
+                &mut self,
+                _: Started,
+                spot: Result<Option<Spot>, String>,
+            ) -> Result<(), String> {
+                if let Some((targets, values)) = spot? {
+                    self.profiles.add(&targets, &values);
+                    self.modelled += 1;
+                }
+                Ok(())
+            }
+        }
+        let mut model = Model {
+            profiles: Profiles::new(n),
+            modelled: 0,
+        };
+        let inherited = |i: u32| flags.get(&i).copied().unwrap_or(0);
+        stream_sweep(
+            cx.model,
+            spool,
+            offset,
+            count,
+            images,
+            &ledger,
+            pool,
+            true,
+            |i| inherited(i) & flag::REFERENCE_SPOT != 0,
+            |key, m| cx.spot(key, &m),
+            &mut model,
+        )?;
+        model.profiles.finalize()?;
+        let mut results = strips::Results::new(count)?;
+        for pass in 0..plan.passes {
+            tracing::info!("  Integrating row strip {} of {}", pass + 1, plan.passes);
+            stream_sweep(
+                cx.model,
+                spool,
+                offset,
+                count,
+                images,
+                &ledger,
+                pool,
+                true,
+                |i| plan.strip[i as usize] == pass,
+                |key, m| {
+                    let w = Pending::new(key, m, inherited(key.index));
+                    let fit = cx.fit(&w, &model.profiles);
+                    w.complete(fit)
+                },
+                &mut results,
+            )?;
+        }
+        tracing::info!(
+            "  Strip peak {} bytes including profiles, {} bytes planned for planes",
+            ledger.peak_total(),
+            plan.peak
+        );
+        return Ok(Outcome {
+            rows: Vec::new(),
+            disk: Some(results),
+            profiles: model.profiles.data.iter().flatten().count(),
+            modelled: model.modelled,
+        });
+    }
 
     // Which profiles each reference box adds to, and when each profile's
     // last reference box closes: a profile is final once all have closed.
@@ -509,7 +589,9 @@ pub(super) fn integrate(
         images,
         &ledger,
         pool,
+        false,
         |i| match policy {
+            Policy::Strips => unreachable!(),
             Policy::Two => reference[i as usize],
             Policy::Auto => !planned[i as usize],
             Policy::Single => true,
@@ -561,6 +643,7 @@ pub(super) fn integrate(
             images,
             &ledger,
             pool,
+            false,
             |i| keep[i as usize],
             |key, m| {
                 let w = Pending::new(key, m, inherited(key.index));
@@ -586,6 +669,7 @@ pub(super) fn integrate(
     );
     Ok(Outcome {
         rows,
+        disk: None,
         profiles: profiles.data.iter().flatten().count(),
         modelled,
     })

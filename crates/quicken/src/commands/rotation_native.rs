@@ -179,7 +179,13 @@ pub(super) fn run(
         .num_threads(threads)
         .build()
         .map_err(|e| e.to_string())?;
-    let mut columns = Columns::default();
+    // Strips run where the limit binds, through output writing.
+    let _trim = needs
+        .iter()
+        .any(|n| n.strips.is_some())
+        .then(super::Trimmer::start);
+    let mut results = Vec::new();
+    let mut n = 0;
     let mut out = list.clone();
     let mut offset = 0u64;
     let mut ordinal = 0u64;
@@ -231,19 +237,27 @@ pub(super) fn run(
             &pool,
             need.policy,
             &need.deferred,
+            need.strips.as_ref(),
         )?;
         let mut rows = outcome.rows;
         rows.sort_unstable_by_key(|r| r.index);
-        let summed = rows
-            .iter()
-            .filter(|r| r.flags & flag::INTEGRATED_SUM != 0)
-            .count();
-        let fitted = rows.iter().filter(|r| r.fit.is_some()).count();
+        let (len, summed, fitted) = if let Some(disk) = &outcome.disk {
+            (disk.len, disk.summed, disk.fitted)
+        } else {
+            (
+                rows.len(),
+                rows.iter()
+                    .filter(|r| r.flags & flag::INTEGRATED_SUM != 0)
+                    .count(),
+                rows.iter().filter(|r| r.fit.is_some()).count(),
+            )
+        };
+        n += len;
         tracing::info!(
             "Sweep {id}: {} profiles from {} reference spots; integrated {} of {count} reflections ({summed} sum, {fitted} prf) in {:.1?}",
             outcome.profiles,
             outcome.modelled,
-            rows.len(),
+            len,
             clock.elapsed()
         );
 
@@ -257,9 +271,45 @@ pub(super) fn run(
             normal: normalize(cross(sweep.panel.fast, sweep.panel.slow)),
             a: sweep.crystal.basis.a_matrix(),
         };
+        rows.shrink_to_fit();
+        results.push((rows, outcome.disk, corrections, model, ordinal, offset));
+        out.profiles.push(serde_json::json!({
+            "__id__": "gaussian_rs",
+            "n_sigma": 3.0,
+            "sigma_b": trailer.sigma_b.to_degrees(),
+            "sigma_m": trailer.sigma_m.to_degrees(),
+        }));
+        out.experiments[id].profile = Some(out.profiles.len() - 1);
+        ordinal += count;
+        offset = trailer.end;
+    }
+
+    if n == 0 {
+        return Err("no integrated reflections".into());
+    }
+    let identifiers: Vec<String> = list
+        .experiments
+        .iter()
+        .map(|e| e.identifier.clone())
+        .collect();
+
+    let refl = std::path::Path::new("integrated.refl");
+    let expt = std::path::Path::new("integrated.expt");
+    let partial =
+        |p: &std::path::Path| std::path::PathBuf::from(format!("{}.partial", p.display()));
+    let ids = identifiers
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (i as u64, id.clone()))
+        .collect();
+    let mut writer = quicken_reflection::refl::TableWriter::create(&partial(refl), n, &ids)
+        .map_err(|e| e.to_string())?;
+    let mut columns = Columns::default();
+    for (id, (rows, disk, corrections, model, ordinal, offset)) in results.into_iter().enumerate() {
+        let sweep = &sweeps[id];
         let pixel = sweep.panel.pixel_size;
         let osc = sweep.width;
-        for r in rows {
+        let mut emit = |r: schedule::Row| -> Result<(), String> {
             let c = &mut columns;
             c.background_mean.push(r.background_mean);
             c.background_sum[0].push(r.sum.background);
@@ -309,32 +359,28 @@ pub(super) fn run(
             c.xyzobs_px[0].push(r.centroid.px);
             c.xyzobs_px[1].push(r.centroid.variance);
             c.zeta.push(r.geometry.zeta);
+            if columns.id.len() == 8192 {
+                writer
+                    .append(&std::mem::take(&mut columns).into_table(identifiers.clone())?)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        if let Some(disk) = disk {
+            disk.replay(spool, offset, model, emit)?;
+        } else {
+            for row in rows {
+                emit(row)?;
+            }
         }
-        out.profiles.push(serde_json::json!({
-            "__id__": "gaussian_rs",
-            "n_sigma": 3.0,
-            "sigma_b": trailer.sigma_b.to_degrees(),
-            "sigma_m": trailer.sigma_m.to_degrees(),
-        }));
-        out.experiments[id].profile = Some(out.profiles.len() - 1);
-        ordinal += count;
-        offset = trailer.end;
     }
-    let n = columns.id.len();
-    if n == 0 {
-        return Err("no integrated reflections".into());
+    if !columns.id.is_empty() {
+        writer
+            .append(&columns.into_table(identifiers)?)
+            .map_err(|e| e.to_string())?;
     }
-    let identifiers = list
-        .experiments
-        .iter()
-        .map(|e| e.identifier.clone())
-        .collect();
-    let table = columns.into_table(identifiers)?;
-    let refl = std::path::Path::new("integrated.refl");
-    let expt = std::path::Path::new("integrated.expt");
-    let partial =
-        |p: &std::path::Path| std::path::PathBuf::from(format!("{}.partial", p.display()));
-    quicken_reflection::refl::write(&partial(refl), &[table]).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+
     dx2rs::serialize::history::append_with_flags(
         &mut out.history,
         "quicken.integrate",

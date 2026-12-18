@@ -11,6 +11,8 @@ use std::{
 
 #[path = "rotation_decode.rs"]
 mod decode;
+#[path = "rotation_strips.rs"]
+mod strips;
 
 #[path = "rotation_native.rs"]
 mod native;
@@ -291,6 +293,7 @@ struct Need {
     single_pass: u64,
     policy: schedule::Policy,
     deferred: Vec<bool>,
+    strips: Option<strips::Plan>,
 }
 
 /// A sweep's memory estimates: the DIALS backend's total, and the peak
@@ -683,7 +686,8 @@ fn stream_sweep<R: Send>(
     images: &Images<'_>,
     ledger: &Arc<Ledger>,
     pool: &rayon::ThreadPool,
-    keep: impl Fn(u32) -> bool,
+    strip: bool,
+    keep: impl Fn(u32) -> bool + Sync,
     work: impl Fn(&Started, Measurement) -> R + Sync,
     sink: &mut (impl Sink<R> + Send),
 ) -> Result<(), String> {
@@ -704,29 +708,33 @@ fn stream_sweep<R: Send>(
         read_at(spool, data, offset + done * RAY_BYTES as u64)?;
         let batch = pool.install(|| {
             data.par_chunks_exact(RAY_BYTES)
-                .map(|ray| {
+                .enumerate()
+                .map(|(i, ray)| {
+                    if !keep(done as u32 + i as u32) {
+                        return Ok(None);
+                    }
                     let ray = Ray::parse(ray);
-                    model.bounds(ray.s1, ray.xyz_px[2]).map(|b| b.bbox)
+                    model.bounds(ray.s1, ray.xyz_px[2]).map(|b| Some(b.bbox))
                 })
                 .collect::<Result<Vec<_>, _>>()
         })?;
         for bbox in batch {
-            let z = bbox[4];
-            if keep(opening.len() as u32) {
+            if let Some(bbox) = bbox {
+                let z = bbox[4];
                 let height = i64::from(bbox[3]) - i64::from(bbox[2]);
                 rows[(z - first) as usize] += height;
                 rows[(bbox[5] - first) as usize] -= height;
+                opening.push(Some(z));
+            } else {
+                opening.push(None);
             }
-            opening.push(z);
         }
         done += n as u64;
     }
     // Counting sort keeps spool order within each opening frame.
     let mut starts = vec![0usize; frames + 1];
-    for (i, &z) in opening.iter().enumerate() {
-        if keep(i as u32) {
-            starts[(z - first) as usize + 1] += 1;
-        }
+    for &z in opening.iter().flatten() {
+        starts[(z - first) as usize + 1] += 1;
     }
     for i in 0..frames {
         starts[i + 1] += starts[i];
@@ -735,7 +743,7 @@ fn stream_sweep<R: Send>(
     let mut order = vec![0u32; starts[frames]];
     let mut next = starts.clone();
     for (i, &z) in opening.iter().enumerate() {
-        if keep(i as u32) {
+        if let Some(z) = z {
             let slot = &mut next[(z - first) as usize];
             order[*slot] = i as u32;
             *slot += 1;
@@ -769,19 +777,25 @@ fn stream_sweep<R: Send>(
     // every frame but measures few boxes, so one-thread decodes would bound it.
     let parts = pool.current_num_threads();
     let mut decoded_frames = 0;
-    let decode = |frame: i32| {
-        decode::Input::read(
-            images,
-            frame,
-            rows[(frame - first) as usize] as usize,
-            parts,
-        )
-        .map_err(|e| format!("decoding frame {frame}: {e}"))
+    let decode = |frame: i32, input: &mut decode::Input| {
+        input
+            .read(
+                images,
+                frame,
+                rows[(frame - first) as usize] as usize,
+                parts,
+                strip,
+            )
+            .map_err(|e| format!("decoding frame {frame}: {e}"))
     };
     let mut window = Window::new(ledger.clone());
+    if strip {
+        window = window.with_batch_limit(strips::BATCH);
+    }
     let mut opened = pool.install(|| open(first))?;
-    // Decoded ahead while the previous frame's boxes were measured.
-    let mut decoded = None;
+    let mut buf = decode::Input::default();
+    let mut spare = decode::Input::default();
+    let mut ready = false;
     let mut open_until = first;
     for frame in first..end {
         for (key, plane) in opened.drain(..) {
@@ -797,17 +811,16 @@ fn stream_sweep<R: Send>(
         let next = (frame - first) as usize + 1;
         let ahead = next < frames && (open_until > frame + 1 || starts[next] != starts[next + 1]);
         if window.is_empty() {
-            decoded = None;
+            ready = false;
             if ahead {
                 opened = pool.install(|| open(frame + 1))?;
             }
             continue;
         }
         decoded_frames += 1;
-        let buf = match decoded.take() {
-            Some(buf) => buf,
-            None => decode(frame)?,
-        };
+        if !ready {
+            decode(frame, &mut buf)?;
+        }
         let (pushed, next) = pool.install(|| {
             rayon::join(
                 // The sink's per-frame work (fits whose profiles became
@@ -826,14 +839,20 @@ fn stream_sweep<R: Send>(
                         )
                         .and_then(|()| sink.frame_done())
                 },
-                || ahead.then(|| Ok::<_, String>((open(frame + 1)?, decode(frame + 1)?))),
+                || {
+                    ahead.then(|| {
+                        let boxes = open(frame + 1)?;
+                        decode(frame + 1, &mut spare)?;
+                        Ok::<_, String>(boxes)
+                    })
+                },
             )
         });
         pushed?;
+        ready = next.is_some();
         if let Some(next) = next {
-            let (boxes, buf) = next?;
-            opened = boxes;
-            decoded = Some(buf);
+            opened = next?;
+            std::mem::swap(&mut buf, &mut spare);
         }
     }
     tracing::info!("  Decoded {decoded_frames} of {frames} frames");
@@ -841,6 +860,70 @@ fn stream_sweep<R: Send>(
         return Err("rotation boxes remained open after the last frame".into());
     }
     Ok(())
+}
+
+/// Strip passes free boxes on whichever worker finishes them, and glibc
+/// keeps the freed pages in each worker's arena. On full 9XYK the live heap
+/// stayed near the 0.4 GB of planned planes while the arenas grew to 3 GB.
+/// A trim takes a few milliseconds, so a background thread hands free pages
+/// back every 200 ms for as long as the guard lives.
+pub(super) struct Trimmer {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Trimmer {
+    pub(super) fn start() -> Self {
+        use std::sync::atomic::Ordering;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("quicken-trim".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    release_free_memory();
+                    std::thread::park_timeout(std::time::Duration::from_millis(200));
+                }
+            })
+            .ok();
+        Self { stop, thread }
+    }
+}
+
+impl Drop for Trimmer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_free_memory() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    // SAFETY: malloc_trim only returns unused heap pages to the kernel.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn release_free_memory() {}
+
+fn temporary_file(kind: &str) -> Result<std::fs::File, String> {
+    let path = std::env::temp_dir().join(format!("quicken-{kind}-{}", dx2rs::identifier::new()));
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .read(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 /// Spool fixed-width rays in frame order. Only the current batch of frames is
@@ -852,14 +935,7 @@ fn spool(
     reserve: u64,
     limit: u64,
 ) -> Result<(std::fs::File, Vec<i64>, Vec<Need>), String> {
-    let path = std::env::temp_dir().join(format!("quicken-rays-{}", dx2rs::identifier::new()));
-    let file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .read(true)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
-    std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    let file = temporary_file("rays")?;
     let mut writer = BufWriter::with_capacity(1 << 20, file);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -907,9 +983,8 @@ fn spool(
             .map_err(|e| e.to_string())?;
         let geometry = sweep.box_geometry(model.sigma_b, model.sigma_m);
         let estimate = estimate_sweep(geometry, writer.get_mut(), count, reserve, &pool)?;
-        // Native integration needs only room for every box open at once
-        // and the profiles; reflections waiting for profiles use what is
-        // left, and those that do not fit wait for a second pass.
+        // Use the whole-sweep estimates for the fast schedules. Below
+        // their floor, replay the spool to bound individual row strips.
         let estimate = if native {
             let sampler = quicken_integrate::rotation_reference::Sampler::new(
                 sweep.panel.image_size,
@@ -923,30 +998,77 @@ fn spool(
             // The ledger counts live buffers. Leave room for freed
             // allocations retained in worker arenas between fit batches.
             parts.push(("allocator", estimate.planes.div_ceil(4)));
-            let outside = parts.iter().map(|(_, b)| b).sum::<u64>() + output;
+            let mut outside = parts.iter().map(|(_, b)| b).sum::<u64>() + output;
             let budget = limit.saturating_sub(outside);
             let requested = schedule::Policy::from_env()?;
-            let (single_pass, deferred) = single_pass_peak(
-                geometry,
-                writer.get_mut(),
-                start,
-                count,
-                &model.flags,
-                &sampler,
-                &pool,
-                (requested == Some(schedule::Policy::Auto) && budget >= estimate.planes + profiles)
-                    .then_some(budget),
-            )?;
-            let policy = schedule::Policy::select(requested, budget, single_pass);
+            let use_strips = requested == Some(schedule::Policy::Strips)
+                || (budget < estimate.planes + profiles
+                    && matches!(requested, None | Some(schedule::Policy::Auto)));
+            let (single_pass, deferred, policy, strips) = if use_strips {
+                u32::try_from(count)
+                    .map_err(|_| format!("{count} rays exceed one rotation sweep's index"))?;
+                // Two raw and decoded frames, detector mask and block routing.
+                // Results go to disk. Keep only indices and one output batch.
+                let [w, h] = geometry.panel.image_size;
+                parts = vec![
+                    ("input", reserve),
+                    ("indices", count * strips::INDEX_BYTES),
+                    (
+                        "frames",
+                        (w as u64).saturating_mul(h as u64).saturating_mul(16),
+                    ),
+                ];
+                let fixed = parts.iter().map(|(_, v)| v).sum::<u64>() + output;
+                let (plan, scratch) = strips::plan(
+                    geometry,
+                    writer.get_mut(),
+                    start,
+                    count,
+                    &model.flags,
+                    &pool,
+                    limit.saturating_sub(fixed),
+                    profiles,
+                )
+                .map_err(|e| {
+                    format!("rotation sweep {id}: {e}, fixed storage {fixed} bytes, limit {limit}")
+                })?;
+                parts.push(("scratch", scratch));
+                parts.push(("allocator", plan.peak.div_ceil(4)));
+                outside = fixed + scratch + plan.peak.div_ceil(4);
+                (0, Vec::new(), schedule::Policy::Strips, Some(plan))
+            } else {
+                let (single, deferred) = single_pass_peak(
+                    geometry,
+                    writer.get_mut(),
+                    start,
+                    count,
+                    &model.flags,
+                    &sampler,
+                    &pool,
+                    (requested == Some(schedule::Policy::Auto)).then_some(budget),
+                )?;
+                (
+                    single,
+                    deferred,
+                    schedule::Policy::select(requested, budget, single),
+                    None,
+                )
+            };
             let need = Need {
                 outside,
                 two_pass: estimate.planes + profiles,
                 single_pass,
                 policy,
                 deferred,
+                strips,
             };
             log_need(id, &parts, output, &need, limit)?;
-            let required = need.outside + need.two_pass - output;
+            let required = need.outside
+                + need
+                    .strips
+                    .as_ref()
+                    .map_or(need.two_pass, |p| p.peak + profiles)
+                - output;
             needs.push(need);
             required
         } else {
@@ -958,7 +1080,12 @@ fn spool(
             }
             estimate.dials
         };
-        output = output.saturating_add(count.saturating_mul(512));
+        let per_ray = if native && needs.last().is_some_and(|n| n.strips.is_some()) {
+            4
+        } else {
+            512
+        };
+        output = output.saturating_add(count.saturating_mul(per_ray));
         // Reading exactly count records leaves the cursor at the append point.
         // Profile parameters and sparse reference flags follow each ray array.
         for bytes in [
@@ -988,7 +1115,7 @@ fn spool(
 }
 
 /// Log a native sweep's memory needs, the limits at which the schedule
-/// changes and the one chosen, or fail if even two passes do not fit.
+/// changes and the one chosen. Enforce the floor for explicit policies.
 fn log_need(
     id: usize,
     parts: &[(&str, u64)],
@@ -1011,9 +1138,17 @@ fn log_need(
         gb(need.outside),
         parts.join(", ")
     );
+    if let Some(plan) = &need.strips {
+        tracing::info!(
+            "  Sweep {id}: reference pass then {} row strip(s), peak open planes {}, limit {}",
+            plan.passes,
+            gb(plan.peak),
+            gb(limit)
+        );
+        return Ok(());
+    }
     tracing::info!(
-        "  Sweep {id} schedule thresholds: below {} it cannot run (strip mode is not implemented); from {} two passes fit (auto can mix passes); from {} everything runs in a single pass (an upper bound: reflections the valid-foreground rule excludes do not wait)",
-        gb(two),
+        "  Sweep {id} schedule thresholds: from {} two passes fit (auto can mix passes); from {} everything runs in a single pass (upper bound)",
         gb(two),
         gb(single.max(two))
     );
@@ -1024,6 +1159,7 @@ fn log_need(
         ));
     }
     let chosen = match need.policy {
+        schedule::Policy::Strips => unreachable!(),
         schedule::Policy::Two => "two passes",
         schedule::Policy::Single => "a single pass, evicting reflections if memory runs out",
         schedule::Policy::Auto => "a first pass as memory allows, then a second pass for the rest",
@@ -1476,6 +1612,32 @@ mod tests {
             123 + 4097 * pixels * 16 + 8194 * 2048 + 10000 * 48
         );
         assert_eq!(estimate.planes, 4097 * plane_bytes(bbox).unwrap() as u64);
+        // Only two overlapping boxes fit. The second frame range can
+        // reuse the same budget. Three mandatory references cannot.
+        let pair = 2 * plane_bytes(bbox).unwrap() as u64;
+        let available = 2 * strips::BATCH as u64 + pair + pair.div_ceil(4);
+        let plan = |refs: &[(u64, u64)]| {
+            strips::plan(
+                model,
+                &mut std::io::Cursor::new(&bytes),
+                0,
+                8194,
+                refs,
+                &pool,
+                available,
+                0,
+            )
+        };
+        let (p, _) = plan(&[]).unwrap();
+        assert_eq!(p.peak, pair);
+        assert_eq!(p.strip.len(), 8194);
+        assert_eq!(&p.strip[..4], &[0, 0, 1, 1]);
+        let flag = schedule::flag::REFERENCE_SPOT;
+        assert!(
+            plan(&[(0, flag), (1, flag), (2, flag)])
+                .unwrap_err()
+                .contains("reference planes")
+        );
         assert!(estimate_sweep(model, &mut &bytes[..87], 1, 123, &pool).is_err());
     }
     /// The arrays of an uncompressed `np.savez` file, as (descr, shape,
@@ -1693,6 +1855,7 @@ mod tests {
             &images,
             &ledger,
             &pool,
+            false,
             |_| true,
             |key, m| {
                 let spot = reference.contains(&key.index).then(|| {
@@ -1752,6 +1915,7 @@ mod tests {
             &images,
             &ledger,
             &pool,
+            false,
             |_| true,
             |key, m| {
                 let skip = m.dont_integrate || key.geometry.zeta.abs() < 0.05;
