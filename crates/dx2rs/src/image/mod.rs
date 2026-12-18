@@ -161,6 +161,9 @@ impl ValueMap {
         let v = i64::from(raw);
         let (lo, hi) = match self.declared {
             DeclaredType::Unsigned(n) => (0, (1i64 << (8 * n.min(4))) - 1),
+            // Every stored u32 fits a wider signed declaration. Computing
+            // the bounds of i64 by negating its sign bit would overflow.
+            DeclaredType::Signed(n) if n > 4 => (0, i64::from(u32::MAX)),
             DeclaredType::Signed(n) => (-(1i64 << (8 * n - 1)), (1i64 << (8 * n - 1)) - 1),
         };
         let v = v.clamp(lo, hi) as u32 as i32;
@@ -257,6 +260,17 @@ mod tests {
         };
         assert_eq!(none.value(u32::MAX), -1);
         assert_eq!(none.value(0x7FFF_FFFF), i32::MAX);
+    }
+
+    #[test]
+    fn value_map_signed_64_preserves_u32_before_i32_cast() {
+        let map = ValueMap {
+            declared: DeclaredType::Signed(8),
+            bit_depth: None,
+        };
+        assert_eq!(map.value(42), 42);
+        assert_eq!(map.value(1 << 31), i32::MIN);
+        assert_eq!(map.value(u32::MAX), -1);
     }
 
     #[test]
