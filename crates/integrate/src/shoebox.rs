@@ -3,7 +3,7 @@
 //! `MaskCalculator2D`), the robust GLM background (`constant3d`), summation, the
 //! foreground centroid, and the beam-divergence estimate σ_D.
 //!
-//! Shoeboxes are one image deep (`z1 − z0 = 1`). Pixel data and background are `f32`,
+//! Stills shoeboxes are one image deep (`z1 − z0 = 1`). Pixel data and background are `f32`,
 //! as DIALS' `Shoebox<float>`, and sums over them accumulate in `f32` where DIALS'
 //! do.
 
@@ -432,13 +432,15 @@ pub fn centroid(sb: &Shoebox) -> Centroid {
     let code = VALID | FOREGROUND;
     let (xs, ys) = dims(sb);
     let mut pts: Vec<(f32, V3)> = Vec::new();
-    for j in 0..ys {
-        for i in 0..xs {
-            let k = j * xs + i;
-            let v = sb.data[k] - sb.background[k];
-            let m = sb.mask[k];
-            if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
-                pts.push((v, [i as f64 + 0.5, j as f64 + 0.5, 0.5]));
+    for z in 0..(sb.bbox[5] - sb.bbox[4]) as usize {
+        for j in 0..ys {
+            for i in 0..xs {
+                let k = (z * ys + j) * xs + i;
+                let v = sb.data[k] - sb.background[k];
+                let m = sb.mask[k];
+                if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
+                    pts.push((v, [i as f64 + 0.5, j as f64 + 0.5, z as f64 + 0.5]));
+                }
             }
         }
     }

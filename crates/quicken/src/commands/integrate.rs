@@ -356,14 +356,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 };
                 let (h, w) = source.shape();
                 let map = source.value_map();
-                let frame_of = |j: &Job| Frame {
-                    buf: &buf,
-                    map,
-                    mask: mask.as_deref(),
-                    trusted: j.setup.panels[0].trusted_range,
-                    correction: j.correction,
-                    size: (w, h),
-                };
+                let frame_of = |j: &Job| Frame::new(&buf,map,mask.as_deref(),j.setup.panels[0].trusted_range,j.correction,(w,h));
                 // One radial profile per image and setup: the profile depends on the
                 // beam centre and the pixel correction, both fixed by the shared setup
                 // (beam, detector), so crystals on one image share it.
@@ -495,13 +488,33 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
 }
 
 /// A decoded frame, converted to dxtbx values pixel by pixel as shoeboxes need them.
-struct Frame<'a> {
+pub(super) struct Frame<'a> {
     buf: &'a ImageBuf,
     map: ValueMap,
     mask: Option<&'a [bool]>,
     trusted: [f64; 2],
     correction: (f64, f64),
     size: (usize, usize),
+}
+
+impl<'a> Frame<'a> {
+    pub(super) fn new(
+        buf: &'a ImageBuf,
+        map: ValueMap,
+        mask: Option<&'a [bool]>,
+        trusted: [f64; 2],
+        correction: (f64, f64),
+        size: (usize, usize),
+    ) -> Self {
+        Self {
+            buf,
+            map,
+            mask,
+            trusted,
+            correction,
+            size,
+        }
+    }
 }
 
 impl PanelImage for Frame<'_> {

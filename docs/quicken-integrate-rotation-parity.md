@@ -174,3 +174,20 @@ DIALS box replay for the 50-image fixture. With a 2 GiB ceiling it
 rejected the sweep before executing Python. The mixed two-sweep
 fixture completed with 16 GiB. Run the bounded replay unit test with
 `cargo test -p quicken --bin quicken preflight_handles`.
+
+## Staged rotation pixels
+
+Run the pixel check after capturing the 50-image fixture.
+
+```sh
+ROTATION_FIXTURE=$PWD/target/rotation/9xyk cargo test --offline -p quicken \
+  --bin quicken pixel_fixture -- --ignored --nocapture
+```
+
+All 144 sampled boxes matched DIALS on all four pixel counts and on
+1,596,925 detector values and mask codes including validity and GLM use.
+For the 132 DIALS summation successes, the sums passed 0.01 sigma and
+centroid positions were identical. Centroid variances passed 1e-5
+absolute error. Background means, background sums and both sum
+variances passed 1e-4 relative error. This tests native extraction
+with captured rays and boxes. Production fitting still uses DIALS.
