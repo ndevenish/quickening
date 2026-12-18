@@ -7,30 +7,35 @@ replace that step of the standard pipeline (import → find_spots → index → 
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
 Status (2026-12-18) — partial implementation. See the
-[verification record](quicken-integrate-rotation-parity.md). In an activated
-DIALS environment, run for example
+[verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
 QUICKEN_MEMORY_LIMIT=16GiB quicken integrate refined.expt refined.refl nproc=4
 ```
 
-The current Unix implementation predicts varying sweeps, matches references
-and estimates the Gaussian profile widths in Rust. It enumerates crossings
-by the symmetric difference of Ewald-sphere intervals along integer lattice
-rods. Each worker generates one frame at a time. A temporary file in TMPDIR
+When every sweep is scan-varying, integration is native and needs no
+DIALS installation. Rust predicts the sweeps, matches references and
+estimates the Gaussian profile widths. Prediction enumerates crossings
+by the symmetric difference of Ewald-sphere intervals along integer
+lattice rods, one frame at a time per worker. A temporary file in TMPDIR
 holds ordered predictions (88 bytes per ray plus the profile and sparse
-reference flags). After estimating the profile widths, Rust replays the
-rays in batches of 8,192 to estimate simultaneous box volume. It rejects
-an oversized varying sweep before starting Python. The process then executes the active Python interpreter
-with DIALS libraries. DIALS supplies static prediction and its reference
-model, bounding boxes, masks, two-pass integration, corrections and output.
-The fit uses a single worker to avoid split partials. Multiple sweeps spool
-prepared tables in the working directory during preflight. A native
-summation stream (packets 5 and 6), reference profile modelling (7a)
-and profile fitting (7b, two passes) match DIALS to rounding on the
-50-image fixture and the full 9XYK sweep at nproc=1, but are not yet
-called by the command. Corrections and output (8), mode A, strip mode C,
-fused decode, SIMD kernels and performance targets below remain open.
+reference flags). After estimating the widths, Rust replays the rays in
+batches of 8,192 to estimate simultaneous box volume, and rejects an
+oversized sweep before decoding any image. Integration then runs mode B
+(§6.3): a pass over the reference boxes models the profiles, and a pass
+over every box measures, sums and fits it, then applies DIALS'
+corrections and writes `integrated.refl` and `integrated.expt`. Output
+rows are ordered by prediction ordinal (`partial_id`), and boxes are
+never split, so the output does not depend on the thread count.
+
+A static sweep still needs an activated DIALS environment. The process
+then executes the active Python interpreter with DIALS libraries for
+static prediction and the whole integration, using one fitting worker to
+avoid split partials. Multiple static sweeps spool prepared tables in
+the working directory during preflight.
+
+Mode A, strip mode C, automatic mode choice, fused decode, SIMD kernels,
+the 2 GB target and the performance targets below remain open.
 
 ### Current memory policy
 

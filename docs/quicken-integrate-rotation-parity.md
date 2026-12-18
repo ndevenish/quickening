@@ -305,3 +305,33 @@ pass 64 s. DIALS took 49 min 37 s wall time at nproc=1 (7.16 GB peak
 RSS) and 205 s at nproc=24. Both native passes decode every image;
 the single-pass schedule (mode A) needs the profile readiness rule of
 packet 1b.
+
+## Native command output
+
+`quicken integrate` integrates scan-varying sweeps natively (packet 8)
+and runs without a DIALS installation. Reproduce in an empty directory,
+then compare in a DIALS environment with h5py. `columns.py` is a
+throwaway check that matches rows on hkl, entering and bounding box and
+prints the worst difference per column. `compare.py` covers rows,
+flags, both intensities, lp, qe, partiality and zeta.
+
+```sh
+QUICKEN_MEMORY_LIMIT=64GiB quicken integrate $FIXTURE/refined.expt $FIXTURE/refined.refl
+python tools/rotation/compare.py $FIXTURE . --degrees 0.5
+```
+
+The output has DIALS' 32 columns. On the 50-image 9XYK fixture both
+tables have 111,895 rows. Every row matched with identical flags, pixel
+counts, bounding boxes, sums, background values and pixel centroids.
+Profile intensities agreed to 5.7e-6 absolute (5.2e-11 sigma median),
+and lp, qe, d, s1, zeta and partiality to 1e-13. The run took 3.2 s wall
+time with a 4.4 GB peak RSS. dials.symmetry, dials.scale and dials.merge
+completed on the output.
+
+On the full 1800-image sweep against DIALS at nproc=1, both tables have
+3,286,824 rows and every column agreed in the same way, with profile
+intensities within 7.5e-8 absolute. This run used the natively
+estimated profile widths. It took 1 min 40 s wall time with a 6.2 GB
+peak RSS on 72 cores: 33 s for the reference pass, which decodes every
+frame, and 64 s for the integration pass. DIALS took 49 min 37 s at
+nproc=1 (7.2 GB) and 3 min 25 s at nproc=24.

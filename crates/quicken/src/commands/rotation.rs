@@ -9,6 +9,9 @@ use std::{
 };
 
 use super::integrate::Frame;
+
+#[path = "rotation_native.rs"]
+mod native;
 use dx2rs::image::ImageSource;
 use dx2rs::{Beam, Experiment, ExperimentList, Goniometer, Scan};
 use quicken_index::linalg::V3;
@@ -207,13 +210,6 @@ fn write_ray(writer: &mut impl Write, row: &Prediction) -> std::io::Result<()> {
 
 /// The fields of a spooled ray needed after prediction.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read once native output joins rays to measurements"
-    )
-)]
 struct Ray {
     hkl: [i32; 3],
     entering: bool,
@@ -322,13 +318,6 @@ struct Images<'a> {
 
 /// A box opened from a spooled ray, keyed by the ray's index in the spool.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read once native output joins rays to measurements"
-    )
-)]
 struct Started {
     index: u32,
     ray: Ray,
@@ -337,18 +326,12 @@ struct Started {
 
 /// Measure every spooled ray of a sweep by summation in one frame-ordered
 /// pass, apply `work` to each measurement in parallel, emit the results in
-/// a thread-independent order and return the peak plane bytes held. Rays are spooled by predicted
+/// a thread-independent order and return the peak plane bytes held. Only
+/// rays for which `keep` holds are opened. Rays are spooled by predicted
 /// frame, but a box may open long before that frame (near the spindle it
 /// spans the scan), so rays are first bucketed by opening frame. Each box
 /// then rereads its ray from the spool when its first frame arrives.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "called once native fitting replaces the DIALS backend"
-    )
-)]
 fn stream_sweep<R: Send>(
     model: ScanGeometry<'_>,
     spool: &std::fs::File,
@@ -357,6 +340,7 @@ fn stream_sweep<R: Send>(
     images: &Images<'_>,
     plane_bytes: usize,
     pool: &rayon::ThreadPool,
+    keep: impl Fn(u32) -> bool,
     work: impl Fn(&Started, Measurement) -> R + Sync,
     mut emit: impl FnMut(Started, R) + Send,
 ) -> Result<usize, String> {
@@ -385,18 +369,22 @@ fn stream_sweep<R: Send>(
     }
     // Counting sort keeps spool order within each opening frame.
     let mut starts = vec![0usize; frames + 1];
-    for &z in &opening {
-        starts[(z - first) as usize + 1] += 1;
+    for (i, &z) in opening.iter().enumerate() {
+        if keep(i as u32) {
+            starts[(z - first) as usize + 1] += 1;
+        }
     }
     for i in 0..frames {
         starts[i + 1] += starts[i];
     }
-    let mut order = vec![0u32; opening.len()];
+    let mut order = vec![0u32; starts[frames]];
     let mut next = starts.clone();
     for (i, &z) in opening.iter().enumerate() {
-        let slot = &mut next[(z - first) as usize];
-        order[*slot] = i as u32;
-        *slot += 1;
+        if keep(i as u32) {
+            let slot = &mut next[(z - first) as usize];
+            order[*slot] = i as u32;
+            *slot += 1;
+        }
     }
     drop(opening);
     let open = |frame: i32| {
@@ -647,7 +635,7 @@ pub(super) fn run(
         "  Prediction: {threads} of {requested} workers, 16 MiB reserved per worker ({decision})"
     );
     tracing::info!(
-        "  Integration: sequential two-pass DIALS backend (only available schedule), one fitting worker. Checking all sweep estimates before decoding images."
+        "  Integration: native for scan-varying sweeps, otherwise the sequential DIALS backend with one fitting worker. Checking all sweep estimates before decoding images."
     );
     // The backend replaces this process and inherits its ceiling.
     #[cfg(target_os = "linux")]
@@ -701,6 +689,11 @@ pub(super) fn run(
     }
     let (file, counts) = spool(&sweeps, threads, table, floor, limit)?;
     drop(tables);
+    if counts.iter().all(|&n| n >= 0) {
+        tracing::info!("  Integration: native two-pass schedule on {threads} workers");
+        let planes = usize::try_from(limit - floor).unwrap_or(usize::MAX);
+        return native::run(list, &sweeps, &file, &counts, threads, planes);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1100,6 +1093,7 @@ mod tests {
             &images,
             usize::MAX,
             &pool,
+            |_| true,
             |key, m| {
                 let spot = reference.contains(&key.index).then(|| {
                     quicken_integrate::rotation_reference::reference_profile(
@@ -1157,6 +1151,7 @@ mod tests {
             &images,
             usize::MAX,
             &pool,
+            |_| true,
             |key, m| {
                 let skip = m.dont_integrate || key.geometry.zeta.abs() < 0.05;
                 (!skip)
