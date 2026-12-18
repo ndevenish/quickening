@@ -116,7 +116,7 @@ impl OpenBox {
             mask: self.mask,
         };
         let overloaded = shoebox::check_overload(&mut pixels, trusted_max);
-        let background_ok = shoebox::glm_background(&mut pixels, 1.345, 100, 10).is_ok();
+        let background_ok = shoebox::rotation_background(&mut pixels).is_ok();
         let mut counts = Counts::default();
         for &code in &pixels.mask {
             let valid = code & VALID != 0;
