@@ -214,8 +214,10 @@ Ten keys occur twice. A reflection predicted on both sides of a frame
 boundary in the padding before or after the scan clamps to the same
 edge box, as in DIALS. The test pairs these by nearest partiality.
 
-On 72 cores the pass took 28.6 s, and the open planes peaked at
-4,438,047,920 bytes (5 bytes per padded voxel). Measurement still runs
-serially as boxes close. DIALS took 85.1 s for the whole integration at
-nproc=1. The pass is not yet called by `quicken integrate`, which still
+On 72 cores the pass took 7.3 s (28.6 s with serial measurement), and
+the open planes peaked at 4,438,047,920 bytes (5 bytes per padded
+voxel). The GLM background fit takes about 3 ms per box per thread and
+dominates. Copying frames into the open boxes takes under 10 ms per
+frame and decoding 0.7 s in all. DIALS took 85.1 s for the whole
+integration at nproc=1. The pass is not yet called by `quicken integrate`, which still
 uses the DIALS backend for fitting.
