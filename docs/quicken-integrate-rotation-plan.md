@@ -23,7 +23,8 @@ reference flags). After estimating the widths, Rust replays the rays in
 batches of 8,192 to estimate simultaneous box volume, and rejects an
 oversized sweep before decoding any image. Integration then runs the schedule
 of §6.3. By default each sweep uses a single pass when the memory estimate
-fits and two passes otherwise. Explicit `QUICKEN_ROTATION_SCHEDULE=auto`
+fits, two passes below that, and row strips below the two-pass minimum.
+Explicit `QUICKEN_ROTATION_SCHEDULE=auto`
 also allows a mixed pass below the single-pass threshold. It applies
 DIALS' corrections and writes `integrated.refl` and `integrated.expt`. Output
 rows are ordered by prediction ordinal (`partial_id`), and boxes are
@@ -43,8 +44,9 @@ two-pass driver.
 
 Rotation GLM scores and forward profile accumulation now use loops that
 LLVM vectorises on AArch64. Sparse bitshuffle/LZ4 frames use fused decode
-with block skipping. Strip mode C, the 2 GB target and the performance
-targets below remain open.
+with block skipping. Strip mode C processes whole boxes and spools the
+results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
+tracks memory and performance against the targets below.
 
 ### Current memory policy
 
@@ -56,21 +58,18 @@ applicable value wins, including these additional inputs where available.
   cgroup ancestor under the standard v1 memory or v2 mount.
 - Slurm memory per node and per CPU times CPUs per task (one by default),
   and HTCondor's numeric RequestMemory from _CONDOR_JOB_AD, in MiB.
-- The inherited Linux address-space limit. Linux enforces the selected
-  ceiling using RLIMIT_AS during prediction and in the Python backend.
+- The inherited Linux address-space limit. The Python backend applies
+  the selected ceiling using RLIMIT_AS.
   This also counts virtual mappings and can be stricter than resident memory.
 
 Startup logs each limit and its source, the binding ceiling, input reserve,
 requested and selected prediction workers and the available schedule.
 The input check reserves 1 GiB plus three copies of the decoded shoebox
-data and 16 MiB per prediction worker. Before image processing, Rust for varying sweeps and DIALS for static
-sweeps estimate each sweep from the maximum simultaneously open box volume
-(16 bytes per voxel), 2 KiB per prediction, 48 bytes per detector pixel for
-frame buffers and 512 bytes per predicted output row, including a copy
-at write time. It prints the estimates, then either reports headroom or
-refuses the run. These reserves are provisional. The hard limit protects
-against underestimates on Linux. A larger working set requires a measured
-speed advantage before becoming the preferred schedule.
+data and 16 MiB per prediction worker. Native integration estimates
+open planes, profiles, indices, output and scratch as described in §6.3.
+The DIALS fallback budgets 16 bytes per open voxel, 2 KiB per prediction,
+48 bytes per detector pixel and 512 bytes per earlier output row.
+The native ceiling is an estimate. It does not enforce a process RSS cap.
 
 **Future batch submission tool.** Consider `quicken memestimate` or a
 `screen` report that gives an imageset-based estimate and accepts
@@ -331,11 +330,12 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   - *Shoeboxes:* in pooled arenas (structure of arrays, no allocation per reflection),
     held only for the open reflections and the profile window, and freed as each
     reflection finishes.
-  - *Output:* emit surviving rows in ordinal order. The existing `refl::TableWriter`
-    needs the final count at creation. Spool bounded sorted runs to disk, count
-    survivors, then merge with bounded fan-in into the writer. Include strip runs
-    and experiment offsets. Benchmark temporary I/O and report disk usage. For
-    ordered A/B output, benchmark extensible datasets to avoid a second write.
+  - *Output:* emit surviving rows in ordinal order. Strip mode writes one
+    fixed-size result slot per surviving prediction to an unlinked temporary
+    file. After counting survivors, scan the slots alongside the original rays
+    and append batches of 8,192 rows to `refl::TableWriter`. Modes A/B sort
+    rows in memory and use the same writer. Experiment offsets include all
+    predictions, including the ones discarded before output.
   - *Reference profiles:* a full grid costs about 7 MB on 9XYK (9 detector regions
     × 72 scan steps × 11³ × 8 B). Charge retained grids to the selected mode.
 - **Geometry.** Increment only uncorrected flat-panel positions along a row. Apply
@@ -454,7 +454,7 @@ time, DRAM traffic (hdrbench's counters) and peak PSS.
 
 ### 6.3 Scaling down at run time
 
-Modes A and B share one streaming implementation. Preflight selects the
+Modes A, B and C share one streaming implementation. Preflight selects the
 schedule for each sweep. A mixed run plans which boxes to defer, then
 uses the ledger to handle any additional pressure at run time.
 
@@ -463,7 +463,7 @@ uses the ledger to handle any additional pressure at run time.
 | A. Single streaming pass | 1 | open boxes and reflections waiting for profiles | default and `auto` when the limit covers the single-pass peak, or requested with `single` |
 | A/B. Mixed | 1, then a second pass decoding only frames with deferred or evicted boxes | open boxes, as many waiting reflections as fit, the profiles | `auto` between the two-pass minimum and the single-pass peak |
 | B. Reference pass, then integration pass | 2, the first skipping frames without reference boxes | open boxes for each pass and the profile grid | default below the single-pass peak, or forced with `two` |
-| C. As B, with integration in row strips | reference pass plus one traversal per strip, with block skipping and halos where supported | larger of reference-pass and busiest strip peaks | below the two-pass minimum (not implemented) |
+| C. As B, with integration in row strips | reference pass plus one traversal per strip, with block skipping and halos where supported | larger of reference-pass and busiest strip peaks | below the two-pass minimum or forced with `strips` |
 
 - **The schedule** (`rotation_schedule.rs`). The first pass always measures
   reference boxes. A profile is final once its last candidate reference box
@@ -484,6 +484,20 @@ uses the ledger to handle any additional pressure at run time.
   the replay still exceeds the budget, defer candidates from recent
   opening frames, longest wait first within each frame. The second pass
   skips empty ranges including the first frame following each active run.
+- **Row strips** (`rotation_strips.rs`). Replay predictions sorted by
+  detector row, breaking ties by prediction index. Charge the entire packed
+  shoebox to each frame in its half-open scan interval. Start a new strip
+  before any frame would exceed the plane budget. Rows can split between
+  strips, while each box keeps all its pixels including those across strip
+  boundaries. The first traversal models all references in the original
+  order. The following traversals integrate every box once, including
+  references, with final profiles. This avoids queues of waiting pixels.
+  The budget must accommodate the reference pass and the largest single
+  box. Strip mode limits measurement batches to 16 MiB or one larger box,
+  reserves twice that for scratch and 16 bytes per detector pixel for
+  image buffers and routing. Temporary disk space includes 88 bytes per
+  prediction for rays and 168 more per strip-mode prediction for results,
+  plus the reference flags. Indices still scale with prediction count.
 - **Pixel storage.** Admission charges the whole box in order. Workers
   allocate packed counts and repeat the geometric mask on the first
   parallel frame push. In the first pass a measured reflection keeps the
@@ -501,16 +515,22 @@ uses the ledger to handle any additional pressure at run time.
   and logs what sits outside the schedule, the two-pass minimum (every box
   open at once, plus the profiles), the single-pass peak (an upper bound:
   reflections excluded by the valid-foreground rule do not wait) and the
-  regime the limit gives. Below the minimum it fails with that number. At
-  or above the single-pass peak the automatic policy admits every box.
+  regime the limit gives. For strip runs it reports the strip count and
+  peak open planes instead. It rejects an oversized reference pass or
+  single box before reading images.
 - **Limits.** The ledger counts live storage. Preflight also reserves
   one quarter of peak open plane bytes for memory retained by worker
   allocators. This estimate is based on 9XYK. It cannot guarantee a
   hard RSS limit. Only the DIALS backend sets an address-space limit.
+  While any sweep runs in strips, a background thread calls glibc
+  `malloc_trim` every 200 ms through output writing. Workers free boxes
+  in their own arenas, which otherwise retain several times the live heap
+  ([measurements](quicken-integrate-rotation-parity.md#row-strips-on-full-9xyk)).
 - **Selection.** With the environment variable unset, choose single
-  when the bound fits and two otherwise. Explicit `auto` chooses mixed
-  in the intermediate range. `two` prioritises lower memory. `single`
-  attempts every box and can still evict under pressure. Compare the
+  when the bound fits, two down to the two-pass floor and strips below it.
+  Explicit `auto` chooses mixed in the intermediate range. Explicit
+  `two` and `single` enforce the two-pass floor. `single` can still
+  evict under pressure. `strips` always uses the disk-backed schedule. Compare the
   [measurements](quicken-integrate-rotation-parity.md#scheduling-and-simd-on-9xyk).
 
 The current decoder counts open shoebox rows per frame at scheduling
@@ -522,8 +542,7 @@ Dense frames and other formats retain staged parallel decode-ahead.
 The sparse path reads the whole compressed chunk and checks its block
 layout. Only requested blocks undergo LZ4 decompression, so corruption
 inside unused payloads can go undetected. The frame reserve still covers
-the staged path. Strip mode C below the two-pass minimum and the 2 GB
-target remain open.
+the staged path.
 
 ## 7. The stills path stays unchanged
 

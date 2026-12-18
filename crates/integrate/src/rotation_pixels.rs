@@ -184,6 +184,7 @@ pub const MEASURE_BYTES: usize = 256 << 20;
 pub struct Window<T> {
     active: Vec<(T, OpenBox)>,
     budget: Arc<Ledger>,
+    batch_bytes: usize,
 }
 
 /// Plane bytes an open box with `bbox` charges.
@@ -198,7 +199,14 @@ impl<T> Window<T> {
         Self {
             active: Default::default(),
             budget,
+            batch_bytes: MEASURE_BYTES,
         }
+    }
+
+    /// Limit the planes measured together. One larger box runs alone.
+    pub fn with_batch_limit(mut self, bytes: usize) -> Self {
+        self.batch_bytes = bytes.min(MEASURE_BYTES);
+        self
     }
 
     pub fn budget(&self) -> &Ledger {
@@ -280,12 +288,12 @@ impl<T> Window<T> {
             .extract_if(.., |(_, b)| b.next == b.bbox[5])
             .peekable();
         while done.peek().is_some() {
-            // At least one box, then up to MEASURE_BYTES of planes.
+            // At least one box, then up to the batch limit of planes.
             let mut batch = Vec::new();
             let mut bytes = 0;
             while let Some((_, b)) = done.peek() {
                 let size = b.data.len() * 5;
-                if !batch.is_empty() && bytes + size > MEASURE_BYTES {
+                if !batch.is_empty() && bytes + size > self.batch_bytes {
                     break;
                 }
                 bytes += size;

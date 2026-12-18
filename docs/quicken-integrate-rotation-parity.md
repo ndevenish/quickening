@@ -552,3 +552,39 @@ matched the saved DIALS baselines with zero unmatched rows and zero
 flag differences using `tools/rotation/compare.py --degrees 0.5`.
 These are parity checks with the integration crate optimised in a
 development build. Release throughput and peak PSS still need measuring.
+
+### Row strips on full 9XYK
+
+Release build, 72 requested workers (49 after the prediction reserve),
+`memory_limit=2GB`, the full 1,800-frame `refined.expt` and
+`refined.refl`, PSS sampled every 0.5 s from `smaps_rollup`. Preflight
+reserved 1.60 GB outside the schedule, leaving 0.39–0.43 GB of planes,
+so the planner chose 8 or 9 strips between runs. Every run below
+matched all 32 datasets of a `two` run from the commit before strips
+(653739e) at 64 GiB, which took 46.3 s at 8.36 GB. The new build's `two`
+run matched as well (45.3 s, 7.23 GB).
+
+| Allocator handling | Peak PSS | Wall |
+|---|---:|---:|
+| glibc default, fresh frame buffers | 2.77 GB | 296 s |
+| glibc default, reused frame buffers | 3.87, 4.03 GB | 373, 371 s |
+| `MALLOC_MMAP_THRESHOLD_=262144` | 2.40 GB | 373 s |
+| jemalloc preloaded | 2.45 GB | 360 s |
+| `MALLOC_ARENA_MAX=8` | 1.66 GB | 390 s |
+| `MALLOC_ARENA_MAX=2` | 0.94 GB | 554 s |
+| `malloc_trim` every 32 decoded frames | 1.94, 2.10 GB | 382, 377 s |
+| `malloc_trim` every 200 ms (adopted) | 1.18 GB | 381 s |
+
+PSS rose through the strips and never fell between them. `mallinfo2` at
+each trim showed 0.33–0.41 GB in use, matching the planned planes, against
+2.0–3.2 GB of arena space, mostly free. A trim took 1–15 ms. Trimming per
+frame count let pages fault back between calls. The first and second
+rows differ by more than buffer reuse, since the strip count also changed,
+so the reuse is kept for its own reason (fewer allocations per frame),
+not as a measured saving.
+
+Strips take about eight times as long as `two` because each strip
+decodes the whole sweep. The 1.60 GB outside reserve includes a
+provisional 1 GiB input overhead, while PSS before the first strip was
+about 0.2 GB. Calibrating that reserve would allow fewer, larger strips.
+

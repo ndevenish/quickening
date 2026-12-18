@@ -7,22 +7,28 @@ use quicken_codecs::bslz4::{self, BlockIndex};
 use quicken_integrate::{rotation_pixels::OpenBox, shoebox::VALID};
 use rayon::prelude::*;
 
-pub(super) enum Input {
-    Full(ImageBuf),
-    Sparse(RawChunk, BlockIndex),
+/// Reuse two buffers across the pass. Decode-ahead can run on a different
+/// worker every frame, so fresh buffers accumulate in many allocator arenas.
+#[derive(Default)]
+pub(super) struct Input {
+    raw: RawChunk,
+    decoded: Option<ImageBuf>,
+    blocks: Option<BlockIndex>,
 }
 
 impl Input {
     pub(super) fn read(
+        &mut self,
         images: &Images<'_>,
         frame: i32,
         rows: usize,
         parts: usize,
-    ) -> Result<Self, String> {
+        narrow: bool,
+    ) -> Result<(), String> {
         let source = images.source;
-        let mut raw = RawChunk::default();
+        let raw = &mut self.raw;
         source
-            .read_raw((frame - images.first) as usize, &mut raw)
+            .read_raw((frame - images.first) as usize, raw)
             .map_err(|e| e.to_string())?;
         let (s, f) = source.shape();
         if (f, s) != images.size {
@@ -32,7 +38,8 @@ impl Input {
         let ty = source.pixel_type();
         // Bound routing metadata and retain parallel decode-ahead when
         // crowded rows are likely to touch nearly every detector block.
-        if cfg!(target_endian = "little") && raw.compressed && rows <= pixels / 128 {
+        let routing_limit = if narrow { pixels / 32 } else { pixels / 128 };
+        if cfg!(target_endian = "little") && raw.compressed && rows <= routing_limit {
             let header = bslz4::Header::parse(&raw.bytes).map_err(|e| e.to_string())?;
             if header.uncompressed != (pixels * ty.size()) as u64 {
                 return Err("compressed frame size mismatch".into());
@@ -46,18 +53,23 @@ impl Input {
                 };
                 // Allow for clustered rows from overlapping boxes. Beyond
                 // eight rows per block, favour staged decode-ahead.
-                if rows <= 8 * pixels.div_ceil(block) {
+                // Strip rows cluster in a small fraction of the detector.
+                if narrow || rows <= 8 * pixels.div_ceil(block) {
                     let index =
                         BlockIndex::build(&raw.bytes, ty.size()).map_err(|e| e.to_string())?;
-                    return Ok(Self::Sparse(raw, index));
+                    self.blocks = Some(index);
+                    return Ok(());
                 }
             }
         }
-        let mut buf = ImageBuf::new(ty, pixels);
+        self.blocks = None;
+        let buf = self
+            .decoded
+            .get_or_insert_with(|| ImageBuf::new(ty, pixels));
         source
-            .decode_into_parts(&raw, &mut buf, parts)
+            .decode_into_parts(raw, buf, parts)
             .map_err(|e| e.to_string())?;
-        Ok(Self::Full(buf))
+        Ok(())
     }
 
     pub(super) fn copy<T: Send>(
@@ -67,8 +79,9 @@ impl Input {
         active: &mut [(T, OpenBox)],
     ) -> Result<(), String> {
         let map = images.source.value_map();
-        match self {
-            Self::Full(buf) => {
+        match &self.blocks {
+            None => {
+                let buf = self.decoded.as_ref().ok_or("missing decoded frame")?;
                 let image = Frame::new(
                     buf,
                     map,
@@ -81,7 +94,8 @@ impl Input {
                     .par_iter_mut()
                     .try_for_each(|(_, b)| b.push(frame, &image))
             }
-            Self::Sparse(raw, index) => {
+            Some(index) => {
+                let raw = &self.raw;
                 let used = scatter(
                     raw,
                     index,
