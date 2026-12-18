@@ -9,7 +9,8 @@ use std::{
     sync::Arc,
 };
 
-use super::integrate::Frame;
+#[path = "rotation_decode.rs"]
+mod decode;
 
 #[path = "rotation_native.rs"]
 mod native;
@@ -692,6 +693,9 @@ fn stream_sweep<R: Send>(
     }
     let frames = (end - first) as usize;
     let mut opening = Vec::with_capacity(count as usize);
+    // Difference array for the number of open shoebox rows. Decide
+    // whether to decode ahead before the next window has been opened.
+    let mut rows = vec![0_i64; frames + 1];
     let mut buf = vec![0u8; RAY_BYTES * 8192];
     let mut done = 0u64;
     while done < count {
@@ -702,11 +706,19 @@ fn stream_sweep<R: Send>(
             data.par_chunks_exact(RAY_BYTES)
                 .map(|ray| {
                     let ray = Ray::parse(ray);
-                    model.bounds(ray.s1, ray.xyz_px[2]).map(|b| b.bbox[4])
+                    model.bounds(ray.s1, ray.xyz_px[2]).map(|b| b.bbox)
                 })
                 .collect::<Result<Vec<_>, _>>()
         })?;
-        opening.extend(batch);
+        for bbox in batch {
+            let z = bbox[4];
+            if keep(opening.len() as u32) {
+                let height = i64::from(bbox[3]) - i64::from(bbox[2]);
+                rows[(z - first) as usize] += height;
+                rows[(bbox[5] - first) as usize] -= height;
+            }
+            opening.push(z);
+        }
         done += n as u64;
     }
     // Counting sort keeps spool order within each opening frame.
@@ -718,6 +730,7 @@ fn stream_sweep<R: Send>(
     }
     for i in 0..frames {
         starts[i + 1] += starts[i];
+        rows[i + 1] += rows[i];
     }
     let mut order = vec![0u32; starts[frames]];
     let mut next = starts.clone();
@@ -757,18 +770,13 @@ fn stream_sweep<R: Send>(
     let parts = pool.current_num_threads();
     let mut decoded_frames = 0;
     let decode = |frame: i32| {
-        let err = |e: dx2rs::image::ImageError| format!("decoding frame {frame}: {e}");
-        let source = images.source;
-        let mut raw = dx2rs::image::RawChunk::default();
-        source
-            .read_raw((frame - images.first) as usize, &mut raw)
-            .map_err(err)?;
-        let (s, f) = source.shape();
-        let mut buf = dx2rs::image::ImageBuf::new(source.pixel_type(), s * f);
-        source
-            .decode_into_parts(&raw, &mut buf, parts)
-            .map_err(err)?;
-        Ok::<_, String>(buf)
+        decode::Input::read(
+            images,
+            frame,
+            rows[(frame - first) as usize] as usize,
+            parts,
+        )
+        .map_err(|e| format!("decoding frame {frame}: {e}"))
     };
     let mut window = Window::new(ledger.clone());
     let mut opened = pool.install(|| open(first))?;
@@ -800,23 +808,22 @@ fn stream_sweep<R: Send>(
             Some(buf) => buf,
             None => decode(frame)?,
         };
-        let image = Frame::new(
-            &buf,
-            images.source.value_map(),
-            images.mask,
-            images.trusted,
-            images.correction,
-            images.size,
-        );
         let (pushed, next) = pool.install(|| {
             rayon::join(
                 // The sink's per-frame work (fits whose profiles became
                 // final) overlaps the next frame's decode, like `work`.
                 || {
                     window
-                        .push(frame, &image, images.trusted[1], &work, |key, r| {
-                            sink.emit(key, r)
-                        })
+                        .push_with(
+                            frame,
+                            |active| {
+                                buf.copy(images, frame, active)
+                                    .map_err(|e| format!("copying frame {frame}: {e}"))
+                            },
+                            images.trusted[1],
+                            &work,
+                            |key, r| sink.emit(key, r),
+                        )
                         .and_then(|()| sink.frame_done())
                 },
                 || ahead.then(|| Ok::<_, String>((open(frame + 1)?, decode(frame + 1)?))),

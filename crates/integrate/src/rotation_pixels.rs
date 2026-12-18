@@ -77,6 +77,23 @@ impl OpenBox {
     /// Copy only in-panel columns. Off-panel pixels retain their geometric
     /// mask but never acquire the Valid bit.
     pub fn push(&mut self, frame: i32, image: &dyn PanelImage) -> Result<(), String> {
+        self.visit_rows(frame, image.size(), |start, data, mask| {
+            for (i, (d, m)) in data.iter_mut().zip(mask).enumerate() {
+                let (value, valid) = image.pixel(start + i);
+                *d = value;
+                *m |= u8::from(valid) * VALID;
+            }
+        })
+    }
+
+    /// Hand out disjoint in-panel row slices with their detector offsets.
+    /// A block decoder can retain the slices until its parallel scatter ends.
+    pub fn visit_rows<'a>(
+        &'a mut self,
+        frame: i32,
+        (width, height): (usize, usize),
+        mut visit: impl FnMut(usize, &'a mut [f32], &'a mut [u8]),
+    ) -> Result<(), String> {
         let [x0, x1, y0, y1, z0, z1] = self.bbox;
         if frame != self.next || frame >= z1 {
             return Err(format!("unexpected frame {frame} for box {:?}", self.bbox));
@@ -89,15 +106,23 @@ impl OpenBox {
             self.mask = self.mask.repeat((z1 - z0) as usize);
             self.data = vec![0.; self.mask.len()];
         }
-        let (width, height) = image.size();
-        let offset = (frame - z0) as usize * (y1 - y0) as usize * stride;
-        for y in y0.max(0)..y1.min(height as i32) {
-            let row = offset + (y - y0) as usize * stride;
-            for x in x0.max(0)..x1.min(width as i32) {
-                let k = row + (x - x0) as usize;
-                let (value, valid) = image.pixel(y as usize * width + x as usize);
-                self.data[k] = value;
-                self.mask[k] |= u8::from(valid) * VALID;
+        let left = x0.max(0);
+        let right = x1.min(width as i32);
+        let top = y0.max(0);
+        let bottom = y1.min(height as i32);
+        if left < right && top < bottom {
+            let offset = (frame - z0) as usize * (y1 - y0) as usize * stride;
+            let rows =
+                offset + (top - y0) as usize * stride..offset + (bottom - y0) as usize * stride;
+            let cols = (left - x0) as usize..(right - x0) as usize;
+            let data = self.data[rows.clone()].chunks_exact_mut(stride);
+            let masks = self.mask[rows].chunks_exact_mut(stride);
+            for (y, (d, m)) in (top..bottom).zip(data.zip(masks)) {
+                visit(
+                    y as usize * width + left as usize,
+                    &mut d[cols.clone()],
+                    &mut m[cols.clone()],
+                );
             }
         }
         self.next += 1;
@@ -211,6 +236,33 @@ impl<T> Window<T> {
         image: &dyn PanelImage,
         trusted_max: f64,
         work: impl Fn(&T, Measurement) -> R + Sync,
+        emit: impl FnMut(T, R) -> Result<(), String>,
+    ) -> Result<(), String>
+    where
+        T: Send,
+        R: Send,
+    {
+        self.push_with(
+            frame,
+            |active| {
+                use rayon::prelude::*;
+                active
+                    .par_iter_mut()
+                    .try_for_each(|(_, b)| b.push(frame, image))
+            },
+            trusted_max,
+            work,
+            emit,
+        )
+    }
+
+    /// As `push`, with a frame-wide copy operation for block decoders.
+    pub fn push_with<R>(
+        &mut self,
+        frame: i32,
+        copy: impl FnOnce(&mut [(T, OpenBox)]) -> Result<(), String>,
+        trusted_max: f64,
+        work: impl Fn(&T, Measurement) -> R + Sync,
         mut emit: impl FnMut(T, R) -> Result<(), String>,
     ) -> Result<(), String>
     where
@@ -221,9 +273,7 @@ impl<T> Window<T> {
         if self.active.iter().any(|(_, b)| b.next != frame) {
             return Err(format!("unexpected frame {frame} in rotation window"));
         }
-        self.active
-            .par_iter_mut()
-            .try_for_each(|(_, b)| b.push(frame, image))?;
+        copy(&mut self.active)?;
         // Extract in opening order without rotating the whole window.
         let mut done = self
             .active
