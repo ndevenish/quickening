@@ -248,3 +248,22 @@ wedge, so the window does not grow with sweep length. The test process
 peaked at 9.0 GB resident, including its comparison tables. The pass
 took 102.8 s on 72 cores. DIALS' complete nproc=24 integration, with
 profile fitting, took 205 s wall time.
+
+## Reference profiles
+
+`stream_fixture` also models reference profiles natively (packet 7a). It
+matches references to predictions as `quicken integrate` does, applies
+DIALS' `check1` to each streamed reference measurement (partiality above
+0.99, summation success, box inside the image, no invalid foreground)
+and transforms the spot into the 11³ Kabsch grid with parallax-corrected
+pixel corners. When the fixture has profiles.npz it compares each grid
+profile with DIALS'.
+
+On the 50-image 9XYK fixture, 840 of the 1,458 matched references were
+modelled. All 18 profiles (3 × 3 × 2 scan steps; the scan is a hair over
+5°) had DIALS' exact reflection counts. The worst correlation was
+0.9999999999999993 and the largest point difference 2.6e-15. On the full
+sweep, 42,445 of 43,226 references created all 648 profiles. DIALS'
+nproc=24 run did not capture profiles, so there is no comparison there.
+Modelling still runs serially as boxes close, adding about 10 s to the
+full-sweep pass.
