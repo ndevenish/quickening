@@ -38,12 +38,12 @@ def install_equations(path):
                 return super().add_equations(residuals, jacobian, weights)
             self.add_residuals(residuals, weights)
             a, b = matrix.as_numpy_array().copy(), rhs.as_numpy_array().copy()
-            if not getattr(self, "_native_reported", False):
+            if not getattr(DenseLevMar, "_native_reported", False):
                 print(
                     f"native dense equations: {n} rows x {p} free parameters",
                     flush=True,
                 )
-                self._native_reported = True
+                DenseLevMar._native_reported = True
             kernel(
                 n,
                 p,
@@ -59,11 +59,51 @@ def install_equations(path):
     engine.LevenbergMarquardtIterations = DenseLevMar
 
 
+def install_fft(path):
+    from dials.algorithms.indexing.basis_vector_search.fft3d import FFT3D
+    from dials.array_family import flex
+    import numpy as np
+
+    kernel = ctypes.CDLL(path).quicken_fft3d_v1
+    kernel.argtypes = [
+        np.ctypeslib.ndpointer(
+            dtype=np.float64, ndim=3, flags=("C_CONTIGUOUS", "WRITEABLE", "ALIGNED")
+        ),
+        ctypes.c_size_t,
+    ]
+    kernel.restype = None
+    original = FFT3D._fft
+
+    def transform(self, vectors, d_min):
+        n = self._gridding[0]
+        if n <= 1 or tuple(self._gridding) != (n, n, n):
+            return original(self, vectors, d_min)
+        mapped, used = self._map_centroids_to_reciprocal_space_grid(vectors, d_min)
+        grid = mapped.as_numpy_array()
+        del mapped
+        if grid.shape != (n, n, n):
+            raise ValueError("Unexpected reciprocal grid shape")
+        print(f"quicken-index FFT3D: {n} cubed", flush=True)
+        kernel(grid, n)
+        return flex.double(grid), used
+
+    FFT3D._fft = transform
+
+
 if __name__ == "__main__":
+    command, path = sys.argv[1:3]
     try:
-        from dials.command_line import refine
+        if command == "index":
+            from dials.command_line import index as driver
+        else:
+            from dials.command_line import refine as driver
     except ImportError as exc:
-        sys.exit(f"Activate a DIALS Python environment for refinement ({exc})")
-    if sys.argv[1]:
-        install_equations(sys.argv[1])
-    refine.run(args=["scan_varying=False", *sys.argv[2:]])
+        sys.exit(f"Activate a DIALS Python environment for {command} ({exc})")
+    if path:
+        install_equations(path)
+        if command == "index":
+            install_fft(path)
+    args = sys.argv[3:]
+    if command == "refine":
+        args.insert(0, "scan_varying=False")
+    driver.run(args=args)

@@ -11,6 +11,7 @@ pub mod crystal;
 pub mod detector;
 pub mod equations;
 pub mod fft1d;
+pub mod fft3d;
 pub mod geometry;
 pub mod known;
 pub mod lbfgs;

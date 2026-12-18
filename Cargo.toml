@@ -50,6 +50,7 @@ arrow-schema = "60.2"
 parquet = { version = "60.2", default-features = false, features = ["arrow", "snap"] }
 rayon = "1.12"
 realfft = "3.5"
+rustfft = "6.4"
 libm = "0.2"
 crossbeam-channel = "0.5"
 comfy-table = { version = "8.0", default-features = false }

@@ -34,7 +34,7 @@ enum Command {
     /// Rapid per-frame screening: spot counts, spot sizes, rings, beam centre.
     #[command(name = "screen")]
     Screen(CommonArgs),
-    /// Index stills: find each image's lattices (as dials.ssx_index).
+    /// Index stills or rotation sweeps (rotation uses DIALS Python and FFT3D).
     #[command(name = "index")]
     Index(CommonArgs),
     /// Refine indexed stills or rotation sweeps (requires DIALS Python).
@@ -252,7 +252,13 @@ fn cli_command(opt: &phil_rs::HelpOptions) -> clap::Command {
         let Some(master) = Command::master_for(c.name) else {
             continue;
         };
-        let text = params_help(&master, opt.clone(), &styles);
+        let mut text = params_help(&master, opt.clone(), &styles);
+        if c.name == "index" {
+            text = format!(
+                "Stills\n{text}\n\nRotation sweeps\n{}",
+                params_help(&commands::refinement::ROTATION_INDEX, opt.clone(), &styles)
+            );
+        }
         cmd = cmd.mut_subcommand(c.name, |s| s.after_long_help(text));
     }
     cmd
@@ -348,7 +354,20 @@ fn main() -> ExitCode {
         "parsed arguments"
     );
 
-    let resolved = match cli.command.master() {
+    let rotation_index = matches!(cli.command, Command::Index(_))
+        && match commands::refinement::rotation_inputs(&classified) {
+            Ok(rotation) => rotation,
+            Err(e) => {
+                error!("{e}");
+                return ExitCode::from(2);
+            }
+        };
+    let master = if rotation_index {
+        Some(commands::refinement::ROTATION_INDEX)
+    } else {
+        cli.command.master()
+    };
+    let resolved = match master {
         Some(master) => match master.resolve(&classified.phil_files, &classified.assignments) {
             Ok(r) => Some(r),
             Err(e) => {
@@ -383,7 +402,15 @@ fn main() -> ExitCode {
         Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),
-        Command::Refine(_) => commands::refinement::run(&classified, common.nproc, common.verbose),
+        Command::Index(_) if rotation_index => commands::refinement::run(
+            cli.command.name(),
+            &classified,
+            common.nproc,
+            common.verbose,
+        ),
+        Command::Refine(_) => {
+            commands::refinement::run("refine", &classified, common.nproc, common.verbose)
+        }
         Command::Index(_) => params::index::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::index::run(&p, &classified.inputs, common.nproc)),

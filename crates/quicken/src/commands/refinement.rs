@@ -8,13 +8,46 @@ pub const MASTER: Master = Master {
     dials_paths: "",
 };
 
-pub fn run(args: &Classified, workers: Option<usize>, verbosity: u8) -> super::CommandResult {
+pub const ROTATION_INDEX: Master = Master {
+    dials_program: "dials.index",
+    text: include_str!("../params/rotation_index.phil"),
+    dials_paths: "",
+};
+
+pub fn rotation_inputs(args: &Classified) -> Result<bool, String> {
+    let mut rotation = None;
+    for path in &args.inputs {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("expt"))
+        {
+            continue;
+        }
+        let list = dx2rs::serialize::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        for exp in &list.experiments {
+            let scan = list.kind(exp) == dx2rs::ExperimentKind::Rotation;
+            if rotation.replace(scan).is_some_and(|old| old != scan) {
+                return Err(
+                    "index requires separate invocations for stills and rotation sweeps".into(),
+                );
+            }
+        }
+    }
+    Ok(rotation.unwrap_or(false))
+}
+
+pub fn run(
+    command: &str,
+    args: &Classified,
+    workers: Option<usize>,
+    verbosity: u8,
+) -> super::CommandResult {
     if !["expt", "refl"].iter().all(|ext| {
         args.inputs
             .iter()
             .any(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)))
     }) {
-        return Err("refine requires indexed .expt and .refl files".into());
+        return Err(format!("{command} requires .expt and .refl files"));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let library = exe.with_file_name(format!(
@@ -24,7 +57,7 @@ pub fn run(args: &Classified, workers: Option<usize>, verbosity: u8) -> super::C
     ));
     let mut cmd = Command::new("python");
     cmd.arg("-c")
-        .arg(include_str!("refinement.py"))
+        .arg(include_str!("refinement.py")).arg(command)
         .arg(if library.is_file() {
             tracing::info!("Dense refinement equations: quicken-index ({})",quicken_accel::level().name());
             library.into_os_string()
@@ -36,25 +69,43 @@ pub fn run(args: &Classified, workers: Option<usize>, verbosity: u8) -> super::C
         .args(&args.phil_files)
         .args(&args.assignments);
     if let Some(n) = workers {
-        cmd.arg(format!("refinement.mp.nproc={n}"));
-        cmd.arg(format!("refinement.reflections.outlier.nproc={n}"));
+        if command == "index" {
+            cmd.arg(format!("indexing.nproc={n}"));
+        } else {
+            cmd.arg(format!("refinement.mp.nproc={n}"));
+            cmd.arg(format!("refinement.reflections.outlier.nproc={n}"));
+        }
     }
     for _ in 0..verbosity {
         cmd.arg("-v");
     }
     let status = cmd
         .status()
-        .map_err(|e| format!("refine requires Python in the DIALS environment: {e}"))?;
+        .map_err(|e| format!("{command} requires Python in the DIALS environment: {e}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("refinement failed ({status})"))
+        Err(format!("{command} failed ({status})"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rotation_defaults() {
+        let r = ROTATION_INDEX.resolve(&[], &[]).unwrap();
+        assert!(r.as_phil(0, None).contains("*fft3d"));
+        ROTATION_INDEX
+            .resolve(
+                &[],
+                &[
+                    "method=fft1d".into(),
+                    "known_symmetry.unit_cell=41,52,63,90,90,90".into(),
+                ],
+            )
+            .unwrap();
+    }
     #[test]
     fn refine_masks() {
         let r = MASTER
