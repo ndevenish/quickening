@@ -158,15 +158,24 @@ impl OpenBox {
 #[derive(Debug)]
 pub struct Window<T> {
     active: std::collections::VecDeque<(T, OpenBox)>,
+    budget: usize,
     remaining: usize,
+    peak: usize,
 }
 
 impl<T> Window<T> {
     pub fn new(plane_bytes: usize) -> Self {
         Self {
             active: Default::default(),
+            budget: plane_bytes,
             remaining: plane_bytes,
+            peak: 0,
         }
+    }
+
+    /// The most plane bytes held at once so far.
+    pub fn peak(&self) -> usize {
+        self.peak
     }
 
     pub fn is_empty(&self) -> bool {
@@ -186,6 +195,7 @@ impl<T> Window<T> {
         let b = OpenBox::new(bbox, plane)?;
         self.active.push_back((key, b));
         self.remaining = remaining;
+        self.peak = self.peak.max(self.budget - remaining);
         Ok(())
     }
 
@@ -237,6 +247,7 @@ mod tests {
         assert_eq!(order, [2, 1, 3]);
         assert!(queue.is_empty());
         assert_eq!(queue.remaining, 240);
+        assert_eq!(queue.peak(), 3 * 16 * 5);
     }
 
     fn image() -> VecImage {

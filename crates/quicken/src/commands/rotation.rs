@@ -8,14 +8,19 @@ use std::{
     process::Command,
 };
 
+use super::integrate::Frame;
+use dx2rs::image::ImageSource;
 use dx2rs::{Beam, Experiment, ExperimentList, Goniometer, Scan};
+use quicken_index::linalg::V3;
 use quicken_index::{
     crystal::RefinedCrystal,
     detector::Panel,
     linalg::{M3, axis_angle, mat_mul, normalize},
     symmetry::SpaceGroup,
 };
-use quicken_integrate::rotation::{Boundary, Image, detector_limit};
+use quicken_integrate::rotation::{Boundary, Image, Prediction, detector_limit};
+use quicken_integrate::rotation_box::{BoxGeometry, ScanGeometry};
+use quicken_integrate::rotation_pixels::{Measurement, Window};
 
 fn matrix(flat: [f64; 9]) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| flat[3 * i + j]))
@@ -160,8 +165,55 @@ impl<'a> Sweep<'a> {
 }
 
 // Each ray has four i32s (hkl and entering), then s1, xyzcal.mm and
-// xyzcal.px as little-endian triples. Keep in sync with predictions().
+// xyzcal.px as little-endian triples, as write_ray and Ray::parse agree.
 const RAY_BYTES: usize = 4 * 4 + 9 * 8;
+
+fn write_ray(writer: &mut impl Write, row: &Prediction) -> std::io::Result<()> {
+    for i in row.hkl.into_iter().chain([i32::from(row.entering)]) {
+        writer.write_all(&i.to_le_bytes())?;
+    }
+    for x in row.s1.into_iter().chain(row.xyz_mm).chain(row.xyz_px) {
+        writer.write_all(&x.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+/// The fields of a spooled ray needed after prediction.
+#[derive(Debug, Clone, Copy)]
+struct Ray {
+    hkl: [i32; 3],
+    entering: bool,
+    s1: V3,
+    /// Predicted frame coordinate, `xyzcal.px` z.
+    z: f64,
+}
+
+impl Ray {
+    fn parse(ray: &[u8]) -> Self {
+        let int = |o: usize| i32::from_le_bytes(ray[o..o + 4].try_into().unwrap());
+        let num = |o: usize| f64::from_le_bytes(ray[o..o + 8].try_into().unwrap());
+        Self {
+            hkl: [int(0), int(4), int(8)],
+            entering: int(12) != 0,
+            s1: [num(16), num(24), num(32)],
+            z: num(80),
+        }
+    }
+}
+
+fn read_at(file: &std::fs::File, buf: &mut [u8], position: u64) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_exact_at(buf, position)
+            .map_err(|e| format!("reading prediction spool: {e}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, buf, position);
+        Err("rotation integration currently requires Unix".into())
+    }
+}
 
 /// Replay a sweep once the Gaussian widths are known. Only the frame
 /// events and a bounded batch of rays are resident, even for long sweeps.
@@ -185,12 +237,8 @@ fn estimate_sweep(
         let boxes = pool.install(|| {
             data.par_chunks_exact(RAY_BYTES)
                 .map(|ray| {
-                    let number = |offset: usize| {
-                        f64::from_le_bytes(ray[offset..offset + 8].try_into().unwrap())
-                    };
-                    model
-                        .bounds([number(16), number(24), number(32)], number(80))
-                        .map(|b| b.bbox)
+                    let ray = Ray::parse(ray);
+                    model.bounds(ray.s1, ray.z).map(|b| b.bbox)
                 })
                 .collect::<Vec<_>>()
         });
@@ -224,6 +272,147 @@ fn estimate_sweep(
         "  Sweep estimate {estimate} bytes (input {reserve}, live boxes {boxes}, tables {tables}, frames {frames})"
     );
     Ok(estimate)
+}
+
+/// Decoding and pixel conversion for one sweep's imageset.
+struct Images<'a> {
+    source: &'a dyn ImageSource,
+    mask: Option<&'a [bool]>,
+    trusted: [f64; 2],
+    correction: (f64, f64),
+    size: (usize, usize),
+    /// Scan frame of the imageset's first image.
+    first: i32,
+}
+
+/// A box opened from a spooled ray, keyed by the ray's index in the spool.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read once native output joins rays to measurements"
+    )
+)]
+struct Started {
+    index: u32,
+    hkl: [i32; 3],
+    entering: bool,
+    geometry: BoxGeometry,
+}
+
+/// Measure every spooled ray of a sweep by summation in one frame-ordered
+/// pass and return the peak plane bytes held. Rays are spooled by predicted
+/// frame, but a box may open long before that frame (near the spindle it
+/// spans the scan), so rays are first bucketed by opening frame. Each box
+/// then rereads its ray from the spool when its first frame arrives.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "called once native fitting replaces the DIALS backend"
+    )
+)]
+fn stream_sweep(
+    model: ScanGeometry<'_>,
+    spool: &std::fs::File,
+    offset: u64,
+    count: u64,
+    images: &Images<'_>,
+    plane_bytes: usize,
+    pool: &rayon::ThreadPool,
+    mut emit: impl FnMut(Started, Measurement),
+) -> Result<usize, String> {
+    let [first, end] = model.frames;
+    if u32::try_from(count).is_err() {
+        return Err(format!("{count} rays exceed one rotation sweep's index"));
+    }
+    let frames = (end - first) as usize;
+    let mut opening = Vec::with_capacity(count as usize);
+    let mut buf = vec![0u8; RAY_BYTES * 8192];
+    let mut done = 0u64;
+    while done < count {
+        let n = (count - done).min(8192) as usize;
+        let data = &mut buf[..n * RAY_BYTES];
+        read_at(spool, data, offset + done * RAY_BYTES as u64)?;
+        let batch = pool.install(|| {
+            data.par_chunks_exact(RAY_BYTES)
+                .map(|ray| {
+                    let ray = Ray::parse(ray);
+                    model.bounds(ray.s1, ray.z).map(|b| b.bbox[4])
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        opening.extend(batch);
+        done += n as u64;
+    }
+    // Counting sort keeps spool order within each opening frame.
+    let mut starts = vec![0usize; frames + 1];
+    for &z in &opening {
+        starts[(z - first) as usize + 1] += 1;
+    }
+    for i in 0..frames {
+        starts[i + 1] += starts[i];
+    }
+    let mut order = vec![0u32; opening.len()];
+    let mut next = starts.clone();
+    for (i, &z) in opening.iter().enumerate() {
+        let slot = &mut next[(z - first) as usize];
+        order[*slot] = i as u32;
+        *slot += 1;
+    }
+    drop(opening);
+    let mut window = Window::new(plane_bytes);
+    for frame in first..end {
+        let k = (frame - first) as usize;
+        let opened = pool.install(|| {
+            order[starts[k]..starts[k + 1]]
+                .par_iter()
+                .map(|&index| {
+                    let mut raw = [0u8; RAY_BYTES];
+                    read_at(
+                        spool,
+                        &mut raw,
+                        offset + u64::from(index) * RAY_BYTES as u64,
+                    )?;
+                    let ray = Ray::parse(&raw);
+                    let geometry = model.bounds(ray.s1, ray.z)?;
+                    let plane = model.mask_plane(ray.s1, geometry.bbox)?;
+                    let key = Started {
+                        index,
+                        hkl: ray.hkl,
+                        entering: ray.entering,
+                        geometry,
+                    };
+                    Ok::<_, String>((key, plane))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        for (key, plane) in opened {
+            window.start(key, key.geometry.bbox, &plane)?;
+        }
+        if window.is_empty() {
+            continue;
+        }
+        let buf = images
+            .source
+            .image((frame - images.first) as usize)
+            .map_err(|e| format!("decoding frame {frame}: {e}"))?;
+        let image = Frame::new(
+            &buf,
+            images.source.value_map(),
+            images.mask,
+            images.trusted,
+            images.correction,
+            images.size,
+        );
+        window.push(frame, &image, images.trusted[1], &mut emit)?;
+    }
+    if !window.is_empty() {
+        return Err("rotation boxes remained open after the last frame".into());
+    }
+    Ok(window.peak())
 }
 
 /// Spool fixed-width rays in frame order. Only the current batch of frames is
@@ -273,16 +462,7 @@ fn spool(
             for rows in batch {
                 for row in rows? {
                     reference.observe(count, row);
-                    for i in row.hkl.into_iter().chain([i32::from(row.entering)]) {
-                        writer
-                            .write_all(&i.to_le_bytes())
-                            .map_err(|e| e.to_string())?;
-                    }
-                    for x in row.s1.into_iter().chain(row.xyz_mm).chain(row.xyz_px) {
-                        writer
-                            .write_all(&x.to_le_bytes())
-                            .map_err(|e| e.to_string())?;
-                    }
+                    write_ray(&mut writer, &row).map_err(|e| e.to_string())?;
                     count += 1;
                 }
             }
@@ -662,6 +842,161 @@ mod tests {
         );
         assert!(estimate_sweep(model, &mut &bytes[..87], 1, 123, &pool).is_err());
     }
+    /// Stream the whole fixture natively and compare every row DIALS
+    /// integrated. DIALS' widths isolate this from profile estimation.
+    #[test]
+    #[ignore = "requires tools/rotation/capture.py outputs and detector images"]
+    fn stream_fixture() {
+        use dx2rs::image::Source;
+        use quicken_reflection::table::flags::INTEGRATED_SUM;
+        let dir = std::path::PathBuf::from(std::env::var_os("ROTATION_FIXTURE").unwrap());
+        let list = dx2rs::serialize::read(&dir.join("integrated.expt")).unwrap();
+        let exp = &list.experiments[0];
+        let sweep = Sweep::read(&list, exp).unwrap();
+        let panel = &list.detector(exp).unwrap().panels[0];
+        let (src, mask) = Source::open(&list, exp.imageset.unwrap()).unwrap();
+        let src = src.boxed();
+        let mask = panel.static_mask(mask).unwrap();
+        let width = |k: &str| list.profiles[0][k].as_f64().unwrap().to_radians();
+        let model = sweep.box_geometry(width("sigma_b"), width("sigma_m"));
+        let path = std::env::temp_dir().join(format!("quicken-test-{}", std::process::id()));
+        let mut spool = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut count = 0u64;
+        {
+            let mut writer = BufWriter::new(&mut spool);
+            for frame in sweep.frames() {
+                for row in sweep.image(frame).predict().unwrap() {
+                    write_ray(&mut writer, &row).unwrap();
+                    count += 1;
+                }
+            }
+            writer.flush().unwrap();
+        }
+        let [w, h] = panel.image_size;
+        let images = Images {
+            source: src.as_ref(),
+            mask: mask.as_deref(),
+            trusted: panel.trusted_range,
+            correction: panel.pixel_correction(),
+            size: (w, h),
+            first: model.frames[0],
+        };
+        let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
+        // Everything except the pixels themselves, keyed as DIALS' rows are.
+        struct Native {
+            key: Started,
+            counts: quicken_integrate::rotation_pixels::Counts,
+            sum: quicken_integrate::shoebox::Summed,
+            centroid: V3,
+            dont_integrate: bool,
+            mean: f64,
+        }
+        // Padding frames can predict one reflection twice into one edge box.
+        let mut native = std::collections::HashMap::<_, Vec<Native>>::new();
+        let mut seen = vec![false; count as usize];
+        let clock = std::time::Instant::now();
+        let peak = stream_sweep(
+            model,
+            &spool,
+            0,
+            count,
+            &images,
+            usize::MAX,
+            &pool,
+            |key, m| {
+                let row = Native {
+                    key,
+                    counts: m.counts,
+                    sum: m.sum,
+                    centroid: m.centroid.px,
+                    dont_integrate: m.dont_integrate,
+                    mean: quicken_integrate::shoebox::mean_background(&m.pixels),
+                };
+                assert!(!std::mem::replace(&mut seen[key.index as usize], true));
+                let k = (key.hkl, key.entering, key.geometry.bbox);
+                native.entry(k).or_default().push(row);
+            },
+        )
+        .unwrap();
+        let elapsed = clock.elapsed();
+        assert!(seen.into_iter().all(|x| x), "every ray is measured once");
+        let tables = refl::read(&dir.join("integrated.refl")).unwrap();
+        let t = &tables[0];
+        macro_rules! col {
+            ($name:literal, $kind:ident) => {{
+                let Some(Column::$kind(v)) = t.get($name) else {
+                    panic!($name)
+                };
+                v
+            }};
+        }
+        let hkl = col!("miller_index", MillerIndex);
+        let bbox = col!("bbox", Int6);
+        let flags = col!("flags", SizeT);
+        let entering = col!("entering", Bool);
+        let partiality = col!("partiality", Double);
+        let sum = col!("intensity.sum.value", Double);
+        let var = col!("intensity.sum.variance", Double);
+        let mean = col!("background.mean", Double);
+        let obs = col!("xyzobs.px.value", Vec3Double);
+        let counts = [
+            col!("num_pixels.valid", Int),
+            col!("num_pixels.foreground", Int),
+            col!("num_pixels.background", Int),
+            col!("num_pixels.background_used", Int),
+        ];
+        let (mut sums, mut bad_sum, mut bad_mean, mut bad_flag, mut bad_count) = (0, 0, 0, 0, 0);
+        let (mut max_centroid, mut max_partiality) = (0f64, 0f64);
+        for i in 0..hkl.len() {
+            let candidates = native
+                .get_mut(&(hkl[i], entering[i], bbox[i]))
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| panic!("no native box for {:?} {:?}", hkl[i], bbox[i]));
+            // Partiality depends on the predicted frame, which tells a
+            // duplicated pair apart.
+            let nearest = (0..candidates.len())
+                .min_by(|&a, &b| {
+                    let error =
+                        |k: usize| (candidates[k].key.geometry.partiality - partiality[i]).abs();
+                    error(a).total_cmp(&error(b))
+                })
+                .unwrap();
+            let m = candidates.swap_remove(nearest);
+            let key = m.key;
+            max_partiality = max_partiality.max((key.geometry.partiality - partiality[i]).abs());
+            let c = m.counts;
+            let mine = [c.valid, c.foreground, c.background, c.background_used];
+            bad_count += usize::from(mine.iter().zip(&counts).any(|(&a, b)| a as i32 != b[i]));
+            let dials_sum = flags[i] & INTEGRATED_SUM != 0;
+            bad_flag += usize::from(dials_sum != (m.sum.success && !m.dont_integrate));
+            if !dials_sum {
+                continue;
+            }
+            sums += 1;
+            bad_sum += usize::from((m.sum.intensity - sum[i]).abs() > 0.01 * var[i].sqrt());
+            bad_mean += usize::from((m.mean - mean[i]).abs() > 1e-4 * mean[i].abs());
+            for (a, b) in m.centroid.into_iter().zip(obs[i]) {
+                max_centroid = max_centroid.max((a - b).abs());
+            }
+        }
+        eprintln!(
+            "{count} rays streamed in {elapsed:.1?}, peak {peak} plane bytes; {} DIALS rows, \
+             {sums} sums: {bad_sum} beyond 0.01σ, {bad_mean} background means beyond 1e-4, \
+             {bad_flag} sum flags differ, {bad_count} pixel counts differ, \
+             max centroid error {max_centroid}, max partiality error {max_partiality}",
+            hkl.len()
+        );
+        assert!(bad_sum * 1000 <= sums && bad_mean * 1000 <= sums);
+        assert!(bad_flag == 0 && bad_count == 0);
+        assert!(max_centroid < 0.01 && max_partiality < 1e-10);
+    }
+
     #[test]
     #[ignore = "requires captured rotation samples and detector images"]
     fn pixel_fixture() {

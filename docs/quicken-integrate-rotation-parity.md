@@ -191,3 +191,31 @@ centroid positions were identical. Centroid variances passed 1e-5
 absolute error. Background means, background sums and both sum
 variances passed 1e-4 relative error. This tests native extraction
 with captured rays and boxes. Production fitting still uses DIALS.
+
+## Streamed rotation summation
+
+Run the whole-sweep check after capturing the 50-image fixture.
+
+```sh
+ROTATION_FIXTURE=$PWD/target/rotation/9xyk cargo test --offline --release \
+  -p quicken --bin quicken stream_fixture -- --ignored --nocapture
+```
+
+The test predicts all 120,983 rays natively, spools them and streams the
+detector images once through the budgeted window. It uses DIALS' profile
+widths, so box geometry is independent of width estimation. Every one of
+DIALS' 111,895 integrated rows matched a native box on hkl, entering and
+bounding box. All four pixel counts and the summation flag agreed on
+every row. For all 110,470 summation successes, the sums were within
+0.01 sigma, background means within 1e-4 relative and centroids
+identical. Partiality differed by at most 5.2e-14.
+
+Ten keys occur twice. A reflection predicted on both sides of a frame
+boundary in the padding before or after the scan clamps to the same
+edge box, as in DIALS. The test pairs these by nearest partiality.
+
+On 72 cores the pass took 28.6 s, and the open planes peaked at
+4,438,047,920 bytes (5 bytes per padded voxel). Measurement still runs
+serially as boxes close. DIALS took 85.1 s for the whole integration at
+nproc=1. The pass is not yet called by `quicken integrate`, which still
+uses the DIALS backend for fitting.
