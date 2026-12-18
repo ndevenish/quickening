@@ -9,6 +9,7 @@ pub mod cell;
 pub mod combinations;
 pub mod crystal;
 pub mod detector;
+pub mod equations;
 pub mod fft1d;
 pub mod geometry;
 pub mod known;

@@ -15,6 +15,7 @@ pub mod merge;
 pub mod merge_checkpoint;
 pub mod merge_output;
 pub mod overlays_file;
+pub mod refinement;
 mod rotation;
 pub mod scale;
 pub mod scale_checkpoint;
