@@ -493,6 +493,61 @@ quicken_accel::multiversion! {
     }
 }
 
+/// `a · b` over 24 terms with four independent accumulators, so that it
+/// vectorises while every level sums in the same order.
+#[inline(always)]
+fn dot24(a: &[f64; 24], b: &[f64; 24]) -> f64 {
+    let mut acc = [0.; 4];
+    for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        for j in 0..4 {
+            acc[j] += a[j] * b[j];
+        }
+    }
+    (acc[0] + acc[1]) + (acc[2] + acc[3])
+}
+
+quicken_accel::multiversion! {
+    /// `C_HH · h` for one harmonic table cell, from the transposed block
+    /// `ct[b][a] = C_HH[a][b]`.
+    fn cell_product(ct: &[[f64; 24]], h: &[f64; 24]) -> [f64; 24] {
+        let mut out = [0.; 24];
+        for (column, &hb) in ct.iter().zip(h) {
+            for (o, &c) in out.iter_mut().zip(column) {
+                *o += c * hb;
+            }
+        }
+        out
+    }
+
+    /// v = uᵀCu for a row of a tabulated sweep, by blocks: the smoother
+    /// derivatives `grad` (S), the harmonic ones `uh` = kb·h (H), so that
+    /// uᵀCu = u_Sᵀ C_SS u_S + 2 u_Sᵀ C_SH u_H + (kb)² hᵀ C_HH h, with
+    /// `ch` = C_HH h summed from the two cells' tabulated products.
+    /// `vectors` is `[uh, h, ch]`.
+    fn quadratic_tabulated(
+        cov: &[f64],
+        n: usize,
+        grad: &[(usize, f64)],
+        first: usize,
+        vectors: &[[f64; 24]; 3],
+        kb: f64,
+    ) -> f64 {
+        let [uh, h, ch] = vectors;
+        let (mut ss, mut cross) = (0., 0.);
+        for &(k, uk) in grad {
+            let row = &cov[k * n..(k + 1) * n];
+            let mut t = 0.;
+            for &(l, ul) in grad {
+                t += row[l] * ul;
+            }
+            ss += uk * t;
+            let harmonic: &[f64; 24] = row[first..first + 24].try_into().unwrap();
+            cross += uk * dot24(harmonic, uh);
+        }
+        (ss + 2. * cross + kb * kb * dot24(h, ch)).max(0.)
+    }
+}
+
 pub fn expand(p: &Parameters, data: &mut Prepared, sweeps: &[Sweep]) -> Vec<f64> {
     let n = p.x.len();
     let mut variances = vec![];
@@ -526,6 +581,52 @@ pub fn expand(p: &Parameters, data: &mut Prepared, sweeps: &[Sweep]) -> Vec<f64>
             continue;
         }
         let mut output = vec![0.; d.observations.len()];
+        if cov && na == 24 && s.tabulated() {
+            // The harmonic block of uᵀCu from each table cell's C_HH product.
+            let first = offset + ns + nd;
+            let ct: Vec<[f64; 24]> = (0..24)
+                .map(|b| std::array::from_fn(|a| p.covariance[(first + a) * n + first + b]))
+                .collect();
+            let products: Vec<[f64; 24]> = harmonic_table()
+                .par_iter()
+                .map(|h| cell_product(&ct, h))
+                .collect();
+            d.observations
+                .par_iter_mut()
+                .zip(&mut output)
+                .enumerate()
+                .for_each_init(
+                    || Vec::with_capacity(6),
+                    |grad: &mut Vec<(usize, f64)>, (i, (o, v))| {
+                        if !o.suitable() {
+                            return;
+                        }
+                        let h = s.basis(i);
+                        let local = s.model.local(s.z[i], bounds, o.d);
+                        let mut uh = [0.; 24];
+                        grad.clear();
+                        o.inverse_scale = local.evaluate(params, &h, |k, w| {
+                            if k >= ns + nd {
+                                uh[k - ns - nd] = w;
+                            } else {
+                                grad.push((offset + k, w));
+                            }
+                        });
+                        let [x, y] = s.cells(i).map(|c| &products[c]);
+                        let ch = std::array::from_fn(|a| x[a] + y[a]);
+                        *v = quadratic_tabulated(
+                            &p.covariance,
+                            n,
+                            grad,
+                            first,
+                            &[uh, h, ch],
+                            local.kb(params),
+                        );
+                    },
+                );
+            variances.append(&mut output);
+            continue;
+        }
         d.observations
             .par_iter_mut()
             .zip(&mut output)
@@ -606,4 +707,42 @@ fn shared_intensity() {
     assert!(target.system(&x, false).f < sys.f);
     assert_eq!(&c[..8], &[0.; 8]);
     assert!(c[10] > 0. && c[15] > 0.);
+}
+
+#[test]
+fn tabulated_quadratic_matches_dense() {
+    let mut seed = 7u64;
+    let mut rand = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    };
+    // A symmetric covariance from a random factor: C = A Aᵀ.
+    let n = 40;
+    let first = 12;
+    let a: Vec<f64> = (0..n * n).map(|_| rand()).collect();
+    let mut cov = vec![0.; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            cov[i * n + j] = (0..n).map(|k| a[i * n + k] * a[j * n + k]).sum();
+        }
+    }
+    for trial in 0..20 {
+        let grad: Vec<(usize, f64)> = [1, 2, 3, 7, 8, 9]
+            .iter()
+            .map(|&k| (k + trial % 3, rand()))
+            .collect();
+        let h: [f64; 24] = std::array::from_fn(|_| rand());
+        let kb = 0.5 + rand();
+        let uh: [f64; 24] = std::array::from_fn(|j| h[j] * kb);
+        let mut dense = grad.clone();
+        dense.extend((0..24).map(|j| (first + j, uh[j])));
+        let mut t = vec![0.; dense.len()];
+        let want = quadratic(&cov, n, &dense, 24, first, &mut t);
+        let ct: Vec<[f64; 24]> = (0..24)
+            .map(|b| std::array::from_fn(|a| cov[(first + a) * n + first + b]))
+            .collect();
+        let ch = cell_product(&ct, &h);
+        let got = quadratic_tabulated(&cov, n, &grad, first, &[uh, h, ch], kb);
+        assert!((got - want).abs() <= 1e-12 * want, "{got} {want}");
+    }
 }
