@@ -34,7 +34,7 @@ pub struct Measurement {
 }
 
 impl OpenBox {
-    pub fn new(bbox: [i32; 6], plane: &[u8]) -> Result<Self, String> {
+    fn layout(bbox: [i32; 6]) -> Result<(usize, usize, usize, usize), String> {
         let [x, x1, y, y1, z, z1] = bbox.map(i64::from);
         if [x1 - x, y1 - y, z1 - z]
             .iter()
@@ -51,6 +51,11 @@ impl OpenBox {
         if len > isize::MAX as usize / size_of::<f32>() {
             return Err("shoebox allocation overflow".into());
         }
+        Ok((width, height, stride, len))
+    }
+
+    pub fn new(bbox: [i32; 6], plane: &[u8]) -> Result<Self, String> {
+        let (width, height, stride, len) = Self::layout(bbox)?;
         if plane.len() != width * height {
             return Err("wrong mask plane dimensions".into());
         }
@@ -147,10 +152,92 @@ impl OpenBox {
     }
 }
 
+/// The budget covers only open data and mask planes. The caller reserves
+/// space separately for frame decode, metadata and one measurement at a
+/// time, including its background and centroid scratch.
+#[derive(Debug)]
+pub struct Window<T> {
+    active: std::collections::VecDeque<(T, OpenBox)>,
+    remaining: usize,
+}
+
+impl<T> Window<T> {
+    pub fn new(plane_bytes: usize) -> Self {
+        Self {
+            active: Default::default(),
+            remaining: plane_bytes,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.is_empty()
+    }
+
+    /// Add starts in prediction order immediately before pushing a frame.
+    pub fn start(&mut self, key: T, bbox: [i32; 6], plane: &[u8]) -> Result<(), String> {
+        let (_, _, _, len) = OpenBox::layout(bbox)?;
+        let needed = len.checked_mul(5).ok_or("shoebox byte count overflow")?;
+        let remaining = self.remaining.checked_sub(needed).ok_or_else(|| {
+            format!(
+                "open shoebox needs {needed} bytes, {} remaining",
+                self.remaining
+            )
+        })?;
+        let b = OpenBox::new(bbox, plane)?;
+        self.active.push_back((key, b));
+        self.remaining = remaining;
+        Ok(())
+    }
+
+    /// Close in insertion order. A wrong frame leaves the window untouched.
+    pub fn push(
+        &mut self,
+        frame: i32,
+        image: &dyn PanelImage,
+        trusted_max: f64,
+        mut emit: impl FnMut(T, Measurement),
+    ) -> Result<(), String> {
+        if self.active.iter().any(|(_, b)| b.next != frame) {
+            return Err(format!("unexpected frame {frame} in rotation window"));
+        }
+        for _ in 0..self.active.len() {
+            let (key, mut b) = self.active.pop_front().unwrap();
+            b.push(frame, image)?;
+            if b.next == b.bbox[5] {
+                let bytes = b.data.len() * 5;
+                emit(key, b.finish(trusted_max)?);
+                self.remaining += bytes;
+            } else {
+                self.active.push_back((key, b));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use shoebox::VecImage;
+
+    #[test]
+    fn release_planes_on_last_frame() {
+        let mut queue = Window::new(3 * 16 * 5);
+        let plane = [BACKGROUND; 15];
+        let short = [0, 15, 0, 1, 0, 1];
+        queue.start(1, [0, 15, 0, 1, 0, 2], &plane).unwrap();
+        queue.start(2, short, &plane).unwrap();
+        assert!(queue.start(3, short, &plane).is_err());
+        let mut order = vec![];
+        let mut record = |key, _| order.push(key);
+        assert!(queue.push(1, &image(), 100., &mut record).is_err());
+        queue.push(0, &image(), 100., &mut record).unwrap();
+        queue.start(3, [0, 15, 0, 1, 1, 2], &plane).unwrap();
+        queue.push(1, &image(), 100., record).unwrap();
+        assert_eq!(order, [2, 1, 3]);
+        assert!(queue.is_empty());
+        assert_eq!(queue.remaining, 240);
+    }
 
     fn image() -> VecImage {
         VecImage {
