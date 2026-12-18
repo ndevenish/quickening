@@ -6,12 +6,15 @@ use std::{
     io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
     process::Command,
+    sync::Arc,
 };
 
 use super::integrate::Frame;
 
 #[path = "rotation_native.rs"]
 mod native;
+#[path = "rotation_schedule.rs"]
+mod schedule;
 use dx2rs::image::ImageSource;
 use dx2rs::{Beam, Experiment, ExperimentList, Goniometer, Scan};
 use quicken_index::linalg::V3;
@@ -23,7 +26,8 @@ use quicken_index::{
 };
 use quicken_integrate::rotation::{Boundary, Image, Prediction, detector_limit};
 use quicken_integrate::rotation_box::{BoxGeometry, ScanGeometry};
-use quicken_integrate::rotation_pixels::{Measurement, Window};
+use quicken_integrate::rotation_ledger::Ledger;
+use quicken_integrate::rotation_pixels::{Measurement, Window, plane_bytes};
 
 fn matrix(flat: [f64; 9]) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| flat[3 * i + j]))
@@ -95,6 +99,11 @@ impl<'a> Sweep<'a> {
             width,
             d_min,
         })
+    }
+
+    /// No scan-varying crystal or beam: prediction is left to DIALS.
+    fn is_static(&self) -> bool {
+        self.crystal.a_at_scan_points.is_empty() && self.beam.s0_at_scan_points.is_empty()
     }
 
     fn box_geometry(
@@ -246,6 +255,48 @@ fn read_at(file: &std::fs::File, buf: &mut [u8], position: u64) -> Result<(), St
     }
 }
 
+/// Bytes native integration of one sweep holds outside its ledger: the
+/// input reserve, row tables, decoded frames and one measurement batch's
+/// scratch.
+fn native_outside(
+    model: quicken_integrate::rotation_box::ScanGeometry<'_>,
+    count: u64,
+    reserve: u64,
+) -> [(&'static str, u64); 4] {
+    let [w, h] = model.panel.image_size.map(|n| n as u64);
+    [
+        ("input", reserve),
+        // Rows, then the output columns built from them (about 410
+        // bytes a row), allowed for every ray.
+        (
+            "tables",
+            count.saturating_mul((size_of::<schedule::Row>() + 512) as u64),
+        ),
+        ("frames", w.saturating_mul(h).saturating_mul(48)),
+        (
+            "scratch",
+            2 * quicken_integrate::rotation_pixels::MEASURE_BYTES as u64,
+        ),
+    ]
+}
+
+/// What native integration of one sweep needs, in bytes: outside the
+/// ledger, and in it for two passes (every box open at once, plus the
+/// profiles) or for a single pass throughout (an upper bound).
+#[derive(Debug, Clone, Copy)]
+struct Need {
+    outside: u64,
+    two_pass: u64,
+    single_pass: u64,
+}
+
+/// A sweep's memory estimates: the DIALS backend's total, and the peak
+/// plane bytes native integration's open boxes hold if all are open.
+struct Estimate {
+    dials: u64,
+    planes: u64,
+}
+
 /// Replay a sweep once the Gaussian widths are known. Only the frame
 /// events and a bounded batch of rays are resident, even for long sweeps.
 fn estimate_sweep(
@@ -254,9 +305,10 @@ fn estimate_sweep(
     count: u64,
     reserve: u64,
     pool: &rayon::ThreadPool,
-) -> Result<u64, String> {
+) -> Result<Estimate, String> {
     let [first, end] = model.frames;
     let mut events = vec![0i128; (end - first) as usize + 1];
+    let mut plane_events = vec![0i128; (end - first) as usize + 1];
     let mut buf = vec![0u8; RAY_BYTES * 8192];
     let mut left = count;
     while left > 0 {
@@ -274,12 +326,16 @@ fn estimate_sweep(
                 .collect::<Vec<_>>()
         });
         for bbox in boxes {
-            let [x, x1, y, y1, z, z1] = bbox?;
+            let bbox = bbox?;
+            let [x, x1, y, y1, z, z1] = bbox;
             let pixels = (i128::from(x1) - i128::from(x))
                 * (i128::from(y1) - i128::from(y))
                 * i128::from(z1 - z);
             events[(z - first) as usize] += pixels;
             events[(z1 - first) as usize] -= pixels;
+            let planes = i128::try_from(plane_bytes(bbox)?).unwrap_or(i128::MAX);
+            plane_events[(z - first) as usize] += planes;
+            plane_events[(z1 - first) as usize] -= planes;
         }
         left -= n as u64;
     }
@@ -290,6 +346,13 @@ fn estimate_sweep(
         peak = peak.max(live);
     }
     debug_assert_eq!(live, 0);
+    let mut live = 0i128;
+    let mut planes = 0;
+    for delta in plane_events {
+        live += delta;
+        planes = planes.max(live);
+    }
+    let planes = u64::try_from(planes).map_err(|_| "rotation box memory exceeds address space")?;
     let boxes =
         u64::try_from(peak * 16).map_err(|_| "rotation box memory exceeds address space")?;
     let [w, h] = model.panel.image_size.map(|n| n as u64);
@@ -300,9 +363,111 @@ fn estimate_sweep(
         .saturating_add(tables)
         .saturating_add(frames);
     tracing::info!(
-        "  Sweep estimate {estimate} bytes (input {reserve}, live boxes {boxes}, tables {tables}, frames {frames})"
+        "  Sweep estimate {estimate} bytes for the DIALS backend (input {reserve}, live boxes {boxes}, tables {tables}, frames {frames}); native open boxes peak at {planes} bytes"
     );
-    Ok(estimate)
+    Ok(Estimate {
+        dials: estimate,
+        planes,
+    })
+}
+
+/// The most bytes native integration's ledger would hold if every box
+/// were measured in the first pass: open planes, reflections waiting for
+/// their profile, and the profiles. An upper bound, since reflections
+/// excluded by the valid-foreground rule do not wait. The sweep's rays
+/// start at `start` in `reader`, which is left after the last.
+fn single_pass_peak(
+    model: quicken_integrate::rotation_box::ScanGeometry<'_>,
+    reader: &mut (impl Read + Seek),
+    start: u64,
+    count: u64,
+    references: &[(u64, u64)],
+    sampler: &quicken_integrate::rotation_reference::Sampler,
+    pool: &rayon::ThreadPool,
+) -> Result<u64, String> {
+    let [first, end] = model.frames;
+    let frames = (end - first) as usize;
+    // A profile is final once the last reference box adding to it closes.
+    let mut due = vec![first; sampler.len()];
+    for (i, _) in references
+        .iter()
+        .filter(|(_, f)| f & schedule::flag::REFERENCE_SPOT != 0)
+    {
+        let mut raw = [0u8; RAY_BYTES];
+        reader
+            .seek(SeekFrom::Start(start + i * RAY_BYTES as u64))
+            .and_then(|_| reader.read_exact(&mut raw))
+            .map_err(|e| format!("reading prediction spool: {e}"))?;
+        let ray = Ray::parse(&raw);
+        let closes = model.bounds(ray.s1, ray.xyz_px[2])?.bbox[5];
+        for p in sampler.nearest_n(ray.xyz_px).unwrap_or_default() {
+            due[p] = due[p].max(closes);
+        }
+    }
+    let mut buf = vec![0u8; RAY_BYTES * 8192];
+    // Read every ray in batches, with its box and its index in the sweep.
+    let mut replay = |f: &mut dyn FnMut(Ray, BoxGeometry)| -> Result<(), String> {
+        reader
+            .seek(SeekFrom::Start(start))
+            .map_err(|e| e.to_string())?;
+        let mut done = 0u64;
+        while done < count {
+            let n = (count - done).min(8192) as usize;
+            let data = &mut buf[..n * RAY_BYTES];
+            reader
+                .read_exact(data)
+                .map_err(|e| format!("reading prediction spool: {e}"))?;
+            let boxes = pool.install(|| {
+                data.par_chunks_exact(RAY_BYTES)
+                    .map(|ray| {
+                        let ray = Ray::parse(ray);
+                        model.bounds(ray.s1, ray.xyz_px[2]).map(|b| (ray, b))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            for (ray, geometry) in boxes {
+                f(ray, geometry);
+            }
+            done += n as u64;
+        }
+        Ok(())
+    };
+    let mut events = vec![0i128; frames + 1];
+    let mut failed = None;
+    replay(&mut |ray, geometry| {
+        let [x, x1, y, y1, z, z1] = geometry.bbox;
+        match plane_bytes(geometry.bbox) {
+            Ok(b) => {
+                events[(z - first) as usize] += b as i128;
+                events[(z1 - first) as usize] -= b as i128;
+            }
+            Err(e) => {
+                failed.get_or_insert(e);
+            }
+        }
+        if geometry.zeta.abs() < schedule::MIN_ZETA {
+            return;
+        }
+        if let Some(p) = sampler.nearest(ray.xyz_px)
+            && due[p] > z1
+        {
+            let voxels = i128::from(x1 - x) * i128::from(y1 - y) * i128::from(z1 - z);
+            let bytes = voxels * 9 + schedule::WAIT_OVERHEAD as i128;
+            events[(z1 - first) as usize] += bytes;
+            events[(due[p] - first) as usize] -= bytes;
+        }
+    })?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    let (mut live, mut peak) = (0i128, 0i128);
+    for delta in events {
+        live += delta;
+        peak = peak.max(live);
+    }
+    let profiles = sampler.len() * quicken_integrate::rotation_reference::POINTS * size_of::<f64>();
+    u64::try_from(peak + profiles as i128)
+        .map_err(|_| "rotation memory exceeds address space".into())
 }
 
 /// Decoding and pixel conversion for one sweep's imageset.
@@ -324,10 +489,35 @@ struct Started {
     geometry: BoxGeometry,
 }
 
-/// Measure every spooled ray of a sweep by summation in one frame-ordered
-/// pass, apply `work` to each measurement in parallel, emit the results in
-/// a thread-independent order and return the peak plane bytes held. Only
-/// rays for which `keep` holds are opened. Rays are spooled by predicted
+/// What a streamed pass does with each measured box, and how it shares the
+/// memory budget with the open boxes. A plain closure only takes results.
+trait Sink<R> {
+    /// Take one measured box, in a thread-independent order.
+    fn emit(&mut self, key: Started, result: R) -> Result<(), String>;
+    /// Whether to open a box now. A refused box is not measured in this pass.
+    fn admit(&mut self, _key: &Started, _plane_bytes: usize) -> bool {
+        true
+    }
+    /// Try to leave at least `bytes` of the shared budget available, for a
+    /// box about to open.
+    fn reclaim(&mut self, _bytes: usize) {}
+    /// After each decoded frame's completed boxes have been emitted.
+    fn frame_done(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl<R, F: FnMut(Started, R)> Sink<R> for F {
+    fn emit(&mut self, key: Started, result: R) -> Result<(), String> {
+        self(key, result);
+        Ok(())
+    }
+}
+
+/// Measure the spooled rays of a sweep by summation in one frame-ordered
+/// pass, apply `work` to each measurement in parallel and pass the results
+/// to `sink` in a thread-independent order. Open boxes charge `budget`.
+/// Only rays for which `keep` holds and that `sink` admits are opened. Rays are spooled by predicted
 /// frame, but a box may open long before that frame (near the spindle it
 /// spans the scan), so rays are first bucketed by opening frame. Each box
 /// then rereads its ray from the spool when its first frame arrives.
@@ -338,12 +528,12 @@ fn stream_sweep<R: Send>(
     offset: u64,
     count: u64,
     images: &Images<'_>,
-    plane_bytes: usize,
+    ledger: &Arc<Ledger>,
     pool: &rayon::ThreadPool,
     keep: impl Fn(u32) -> bool,
     work: impl Fn(&Started, Measurement) -> R + Sync,
-    mut emit: impl FnMut(Started, R) + Send,
-) -> Result<usize, String> {
+    sink: &mut (impl Sink<R> + Send),
+) -> Result<(), String> {
     let [first, end] = model.frames;
     if u32::try_from(count).is_err() {
         return Err(format!("{count} rays exceed one rotation sweep's index"));
@@ -427,12 +617,19 @@ fn stream_sweep<R: Send>(
             .map_err(err)?;
         Ok::<_, String>(buf)
     };
-    let mut window = Window::new(plane_bytes);
+    let mut window = Window::new(ledger.clone());
     let mut opened = pool.install(|| open(first))?;
     // Decoded ahead while the previous frame's boxes were measured.
     let mut decoded = None;
     for frame in first..end {
         for (key, plane) in opened.drain(..) {
+            let bytes = plane_bytes(key.geometry.bbox)?;
+            if !sink.admit(&key, bytes) {
+                continue;
+            }
+            if ledger.available() < bytes {
+                sink.reclaim(bytes);
+            }
             window.start(key, key.geometry.bbox, &plane)?;
         }
         let ahead = frame + 1 < end;
@@ -457,7 +654,15 @@ fn stream_sweep<R: Send>(
         );
         let (pushed, next) = pool.install(|| {
             rayon::join(
-                || window.push(frame, &image, images.trusted[1], &work, &mut emit),
+                // The sink's per-frame work (fits whose profiles became
+                // final) overlaps the next frame's decode, like `work`.
+                || {
+                    window
+                        .push(frame, &image, images.trusted[1], &work, |key, r| {
+                            sink.emit(key, r)
+                        })
+                        .and_then(|()| sink.frame_done())
+                },
                 || ahead.then(|| Ok::<_, String>((open(frame + 1)?, decode(frame + 1)?))),
             )
         });
@@ -471,7 +676,7 @@ fn stream_sweep<R: Send>(
     if !window.is_empty() {
         return Err("rotation boxes remained open after the last frame".into());
     }
-    Ok(window.peak())
+    Ok(())
 }
 
 /// Spool fixed-width rays in frame order. Only the current batch of frames is
@@ -482,7 +687,7 @@ fn spool(
     table: &quicken_reflection::table::ReflectionTable,
     reserve: u64,
     limit: u64,
-) -> Result<(std::fs::File, Vec<i64>), String> {
+) -> Result<(std::fs::File, Vec<i64>, Vec<Need>), String> {
     let path = std::env::temp_dir().join(format!("quicken-rays-{}", dx2rs::identifier::new()));
     let file = std::fs::OpenOptions::new()
         .create_new(true)
@@ -497,9 +702,11 @@ fn spool(
         .build()
         .map_err(|e| e.to_string())?;
     let mut counts = Vec::new();
+    let mut needs = Vec::new();
     let mut output = 0u64;
+    let native = sweeps.iter().all(|s| !s.is_static());
     for (id, sweep) in sweeps.iter().enumerate() {
-        if sweep.crystal.a_at_scan_points.is_empty() && sweep.beam.s0_at_scan_points.is_empty() {
+        if sweep.is_static() {
             // DIALS dispatches static prediction differently above 50 images.
             counts.push(-1);
             continue;
@@ -534,19 +741,54 @@ fn spool(
         writer
             .seek(SeekFrom::Start(start))
             .map_err(|e| e.to_string())?;
-        let estimate = estimate_sweep(
-            sweep.box_geometry(model.sigma_b, model.sigma_m),
-            writer.get_mut(),
-            count,
-            reserve,
-            &pool,
-        )?;
-        let required = output.saturating_add(estimate);
-        if required > limit {
-            return Err(format!(
-                "rotation sweep {id} requires an estimated {required} bytes including {output} previous output bytes, memory limit {limit} bytes"
-            ));
-        }
+        let geometry = sweep.box_geometry(model.sigma_b, model.sigma_m);
+        let estimate = estimate_sweep(geometry, writer.get_mut(), count, reserve, &pool)?;
+        // Native integration needs only room for every box open at once
+        // and the profiles; reflections waiting for profiles use what is
+        // left, and those that do not fit wait for a second pass.
+        let estimate = if native {
+            let sampler = quicken_integrate::rotation_reference::Sampler::new(
+                sweep.panel.image_size,
+                geometry.frames,
+                sweep.degrees(),
+            )?;
+            let profiles = (sampler.len()
+                * quicken_integrate::rotation_reference::POINTS
+                * size_of::<f64>()) as u64;
+            let single_pass = single_pass_peak(
+                geometry,
+                writer.get_mut(),
+                start,
+                count,
+                &model.flags,
+                &sampler,
+                &pool,
+            )?;
+            let parts = native_outside(geometry, count, reserve);
+            let need = Need {
+                outside: parts.iter().map(|(_, b)| b).sum::<u64>() + output,
+                two_pass: estimate.planes + profiles,
+                single_pass,
+            };
+            log_need(
+                id,
+                &parts,
+                output,
+                need,
+                limit,
+                schedule::Policy::from_env()?,
+            )?;
+            needs.push(need);
+            need.outside + need.two_pass - output
+        } else {
+            let required = output.saturating_add(estimate.dials);
+            if required > limit {
+                return Err(format!(
+                    "rotation sweep {id} requires an estimated {required} bytes including {output} previous output bytes, memory limit {limit} bytes"
+                ));
+            }
+            estimate.dials
+        };
         output = output.saturating_add(count.saturating_mul(512));
         // Reading exactly count records leaves the cursor at the append point.
         // Profile parameters and sparse reference flags follow each ray array.
@@ -569,7 +811,60 @@ fn spool(
         counts.push(count as i64);
     }
     writer.rewind().map_err(|e| e.to_string())?;
-    Ok((writer.into_inner().map_err(|e| e.to_string())?, counts))
+    Ok((
+        writer.into_inner().map_err(|e| e.to_string())?,
+        counts,
+        needs,
+    ))
+}
+
+/// Log a native sweep's memory needs, the limits at which the schedule
+/// changes and the one chosen, or fail if even two passes do not fit.
+fn log_need(
+    id: usize,
+    parts: &[(&str, u64)],
+    output: u64,
+    need: Need,
+    limit: u64,
+    policy: schedule::Policy,
+) -> Result<(), String> {
+    let gb = |b: u64| format!("{:.2} GB", b as f64 / 1e9);
+    let parts: Vec<_> = parts
+        .iter()
+        .chain([("earlier sweeps' rows", output)].iter())
+        .map(|(name, b)| format!("{name} {}", gb(*b)))
+        .collect();
+    let (two, single) = (
+        need.outside + need.two_pass,
+        need.outside + need.single_pass,
+    );
+    tracing::info!(
+        "  Sweep {id} memory: {} outside the schedule ({})",
+        gb(need.outside),
+        parts.join(", ")
+    );
+    tracing::info!(
+        "  Sweep {id} schedule thresholds: below {} it cannot run (strip mode is not implemented); from {} reference profiles are modelled in a first pass and other reflections are measured in it where memory allows, the rest in a second pass; from {} everything runs in a single pass (an upper bound: reflections the valid-foreground rule excludes do not wait)",
+        gb(two),
+        gb(two),
+        gb(single.max(two))
+    );
+    if limit < two {
+        return Err(format!(
+            "rotation sweep {id} needs at least {two} bytes ({}) for two passes, memory limit {limit} bytes",
+            gb(two)
+        ));
+    }
+    let chosen = match policy {
+        schedule::Policy::Two => {
+            "two passes (the default until single-pass scheduling is faster; QUICKEN_ROTATION_SCHEDULE=auto uses the thresholds)"
+        }
+        schedule::Policy::Single => "a single pass, evicting reflections if memory runs out",
+        schedule::Policy::Auto if limit >= single => "a single pass",
+        schedule::Policy::Auto => "a first pass as memory allows, then a second pass for the rest",
+    };
+    tracing::info!("  Sweep {id}: limit {} gives {chosen}", gb(limit));
+    Ok(())
 }
 
 pub(super) fn run(
@@ -648,19 +943,6 @@ pub(super) fn run(
     tracing::info!(
         "  Integration: native for scan-varying sweeps, otherwise the sequential DIALS backend with one fitting worker. Checking all sweep estimates before decoding images."
     );
-    // The backend replaces this process and inherits its ceiling.
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::process::{Resource, Rlimit, setrlimit};
-        setrlimit(
-            Resource::As,
-            Rlimit {
-                current: Some(limit),
-                maximum: Some(limit),
-            },
-        )
-        .map_err(|e| format!("cannot enforce rotation memory limit: {e}"))?;
-    }
     let mut seen = std::collections::HashSet::new();
     let mut sweeps = Vec::new();
     let mut identifiers = std::collections::HashSet::new();
@@ -698,12 +980,26 @@ pub(super) fn run(
             return Err(format!("experiment identifier mismatch for sweep {i}"));
         }
     }
-    let (file, counts) = spool(&sweeps, threads, table, floor, limit)?;
+    let (file, counts, needs) = spool(&sweeps, threads, table, floor, limit)?;
     drop(tables);
     if counts.iter().all(|&n| n >= 0) {
-        tracing::info!("  Integration: native two-pass schedule on {threads} workers");
-        let planes = usize::try_from(limit - floor).unwrap_or(usize::MAX);
-        return native::run(list, &sweeps, &file, &counts, threads, planes);
+        tracing::info!("  Integration: native on {threads} workers");
+        return native::run(list, &sweeps, &file, &counts, &needs, threads, limit);
+    }
+    // The backend replaces this process and inherits its ceiling. Native
+    // integration enforces the limit itself: an address-space limit counts
+    // the virtual reservations of every worker thread, not memory in use.
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        setrlimit(
+            Resource::As,
+            Rlimit {
+                current: Some(limit),
+                maximum: Some(limit),
+            },
+        )
+        .map_err(|e| format!("cannot enforce rotation memory limit: {e}"))?;
     }
     #[cfg(unix)]
     {
@@ -882,13 +1178,15 @@ mod tests {
             .num_threads(2)
             .build()
             .unwrap();
-        let [x0, x1, y0, y1, z0, z1] = model.bounds(s1, 21.5).unwrap().bbox;
+        let bbox = model.bounds(s1, 21.5).unwrap().bbox;
+        let [x0, x1, y0, y1, z0, z1] = bbox;
         let pixels = ((x1 - x0) * (y1 - y0) * (z1 - z0)) as u64;
         let estimate = estimate_sweep(model, &mut &bytes[..], 8194, 123, &pool).unwrap();
         assert_eq!(
-            estimate,
+            estimate.dials,
             123 + 4097 * pixels * 16 + 8194 * 2048 + 10000 * 48
         );
+        assert_eq!(estimate.planes, 4097 * plane_bytes(bbox).unwrap() as u64);
         assert!(estimate_sweep(model, &mut &bytes[..87], 1, 123, &pool).is_err());
     }
     /// The arrays of an uncompressed `np.savez` file, as (descr, shape,
@@ -1090,19 +1388,21 @@ mod tests {
             dont_integrate: bool,
             mean: f64,
         }
+        type Spot = (Vec<(usize, f64)>, Vec<f64>);
         // Padding frames can predict one reflection twice into one edge box.
         let mut native = std::collections::HashMap::<_, Vec<Native>>::new();
         let mut seen = vec![false; count as usize];
         let kabsch = |ray: &Ray| Kabsch::new(model.axis, model.beam, ray.s1, ray.xyz_mm[2]);
         let clock = std::time::Instant::now();
         // Pass 1 measures every box and models the references (mode B).
-        let peak = stream_sweep(
+        let ledger = Arc::new(Ledger::new(usize::MAX));
+        stream_sweep(
             model,
             &spool,
             0,
             count,
             &images,
-            usize::MAX,
+            &ledger,
             &pool,
             |_| true,
             |key, m| {
@@ -1127,7 +1427,7 @@ mod tests {
                 };
                 (row, spot.flatten())
             },
-            |key, (row, spot)| {
+            &mut |key: Started, (row, spot): (Native, Option<Spot>)| {
                 if let Some((targets, spot)) = spot {
                     profiles.add(&targets, &spot);
                     modelled += 1;
@@ -1138,6 +1438,7 @@ mod tests {
             },
         )
         .unwrap();
+        let peak = ledger.peak(quicken_integrate::rotation_ledger::Hold::Planes);
         let elapsed = clock.elapsed();
         assert!(seen.into_iter().all(|x| x), "every ray is measured once");
         profiles.finalize().unwrap();
@@ -1160,7 +1461,7 @@ mod tests {
             0,
             count,
             &images,
-            usize::MAX,
+            &ledger,
             &pool,
             |_| true,
             |key, m| {
@@ -1174,12 +1475,14 @@ mod tests {
                             &sampler,
                             &profiles,
                             key.ray.xyz_px,
-                            &m,
+                            &m.pixels,
                         )
                     })
                     .flatten()
             },
-            |key, fit| fits[key.index as usize] = fit,
+            &mut |key: Started, fit: Option<quicken_integrate::rotation_reference::Fit>| {
+                fits[key.index as usize] = fit
+            },
         )
         .unwrap();
         eprintln!(
@@ -1338,7 +1641,7 @@ mod tests {
                 samples.push(refl::read(&path).unwrap().remove(0));
             }
         }
-        let mut live = Window::new(16 << 20);
+        let mut live = Window::new(Arc::new(Ledger::new(16 << 20)));
         let mut num = 0;
         let mut pixels = 0;
         let mut sums = 0;
@@ -1435,6 +1738,7 @@ mod tests {
                         sums += 1;
                     }
                     num += 1;
+                    Ok(())
                 },
             )
             .unwrap();

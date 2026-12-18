@@ -512,11 +512,10 @@ pub fn fit_reflection(
     sampler: &Sampler,
     profiles: &Profiles,
     xyz_px: V3,
-    m: &crate::rotation_pixels::Measurement,
+    sb: &quicken_reflection::table::Shoebox,
 ) -> Option<Fit> {
     use crate::shoebox::{FOREGROUND, VALID};
     let reference = profiles.data[sampler.nearest(xyz_px)?].as_deref()?;
-    let sb = &m.pixels;
     let data: Vec<f64> = sb.data.iter().map(|&d| f64::from(d)).collect();
     let background: Vec<f64> = sb.background.iter().map(|&b| f64::from(b)).collect();
     let mask: Vec<bool> = sb
@@ -685,7 +684,14 @@ impl Profiles {
     /// Clamp negative points to zero and normalise each created profile
     /// to unit sum. The `threshold` parameter is unused, as in DIALS.
     pub fn finalize(&mut self) -> Result<(), String> {
-        for data in self.data.iter_mut().flatten() {
+        (0..self.data.len()).try_for_each(|i| self.finalize_one(i))
+    }
+
+    /// [`Profiles::finalize`] for one profile, which then takes no more
+    /// spots. Profiles are independent, so finalising them one at a time
+    /// in any order gives the same result.
+    pub fn finalize_one(&mut self, index: usize) -> Result<(), String> {
+        if let Some(data) = self.data[index].as_mut() {
             let mut sum = 0.;
             for d in data.iter_mut() {
                 if *d >= 0. {

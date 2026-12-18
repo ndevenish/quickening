@@ -21,10 +21,10 @@ lattice rods, one frame at a time per worker. A temporary file in TMPDIR
 holds ordered predictions (88 bytes per ray plus the profile and sparse
 reference flags). After estimating the widths, Rust replays the rays in
 batches of 8,192 to estimate simultaneous box volume, and rejects an
-oversized sweep before decoding any image. Integration then runs mode B
-(§6.3): a pass over the reference boxes models the profiles, and a pass
-over every box measures, sums and fits it, then applies DIALS'
-corrections and writes `integrated.refl` and `integrated.expt`. Output
+oversized sweep before decoding any image. Integration then runs the schedule
+of §6.3: two passes by default, or optionally a single pass where memory
+allows with a second pass only for boxes that did not fit. It applies
+DIALS' corrections and writes `integrated.refl` and `integrated.expt`. Output
 rows are ordered by prediction ordinal (`partial_id`), and boxes are
 never split, so the output does not depend on the thread count.
 
@@ -34,18 +34,14 @@ static prediction and the whole integration, using one fitting worker to
 avoid split partials. Multiple static sweeps spool prepared tables in
 the working directory during preflight.
 
-This departs from the plan: §6.3 says to build A first, but mode B was
-built first, because DIALS runs two passes and that let each stage be
-checked against DIALS' own output. Packet 1b was skipped. Its replay has
-since been run (preliminary, [parity record](quicken-integrate-rotation-parity.md#single-pass-readiness-replay-packet-1b-preliminary)):
-profiles become final a median of 76 frames after their step, and
-holding the waiting reflections' shoeboxes would need about 20 GB on
-9XYK. A would save the 19 s reference pass of the 84 s run. Whether A is
-worth building, and in what form, is open.
+Mode B was built before A, against the plan's order, because DIALS runs
+two passes and that let each stage be checked against DIALS' own output;
+packet 1b was skipped and run afterwards ([parity record](quicken-integrate-rotation-parity.md#single-pass-readiness-replay-packet-1b-preliminary)).
+Its numbers led to the mixed schedule (§6.3), which replaced the
+two-pass driver.
 
-Strip mode C, automatic mode choice, fused decode with block skipping,
-SIMD kernels, the 2 GB target and the performance targets below remain
-open.
+Strip mode C, fused decode with block skipping, SIMD kernels, the 2 GB
+target and the performance targets below remain open.
 
 ### Current memory policy
 
@@ -454,37 +450,57 @@ time, DRAM traffic (hdrbench's counters) and peak PSS.
 
 ### 6.3 Scaling down at run time
 
-Packet 5 implements a bounded prediction prepass after estimating the profile
-model. Sweep box start, completion and release events to estimate peak live bytes
-for each schedule. Regenerate predictions in bounded ranges during integration.
-Include both prediction costs in the timings. Check the estimates against replay
-and measured PSS. Compare feasible modes by measured speed.
+Decided 2026-12-18, replacing a choice of one mode up front: modes A and B
+are the two ends of one schedule that switches per box as it runs, so the
+work done twice is only for what does not fit.
 
 | Mode | Image decodes | Held at once | Used when |
 |---|---|---|---|
-| A. Single streaming pass | 1 | open boxes and reflections waiting for profiles | preferred when feasible |
-| B. Reference pass, then integration pass | 2, skipping unused reference blocks where possible | open boxes for each pass and the profile grid | A's window is too large |
-| C. As B, with integration in row strips | reference pass plus one traversal per strip, with block skipping and halos where supported | larger of reference-pass and busiest strip peaks | B's integration pass is too large |
+| A. Single streaming pass | 1 | open boxes and reflections waiting for profiles | `auto` when the limit covers the single-pass peak, or forced with `single` |
+| A/B. Mixed | 1, then a second pass decoding only frames with deferred or evicted boxes | open boxes, as many waiting reflections as fit, the profiles | `auto` between the two-pass minimum and the single-pass peak |
+| B. Reference pass, then integration pass | 2, the first skipping frames without reference boxes | open boxes for each pass and the profile grid | the default for now (`QUICKEN_ROTATION_SCHEDULE=two`) |
+| C. As B, with integration in row strips | reference pass plus one traversal per strip, with block skipping and halos where supported | larger of reference-pass and busiest strip peaks | below the two-pass minimum (not implemented) |
 
-- **Shared scheduling.** Build A first. B uses the same queues, kernels and ordered
-  reductions with a barrier after the reference pass. C keeps B's reference pass.
-  Assign each box to the strip containing its first in-panel row and extend reads
-  to cover every assigned box. Measure actual strip occupancy and repeated reads,
-  including full-frame decodes for formats without block access.
-- **Accounting.** Estimate the peak across input loading, prediction, each pass and
-  output. Count resident input shoeboxes, scan models, retained profiles, padded
-  boxes, bounded queues, reorder buffers, worker scratch at the requested thread
-  count, staged frame pools, writer buffers and measured allocator overhead.
-  Release input shoeboxes after model estimation. Test dense strips, a single
-  oversized box and a reference pass larger than any integration strip.
-- **Selection.** Log the limit, estimates and chosen mode. Allow `mode=` for testing
-  within the limit. If no allowed schedule fits, fail before image decoding with
-  the minimum estimated requirement and its largest contributors. Check input
-  loading separately before allocating the full reference table.
+- **The schedule** (`rotation_schedule.rs`). The first pass always measures
+  reference boxes. A profile is final once its last candidate reference box
+  closes; the spool says exactly which boxes those are before any image is
+  decoded. Measured reflections wait for their profile and are fitted, in
+  parallel, when it becomes final. Other boxes are admitted only while the
+  ledger has room for their planes and their later wait. Refused boxes are
+  deferred unmeasured. When a box must open and the ledger is full,
+  reflections whose profiles are final are fitted at once, then waiting
+  reflections are evicted, latest-final profile first. A second pass
+  measures and fits the deferred and evicted boxes. Profiles receive the
+  same spots in the same order whatever the mix, so the output is
+  bit-identical across limits, policies and thread counts.
+- **Accounting** (`rotation_ledger.rs`). One ledger, sized to the limit
+  minus what is held outside the schedule (input reserve, row tables,
+  decoded frames, measurement scratch, earlier sweeps' rows), takes charges
+  for open-box planes, waiting reflections and profiles, and keeps each
+  one's peak. Charges fit whole or fail without effect.
+- **Thresholds.** Before decoding, the preflight replays each sweep's spool
+  and logs what sits outside the schedule, the two-pass minimum (every box
+  open at once, plus the profiles), the single-pass peak (an upper bound:
+  reflections excluded by the valid-foreground rule do not wait) and the
+  regime the limit gives. Below the minimum it fails with that number. At
+  or above the single-pass peak the automatic policy admits every box.
+- **Limits.** The native path enforces its limit through the ledger and
+  estimates. It sets no address-space limit, which counts worker threads'
+  virtual reservations, not memory in use; the DIALS backend still gets
+  one before it is executed.
+- **Selection.** `QUICKEN_ROTATION_SCHEDULE=two|auto|single` picks the
+  admission policy. Two passes are the default until the single pass is
+  faster: on 9XYK it was only 5% faster for four times the memory, and the
+  mixed schedule was slower than either end ([parity record](quicken-integrate-rotation-parity.md#mixed-schedule)).
+  `auto` follows the thresholds above.
 
-Packet 9b implements B and C and checks bit-identical output across A, B, C and thread
-counts. It reports the speed and peak PSS of each mode on all three datasets, and the
-smallest `memory_limit` that completes.
+Open: why the single pass's combined measure-and-fit pass is slower than
+two-pass's integration pass (78 s against 62 s on 9XYK; overlapping fits
+with decode gained 3 s), which decides whether `auto` becomes the
+default; strip mode C below the two-pass minimum; block skipping within
+frames (packet 9a), which matters most to the mixed schedule's second
+pass; and a planned rather than greedy choice of which boxes to defer,
+from the same replay.
 
 ## 7. The stills path stays unchanged
 
@@ -517,6 +533,8 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   this plan. Test missing input explicitly.
 - **Single-pass first** (§6). Verify locality in packet 1b and build A from packet 5.
   B and C are alternative schedules for the same streaming implementation.
+  Superseded 2026-12-18 by the mixed schedule (§6.3): A and B are its two
+  ends, switched per box at run time within one memory ledger.
 - **Fused decode** (§6.2), for Eiger NXmx; other formats keep the staged
   decode-then-copy path.
 
