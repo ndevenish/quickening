@@ -152,6 +152,10 @@ impl OpenBox {
     }
 }
 
+/// Plane bytes of completed boxes measured together. Their scratch
+/// (background and centroid) is at most this much again.
+pub const MEASURE_BYTES: usize = 256 << 20;
+
 /// The budget covers only open data and mask planes. The caller reserves
 /// space separately for frame decode, metadata and one measurement at a
 /// time, including its background and centroid scratch.
@@ -202,8 +206,9 @@ impl<T> Window<T> {
     /// Copy one frame into every open box, then measure the boxes it
     /// completes on the current rayon pool and emit them in insertion order,
     /// whatever the thread count. A wrong frame leaves the window untouched.
-    /// Boxes are measured a few per thread at a time, so measurement scratch
-    /// stays bounded even when most boxes end on the same frame.
+    /// Completed boxes are measured in batches of at most [`MEASURE_BYTES`]
+    /// of planes (or one larger box), so measurement scratch stays bounded
+    /// even when most boxes end on the same frame.
     pub fn push(
         &mut self,
         frame: i32,
@@ -230,26 +235,43 @@ impl<T> Window<T> {
                 self.active.push_back(entry);
             }
         }
-        let chunk = 4 * rayon::current_num_threads();
-        let mut done = done.into_iter();
-        loop {
-            let batch: Vec<_> = done.by_ref().take(chunk).collect();
-            if batch.is_empty() {
-                return Ok(());
+        let mut done = done.into_iter().peekable();
+        while done.peek().is_some() {
+            // At least one box, then up to MEASURE_BYTES of planes.
+            let mut batch = Vec::new();
+            let mut bytes = 0;
+            while let Some((_, b)) = done.peek() {
+                let size = b.data.len() * 5;
+                if !batch.is_empty() && bytes + size > MEASURE_BYTES {
+                    break;
+                }
+                bytes += size;
+                batch.push(done.next().unwrap());
             }
-            let measured: Vec<_> = batch
+            // Largest first, so no big box is left to run alone at the end.
+            let mut order: Vec<usize> = (0..batch.len()).collect();
+            order.sort_by_key(|&i| std::cmp::Reverse(batch[i].1.data.len()));
+            let mut slots: Vec<_> = batch.into_iter().map(Some).collect();
+            let jobs: Vec<_> = order
+                .iter()
+                .map(|&i| (i, slots[i].take().unwrap()))
+                .collect();
+            let mut measured: Vec<_> = jobs
                 .into_par_iter()
-                .map(|(key, b)| {
+                .with_max_len(1)
+                .map(|(i, (key, b))| {
                     let bytes = b.data.len() * 5;
-                    b.finish(trusted_max).map(|m| (key, m, bytes))
+                    (i, b.finish(trusted_max).map(|m| (key, m, bytes)))
                 })
                 .collect();
-            for result in measured {
+            measured.sort_unstable_by_key(|(i, _)| *i);
+            for (_, result) in measured {
                 let (key, m, bytes) = result?;
                 emit(key, m);
                 self.remaining += bytes;
             }
         }
+        Ok(())
     }
 }
 

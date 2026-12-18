@@ -363,42 +363,56 @@ fn stream_sweep(
         *slot += 1;
     }
     drop(opening);
-    let mut window = Window::new(plane_bytes);
-    for frame in first..end {
+    let open = |frame: i32| {
         let k = (frame - first) as usize;
-        let opened = pool.install(|| {
-            order[starts[k]..starts[k + 1]]
-                .par_iter()
-                .map(|&index| {
-                    let mut raw = [0u8; RAY_BYTES];
-                    read_at(
-                        spool,
-                        &mut raw,
-                        offset + u64::from(index) * RAY_BYTES as u64,
-                    )?;
-                    let ray = Ray::parse(&raw);
-                    let geometry = model.bounds(ray.s1, ray.z)?;
-                    let plane = model.mask_plane(ray.s1, geometry.bbox)?;
-                    let key = Started {
-                        index,
-                        hkl: ray.hkl,
-                        entering: ray.entering,
-                        geometry,
-                    };
-                    Ok::<_, String>((key, plane))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        for (key, plane) in opened {
-            window.start(key, key.geometry.bbox, &plane)?;
-        }
-        if window.is_empty() {
-            continue;
-        }
-        let buf = images
+        order[starts[k]..starts[k + 1]]
+            .par_iter()
+            .map(|&index| {
+                let mut raw = [0u8; RAY_BYTES];
+                read_at(
+                    spool,
+                    &mut raw,
+                    offset + u64::from(index) * RAY_BYTES as u64,
+                )?;
+                let ray = Ray::parse(&raw);
+                let geometry = model.bounds(ray.s1, ray.z)?;
+                let plane = model.mask_plane(ray.s1, geometry.bbox)?;
+                let key = Started {
+                    index,
+                    hkl: ray.hkl,
+                    entering: ray.entering,
+                    geometry,
+                };
+                Ok::<_, String>((key, plane))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let decode = |frame: i32| {
+        images
             .source
             .image((frame - images.first) as usize)
-            .map_err(|e| format!("decoding frame {frame}: {e}"))?;
+            .map_err(|e| format!("decoding frame {frame}: {e}"))
+    };
+    let mut window = Window::new(plane_bytes);
+    let mut opened = pool.install(|| open(first))?;
+    // Decoded ahead while the previous frame's boxes were measured.
+    let mut decoded = None;
+    for frame in first..end {
+        for (key, plane) in opened.drain(..) {
+            window.start(key, key.geometry.bbox, &plane)?;
+        }
+        let ahead = frame + 1 < end;
+        if window.is_empty() {
+            decoded = None;
+            if ahead {
+                opened = pool.install(|| open(frame + 1))?;
+            }
+            continue;
+        }
+        let buf = match decoded.take() {
+            Some(buf) => buf,
+            None => decode(frame)?,
+        };
         let image = Frame::new(
             &buf,
             images.source.value_map(),
@@ -407,7 +421,18 @@ fn stream_sweep(
             images.correction,
             images.size,
         );
-        pool.install(|| window.push(frame, &image, images.trusted[1], &mut emit))?;
+        let (pushed, next) = pool.install(|| {
+            rayon::join(
+                || window.push(frame, &image, images.trusted[1], &mut emit),
+                || ahead.then(|| Ok::<_, String>((open(frame + 1)?, decode(frame + 1)?))),
+            )
+        });
+        pushed?;
+        if let Some(next) = next {
+            let (boxes, buf) = next?;
+            opened = boxes;
+            decoded = Some(buf);
+        }
     }
     if !window.is_empty() {
         return Err("rotation boxes remained open after the last frame".into());
@@ -952,12 +977,33 @@ mod tests {
             col!("num_pixels.background_used", Int),
         ];
         let (mut sums, mut bad_sum, mut bad_mean, mut bad_flag, mut bad_count) = (0, 0, 0, 0, 0);
+        // DIALS at nproc > 1 cuts boxes that cross its image blocks into
+        // z pieces. Native boxes are never cut, as at nproc=1.
+        let mut whole = std::collections::HashMap::<_, Vec<[i32; 6]>>::new();
+        for ((h, e, b), rows) in &native {
+            whole
+                .entry((*h, *e))
+                .or_default()
+                .extend(rows.iter().map(|_| *b));
+        }
+        let piece_of = |b: [i32; 6], w: &[i32; 6]| b[..4] == w[..4] && w[4] <= b[4] && b[5] <= w[5];
+        let (mut split, mut unmatched) = (0, 0);
         let (mut max_centroid, mut max_partiality) = (0f64, 0f64);
         for i in 0..hkl.len() {
-            let candidates = native
+            let Some(candidates) = native
                 .get_mut(&(hkl[i], entering[i], bbox[i]))
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| panic!("no native box for {:?} {:?}", hkl[i], bbox[i]));
+            else {
+                let cut = whole
+                    .get(&(hkl[i], entering[i]))
+                    .is_some_and(|bs| bs.iter().any(|w| piece_of(bbox[i], w)));
+                if cut {
+                    split += 1;
+                } else {
+                    unmatched += 1;
+                }
+                continue;
+            };
             // Partiality depends on the predicted frame, which tells a
             // duplicated pair apart.
             let nearest = (0..candidates.len())
@@ -989,11 +1035,19 @@ mod tests {
             "{count} rays streamed in {elapsed:.1?}, peak {peak} plane bytes; {} DIALS rows, \
              {sums} sums: {bad_sum} beyond 0.01σ, {bad_mean} background means beyond 1e-4, \
              {bad_flag} sum flags differ, {bad_count} pixel counts differ, \
-             max centroid error {max_centroid}, max partiality error {max_partiality}",
-            hkl.len()
+             {split} block-split pieces, {unmatched} unmatched, max centroid error {max_centroid}, \
+             max partiality error {max_partiality}, peak RSS {}",
+            hkl.len(),
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| s
+                    .lines()
+                    .find(|l| l.starts_with("VmHWM"))
+                    .map(str::to_owned))
+                .unwrap_or_default()
         );
         assert!(bad_sum * 1000 <= sums && bad_mean * 1000 <= sums);
-        assert!(bad_flag == 0 && bad_count == 0);
+        assert!(unmatched == 0 && bad_flag == 0 && bad_count == 0);
         assert!(max_centroid < 0.01 && max_partiality < 1e-10);
     }
 
