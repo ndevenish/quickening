@@ -1,10 +1,12 @@
 """Run in a DIALS environment with the path to a built quicken executable."""
 
+from copy import deepcopy
 from pathlib import Path
 import json
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
 import os
 from dxtbx.model import (
     BeamFactory,
@@ -80,8 +82,13 @@ def compare(name, command, inputs, settings):
         ("native", [binary, command]),
     ]:
         out = prefix + name
+        timer = []
+        if sys.platform.startswith("linux") and Path("/usr/bin/time").exists():
+            timer = ["/usr/bin/time", "-f", "%M", "-o", out + ".rss"]
+        start = perf_counter()
         run = subprocess.run(
             [
+                *timer,
                 *program,
                 *inputs,
                 *settings,
@@ -94,7 +101,9 @@ def compare(name, command, inputs, settings):
         if run.returncode:
             print(run.stdout)
             run.check_returncode()
-        if prefix == "native" and "dense equations:" not in run.stdout:
+        rss = f" {Path(out + '.rss').read_text().strip()} KiB peak RSS" if timer else ""
+        print(f"{name} {prefix} {perf_counter() - start:.2f} s{rss}", flush=True)
+        if prefix == "native" and "native normal equations:" not in run.stdout:
             raise AssertionError("Build quicken-index alongside quicken to test SIMD")
 
     if command == "index":
@@ -112,10 +121,9 @@ def compare(name, command, inputs, settings):
     def table(prefix):
         base = prefix + name
         refl = flex.reflection_table.from_file(base + ".refl")
-        identifier = json.loads(Path(base + ".expt").read_text())["experiment"][0][
-            "identifier"
-        ]
-        assert refl.experiment_identifiers()[0] == identifier
+        experiments = json.loads(Path(base + ".expt").read_text())["experiment"]
+        for i, experiment in enumerate(experiments):
+            assert refl.experiment_identifiers()[i] == experiment["identifier"]
         return refl
 
     a, b = table("reference"), table("native")
@@ -136,6 +144,7 @@ compare(
     ["still.expt", "still.refl"],
     ["beam.fix=all", "detector.fix=all"],
 )
+compare("default_still", "refine", ["still.expt", "still.refl"], [])
 compare("static", "refine", ["indexed.expt", "indexed.refl"], ["scan_varying=False"])
 
 exp.crystal = None
@@ -147,3 +156,43 @@ t["flags"] = flex.size_t(len(t), t.flags.strong)
 t.experiment_identifiers()[0] = "sweep"
 t.as_file("strong.refl")
 compare("rotation", "index", ["imported.expt", "strong.refl"], [])
+
+compare("auto", "refine", ["nativerotation.expt", "nativerotation.refl"], [])
+compare(
+    "varying",
+    "refine",
+    ["indexed.expt", "indexed.refl"],
+    [
+        "scan_varying=True",
+        "beam.fix=all",
+        "detector.fix=distance",
+        "crystal.unit_cell.force_static=True",
+    ],
+)
+for case in ["auto", "varying"]:
+    model = json.loads(Path("native" + case + ".expt").read_text())
+    assert len(model["crystal"][0]["A_at_scan_points"]) == 301
+
+# Two separate crystals with shared instrument parameters exercise the sparse
+# path without scan variation. Restrict the fit via PHIL and the command line.
+first, second = deepcopy(still), deepcopy(still)
+second.identifier = "still-2"
+second.beam = first.beam
+second.detector = first.detector
+ExperimentList([first, second]).as_file("joint.expt")
+extra = deepcopy(s)
+extra["id"] = flex.int(len(extra), 1)
+del extra.experiment_identifiers()[0]
+extra.experiment_identifiers()[1] = second.identifier
+joint = deepcopy(s)
+joint.extend(extra)
+joint.as_file("joint.refl")
+Path("joint.phil").write_text(
+    "refinement.parameterisation {\n beam.fix=all\n detector.fix=position\n crystal.fix=cell\n}\n"
+)
+compare(
+    "joint",
+    "refine",
+    ["joint.expt", "joint.refl"],
+    ["joint.phil", "output.include_unused_reflections=False"],
+)

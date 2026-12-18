@@ -5,58 +5,80 @@ import sys
 
 
 def install_equations(path):
-    """Replace the dense block accumulation only, retaining sparse engines."""
+    """Accumulate bounded LevMar blocks while retaining the DIALS solver."""
     import numpy as np
     from dials.algorithms.refinement import engine
     from dials.array_family import flex
 
-    kernel = ctypes.CDLL(path).quicken_equations_v1
+    kernel = ctypes.CDLL(path).quicken_equations_v2
     array = np.ctypeslib.ndpointer(dtype=np.float64, flags=("C_CONTIGUOUS", "ALIGNED"))
-    kernel.argtypes = [ctypes.c_size_t] * 2 + [array] * 5
+    kernel.argtypes = [ctypes.c_bool] + [ctypes.c_size_t] * 2 + [array] * 5
     kernel.restype = None
 
-    class DenseLevMar(engine.LevenbergMarquardtIterations):
+    class BlockLevMar(engine.LevenbergMarquardtIterations):
         def add_equations(self, residuals, jacobian, weights, *args, **kwargs):
+            from scitbx import sparse
+
             if (
                 args
                 or kwargs
-                or not isinstance(jacobian, flex.double)
                 or len(weights) != len(residuals)
+                or not isinstance(jacobian, (flex.double, sparse.matrix))
             ):
                 return super().add_equations(
                     residuals, jacobian, weights, *args, **kwargs
                 )
+
             matrix = self.normal_matrix_packed_u()
             rhs = self.step_equations().right_hand_side()
             n, p = len(residuals), len(rhs)
+            varying = isinstance(jacobian, sparse.matrix)
+            shape = (jacobian.n_rows, jacobian.n_cols) if varying else jacobian.all()
             if (
-                jacobian.all() != (n, p)
+                not n
+                or not p
+                or shape != (n, p)
                 or len(matrix) != p * (p + 1) // 2
                 or n * p > 8_000_000
+                or p > 512
+                or (varying and p > 128)
             ):
-                # flex exports copies. Bound extra workspace for long scans.
                 return super().add_equations(residuals, jacobian, weights)
+            if varying:
+                # Pack short scans only. Keep the wide, very sparse problems
+                # in scitbx rather than allocating a global dense Jacobian.
+                j = np.empty((n, p))
+                for i in range(p):
+                    j[:, i] = jacobian.col(i).as_dense_vector().as_numpy_array()
+                a, b = np.zeros(len(matrix)), np.zeros(p)
+            else:
+                j = jacobian.as_numpy_array()
+                a, b = matrix.as_numpy_array().copy(), rhs.as_numpy_array().copy()
             self.add_residuals(residuals, weights)
-            a, b = matrix.as_numpy_array().copy(), rhs.as_numpy_array().copy()
-            if not getattr(DenseLevMar, "_native_reported", False):
+            if not getattr(BlockLevMar, "_native_reported", False):
                 print(
-                    f"native dense equations: {n} rows x {p} free parameters",
+                    f"native normal equations: {n} rows x {p} free parameters",
                     flush=True,
                 )
-                DenseLevMar._native_reported = True
+                BlockLevMar._native_reported = True
             kernel(
+                varying,
                 n,
                 p,
-                jacobian.as_numpy_array(),
+                j,
                 residuals.as_numpy_array(),
                 weights.as_numpy_array(),
                 a,
                 b,
             )
-            matrix.set_selected(flex.size_t_range(len(matrix)), flex.double(a))
-            rhs.set_selected(flex.size_t_range(len(rhs)), flex.double(b))
+            if varying:
+                matrix += flex.double(a)
+                rhs += flex.double(b)
+            else:
+                matrix.set_selected(flex.size_t_range(len(matrix)), flex.double(a))
+                rhs.set_selected(flex.size_t_range(len(rhs)), flex.double(b))
 
-    engine.LevenbergMarquardtIterations = DenseLevMar
+    engine.LevenbergMarquardtIterations = BlockLevMar
 
 
 def install_fft(path):
@@ -103,7 +125,4 @@ if __name__ == "__main__":
         install_equations(path)
         if command == "index":
             install_fft(path)
-    args = sys.argv[3:]
-    if command == "refine":
-        args.insert(0, "scan_varying=False")
-    driver.run(args=args)
+    driver.run(args=sys.argv[3:])

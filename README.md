@@ -10,7 +10,7 @@ quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and
 its commands take DIALS' PHIL parameters. You can mix quicken and DIALS programs in one
 workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`,
 `quicken fs …`). One binary holds every subcommand: `import`, `find_spots`, `screen`,
-`index`, `integrate`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
+`index`, `refine`, `integrate`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
 PDB or MTZ, [docs/sim.md](docs/sim.md)).
 
 **Input support.** NXmx is the primary high-throughput format. For rotation
@@ -18,11 +18,29 @@ data, `import`, `find_spots` and `screen` also read numbered PILATUS and EIGER
 miniCBF, ADSC SMV and Rayonix MMX images directly. See
 [Numbered rotation images](docs/formats.md#numbered-rotation-images) for
 multi-sweep examples and supported layouts. Rotation integration accepts
-`quicken integrate refined.expt refined.refl` from DIALS refinement with
+`quicken integrate refined.expt refined.refl` from quicken or DIALS refinement with
 shoeboxes. It currently needs an activated DIALS Python environment on Unix.
 Set `QUICKEN_MEMORY_LIMIT=16GiB` or pass `memory_limit=16GiB` to cap the
 run. The [rotation notes](docs/quicken-integrate-rotation-plan.md) describe
-the startup estimates and current backend. Indexing remains limited to stills. See
+the startup estimates and current backend.
+
+**Rotation indexing and refinement.** Activate DIALS Python for rotation indexing
+and for refinement of either stills or sweeps. Build both targets with
+`cargo build --release -p quicken -p quicken-index` and keep the shared library
+beside the binary to enable Rust FFT3D and SIMD normal equations.
+
+```sh
+quicken index imported.expt strong.refl
+quicken refine indexed.expt indexed.refl
+quicken integrate refined.expt refined.refl
+```
+
+Refinement defaults to static for stills and static followed by scan-varying
+for sweeps. Pass `scan_varying=False` for static only, or `scan_varying=True`
+to start with the varying fit. For a crystal-only fit use `beam.fix=all
+detector.fix=all` with the default fixed goniometer. See the
+[freeze controls](docs/quicken-refine-plan.md#2-parameter-selection-is-part-of-the-first-milestone)
+and [rotation indexing](docs/indexing.md#45-rotation-indexing). See
 [PLAN.md](PLAN.md) for the plan and milestones, and [docs/](docs/) for the designs and
 validation records.
 

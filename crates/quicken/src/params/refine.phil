@@ -113,7 +113,7 @@ refinement
         .type = bool
         .expert_level = 3
     }
-    scan_varying = False
+    scan_varying = Auto
       .help = "Allow models that are not forced to be static to vary during"
               "the scan, Auto will run one macrocycle with static then scan"
               "varying refinement for the crystal"

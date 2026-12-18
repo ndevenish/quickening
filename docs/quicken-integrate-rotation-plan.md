@@ -4,7 +4,7 @@ Integrate rotation sweeps as `dials.integrate` does with its defaults, so quicke
 replace that step of the standard pipeline (import → find_spots → index → refine →
 **integrate** → symmetry → scale → merge). The stills integrator is
 [integration.md](integration.md); the top-level plan is [PLAN.md](../PLAN.md) (M16).
-Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
+The reference input comes from `dials.refine` (PLAN decision 33).
 
 Status (2026-12-18) — partial implementation. See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
@@ -568,9 +568,8 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
 - **No split partials** (§4). quicken integrates each reflection whole,
   independent of `nproc`, and is compared with DIALS at `nproc=1`. DIALS' block layout
   would make the output depend on the thread count.
-- **Input from `dials.refine` only.** quicken's rotation indexing and refinement are
-  deferred; `quicken integrate` must also accept `refined.refl` from a later quicken
-  refiner without changes.
+- **Refined input.** Use `dials.refine` as the reference and accept the same
+  experiment and reflection formats from `quicken refine`.
 - **Input shoeboxes required** (§3). Reconstruction from images is deferred beyond
   this plan. Test missing input explicitly.
 - **Single-pass first** (§6). Verify locality in packet 1b and build A from packet 5.

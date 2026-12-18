@@ -3,25 +3,60 @@
 Proposed 2026-12-18. Target the default monochromatic still and rotation workflows
 and common configurations of [dials.refine](https://dials.github.io/documentation/programs/dials_refine.html).
 Reference checkout `../dist/modules/dials` at `f35ecd4b7`, paths relative to
-`src/dials`. Capture full PHIL and revision with each fixture. This is a design.
-[Rotation indexing](indexing.md#45-rotation-indexing) needs the static library
-before the full command is ready.
+`src/dials`. Capture full PHIL and revision with each fixture.
+[Rotation indexing](indexing.md#45-rotation-indexing) shares the static backend.
 
 ## Implementation status
 
 Build with `cargo build --release -p quicken -p quicken-index` and activate
 DIALS Python. Keep the quicken_index shared library beside the executable.
-The initial static backend uses DIALS for model parameterisations, selection,
+The static and scan-varying backend uses DIALS for model parameterisations, selection,
 prediction, LevMar control and I/O. Rust resolves PHIL for help and validation.
 The frozen master comes from `working_phil.as_str(attributes_level=2, expert_level=10)`.
 The Python adapter uses the original user settings to preserve multi-choice semantics.
 
-Dense LevMar blocks up to eight million Jacobian entries use the Rust packed
+LevMar blocks up to eight million Jacobian entries use the Rust packed
 normal equations with runtime SIMD dispatch. The limit bounds the extra flex
-to NumPy Jacobian copy to 64 MB. Larger blocks, sparse fits and installations
+to NumPy Jacobian copy to 64 MB. Pack sparse blocks only through 128 parameters,
+using the sparse solver’s multiplication order for the weighted residual.
+Larger blocks, dense blocks over 512 parameters and installations
 without the shared library use DIALS accumulation. Run
 `python tools/refinement/check.py target/release/quicken` for synthetic parity.
 The fully native solver and performance targets below remain outstanding.
+Use one combined reflection table for refinement, as required by the current
+DIALS backend. The multi-pair input handling in §1 remains a design goal.
+
+### Reference checks
+
+`tools/refinement/check.py` generates a P1 crystal, a 30° sweep and a still
+with noisy observations. The sweep has 5,946 observations. Indexing starts
+without a crystal. The static and explicit varying cases start with an
+orientation offset of 0.02°. Auto refinement starts from the indexing output.
+Check the experiment models and each reflection column, allowing new history
+and indexing UUIDs. Check the table identifiers against their experiments.
+Ignore calculated coordinates of unassigned rows because DIALS leaves them
+undefined. Verify that both varying fits produce 301 crystal scan points.
+
+The still cases cover the standalone defaults, a crystal-only fit and two
+crystals sharing an instrument, with a PHIL file fixing the cell and detector
+position. On Linux with GNU time the script prints peak RSS and wall time,
+including process start and imports, for each invocation. These small cases
+are correctness tests. Benchmark large sweeps separately as in §4.
+
+Release run on 2026-12-18 with AVX-512 dispatch and DIALS `f35ecd4b7`.
+All seven comparisons passed. Single invocations including Python startup
+gave the following results. The full refinement commands are still slightly
+slower here. The §4 performance targets have not been reached.
+
+| Case | DIALS s | quicken s | DIALS peak KiB | quicken peak KiB |
+|---|---:|---:|---:|---:|
+| Still, crystal only | 1.47 | 1.56 | 155164 | 156008 |
+| Still, defaults | 1.46 | 1.47 | 154836 | 155904 |
+| Static rotation | 1.88 | 1.91 | 178356 | 179172 |
+| Rotation indexing | 6.72 | 6.04 | 828656 | 694500 |
+| Auto rotation | 2.56 | 2.61 | 219028 | 219800 |
+| Varying only | 2.20 | 2.36 | 198608 | 199400 |
+| Joint stills | 1.36 | 1.41 | 154844 | 156196 |
 
 ## 1. Contract
 
