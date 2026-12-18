@@ -667,7 +667,7 @@ mod tests {
     fn pixel_fixture() {
         use crate::commands::integrate::Frame;
         use dx2rs::image::Source;
-        use quicken_integrate::rotation_pixels::OpenBox;
+        use quicken_integrate::rotation_pixels::Window;
         let dir = std::path::PathBuf::from(std::env::var_os("ROTATION_FIXTURE").unwrap());
         let list = dx2rs::serialize::read(&dir.join("integrated.expt")).unwrap();
         let exp = &list.experiments[0];
@@ -687,7 +687,7 @@ mod tests {
                 samples.push(refl::read(&path).unwrap().remove(0));
             }
         }
-        let mut live = Vec::new();
+        let mut live = Window::new(16 << 20);
         let mut num = 0;
         let mut pixels = 0;
         let mut sums = 0;
@@ -703,7 +703,7 @@ mod tests {
                 for (i, b) in boxes.iter().enumerate() {
                     if b.bbox[4] == frame {
                         let plane = geom.mask_plane(s1[i], b.bbox).unwrap();
-                        live.push((t, i, b, OpenBox::new(b.bbox, &plane).unwrap()));
+                        live.start((t, i, b), b.bbox, &plane).unwrap();
                     }
                 }
             }
@@ -719,75 +719,73 @@ mod tests {
                 panel.pixel_correction(),
                 (w, h),
             );
-            let mut pending = Vec::new();
-            for (t, i, b, mut open) in live {
-                open.push(frame, &image).unwrap();
-                if frame + 1 < b.bbox[5] {
-                    pending.push((t, i, b, open));
-                    continue;
-                }
-                let result = open.finish(panel.trusted_range[1]).unwrap();
-                let number = |name| match t.get(name) {
-                    Some(Column::Double(v)) => v[i],
-                    _ => panic!("{name}"),
-                };
-                let Some(Column::SizeT(flags)) = t.get("flags") else {
-                    panic!()
-                };
-                let Some(Column::Vec3Double(obs)) = t.get("xyzobs.px.value") else {
-                    panic!()
-                };
-                for (k, (a, expected)) in result.pixels.data.iter().zip(&b.data).enumerate() {
-                    assert_eq!(a, expected, "pixel {k} in {:?}", b.bbox);
-                    assert_eq!(result.pixels.mask[k], b.mask[k], "mask {k} in {:?}", b.bbox);
-                    pixels += 1;
-                }
-                let counts = result.counts;
-                for (key, n) in [
-                    ("num_pixels.valid", counts.valid),
-                    ("num_pixels.foreground", counts.foreground),
-                    ("num_pixels.background", counts.background),
-                    ("num_pixels.background_used", counts.background_used),
-                ] {
-                    let Some(Column::Int(values)) = t.get(key) else {
-                        panic!("{key}")
+            live.push(
+                frame,
+                &image,
+                panel.trusted_range[1],
+                |(t, i, b), result| {
+                    let number = |name| match t.get(name) {
+                        Some(Column::Double(v)) => v[i],
+                        _ => panic!("{name}"),
                     };
-                    assert_eq!(n as i32, values[i], "{key}");
-                }
-                if flags[i] & quicken_reflection::table::flags::INTEGRATED_SUM != 0 {
-                    for (key, actual) in [
-                        (
-                            "background.mean",
-                            quicken_integrate::shoebox::mean_background(&result.pixels),
-                        ),
-                        ("intensity.sum.variance", result.sum.variance),
-                        ("background.sum.value", result.sum.background),
-                        ("background.sum.variance", result.sum.background_variance),
-                    ] {
-                        let expected = number(key);
-                        assert!(
-                            (actual - expected).abs() <= 1e-4 * expected.abs(),
-                            "{key} {actual} != {expected}"
-                        );
-                    }
-                    let Some(Column::Vec3Double(var)) = t.get("xyzobs.px.variance") else {
+                    let Some(Column::SizeT(flags)) = t.get("flags") else {
                         panic!()
                     };
-                    for (x, y) in result.centroid.variance.into_iter().zip(var[i]) {
-                        assert!((x - y).abs() < 1e-5, "variance {x} != {y}");
+                    let Some(Column::Vec3Double(obs)) = t.get("xyzobs.px.value") else {
+                        panic!()
+                    };
+                    for (k, (a, expected)) in result.pixels.data.iter().zip(&b.data).enumerate() {
+                        assert_eq!(a, expected, "pixel {k} in {:?}", b.bbox);
+                        assert_eq!(result.pixels.mask[k], b.mask[k], "mask {k} in {:?}", b.bbox);
+                        pixels += 1;
                     }
-                    assert!(
-                        (result.sum.intensity - number("intensity.sum.value")).abs()
-                            <= 0.01 * number("intensity.sum.variance").sqrt()
-                    );
-                    for (x, y) in result.centroid.px.into_iter().zip(obs[i]) {
-                        max_centroid = max_centroid.max((x - y).abs());
+                    let counts = result.counts;
+                    for (key, n) in [
+                        ("num_pixels.valid", counts.valid),
+                        ("num_pixels.foreground", counts.foreground),
+                        ("num_pixels.background", counts.background),
+                        ("num_pixels.background_used", counts.background_used),
+                    ] {
+                        let Some(Column::Int(values)) = t.get(key) else {
+                            panic!("{key}")
+                        };
+                        assert_eq!(n as i32, values[i], "{key}");
                     }
-                    sums += 1;
-                }
-                num += 1;
-            }
-            live = pending;
+                    if flags[i] & quicken_reflection::table::flags::INTEGRATED_SUM != 0 {
+                        for (key, actual) in [
+                            (
+                                "background.mean",
+                                quicken_integrate::shoebox::mean_background(&result.pixels),
+                            ),
+                            ("intensity.sum.variance", result.sum.variance),
+                            ("background.sum.value", result.sum.background),
+                            ("background.sum.variance", result.sum.background_variance),
+                        ] {
+                            let expected = number(key);
+                            assert!(
+                                (actual - expected).abs() <= 1e-4 * expected.abs(),
+                                "{key} {actual} != {expected}"
+                            );
+                        }
+                        let Some(Column::Vec3Double(var)) = t.get("xyzobs.px.variance") else {
+                            panic!()
+                        };
+                        for (x, y) in result.centroid.variance.into_iter().zip(var[i]) {
+                            assert!((x - y).abs() < 1e-5, "variance {x} != {y}");
+                        }
+                        assert!(
+                            (result.sum.intensity - number("intensity.sum.value")).abs()
+                                <= 0.01 * number("intensity.sum.variance").sqrt()
+                        );
+                        for (x, y) in result.centroid.px.into_iter().zip(obs[i]) {
+                            max_centroid = max_centroid.max((x - y).abs());
+                        }
+                        sums += 1;
+                    }
+                    num += 1;
+                },
+            )
+            .unwrap();
         }
         eprintln!(
             "{num} shoeboxes, {pixels} pixels, {sums} sums, max centroid error {max_centroid}"
