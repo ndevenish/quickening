@@ -137,3 +137,24 @@ fn relative_paths_resolve_against_expt_dir() {
     let l = serialize::from_str(&v.to_string(), Some(Path::new("/data/run"))).unwrap();
     assert_eq!(l.imagesets[0].template, "/data/run/sub/x.h5");
 }
+
+#[test]
+fn varying_beam_and_setting_rotation() {
+    let text = std::fs::read_to_string(data("thaumatin_rotation.expt")).unwrap();
+    let mut original: Value = serde_json::from_str(&text).unwrap();
+    let beams = vec![[0., 0., -1.], [0., 0.001, -0.999]];
+    let settings = vec![
+        dx2rs::geometry::IDENTITY,
+        dx2rs::geometry::axis_angle([0., 1., 0.], 0.02),
+    ];
+    original["beam"][0]["s0_at_scan_points"] = serde_json::json!(beams);
+    original["goniometer"][0]["setting_rotation_at_scan_points"] = serde_json::json!(settings);
+    let list = serialize::from_str(&original.to_string(), None).unwrap();
+    assert_eq!(list.beams[0].s0_at_scan_points, beams);
+    assert_eq!(
+        list.goniometers[0].setting_rotation_at_scan_points,
+        settings
+    );
+    let result: Value = serde_json::from_str(&serialize::to_string(&list).unwrap()).unwrap();
+    assert_eq!(result, original);
+}
