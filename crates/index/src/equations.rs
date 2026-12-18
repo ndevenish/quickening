@@ -1,7 +1,7 @@
-//! Weighted least squares for dense refinement blocks. Match scitbx's packed
+//! Weighted least squares for refinement blocks. Match scitbx's packed
 //! upper triangle and row order so vector width cannot affect rejection tests.
 quicken_accel::multiversion! {
-    pub fn accumulate(jacobian: &[f64], residual: &[f64], weight: &[f64], matrix: &mut [f64], rhs: &mut [f64]) {
+    fn update(sparse:bool,jacobian: &[f64], residual: &[f64], weight: &[f64], matrix: &mut [f64], rhs: &mut [f64]) {
         let n = rhs.len();
         assert_eq!(jacobian.len(), n * residual.len());
         assert_eq!(weight.len(), residual.len());
@@ -10,7 +10,8 @@ quicken_accel::multiversion! {
             let mut tail = &mut *matrix;
             for (i, b) in rhs.iter_mut().enumerate() {
                 let a = w * row[i];
-                *b += a * -r;
+                // Sparse scitbx computes Jᵀ(Wr), dense computes (JᵀW)r.
+                *b += if sparse { row[i] * -(w*r) } else { a * -r };
                 let (dst, next) = tail.split_at_mut(n-i);
                 tail = next;
                 // A dense scan-varying row has many samples outside the
@@ -25,14 +26,15 @@ quicken_accel::multiversion! {
     }
 }
 
-/// Add a DIALS dense block to existing equations from contiguous buffers.
+/// Add a DIALS block to existing equations from contiguous buffers.
 ///
 /// # Safety
 /// Pointers must be aligned and valid for row-major f64 arrays of lengths
 /// rows*cols, rows, rows, cols*(cols+1)/2 and cols respectively. Outputs
 /// must be exclusively borrowed and disjoint from all other buffers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn quicken_equations_v1(
+pub unsafe extern "C" fn quicken_equations_v2(
+    sparse: bool,
     rows: usize,
     cols: usize,
     j: *const f64,
@@ -48,7 +50,8 @@ pub unsafe extern "C" fn quicken_equations_v1(
     // SAFETY: The Python binding checks shapes, type, contiguity and
     // writability and retains each owning array until this call returns.
     unsafe {
-        accumulate(
+        update(
+            sparse,
             read(j, rows * cols),
             read(r, rows),
             read(w, rows),
@@ -61,6 +64,33 @@ pub unsafe extern "C" fn quicken_equations_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn varying_blocks_weight_residuals_first() {
+        let mut a = [0.; 6];
+        let mut b = [0.; 3];
+        let j = [1., 0., 0.1, 0., 0.2, 0.3];
+        update(true, &j, &[0.3, 0.7], &[0.2, 0.1], &mut a, &mut b);
+        assert_eq!(
+            b,
+            [
+                -(0.2 * 0.3),
+                -0.2 * (0.1 * 0.7),
+                -0.1 * (0.2 * 0.3) - 0.3 * (0.1 * 0.7)
+            ]
+        );
+        assert_eq!(
+            a,
+            [
+                0.2,
+                0.,
+                0.2 * 0.1,
+                0.1 * 0.2 * 0.2,
+                0.1 * 0.2 * 0.3,
+                0.2 * 0.1 * 0.1 + 0.1 * 0.3 * 0.3
+            ]
+        );
+    }
+
     #[test]
     fn packed_updates_preserve_order_and_prior_blocks() {
         for n in 1..=65 {
@@ -81,7 +111,7 @@ mod tests {
                     }
                 }
             }
-            accumulate(&j, &r, &w, &mut a, &mut b);
+            update(false, &j, &r, &w, &mut a, &mut b);
             assert_eq!(a, expected);
             assert_eq!(b, rhs);
         }

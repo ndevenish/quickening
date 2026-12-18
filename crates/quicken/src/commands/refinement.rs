@@ -59,10 +59,10 @@ pub fn run(
     cmd.arg("-c")
         .arg(include_str!("refinement.py")).arg(command)
         .arg(if library.is_file() {
-            tracing::info!("Dense refinement equations: quicken-index ({})",quicken_accel::level().name());
+            tracing::info!("Refinement equations: quicken-index ({})",quicken_accel::level().name());
             library.into_os_string()
         } else {
-            tracing::info!("Dense refinement equations: DIALS (build quicken-index alongside quicken for native SIMD)");
+            tracing::info!("Refinement equations: DIALS (build quicken-index alongside quicken for native SIMD)");
             Default::default()
         })
         .args(&args.inputs)
@@ -102,6 +102,24 @@ mod tests {
                 &[
                     "method=fft1d".into(),
                     "known_symmetry.unit_cell=41,52,63,90,90,90".into(),
+                ],
+            )
+            .unwrap();
+    }
+    #[test]
+    fn varying_options() {
+        let defaults = MASTER.resolve(&[], &[]).unwrap().as_phil(0, None);
+        assert!(defaults.contains("scan_varying = Auto"));
+        assert!(defaults.contains("*in_spindle_plane out_spindle_plane *wavelength"));
+        assert!(defaults.contains("*all in_beam_plane out_beam_plane"));
+        MASTER
+            .resolve(
+                &[],
+                &[
+                    "scan_varying=True".into(),
+                    "crystal.unit_cell.force_static=True".into(),
+                    "detector.force_static=False".into(),
+                    "interval_width_degrees=12".into(),
                 ],
             )
             .unwrap();
