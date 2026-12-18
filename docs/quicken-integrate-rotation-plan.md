@@ -594,3 +594,8 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   - The predictor has no path for a varying detector, so neither does quicken.
   - Everything after prediction (bounding boxes, masks, the profile frame, σ_b and σ_m,
     corrections) uses the static beam and goniometer. quicken does the same.
+- **Strip speed is deferred** (decided 2026-12-18). Strip mode meets the
+  2 GB target on full 9XYK but runs about 8× slower than two passes
+  ([measurements](quicken-integrate-rotation-parity.md#row-strips-on-full-9xyk)).
+  Calibrating the outside-schedule reserve, profiling the fixed per-pass
+  cost and any detector-module alignment wait until the end of the plan.
