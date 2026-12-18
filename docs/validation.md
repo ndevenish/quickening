@@ -741,8 +741,8 @@ cargo bench -p quicken-codecs --bench codecs [-- <filter>]
 cargo bench -p quicken-spotfinder --bench kernels [-- <filter>]
 ```
 
-- `codecs`: the unshuffle of one bitshuffle block at each SIMD level (`scalar`, `neon`,
-  `avx2`), and LZ4 alone, the block index and the whole
+- `codecs`: the unshuffle and shuffle of one bitshuffle block at each SIMD level
+  (`scalar`, `neon`, `avx2`, `avx512`), the CBF byte-offset decoder, and LZ4 alone, the block index and the whole
   decode of a 4148 × 256 band, for u16 and u32.
 - `kernels`: each fused row pass on one 4148-pixel row (cache-resident, as inside the
   fused kernels): `ingest` (classifier and map), the `poisson_local` and `dispersion`
@@ -785,6 +785,22 @@ vectorised: 17 → 27 µs a row). Remaining profile (one thread, synthetic 16M u
 flat: the dispersion windows, strong test, ingest and slides at 7–11% each; the
 windows are fully vectorised (W − 1 adds a value); unshuffle 4%, LZ4 3%.
 
+AVX-512 (2026-12-18), Xeon W-2275 (Cascade Lake, 14 cores, 28 threads; AVX-512
+F/BW/CD/DQ/VL, frequency drops for 512-bit code). `quicken bench`, synthetic 16M u16,
+one thread pinned, at `QUICKEN_SIMD` scalar / `avx2` / `avx512`: decode 58.1 / 17.7 /
+17.1 ms (unshuffle 49.3 / 9.8 / 7.6), fused `poisson_local` 52.7 / 41.3 / 26.7,
+`dispersion` 148.6 / 100.7 / 60.6, `dispersion_extended` 135.0 / 87.7 / 83.6 (before
+the direct non-background roots at AVX-512, spotfinding §3.2); pipeline 9.0 / 16.3 /
+21.6 frames/s. All threads, two alternating runs each: AVX2 205 and 249 frames/s on
+14 and 28 threads, AVX-512 261 and 319, so the frequency drop does not cancel the
+gain and AVX-512 stays the default. Criterion per row (u16, `i32` Σv), AVX2 → AVX-512:
+strong test 12.8 → 5.6 µs, Σv² slide pair 2.7 → 1.7, non-background 5.7 → 5.7 (3.5
+with direct roots), windows unchanged (2.9, 1.7). `fs` (28 threads) on 9RP2 (CBF, 1800
+images) and 8BXT (Eiger, 720 images): `strong.refl` byte-identical at scalar, AVX2 and
+AVX-512; 2.69 → 2.24 s and 8.49 → 6.83 s from AVX2 to AVX-512. `index` on
+`cunir_serial_processed` with a cell (both `fft1d` and the real-space fallback):
+identical `indexed.refl` and models at all three levels.
+
 ### CBF byte-offset decoding on HDRMX
 
 On a Xeon W-2275, the AVX2 decoder at `589622f` matched the scalar decoder
@@ -808,6 +824,13 @@ orders. The timings exclude header parsing, file reads and spot finding.
 | 9HG3 | 4.013 | 1.617 | 2.48× |
 | 9PBX | 11.596 | 5.805 | 2.00× |
 | 9RP2 | 1.585 | 0.507 | 3.13× |
+
+Escapes (2026-12-18): decoding the deltas before an escape from the vector
+scan, instead of through the scalar loop, takes the criterion frame with an
+escape every 31 bytes from 4.26 ms to 1.73 ms (W-2275, AVX2 and AVX-512
+alike); frames without escapes are unchanged at 1.45–1.49 ms. AVX-512 is no
+faster than AVX2 here: the loop is bound by the carry chain and the escape
+test, not the vector width.
 
 The production loop scans one 16-byte block per iteration. A separate
 experiment compared this with unrolling two or four blocks, checking for
