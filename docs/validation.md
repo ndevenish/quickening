@@ -853,3 +853,55 @@ See [rotation parity](quicken-scale-rotation-parity.md) for input hashes,
 commands and limitations. Substitute the release binary and its scale
 subcommand for dials.scale in the benchmark command and append nproc=1
 or nproc=72, changing taskset accordingly.
+
+### Rotation scaling on x86-64 (2026-12-18)
+
+Xeon W-2275 (Cascade Lake, 14 cores, 28 threads, AVX2 and AVX-512 F/BW/CD/DQ/VL),
+release build at ecd4fb9, inputs from this host's hdrbench runs ([rotation
+parity](quicken-scale-rotation-parity.md#x86-64)). Each run is one
+`quicken scale … d_min=auto nproc=N`, pinned to CPU 2 or CPUs 0–27, wall time
+from `/usr/bin/time` including I/O, at each `QUICKEN_SIMD` level. DIALS is the
+hdrbench `dials.scale` step on the same host (one process, 97–100% of one core).
+RSS is the single-core peak resident set.
+
+| Sweep | DIALS s | scalar s | AVX2 s | AVX-512 s | AVX2 / AVX-512, 28 threads s | AVX2 speedup | RSS MB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1VQR | 36.73 | 2.72 | 2.09 | 2.08 | 0.71 / 0.71 | 17.6× | 251 |
+| 8BXT | 96.44 | 12.48 | 9.73 | 9.86 | 4.48 / 4.44 | 9.9× | 880 |
+| 9XYK | 118.32 | 16.23 | 12.59 | 12.72 | 5.80 / 5.76 | 9.4× | 1076 |
+| 9S04 | 174.10 | 23.01 | 18.34 | 18.22 | 7.90 / 8.16 | 9.5× | 1287 |
+| 36GK | 325.86 | 45.18 | 34.82 | 35.16 | 15.39 / 15.56 | 9.4× | 2406 |
+
+Every AVX2 and AVX-512 output, on one thread and on 28, was byte-identical to
+the scalar one in every HDF5 dataset, and its experiment JSON identical apart
+from the history entry. Repeat single-core runs vary by about 3% (8BXT AVX2:
+9.45–9.77 s).
+
+What changed on x86, by 8BXT single-core AVX2 time (12.78 s at 75b7a5e):
+
+- bitshuffle for 8-byte elements and shuffling had no x86 kernels, so every
+  `f64` column read and every column written ran the scalar transpose (23% of
+  the time). AVX2 and AVX-512 kernels for all element sizes
+  ([spotfinding §3.2](spotfinding.md#32-cpu-first-and-always-available)):
+  12.78 → 10.34 s (writing 4.5 → 2.3 s, preparation 1.4 → 1.0 s);
+- the per-row variance quadratic form under `multiversion!`: expansion with
+  variances 1.9 → 1.45 s;
+- for sweeps on the shared harmonic table, the harmonic block of uᵀCu from each
+  table cell's C_HH product (about 250 instead of 900 multiply-adds a row):
+  1.45 → 1.05 s. Variances change at the 1e-14 level.
+
+AVX-512 runs fewer cycles than AVX2 (8BXT: 39.4 against 40.3 G user cycles,
+70.3 against 73.5 G instructions) but at a lower clock (Cascade Lake drops
+frequency for 512-bit instructions), so it ends level or slightly slower. The
+AVX-512 bitshuffle kernels are faster in isolation (above); the auto-vectorised
+`multiversion!` copies gain nothing here. Newer cores without the frequency
+penalty should favour AVX-512.
+
+Tried and dropped: separate arrays and vectorised z-scores in the outlier
+rejection (`reject_group`); the per-group allocations cost more than the
+vector maths saved (each rejection round 0.27 → 0.37 s).
+
+Remaining single-core profile (8BXT, AVX2) is flat: outlier rejection 7%,
+the variance expansion 5%, copying in table reads and writes 6%, the group
+index sort 6%, the gathers of scaled intensities 5%, LZ4 4%, bitshuffle 3%.
+The 10× goal is not yet met on 8BXT, 9XYK, 9S04 and 36GK here (9.4–9.9×).

@@ -153,6 +153,34 @@ read from the cut in best-cell d, so DIALS excludes 23,694 more rows.
 dials.merge on both outputs gives overall Rmerge 0.178 and 3,698,541
 against 3,722,137 observations. The suggested limits are 2.16 and 2.15 Å.
 
+## x86-64
+
+On the Xeon W-2275 (ws448) the inputs are the hdrbench runs of 2026-12-17 in
+`/scratch2/mep23677/hdrmx/results/runs/*-ws448-<sweep>-base/work`
+(DIALS 3.dev.1590-gac15cbd8d, the standard hdrbench rotation sequence; their
+`scaled.*` are the references below).
+
+    6c25f67b5101d56060394ea71b4a699db18d697e68a992ba1ee93e143323bb4d  1VQR/symmetrized.expt
+    55b40c02539d97ed491985cb1fdf6cbc8e31b9c6cacfa716aceb6eaf52d7a671  1VQR/symmetrized.refl
+    e1d2d1d7655ea48dcc28d100a2775570b2380a1ef08635eaeb83707cb9c0859e  8BXT/symmetrized.expt
+    00d78668ada2681dbc80314470546d60d01eb62b5af7f49211168a61e0e63748  8BXT/symmetrized.refl
+    4ca7a6c3123347c24a6febfbf51dbd455bc111b1c0441f0bd59a353392c10b8a  9XYK/symmetrized.expt
+    f09e5155312e5ba3a1b6022ce30c62240f379faac6c30093a01836952edeb5fe  9XYK/symmetrized.refl
+    129ec48a49e3491b55e49d0b0aecdf166b32165c43f52c4a9f71245f068be46a  9S04/symmetrized.expt
+    83fa0a172538a265761934570118563a38f6eafdf5262a7b7128fa27e3573599  9S04/symmetrized.refl
+    e5a8cad145e780f96d3f7931898914ab2e73103e6e0963fb0535a0d241f7612d  36GK/symmetrized.expt
+    eaaaa4ec741efae05c1e7687130495cfd89da00cd15de564b6b0c20546a1d58e  36GK/symmetrized.refl
+
+At ecd4fb9, `QUICKEN_SIMD=scalar`, `avx2` and `avx512`, each at `nproc=1`
+and 28, gave byte-identical HDF5 datasets for all five sweeps. Against the
+DIALS references (`tools/parity/compare_rotation_scale.py`) all five pass: the
+same Imid, error models within 1e-14, identical outlier and SCALED sets,
+median relative differences of 2e-14 to 3e-13 in `inverse_scale_factor` and 4e-13
+to 4e-10 in its variance. The user-excluded sets differ by the independent
+CC½ split as above (DIALS only: 146, 6,725 and 28,670 rows on 1VQR, 8BXT and
+36GK; Quicken only: 2,929 and 1,574 on 9XYK and 9S04). Timings are in
+[validation](validation.md#rotation-scaling-on-x86-64-2026-12-18).
+
 ## Checkpoint
 
 The three single sweeps matched Imid, SCALED and outlier masks. Median

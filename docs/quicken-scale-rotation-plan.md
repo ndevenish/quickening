@@ -9,7 +9,7 @@ quicken can replace that step of the standard pipeline (… → integrate → sy
 [PLAN.md](../PLAN.md) (M17). Rotation integration is
 [quicken-integrate-rotation-plan.md](quicken-integrate-rotation-plan.md).
 
-Status (2026-12-17): rotation path implemented, validation and performance work in progress. See the [checkpoint](quicken-scale-rotation-parity.md#checkpoint).
+Status (2026-12-18): rotation path implemented, validation and performance work in progress. See the [checkpoint](quicken-scale-rotation-parity.md#checkpoint) and the [x86-64 results](quicken-scale-rotation-parity.md#x86-64).
 
 ---
 
@@ -322,8 +322,8 @@ hand-written intrinsics for measured bottlenecks.
 - **Verification.** Use the same reduction order and explicit `mul_add` sites in
   Quicken's scalar, NEON and AVX2 kernels. Require bitwise agreement with the staged
   scalar reference, including masked rows, partial vectors and chunk boundaries.
-  Test several thread counts. DIALS comparisons retain §4 tolerances. Defer AVX-512
-  verification until hardware is available.
+  Test several thread counts. DIALS comparisons retain §4 tolerances. AVX2 and
+  AVX-512 are verified end to end on x86-64 ([validation](validation.md#rotation-scaling-on-x86-64-2026-12-18)).
 
 ## 7. The stills path stays unchanged
 
