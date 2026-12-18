@@ -331,7 +331,9 @@ completed on the output.
 On the full 1800-image sweep against DIALS at nproc=1, both tables have
 3,286,824 rows and every column agreed in the same way, with profile
 intensities within 7.5e-8 absolute. This run used the natively
-estimated profile widths. It took 1 min 40 s wall time with a 6.2 GB
-peak RSS on 72 cores: 33 s for the reference pass, which decodes every
-frame, and 64 s for the integration pass. DIALS took 49 min 37 s at
+estimated profile widths. It took 1 min 24 s wall time with a 7.1 GB
+peak RSS on 72 cores: 19 s for the reference pass and 62 s for the
+integration pass. The reference pass decodes every frame but measures
+few boxes, so each frame's decode is split across the pool. Decoding
+on one thread had made that pass 33 s, with identical output. DIALS took 49 min 37 s at
 nproc=1 (7.2 GB) and 3 min 25 s at nproc=24.
