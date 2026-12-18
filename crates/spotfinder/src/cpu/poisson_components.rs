@@ -115,6 +115,7 @@ fn vector_row(
 }
 
 /// Append `x + lane` for each set bit of `mask`, lowest first.
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn push_lanes(mut mask: u32, x: usize, out: &mut Vec<u32>) {
     while mask != 0 {
@@ -125,6 +126,7 @@ fn push_lanes(mut mask: u32, x: usize, out: &mut Vec<u32>) {
 
 /// Check a kernel's preconditions: every window in `inner` is unclipped (`kx ≤ x`,
 /// `x + kx + 1 ≤ width`, the last prefix column) and `inner` is whole blocks.
+#[cfg(target_arch = "x86_64")]
 fn check_inner(
     top: &[Prefix],
     bottom: &[Prefix],
