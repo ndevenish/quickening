@@ -224,7 +224,7 @@ fn label_benches(c: &mut Criterion, name: &str, ing: &Ingested) {
     g.finish();
 }
 
-fn fused_benches<T: Pixel>(c: &mut Criterion, d: &Data<T>) {
+fn fused_benches<T: Pixel>(c: &mut Criterion, d: &Data<T>, map: fn(T) -> i32) {
     let mut g = c.benchmark_group(format!("fused/{}", d.name));
     g.throughput(Throughput::Elements(d.raw.len() as u64));
     g.sample_size(30);
@@ -238,6 +238,32 @@ fn fused_benches<T: Pixel>(c: &mut Criterion, d: &Data<T>) {
     g.bench_function("poisson_local", |b| {
         b.iter(|| cpu::poisson_local(black_box(&d.raw), WIDTH, values, &mask, &p, &mut scratch))
     });
+    // find_spots' row-streamed threshold, on dxtbx values (gain 1, pedestal 0).
+    // Also with 10 counts added to every pixel (rotation-like background), where most
+    // pixels pass `min_count` and every window test is evaluated.
+    let dxtbx: Vec<i32> = d.raw.iter().map(|&r| map(r)).collect();
+    let high: Vec<i32> = dxtbx
+        .iter()
+        .map(|&v| if v >= 0 { v + 10 } else { v })
+        .collect();
+    for (name, px) in [
+        ("poisson_components", &dxtbx),
+        ("poisson_components_bg10", &high),
+    ] {
+        g.bench_function(name, |b| {
+            b.iter(|| {
+                let mut px = black_box(px).iter().copied();
+                cpu::poisson_components(
+                    (BAND, WIDTH),
+                    0,
+                    || Ok::<_, std::convert::Infallible>(px.next().unwrap_or(0)),
+                    &mask,
+                    (1.0, 0.0),
+                    &p,
+                )
+            })
+        });
+    }
     let mut scratch = cpu::dispersion::Scratch::default();
     let mut out = Vec::new();
     let p = Dispersion::default();
@@ -272,8 +298,8 @@ fn benches(c: &mut Criterion) {
         dispersion_benches::<i64>(c, name, &ing);
         label_benches(c, name, &ing);
     }
-    fused_benches(c, &a);
-    fused_benches(c, &b);
+    fused_benches(c, &a, i32::from);
+    fused_benches(c, &b, u32_value);
 }
 
 criterion_group!(kernels, benches);
