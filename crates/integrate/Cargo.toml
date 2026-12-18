@@ -11,6 +11,7 @@ publish.workspace = true
 quicken-index.workspace = true
 quicken-reflection.workspace = true
 libm.workspace = true
+rayon.workspace = true
 serde_json.workspace = true
 
 [lints]

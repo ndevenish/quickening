@@ -199,29 +199,57 @@ impl<T> Window<T> {
         Ok(())
     }
 
-    /// Close in insertion order. A wrong frame leaves the window untouched.
+    /// Copy one frame into every open box, then measure the boxes it
+    /// completes on the current rayon pool and emit them in insertion order,
+    /// whatever the thread count. A wrong frame leaves the window untouched.
+    /// Boxes are measured a few per thread at a time, so measurement scratch
+    /// stays bounded even when most boxes end on the same frame.
     pub fn push(
         &mut self,
         frame: i32,
         image: &dyn PanelImage,
         trusted_max: f64,
         mut emit: impl FnMut(T, Measurement),
-    ) -> Result<(), String> {
+    ) -> Result<(), String>
+    where
+        T: Send,
+    {
+        use rayon::prelude::*;
         if self.active.iter().any(|(_, b)| b.next != frame) {
             return Err(format!("unexpected frame {frame} in rotation window"));
         }
+        self.active
+            .par_iter_mut()
+            .try_for_each(|(_, b)| b.push(frame, image))?;
+        let mut done = Vec::new();
         for _ in 0..self.active.len() {
-            let (key, mut b) = self.active.pop_front().unwrap();
-            b.push(frame, image)?;
-            if b.next == b.bbox[5] {
-                let bytes = b.data.len() * 5;
-                emit(key, b.finish(trusted_max)?);
-                self.remaining += bytes;
+            let entry = self.active.pop_front().unwrap();
+            if entry.1.next == entry.1.bbox[5] {
+                done.push(entry);
             } else {
-                self.active.push_back((key, b));
+                self.active.push_back(entry);
             }
         }
-        Ok(())
+        let chunk = 4 * rayon::current_num_threads();
+        let mut done = done.into_iter();
+        loop {
+            let batch: Vec<_> = done.by_ref().take(chunk).collect();
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let measured: Vec<_> = batch
+                .into_par_iter()
+                .map(|(key, b)| {
+                    let bytes = b.data.len() * 5;
+                    b.finish(trusted_max).map(|m| (key, m, bytes))
+                })
+                .collect();
+            for result in measured {
+                let (key, m, bytes) = result?;
+                emit(key, m);
+                self.remaining += bytes;
+            }
+        }
     }
 }
 

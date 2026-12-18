@@ -1455,6 +1455,7 @@ dependencies = [
  "libm",
  "quicken-index",
  "quicken-reflection",
+ "rayon",
  "serde_json",
 ]
 

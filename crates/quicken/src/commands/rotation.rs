@@ -322,7 +322,7 @@ fn stream_sweep(
     images: &Images<'_>,
     plane_bytes: usize,
     pool: &rayon::ThreadPool,
-    mut emit: impl FnMut(Started, Measurement),
+    mut emit: impl FnMut(Started, Measurement) + Send,
 ) -> Result<usize, String> {
     let [first, end] = model.frames;
     if u32::try_from(count).is_err() {
@@ -407,7 +407,7 @@ fn stream_sweep(
             images.correction,
             images.size,
         );
-        window.push(frame, &image, images.trusted[1], &mut emit)?;
+        pool.install(|| window.push(frame, &image, images.trusted[1], &mut emit))?;
     }
     if !window.is_empty() {
         return Err("rotation boxes remained open after the last frame".into());
