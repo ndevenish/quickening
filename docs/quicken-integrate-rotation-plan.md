@@ -34,8 +34,18 @@ static prediction and the whole integration, using one fitting worker to
 avoid split partials. Multiple static sweeps spool prepared tables in
 the working directory during preflight.
 
-Mode A, strip mode C, automatic mode choice, fused decode, SIMD kernels,
-the 2 GB target and the performance targets below remain open.
+This departs from the plan: §6.3 says to build A first, but mode B was
+built first, because DIALS runs two passes and that let each stage be
+checked against DIALS' own output. Packet 1b was skipped. Its replay has
+since been run (preliminary, [parity record](quicken-integrate-rotation-parity.md#single-pass-readiness-replay-packet-1b-preliminary)):
+profiles become final a median of 76 frames after their step, and
+holding the waiting reflections' shoeboxes would need about 20 GB on
+9XYK. A would save the 19 s reference pass of the 84 s run. Whether A is
+worth building, and in what form, is open.
+
+Strip mode C, automatic mode choice, fused decode with block skipping,
+SIMD kernels, the 2 GB target and the performance targets below remain
+open.
 
 ### Current memory policy
 

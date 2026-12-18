@@ -337,3 +337,28 @@ integration pass. The reference pass decodes every frame but measures
 few boxes, so each frame's decode is split across the pool. Decoding
 on one thread had made that pass 33 s, with identical output. DIALS took 49 min 37 s at
 nproc=1 (7.2 GB) and 3 min 25 s at nproc=24.
+
+## Single-pass readiness replay (packet 1b, preliminary)
+
+`tools/rotation/replay_mode_a.py` replays mode A's profile readiness
+from DIALS' full-sweep output without decoding images. A profile is
+final once every reference whose `nearest_n` includes it has closed; a
+reflection waits from closing until its nearest profile is final.
+
+```sh
+python tools/rotation/replay_mode_a.py target/rotation/9XYK/1
+```
+
+On 9XYK (360°, 72 steps of 25 frames, 648 profiles, 43,093
+references), profiles became final a median of 76 frames (max 110)
+after their own step ended. The `nearest_n` neighbour in the next step
+accounts for 25 frames. The rest comes from each profile's longest
+candidate reference: reference boxes have a median length of 16 frames
+but reach 181. Reflections waited a median of 79 frames, and up to
+213,060 waited at once. Holding their shoeboxes (mean 10,671 voxels at
+9 bytes) would peak at 20 GB, beside 2.35 GB of open boxes, against
+mode B's measured 4.8 GB of planes and 7.1 GB RSS. Holding the
+transformed f64 grids instead (21 KB each: data and background, the
+mask being recomputable) would need about 4.5 GB. The replay omits
+unintegrated rays and approximates the sampler, so treat these as
+estimates.
