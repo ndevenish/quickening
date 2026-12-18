@@ -23,6 +23,7 @@ pub struct Goniometer {
     pub fixed_rotation: Mat3,
     pub setting_rotation: Mat3,
     pub multi_axis: Option<MultiAxis>,
+    pub setting_rotation_at_scan_points: Vec<Mat3>,
 }
 
 impl Goniometer {
@@ -31,6 +32,7 @@ impl Goniometer {
             rotation_axis,
             fixed_rotation: IDENTITY,
             setting_rotation: IDENTITY,
+            setting_rotation_at_scan_points: Vec::new(),
             multi_axis: None,
         }
     }
@@ -52,12 +54,15 @@ impl Goniometer {
             fixed_rotation: fixed,
             setting_rotation: setting,
             multi_axis: Some(m),
+            setting_rotation_at_scan_points: Vec::new(),
         })
     }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Single {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    setting_rotation_at_scan_points: Vec<Mat3>,
     rotation_axis: Vec3,
     fixed_rotation: Mat3,
     setting_rotation: Mat3,
@@ -65,6 +70,8 @@ struct Single {
 
 #[derive(Serialize, Deserialize)]
 struct Multi {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    setting_rotation_at_scan_points: Vec<Mat3>,
     axes: Vec<Vec3>,
     angles: Vec<f64>,
     names: Vec<String>,
@@ -82,6 +89,7 @@ impl Serialize for Goniometer {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match &self.multi_axis {
             Some(m) => Multi {
+                setting_rotation_at_scan_points: self.setting_rotation_at_scan_points.clone(),
                 axes: m.axes.clone(),
                 angles: m.angles.clone(),
                 names: m.names.clone(),
@@ -89,6 +97,7 @@ impl Serialize for Goniometer {
             }
             .serialize(s),
             None => Single {
+                setting_rotation_at_scan_points: self.setting_rotation_at_scan_points.clone(),
                 rotation_axis: self.rotation_axis,
                 fixed_rotation: self.fixed_rotation,
                 setting_rotation: self.setting_rotation,
@@ -107,12 +116,17 @@ impl<'de> Deserialize<'de> for Goniometer {
                 names: m.names,
                 scan_axis: m.scan_axis,
             })
+            .map(|mut g| {
+                g.setting_rotation_at_scan_points = m.setting_rotation_at_scan_points;
+                g
+            })
             .map_err(serde::de::Error::custom),
             Either::Single(s) => Ok(Goniometer {
                 rotation_axis: s.rotation_axis,
                 fixed_rotation: s.fixed_rotation,
                 setting_rotation: s.setting_rotation,
                 multi_axis: None,
+                setting_rotation_at_scan_points: s.setting_rotation_at_scan_points,
             }),
         }
     }

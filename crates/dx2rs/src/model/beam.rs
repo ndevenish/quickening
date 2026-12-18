@@ -25,6 +25,9 @@ pub struct Beam {
     pub transmission: f64,
     pub probe: String,
     pub sample_to_source_distance: f64,
+    /// Incident wavevectors at consecutive image boundaries, in inverse Å.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub s0_at_scan_points: Vec<Vec3>,
 }
 
 impl Beam {

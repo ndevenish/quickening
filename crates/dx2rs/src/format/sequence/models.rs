@@ -45,6 +45,7 @@ impl Metadata {
                 flux: 0.,
                 transmission: 1.,
                 probe: "x-ray".into(),
+                s0_at_scan_points: Vec::new(),
                 sample_to_source_distance: 0.,
             },
             axis: 1.,

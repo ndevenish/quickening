@@ -562,6 +562,7 @@ impl Nxmx {
             flux: 0.0,
             transmission: transmission.unwrap_or(1.0),
             probe: "x-ray".into(),
+            s0_at_scan_points: Vec::new(),
             sample_to_source_distance: 0.0,
         }
     }

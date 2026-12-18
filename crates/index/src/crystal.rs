@@ -270,3 +270,99 @@ mod tests {
         assert!((p[3] - 109.47).abs() < 1e-2, "{p:?}");
     }
 }
+
+/// A refined sweep owns its scan points separately so indexing can continue
+/// copying the small static basis during lattice searches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefinedCrystal {
+    pub basis: Crystal,
+    pub a_at_scan_points: Vec<M3>,
+    pub b_covariance: Option<Box<[f64; 81]>>,
+}
+
+impl RefinedCrystal {
+    pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
+        let vector = |key: &str| {
+            serde_json::from_value::<V3>(value[key].clone())
+                .map_err(|e| format!("crystal {key}: {e}"))
+        };
+        let basis = Crystal::new(
+            vector("real_space_a")?,
+            vector("real_space_b")?,
+            vector("real_space_c")?,
+        );
+        if inverse(&basis.a_inv()).is_none() {
+            return Err("singular crystal basis".into());
+        }
+        let mut a_at_scan_points = Vec::new();
+        if let Some(points) = value.get("A_at_scan_points") {
+            for point in points.as_array().ok_or("expected A_at_scan_points array")? {
+                let a: [f64; 9] = serde_json::from_value(point.clone())
+                    .map_err(|e| format!("A_at_scan_points: {e}"))?;
+                a_at_scan_points.push(std::array::from_fn(|i| {
+                    std::array::from_fn(|j| a[3 * i + j])
+                }));
+            }
+        }
+        let b_covariance = if let Some(cov) = value.get("B_covariance") {
+            let flat: Vec<f64> =
+                serde_json::from_value(cov.clone()).map_err(|e| format!("B_covariance: {e}"))?;
+            Some(
+                flat.into_boxed_slice()
+                    .try_into()
+                    .map_err(|_| "expected 81 B_covariance elements")?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            basis,
+            a_at_scan_points,
+            b_covariance,
+        })
+    }
+
+    /// Update only the basis and scan model, retaining symmetry and metadata.
+    pub fn write_into(&self, value: &mut serde_json::Value) -> Result<(), String> {
+        let obj = value.as_object_mut().ok_or("expected crystal object")?;
+        for (key, v) in ["real_space_a", "real_space_b", "real_space_c"]
+            .into_iter()
+            .zip(self.basis.a_inv())
+        {
+            obj.insert(key.into(), v.into());
+        }
+        obj.remove("A_at_scan_points");
+        if !self.a_at_scan_points.is_empty() {
+            obj.insert(
+                "A_at_scan_points".into(),
+                self.a_at_scan_points
+                    .iter()
+                    .map(|m| serde_json::Value::from(m.as_flattened().to_vec()))
+                    .collect(),
+            );
+        }
+        obj.remove("B_covariance");
+        if let Some(c) = &self.b_covariance {
+            obj.insert("B_covariance".into(), c.to_vec().into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod refined_tests {
+    use super::*;
+    #[test]
+    fn scan_points_and_covariance_roundtrip() {
+        let mut json = serde_json::json!({"real_space_a":[1.,0.,0.],"real_space_b":[0.,2.,0.],"real_space_c":[0.,0.,3.],"space_group_hall_symbol":" P 1",
+            "A_at_scan_points":[[1.,2.,3.,4.,5.,6.,7.,8.,9.]],"B_covariance":vec![0.1;81]});
+        let original = json.clone();
+        let c = RefinedCrystal::from_json(&json).unwrap();
+        assert_eq!(c.a_at_scan_points[0][1], [4., 5., 6.]);
+        json.as_object_mut().unwrap().remove("A_at_scan_points");
+        c.write_into(&mut json).unwrap();
+        assert_eq!(json, original);
+        json["B_covariance"] = serde_json::json!([1., 2.]);
+        assert!(RefinedCrystal::from_json(&json).is_err());
+    }
+}
