@@ -234,7 +234,7 @@ The comparison uses DIALS' nproc=24 run. Its integration pass split
 77,838 reflections that crossed job boundaries into z pieces. The test
 counts a DIALS row whose box has native xy bounds and lies inside the
 native z range as a block-split piece. Any other row without a native
-box fails the test. The nproc=1 run will remove this allowance.
+box fails the test. Against the nproc=1 run (below) there are none.
 
 Both predicted 3,545,191 reflections. Of DIALS' 3,339,373 integrated
 rows, 93,618 were block-split pieces and none was unmatched. All other
@@ -267,3 +267,41 @@ sweep, 42,445 of 43,226 references created all 648 profiles. DIALS'
 nproc=24 run did not capture profiles, so there is no comparison there.
 Modelling still runs serially as boxes close, adding about 10 s to the
 full-sweep pass.
+
+## Profile fitting
+
+`stream_fixture` fits profiles natively (packet 7b) in a second
+streamed pass (mode B), after the first pass has measured every box and
+modelled the references. Every reflection without `dont_integrate`
+(including |zeta| < 0.05) is fitted in reciprocal space against its
+nearest finalised profile, with DIALS' grid mask and Poisson fitter. Any
+condition on which DIALS throws leaves the reflection unfitted.
+
+On the 50-image 9XYK fixture, 93,510 reflections were fitted. The
+`integrated_prf` flag agreed on every DIALS row, and for every fit the
+intensity residual was at most 1.7e-11 sigma (median 6.2e-14). Variances
+and correlations agreed to 5e-13.
+
+### Full sweep against nproc=1
+
+```sh
+ROTATION_FIXTURE=$PWD/target/rotation/9XYK/1 cargo test --offline --release \
+  -p quicken --bin quicken stream_fixture -- --ignored --nocapture
+```
+
+DIALS at nproc=1 integrated 3,286,824 rows. Every row matched a native
+box with no block-split pieces. All 3,236,019 summation successes and
+the pixel counts, flags and centroids agreed as on the fixture. All
+3,268,925 profile fits agreed: no `integrated_prf` flag differed, the
+largest intensity residual was 3.4e-10 sigma and variances and
+correlations agreed to 1.5e-11.
+
+Against nproc=24, whose modelling pass splits 603 references at job
+boundaries so they fail the partiality cut, the median residual was
+5.6e-4 sigma with 16 of 3,227,859 fits beyond 1 sigma.
+
+On 72 cores the measuring and modelling pass took 68 s and the fitting
+pass 64 s. DIALS took 49 min 37 s wall time at nproc=1 (7.16 GB peak
+RSS) and 205 s at nproc=24. Both native passes decode every image;
+the single-pass schedule (mode A) needs the profile readiness rule of
+packet 1b.

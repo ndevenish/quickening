@@ -336,7 +336,8 @@ struct Started {
 }
 
 /// Measure every spooled ray of a sweep by summation in one frame-ordered
-/// pass and return the peak plane bytes held. Rays are spooled by predicted
+/// pass, apply `work` to each measurement in parallel, emit the results in
+/// a thread-independent order and return the peak plane bytes held. Rays are spooled by predicted
 /// frame, but a box may open long before that frame (near the spindle it
 /// spans the scan), so rays are first bucketed by opening frame. Each box
 /// then rereads its ray from the spool when its first frame arrives.
@@ -348,7 +349,7 @@ struct Started {
         reason = "called once native fitting replaces the DIALS backend"
     )
 )]
-fn stream_sweep(
+fn stream_sweep<R: Send>(
     model: ScanGeometry<'_>,
     spool: &std::fs::File,
     offset: u64,
@@ -356,7 +357,8 @@ fn stream_sweep(
     images: &Images<'_>,
     plane_bytes: usize,
     pool: &rayon::ThreadPool,
-    mut emit: impl FnMut(Started, Measurement) + Send,
+    work: impl Fn(&Started, Measurement) -> R + Sync,
+    mut emit: impl FnMut(Started, R) + Send,
 ) -> Result<usize, String> {
     let [first, end] = model.frames;
     if u32::try_from(count).is_err() {
@@ -456,7 +458,7 @@ fn stream_sweep(
         );
         let (pushed, next) = pool.install(|| {
             rayon::join(
-                || window.push(frame, &image, images.trusted[1], &mut emit),
+                || window.push(frame, &image, images.trusted[1], &work, &mut emit),
                 || ahead.then(|| Ok::<_, String>((open(frame + 1)?, decode(frame + 1)?))),
             )
         });
@@ -1087,7 +1089,9 @@ mod tests {
         // Padding frames can predict one reflection twice into one edge box.
         let mut native = std::collections::HashMap::<_, Vec<Native>>::new();
         let mut seen = vec![false; count as usize];
+        let kabsch = |ray: &Ray| Kabsch::new(model.axis, model.beam, ray.s1, ray.xyz_mm[2]);
         let clock = std::time::Instant::now();
+        // Pass 1 measures every box and models the references (mode B).
         let peak = stream_sweep(
             model,
             &spool,
@@ -1097,29 +1101,31 @@ mod tests {
             usize::MAX,
             &pool,
             |key, m| {
+                let spot = reference.contains(&key.index).then(|| {
+                    quicken_integrate::rotation_reference::reference_profile(
+                        &spec,
+                        &sweep.panel,
+                        &kabsch(&key.ray),
+                        key.geometry.partiality,
+                        &m,
+                    )
+                    .unwrap()
+                    .map(|spot| (sampler.targets(key.ray.xyz_px).unwrap(), spot))
+                });
                 let row = Native {
-                    key,
+                    key: *key,
                     counts: m.counts,
                     sum: m.sum,
                     centroid: m.centroid.px,
                     dont_integrate: m.dont_integrate,
                     mean: quicken_integrate::shoebox::mean_background(&m.pixels),
                 };
-                if reference.contains(&key.index) {
-                    let ray = key.ray;
-                    let cs = Kabsch::new(model.axis, model.beam, ray.s1, ray.xyz_mm[2]);
-                    let spot = quicken_integrate::rotation_reference::reference_profile(
-                        &spec,
-                        &sweep.panel,
-                        &cs,
-                        key.geometry.partiality,
-                        &m,
-                    )
-                    .unwrap();
-                    if let Some(spot) = spot {
-                        profiles.add(&sampler.targets(ray.xyz_px).unwrap(), &spot);
-                        modelled += 1;
-                    }
+                (row, spot.flatten())
+            },
+            |key, (row, spot)| {
+                if let Some((targets, spot)) = spot {
+                    profiles.add(&targets, &spot);
+                    modelled += 1;
                 }
                 assert!(!std::mem::replace(&mut seen[key.index as usize], true));
                 let k = (key.ray.hkl, key.ray.entering, key.geometry.bbox);
@@ -1140,6 +1146,41 @@ mod tests {
         if npz.exists() {
             compare_profiles(&npz, &profiles);
         }
+        // Pass 2 fits every reflection DIALS would integrate.
+        let clock = std::time::Instant::now();
+        let mut fits = vec![None; count as usize];
+        stream_sweep(
+            model,
+            &spool,
+            0,
+            count,
+            &images,
+            usize::MAX,
+            &pool,
+            |key, m| {
+                let skip = m.dont_integrate || key.geometry.zeta.abs() < 0.05;
+                (!skip)
+                    .then(|| {
+                        quicken_integrate::rotation_reference::fit_reflection(
+                            &spec,
+                            &sweep.panel,
+                            &kabsch(&key.ray),
+                            &sampler,
+                            &profiles,
+                            key.ray.xyz_px,
+                            &m,
+                        )
+                    })
+                    .flatten()
+            },
+            |key, fit| fits[key.index as usize] = fit,
+        )
+        .unwrap();
+        eprintln!(
+            "pass 2: {} fitted in {:.1?}",
+            fits.iter().flatten().count(),
+            clock.elapsed()
+        );
         let tables = refl::read(&dir.join("integrated.refl")).unwrap();
         let t = &tables[0];
         macro_rules! col {
@@ -1159,6 +1200,11 @@ mod tests {
         let var = col!("intensity.sum.variance", Double);
         let mean = col!("background.mean", Double);
         let obs = col!("xyzobs.px.value", Vec3Double);
+        let prf = col!("intensity.prf.value", Double);
+        let prf_var = col!("intensity.prf.variance", Double);
+        let correlation = col!("profile.correlation", Double);
+        let (mut prf_flag, mut residuals) = (0, Vec::new());
+        let (mut max_var, mut max_cor) = (0f64, 0f64);
         let counts = [
             col!("num_pixels.valid", Int),
             col!("num_pixels.foreground", Int),
@@ -1203,6 +1249,14 @@ mod tests {
                 })
                 .unwrap();
             let m = candidates.swap_remove(nearest);
+            let fit = fits[m.key.index as usize];
+            let dials_prf = flags[i] & quicken_reflection::table::flags::INTEGRATED_PRF != 0;
+            prf_flag += usize::from(dials_prf != fit.is_some());
+            if let (true, Some(fit)) = (dials_prf, fit) {
+                residuals.push((fit.intensity - prf[i]).abs() / prf_var[i].sqrt());
+                max_var = max_var.max((fit.variance - prf_var[i]).abs() / prf_var[i]);
+                max_cor = max_cor.max((fit.correlation - correlation[i]).abs());
+            }
             let key = m.key;
             max_partiality = max_partiality.max((key.geometry.partiality - partiality[i]).abs());
             let c = m.counts;
@@ -1235,6 +1289,19 @@ mod tests {
                     .map(str::to_owned))
                 .unwrap_or_default()
         );
+        residuals.sort_by(f64::total_cmp);
+        let fitted = residuals.len();
+        let within = residuals.iter().filter(|&&r| r <= 1.).count();
+        eprintln!(
+            "{fitted} profile fits: {prf_flag} prf flags differ, median residual {:.3e}σ, \
+             max {:.3e}σ, {} beyond 1σ, max relative variance error {max_var:.3e}, \
+             max correlation error {max_cor:.3e}",
+            residuals.get(fitted / 2).copied().unwrap_or(0.),
+            residuals.last().copied().unwrap_or(0.),
+            fitted - within
+        );
+        assert!(fitted > 0 && residuals[fitted / 2] <= 0.05 && within * 1000 >= fitted * 995);
+        assert!(prf_flag * 1000 <= hkl.len());
         assert!(bad_sum * 1000 <= sums && bad_mean * 1000 <= sums);
         assert!(unmatched == 0 && bad_flag == 0 && bad_count == 0);
         assert!(max_centroid < 0.01 && max_partiality < 1e-10);
@@ -1301,6 +1368,7 @@ mod tests {
                 frame,
                 &image,
                 panel.trusted_range[1],
+                |_, m| m,
                 |(t, i, b), result| {
                     let number = |name| match t.get(name) {
                         Some(Column::Double(v)) => v[i],

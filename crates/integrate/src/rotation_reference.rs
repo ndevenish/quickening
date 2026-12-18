@@ -79,6 +79,70 @@ impl Spec {
     }
 }
 
+impl Spec {
+    /// `MapFramesReverse`: for each e3 grid point, the fraction of its
+    /// profile falling on each frame of the box, as `[e3][frame]`.
+    fn map_frames_reverse(
+        &self,
+        frames: [i32; 2],
+        phi: f64,
+        zeta: f64,
+    ) -> Result<Vec<f64>, String> {
+        let [j0, j1] = frames;
+        if j1 <= j0 || zeta == 0. || self.sigma_m <= 0. {
+            return Err("invalid frame mapping".into());
+        }
+        let step = 2. * self.sigma_m * self.n_sigma / GRID as f64;
+        let sigr2 = zeta.abs() / (std::f64::consts::SQRT_2 * self.sigma_m);
+        let erf = libm::erf;
+        let mut fraction = Vec::with_capacity((j1 - j0) as usize * GRID);
+        for v3 in -(HALF as i32)..=HALF as i32 {
+            let mut b = ((v3 as f64 - 0.5) * step) / zeta + phi;
+            let mut a = ((v3 as f64 + 0.5) * step) / zeta + phi;
+            if a > b {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let integral = erf((b - phi) * sigr2) - erf((a - phi) * sigr2);
+            if integral == 0. {
+                fraction.extend((j0..j1).map(|_| 0.));
+                continue;
+            }
+            let reciprocal = 1. / integral;
+            for j in j0..j1 {
+                let aj = self.first_angle + (j - self.first_frame) as f64 * self.oscillation;
+                let bj = aj + self.oscillation;
+                let (lo, hi) = (a.max(aj), b.min(bj));
+                fraction.push(if lo >= hi {
+                    0.
+                } else {
+                    (erf((hi - phi) * sigr2) - erf((lo - phi) * sigr2)) * reciprocal
+                });
+            }
+        }
+        Ok(fraction)
+    }
+
+    /// The transform's mask: e3 planes whose profile the box's frames
+    /// cover by more than 0.99.
+    pub fn grid_mask(&self, frames: [i32; 2], phi: f64, zeta: f64) -> Result<Vec<bool>, String> {
+        let depth = (frames[1] - frames[0]) as usize;
+        let reverse = self.map_frames_reverse(frames, phi, zeta)?;
+        let mut mask = vec![false; POINTS];
+        for (kk, plane) in mask
+            .as_chunks_mut::<{ GRID * GRID }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let covered: f64 = reverse[kk * depth..(kk + 1) * depth].iter().sum();
+            if covered > 0.99 {
+                plane.fill(true);
+            }
+        }
+        Ok(mask)
+    }
+}
+
 /// The local frame of one reflection (DIALS `CoordinateSystem`).
 #[derive(Debug, Clone, Copy)]
 pub struct Kabsch {
@@ -204,26 +268,33 @@ fn quad_to_grid(mut quad: [Point; 4], out: &mut Vec<(usize, f64)>) -> Result<(),
     Ok(())
 }
 
-/// One reference spot's pixels, background-subtracted, with its
-/// Valid-and-Foreground mask, in DIALS' (z, y, x) order.
+/// One spot's pixels with its Valid-and-Foreground mask, in DIALS'
+/// (z, y, x) order. Modelling passes background-subtracted data and no
+/// background; fitting passes both separately.
 #[derive(Debug, Clone, Copy)]
 pub struct Pixels<'a> {
     pub bbox: [i32; 6],
     pub data: &'a [f64],
+    pub background: Option<&'a [f64]>,
     pub mask: &'a [bool],
 }
 
-/// DIALS `TransformForward` without background: the spot mapped onto the
-/// profile grid, as `[e3][e2][e1]`.
+/// DIALS `TransformForward`: the spot (and its background, if given)
+/// mapped onto the profile grid, as `[e3][e2][e1]`.
 pub fn transform(
     spec: &Spec,
     panel: &Panel,
     cs: &Kabsch,
     pixels: Pixels<'_>,
-) -> Result<Vec<f64>, String> {
+) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
     let [x0, x1, y0, y1, z0, z1] = pixels.bbox;
     let (width, height, depth) = ((x1 - x0) as usize, (y1 - y0) as usize, (z1 - z0) as usize);
-    if pixels.data.len() != width * height * depth || pixels.mask.len() != pixels.data.len() {
+    if pixels.data.len() != width * height * depth
+        || pixels.mask.len() != pixels.data.len()
+        || pixels
+            .background
+            .is_some_and(|b| b.len() != pixels.data.len())
+    {
         return Err("profile transform shoebox size mismatch".into());
     }
     let zfraction = spec.map_frames([z0, z1], cs.phi, cs.zeta)?;
@@ -251,6 +322,7 @@ pub fn transform(
         .collect();
     let [w, h] = panel.image_size.map(|n| n as i32);
     let mut profile = vec![0.; POINTS];
+    let mut background = pixels.background.map(|_| vec![0.; POINTS]);
     let mut matches = Vec::new();
     let plane = width * height;
     for j in 0..height {
@@ -275,12 +347,18 @@ pub fn transform(
                         for (kk, &f) in zf.iter().enumerate() {
                             profile[kk * GRID * GRID + cell] += value * f;
                         }
+                        if let (Some(out), Some(b)) = (&mut background, pixels.background) {
+                            let value = b[p] * fraction;
+                            for (kk, &f) in zf.iter().enumerate() {
+                                out[kk * GRID * GRID + cell] += value * f;
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    Ok(profile)
+    Ok((profile, background))
 }
 
 /// DIALS `check1`, then the forward transform: the profile of a measured
@@ -315,9 +393,148 @@ pub fn reference_profile(
     let pixels = Pixels {
         bbox: sb.bbox,
         data: &data,
+        background: None,
         mask: &mask,
     };
-    transform(spec, panel, cs, pixels).map(Some)
+    transform(spec, panel, cs, pixels).map(|(profile, _)| Some(profile))
+}
+
+/// A profile-fitted intensity (DIALS `ProfileFitter`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fit {
+    pub intensity: f64,
+    pub variance: f64,
+    pub correlation: f64,
+}
+
+/// DIALS' single-profile `ProfileFitter::fit`, iterating the Poisson
+/// maximum-likelihood estimate. Where DIALS asserts, this fails.
+pub fn fit_profile(
+    d: &[f64],
+    b: &[f64],
+    m: &[bool],
+    p: &[f64],
+    eps: f64,
+    maxiter: usize,
+) -> Result<Fit, String> {
+    let fail = |what: &str| Err(format!("profile fit failed: {what}"));
+    let (mut sumd, mut sumb, mut sump) = (0., 0., 0.);
+    for i in 0..m.len() {
+        if m[i] {
+            if p[i] < 0. {
+                return fail("negative profile");
+            }
+            sumd += d[i];
+            sumb += b[i];
+            sump += p[i];
+        }
+    }
+    if sumb < 0. || sumd < 0. || sump <= 0. || sumb.is_nan() || sumd.is_nan() || sump.is_nan() {
+        return fail("nonpositive sums");
+    }
+    let mut i0 = sumd - sumb;
+    let (mut intensity, mut variance) = (0., 0.);
+    let mut niter = 0;
+    while niter < maxiter {
+        let (mut sum1, mut sum2) = (0., 0.);
+        for i in 0..p.len() {
+            if m[i] && p[i] > 0. {
+                let v = 1e-10 + b[i].abs() + (i0 * p[i]).abs();
+                if v.is_nan() || v <= 0. {
+                    return fail("nonpositive variance");
+                }
+                sum1 += (d[i] - b[i]) * p[i] / v;
+                sum2 += p[i] * p[i] / v;
+            }
+        }
+        if sum2.is_nan() || sum2 <= 0. {
+            return fail("empty profile");
+        }
+        intensity = sum1 / sum2;
+        variance = intensity.abs() + sumb.abs();
+        if (intensity - i0).abs() < eps {
+            break;
+        }
+        i0 = intensity;
+        niter += 1;
+    }
+    if niter >= maxiter {
+        intensity = sumd - sumb;
+        variance = intensity.abs() + sumb.abs();
+    }
+    if variance.is_nan() || variance < 0. || variance < intensity {
+        return fail("variance below intensity");
+    }
+    // DIALS `compute_correlation`.
+    let (mut xb, mut yb, mut count) = (0., 0., 0usize);
+    for i in 0..p.len() {
+        if m[i] {
+            xb += intensity * p[i] + b[i];
+            yb += d[i];
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return fail("no masked points");
+    }
+    xb /= count as f64;
+    yb /= count as f64;
+    let (mut sdxdy, mut sdx2, mut sdy2) = (0., 0., 0.);
+    for i in 0..p.len() {
+        if m[i] {
+            let dx = (intensity * p[i] + b[i]) - xb;
+            let dy = d[i] - yb;
+            sdxdy += dx * dy;
+            sdx2 += dx * dx;
+            sdy2 += dy * dy;
+        }
+    }
+    let correlation = if sdx2 > 0. && sdy2 > 0. {
+        sdxdy / (sdx2.sqrt() * sdy2.sqrt())
+    } else {
+        0.
+    };
+    Ok(Fit {
+        intensity,
+        variance,
+        correlation,
+    })
+}
+
+/// DIALS `fit_reciprocal_space` for one measured reflection: the nearest
+/// finalised profile fitted to the spot and its background in the Kabsch
+/// grid. None where DIALS' fit throws and the reflection stays unfitted.
+/// The caller skips reflections flagged `dont_integrate`.
+pub fn fit_reflection(
+    spec: &Spec,
+    panel: &Panel,
+    cs: &Kabsch,
+    sampler: &Sampler,
+    profiles: &Profiles,
+    xyz_px: V3,
+    m: &crate::rotation_pixels::Measurement,
+) -> Option<Fit> {
+    use crate::shoebox::{FOREGROUND, VALID};
+    let reference = profiles.data[sampler.nearest(xyz_px)?].as_deref()?;
+    let sb = &m.pixels;
+    let data: Vec<f64> = sb.data.iter().map(|&d| f64::from(d)).collect();
+    let background: Vec<f64> = sb.background.iter().map(|&b| f64::from(b)).collect();
+    let mask: Vec<bool> = sb
+        .mask
+        .iter()
+        .map(|&c| c & (VALID | FOREGROUND) == VALID | FOREGROUND)
+        .collect();
+    let pixels = Pixels {
+        bbox: sb.bbox,
+        data: &data,
+        background: Some(&background),
+        mask: &mask,
+    };
+    let (c, b) = transform(spec, panel, cs, pixels).ok()?;
+    let grid_mask = spec
+        .grid_mask([sb.bbox[4], sb.bbox[5]], cs.phi, cs.zeta)
+        .ok()?;
+    fit_profile(&c, &b?, &grid_mask, reference, 1e-3, 100).ok()
 }
 
 /// DIALS `GridSampler`: profiles on a 3 × 3 detector grid × scan steps.
@@ -534,6 +751,22 @@ mod tests {
         assert_eq!(n.len(), 18);
         assert!((s.weight(4, s.coord(4)) - 1.).abs() < 1e-15);
         assert!(s.nearest([300., 0., 0.]).is_none());
+    }
+
+    #[test]
+    fn fits_noiseless_spot() {
+        let p: Vec<f64> = (0..20)
+            .map(|i| f64::from(10 - (i - 10_i32).abs()) / 100.)
+            .collect();
+        let b = vec![2.; 20];
+        let d: Vec<f64> = p.iter().zip(&b).map(|(p, b)| 500. * p + b).collect();
+        let m = vec![true; 20];
+        let fit = fit_profile(&d, &b, &m, &p, 1e-3, 100).unwrap();
+        assert!((fit.intensity - 500.).abs() < 1e-6, "{fit:?}");
+        assert!((fit.variance - (fit.intensity + 40.)).abs() < 1e-9);
+        assert!((fit.correlation - 1.).abs() < 1e-12);
+        let negative = vec![-1.; 20];
+        assert!(fit_profile(&d, &negative, &m, &p, 1e-3, 100).is_err());
     }
 
     #[test]
