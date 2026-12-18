@@ -662,4 +662,136 @@ mod tests {
         );
         assert!(estimate_sweep(model, &mut &bytes[..87], 1, 123, &pool).is_err());
     }
+    #[test]
+    #[ignore = "requires captured rotation samples and detector images"]
+    fn pixel_fixture() {
+        use crate::commands::integrate::Frame;
+        use dx2rs::image::Source;
+        use quicken_integrate::rotation_pixels::OpenBox;
+        let dir = std::path::PathBuf::from(std::env::var_os("ROTATION_FIXTURE").unwrap());
+        let list = dx2rs::serialize::read(&dir.join("integrated.expt")).unwrap();
+        let exp = &list.experiments[0];
+        let sweep = Sweep::read(&list, exp).unwrap();
+        let panel = &list.detector(exp).unwrap().panels[0];
+        let (src, mask) = Source::open(&list, exp.imageset.unwrap()).unwrap();
+        let src = src.boxed();
+        let mask = panel.static_mask(mask).unwrap();
+        let [w, h] = panel.image_size;
+        let width = |k: &str| list.profiles[0][k].as_f64().unwrap().to_radians();
+        let geom = sweep.box_geometry(width("sigma_b"), width("sigma_m"));
+        let mut samples = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if name.starts_with("sample-") && name.ends_with(".refl") {
+                samples.push(refl::read(&path).unwrap().remove(0));
+            }
+        }
+        let mut live = Vec::new();
+        let mut num = 0;
+        let mut pixels = 0;
+        let mut sums = 0;
+        let mut max_centroid = 0f64;
+        for frame in geom.frames[0]..geom.frames[1] {
+            for t in &samples {
+                let Some(Column::Shoebox(boxes)) = t.get("shoebox") else {
+                    panic!()
+                };
+                let Some(Column::Vec3Double(s1)) = t.get("s1") else {
+                    panic!()
+                };
+                for (i, b) in boxes.iter().enumerate() {
+                    if b.bbox[4] == frame {
+                        let plane = geom.mask_plane(s1[i], b.bbox).unwrap();
+                        live.push((t, i, b, OpenBox::new(b.bbox, &plane).unwrap()));
+                    }
+                }
+            }
+            if live.is_empty() {
+                continue;
+            }
+            let buf = src.image(frame as usize).unwrap();
+            let image = Frame::new(
+                &buf,
+                src.value_map(),
+                mask.as_deref(),
+                panel.trusted_range,
+                panel.pixel_correction(),
+                (w, h),
+            );
+            let mut pending = Vec::new();
+            for (t, i, b, mut open) in live {
+                open.push(frame, &image).unwrap();
+                if frame + 1 < b.bbox[5] {
+                    pending.push((t, i, b, open));
+                    continue;
+                }
+                let result = open.finish(panel.trusted_range[1]).unwrap();
+                let number = |name| match t.get(name) {
+                    Some(Column::Double(v)) => v[i],
+                    _ => panic!("{name}"),
+                };
+                let Some(Column::SizeT(flags)) = t.get("flags") else {
+                    panic!()
+                };
+                let Some(Column::Vec3Double(obs)) = t.get("xyzobs.px.value") else {
+                    panic!()
+                };
+                for (k, (a, expected)) in result.pixels.data.iter().zip(&b.data).enumerate() {
+                    assert_eq!(a, expected, "pixel {k} in {:?}", b.bbox);
+                    assert_eq!(result.pixels.mask[k], b.mask[k], "mask {k} in {:?}", b.bbox);
+                    pixels += 1;
+                }
+                let counts = result.counts;
+                for (key, n) in [
+                    ("num_pixels.valid", counts.valid),
+                    ("num_pixels.foreground", counts.foreground),
+                    ("num_pixels.background", counts.background),
+                    ("num_pixels.background_used", counts.background_used),
+                ] {
+                    let Some(Column::Int(values)) = t.get(key) else {
+                        panic!("{key}")
+                    };
+                    assert_eq!(n as i32, values[i], "{key}");
+                }
+                if flags[i] & quicken_reflection::table::flags::INTEGRATED_SUM != 0 {
+                    for (key, actual) in [
+                        (
+                            "background.mean",
+                            quicken_integrate::shoebox::mean_background(&result.pixels),
+                        ),
+                        ("intensity.sum.variance", result.sum.variance),
+                        ("background.sum.value", result.sum.background),
+                        ("background.sum.variance", result.sum.background_variance),
+                    ] {
+                        let expected = number(key);
+                        assert!(
+                            (actual - expected).abs() <= 1e-4 * expected.abs(),
+                            "{key} {actual} != {expected}"
+                        );
+                    }
+                    let Some(Column::Vec3Double(var)) = t.get("xyzobs.px.variance") else {
+                        panic!()
+                    };
+                    for (x, y) in result.centroid.variance.into_iter().zip(var[i]) {
+                        assert!((x - y).abs() < 1e-5, "variance {x} != {y}");
+                    }
+                    assert!(
+                        (result.sum.intensity - number("intensity.sum.value")).abs()
+                            <= 0.01 * number("intensity.sum.variance").sqrt()
+                    );
+                    for (x, y) in result.centroid.px.into_iter().zip(obs[i]) {
+                        max_centroid = max_centroid.max((x - y).abs());
+                    }
+                    sums += 1;
+                }
+                num += 1;
+            }
+            live = pending;
+        }
+        eprintln!(
+            "{num} shoeboxes, {pixels} pixels, {sums} sums, max centroid error {max_centroid}"
+        );
+        assert!(live.is_empty() && sums > 0 && max_centroid < 0.01);
+    }
 }
