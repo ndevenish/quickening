@@ -461,6 +461,38 @@ pub fn refine(
     Ok(())
 }
 
+quicken_accel::multiversion! {
+    /// v = uᵀCu for the derivatives `grad` of one row, with t = Cu accumulated row
+    /// by row into the zeroed `t`: the last `na` (harmonic) derivatives are
+    /// contiguous from `first`, so their accumulators are independent of each other
+    /// and vectorise.
+    fn quadratic(
+        cov: &[f64],
+        n: usize,
+        grad: &[(usize, f64)],
+        na: usize,
+        first: usize,
+        t: &mut [f64],
+    ) -> f64 {
+        let m = grad.len() - na;
+        let (tl, th) = t.split_at_mut(m);
+        for &(k, w) in grad {
+            let row = &cov[k * n..(k + 1) * n];
+            for (t, &(l, _)) in tl.iter_mut().zip(&grad[..m]) {
+                *t += w * row[l];
+            }
+            for (t, &c) in th.iter_mut().zip(&row[first..first + na]) {
+                *t += w * c;
+            }
+        }
+        grad.iter()
+            .zip(t.iter())
+            .map(|(&(_, u), t)| u * t)
+            .sum::<f64>()
+            .max(0.)
+    }
+}
+
 pub fn expand(p: &Parameters, data: &mut Prepared, sweeps: &[Sweep]) -> Vec<f64> {
     let n = p.x.len();
     let mut variances = vec![];
@@ -523,30 +555,16 @@ pub fn expand(p: &Parameters, data: &mut Prepared, sweeps: &[Sweep]) -> Vec<f64>
                     if !cov {
                         return;
                     }
-                    // v = uᵀCu with t = Cu accumulated row by row: the
-                    // harmonic derivatives come last and are contiguous, so
-                    // their accumulators are independent of each other.
                     let first = offset + ns + nd;
-                    let m = grad.len() - na;
-                    debug_assert!(grad[m..].iter().enumerate().all(|(j, g)| g.0 == first + j));
+                    debug_assert!(
+                        grad[grad.len() - na..]
+                            .iter()
+                            .enumerate()
+                            .all(|(j, g)| g.0 == first + j)
+                    );
                     t.clear();
                     t.resize(grad.len(), 0.);
-                    let (tl, th) = t.split_at_mut(m);
-                    for &(k, w) in grad.iter() {
-                        let row = &p.covariance[k * n..(k + 1) * n];
-                        for (t, &(l, _)) in tl.iter_mut().zip(&grad[..m]) {
-                            *t += w * row[l];
-                        }
-                        for (t, &c) in th.iter_mut().zip(&row[first..first + na]) {
-                            *t += w * c;
-                        }
-                    }
-                    *v = grad
-                        .iter()
-                        .zip(t.iter())
-                        .map(|(&(_, u), t)| u * t)
-                        .sum::<f64>()
-                        .max(0.);
+                    *v = quadratic(&p.covariance, n, grad, na, first, t);
                 },
             );
         if cov {

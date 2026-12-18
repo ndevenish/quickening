@@ -15,7 +15,8 @@ use quicken_spotfinder::synthetic;
 const WIDTH: usize = 4148;
 const BAND: usize = 256;
 
-/// The band's little-endian bytes for `elem_size` 2 or 4.
+/// The band's little-endian bytes for `elem_size` 2, 4 or 8 (8: the pixel values as
+/// `f64`, like a reflection table column).
 fn band(elem_size: usize) -> Vec<u8> {
     let gap = if elem_size == 2 {
         u16::MAX.into()
@@ -23,24 +24,24 @@ fn band(elem_size: usize) -> Vec<u8> {
         u32::MAX
     };
     let px = synthetic::eiger_frame(WIDTH, BAND, gap, 200, 1);
-    if elem_size == 2 {
-        px.iter().flat_map(|&v| (v as u16).to_le_bytes()).collect()
-    } else {
-        px.iter().flat_map(|&v| v.to_le_bytes()).collect()
+    match elem_size {
+        2 => px.iter().flat_map(|&v| (v as u16).to_le_bytes()).collect(),
+        4 => px.iter().flat_map(|&v| v.to_le_bytes()).collect(),
+        _ => px
+            .iter()
+            .flat_map(|&v| f64::from(v).to_le_bytes())
+            .collect(),
     }
 }
 
-fn benches(c: &mut Criterion) {
-    for es in [2, 4] {
+/// Each SIMD level of the bit transpose, both directions, on one block.
+fn transpose_benches(c: &mut Criterion) {
+    for es in [2, 4, 8] {
         let name = format!("u{}", 8 * es);
         let data = band(es);
-        let chunk = bslz4::encode(&data, es, 0);
-        let index = bslz4::BlockIndex::build(&chunk, es).unwrap();
-
-        // One block, shuffled, then each unshuffle level.
         let n = bslz4::default_block_size(es);
         let mut shuffled = vec![0u8; n * es];
-        bitshuffle::shuffle(&data[..n * es], &mut shuffled, n, es);
+        bitshuffle::shuffle_scalar(&data[..n * es], &mut shuffled, n, es);
         let (mut out, mut tmp) = (vec![0u8; n * es], vec![0u8; n * es]);
         let mut g = c.benchmark_group(format!("unshuffle/{name}"));
         g.throughput(Throughput::Bytes((n * es) as u64));
@@ -52,13 +53,51 @@ fn benches(c: &mut Criterion) {
             b.iter(|| bitshuffle::neon::unshuffle(black_box(&shuffled), &mut out, n, es))
         });
         #[cfg(target_arch = "x86_64")]
-        if quicken_accel::avx2() {
-            g.bench_function("avx2", |b| {
-                b.iter(|| bitshuffle::avx2::unshuffle(black_box(&shuffled), &mut out, n, es))
-            });
+        {
+            if quicken_accel::avx2() {
+                g.bench_function("avx2", |b| {
+                    b.iter(|| bitshuffle::avx2::unshuffle(black_box(&shuffled), &mut out, n, es))
+                });
+            }
+            if quicken_accel::avx512() {
+                g.bench_function("avx512", |b| {
+                    b.iter(|| bitshuffle::avx512::unshuffle(black_box(&shuffled), &mut out, n, es))
+                });
+            }
         }
         g.finish();
 
+        let block = &data[..n * es];
+        let mut g = c.benchmark_group(format!("shuffle/{name}"));
+        g.throughput(Throughput::Bytes((n * es) as u64));
+        g.bench_function("scalar", |b| {
+            b.iter(|| bitshuffle::shuffle_scalar(black_box(block), &mut out, n, es))
+        });
+        #[cfg(target_arch = "x86_64")]
+        {
+            if quicken_accel::avx2() {
+                g.bench_function("avx2", |b| {
+                    b.iter(|| bitshuffle::avx2::shuffle(black_box(block), &mut out, n, es))
+                });
+            }
+            if quicken_accel::avx512() {
+                g.bench_function("avx512", |b| {
+                    b.iter(|| bitshuffle::avx512::shuffle(black_box(block), &mut out, n, es))
+                });
+            }
+        }
+        g.finish();
+    }
+}
+
+fn benches(c: &mut Criterion) {
+    for es in [2, 4] {
+        let name = format!("u{}", 8 * es);
+        let data = band(es);
+        let chunk = bslz4::encode(&data, es, 0);
+        let index = bslz4::BlockIndex::build(&chunk, es).unwrap();
+
+        let n = bslz4::default_block_size(es);
         c.bench_function(&format!("bslz4/{name}/block_index"), |b| {
             b.iter(|| bslz4::BlockIndex::build(black_box(&chunk), es))
         });
@@ -135,5 +174,5 @@ fn cbf_benches(c: &mut Criterion) {
     }
 }
 
-criterion_group!(codecs, benches, cbf_benches);
+criterion_group!(codecs, transpose_benches, benches, cbf_benches);
 criterion_main!(codecs);
