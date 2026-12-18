@@ -114,6 +114,33 @@ impl<'a> Sweep<'a> {
         }
     }
 
+    /// Geometry for matching references and estimating the profile widths.
+    fn reference_geometry(
+        &self,
+    ) -> Result<quicken_integrate::rotation_profile::Geometry<'_>, String> {
+        use quicken_index::linalg::inverse;
+        let g = self.gonio;
+        Ok(quicken_integrate::rotation_profile::Geometry {
+            panel: &self.panel,
+            beam: self.beam.s0(),
+            axis: normalize(g.rotation_axis),
+            setting_inverse: inverse(&matrix(g.setting_rotation))
+                .ok_or("invalid setting rotation")?,
+            fixed_crystal_inverse: mat_mul(
+                &self.crystal.basis.a_inv(),
+                &inverse(&matrix(g.fixed_rotation)).ok_or("invalid fixed rotation")?,
+            ),
+            angle_at_zero: self.start - (self.scan.image_range[0] - 1) as f64 * self.width,
+            width: self.width,
+            degrees: self.degrees(),
+        })
+    }
+
+    /// The scan's oscillation range.
+    fn degrees(&self) -> f64 {
+        self.width.to_degrees() * self.scan.num_images() as f64
+    }
+
     fn frames(&self) -> std::ops::Range<i32> {
         let first = self.scan.image_range[0] as i32 - 1;
         let pad = 1f64.to_radians() / self.width;
@@ -180,12 +207,19 @@ fn write_ray(writer: &mut impl Write, row: &Prediction) -> std::io::Result<()> {
 
 /// The fields of a spooled ray needed after prediction.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read once native output joins rays to measurements"
+    )
+)]
 struct Ray {
     hkl: [i32; 3],
     entering: bool,
     s1: V3,
-    /// Predicted frame coordinate, `xyzcal.px` z.
-    z: f64,
+    xyz_mm: V3,
+    xyz_px: V3,
 }
 
 impl Ray {
@@ -196,7 +230,8 @@ impl Ray {
             hkl: [int(0), int(4), int(8)],
             entering: int(12) != 0,
             s1: [num(16), num(24), num(32)],
-            z: num(80),
+            xyz_mm: [num(40), num(48), num(56)],
+            xyz_px: [num(64), num(72), num(80)],
         }
     }
 }
@@ -238,7 +273,7 @@ fn estimate_sweep(
             data.par_chunks_exact(RAY_BYTES)
                 .map(|ray| {
                     let ray = Ray::parse(ray);
-                    model.bounds(ray.s1, ray.z).map(|b| b.bbox)
+                    model.bounds(ray.s1, ray.xyz_px[2]).map(|b| b.bbox)
                 })
                 .collect::<Vec<_>>()
         });
@@ -296,8 +331,7 @@ struct Images<'a> {
 )]
 struct Started {
     index: u32,
-    hkl: [i32; 3],
-    entering: bool,
+    ray: Ray,
     geometry: BoxGeometry,
 }
 
@@ -340,7 +374,7 @@ fn stream_sweep(
             data.par_chunks_exact(RAY_BYTES)
                 .map(|ray| {
                     let ray = Ray::parse(ray);
-                    model.bounds(ray.s1, ray.z).map(|b| b.bbox[4])
+                    model.bounds(ray.s1, ray.xyz_px[2]).map(|b| b.bbox[4])
                 })
                 .collect::<Result<Vec<_>, _>>()
         })?;
@@ -375,12 +409,11 @@ fn stream_sweep(
                     offset + u64::from(index) * RAY_BYTES as u64,
                 )?;
                 let ray = Ray::parse(&raw);
-                let geometry = model.bounds(ray.s1, ray.z)?;
+                let geometry = model.bounds(ray.s1, ray.xyz_px[2])?;
                 let plane = model.mask_plane(ray.s1, geometry.bbox)?;
                 let key = Started {
                     index,
-                    hkl: ray.hkl,
-                    entering: ray.entering,
+                    ray,
                     geometry,
                 };
                 Ok::<_, String>((key, plane))
@@ -470,8 +503,7 @@ fn spool(
             counts.push(-1);
             continue;
         }
-        use quicken_index::linalg::inverse;
-        use quicken_integrate::rotation_profile::{Geometry, References};
+        use quicken_integrate::rotation_profile::References;
         let start = writer.stream_position().map_err(|e| e.to_string())?;
         let mut reference = References::new(table, id as i32)?;
         let mut count = 0u64;
@@ -492,21 +524,7 @@ fn spool(
                 }
             }
         }
-        let g = sweep.gonio;
-        let model = reference.estimate(&Geometry {
-            panel: &sweep.panel,
-            beam: sweep.beam.s0(),
-            axis: normalize(g.rotation_axis),
-            setting_inverse: inverse(&matrix(g.setting_rotation))
-                .ok_or("invalid setting rotation")?,
-            fixed_crystal_inverse: mat_mul(
-                &sweep.crystal.basis.a_inv(),
-                &inverse(&matrix(g.fixed_rotation)).ok_or("invalid fixed rotation")?,
-            ),
-            angle_at_zero: sweep.start - (sweep.scan.image_range[0] - 1) as f64 * sweep.width,
-            width: sweep.width,
-            degrees: sweep.width.to_degrees() * sweep.scan.num_images() as f64,
-        })?;
+        let model = reference.estimate(&sweep.reference_geometry()?)?;
         tracing::info!(
             "Sweep {id}: {count} predictions, sigma_b {:.9}°, sigma_m {:.9}°",
             model.sigma_b.to_degrees(),
@@ -867,6 +885,113 @@ mod tests {
         );
         assert!(estimate_sweep(model, &mut &bytes[..87], 1, 123, &pool).is_err());
     }
+    /// The arrays of an uncompressed `np.savez` file, as (descr, shape,
+    /// little-endian bytes). numpy writes zip64 local headers.
+    fn read_npz(path: &Path) -> std::collections::HashMap<String, (String, Vec<usize>, Vec<u8>)> {
+        let bytes = std::fs::read(path).unwrap();
+        let u16_at = |o: usize| u16::from_le_bytes(bytes[o..o + 2].try_into().unwrap()) as usize;
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
+        let mut arrays = std::collections::HashMap::new();
+        let mut at = 0;
+        while u32_at(at) == 0x0403_4b50 {
+            assert_eq!(u16_at(at + 6) & 8, 0, "data descriptors are not supported");
+            assert_eq!(u16_at(at + 8), 0, "only stored entries are supported");
+            let mut size = u32_at(at + 18);
+            let (name_len, extra_len) = (u16_at(at + 26), u16_at(at + 28));
+            let name = std::str::from_utf8(&bytes[at + 30..at + 30 + name_len]).unwrap();
+            let extra = at + 30 + name_len;
+            if size == u32::MAX as usize {
+                let mut e = extra;
+                while e < extra + extra_len {
+                    if u16_at(e) == 1 {
+                        // Original then compressed size; equal when stored.
+                        size =
+                            u64::from_le_bytes(bytes[e + 4..e + 12].try_into().unwrap()) as usize;
+                    }
+                    e += 4 + u16_at(e + 2);
+                }
+            }
+            let data = &bytes[extra + extra_len..extra + extra_len + size];
+            assert_eq!(&data[..6], b"\x93NUMPY");
+            let (header_len, start) = if data[6] == 1 {
+                (u16::from_le_bytes([data[8], data[9]]) as usize, 10)
+            } else {
+                (
+                    u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize,
+                    12,
+                )
+            };
+            let header = std::str::from_utf8(&data[start..start + header_len]).unwrap();
+            let field = |key: &str| {
+                let rest = &header[header.find(key).unwrap() + key.len()..];
+                rest.trim_start_matches([':', ' ']).to_owned()
+            };
+            let descr = field("'descr'");
+            let descr = descr.split('\'').nth(1).unwrap().to_owned();
+            assert!(field("'fortran_order'").starts_with("False"));
+            let shape = field("'shape'");
+            let shape: Vec<usize> = shape[1..shape.find(')').unwrap()]
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().parse().unwrap())
+                .collect();
+            let name = name.trim_end_matches(".npy").to_owned();
+            arrays.insert(name, (descr, shape, data[start + header_len..].to_vec()));
+            at = extra + extra_len + size;
+        }
+        arrays
+    }
+
+    /// The packet 7a bar: the same profiles created as DIALS, each
+    /// correlating above 0.999 with DIALS' profile.
+    fn compare_profiles(npz: &Path, profiles: &quicken_integrate::rotation_reference::Profiles) {
+        let arrays = read_npz(npz);
+        let (mut worst, mut max_diff) = (1f64, 0f64);
+        for (i, native) in profiles.data.iter().enumerate() {
+            let (descr, _, bytes) = &arrays[&format!("count_{i}")];
+            assert_eq!(descr, "<i8");
+            let count = i64::from_le_bytes(bytes[..8].try_into().unwrap());
+            let dials = arrays
+                .get(&format!("profile_{i}"))
+                .map(|(descr, shape, bytes)| {
+                    assert_eq!(
+                        (descr.as_str(), shape.as_slice()),
+                        ("<f8", &[11, 11, 11][..])
+                    );
+                    bytes
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|&b| f64::from_le_bytes(b))
+                        .collect::<Vec<_>>()
+                });
+            let correlation = match (native, &dials) {
+                (Some(a), Some(b)) => {
+                    for (x, y) in a.iter().zip(b) {
+                        max_diff = max_diff.max((x - y).abs());
+                    }
+                    let n = a.len() as f64;
+                    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+                    let cov: f64 = a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum();
+                    let va: f64 = a.iter().map(|x| (x - ma).powi(2)).sum();
+                    let vb: f64 = b.iter().map(|y| (y - mb).powi(2)).sum();
+                    cov / (va * vb).sqrt()
+                }
+                (None, None) => f64::NAN,
+                _ => panic!("profile {i} created on one side only"),
+            };
+            eprintln!(
+                "profile {i}: {} native vs {count} DIALS spots, correlation {correlation:.9}",
+                profiles.count[i]
+            );
+            if correlation.is_finite() {
+                worst = worst.min(correlation);
+            }
+        }
+        eprintln!("worst correlation {worst}, max point difference {max_diff:e}");
+        assert!(worst > 0.999, "worst profile correlation {worst}");
+    }
+
     /// Stream the whole fixture natively and compare every row DIALS
     /// integrated. DIALS' widths isolate this from profile estimation.
     #[test]
@@ -892,17 +1017,54 @@ mod tests {
             .open(&path)
             .unwrap();
         std::fs::remove_file(path).unwrap();
+        // Native reference matching, as in spool(). The full-sweep runs
+        // keep refined.refl one level up.
+        let input = [dir.join("refined.refl"), dir.join("../refined.refl")]
+            .into_iter()
+            .find(|p| p.exists())
+            .unwrap();
+        let input = refl::read_columns(&input, |name| {
+            matches!(
+                name,
+                "miller_index" | "flags" | "id" | "panel" | "entering" | "xyzcal.px" | "shoebox"
+            )
+        })
+        .unwrap();
+        let mut references =
+            quicken_integrate::rotation_profile::References::new(&input[0], 0).unwrap();
         let mut count = 0u64;
         {
             let mut writer = BufWriter::new(&mut spool);
             for frame in sweep.frames() {
                 for row in sweep.image(frame).predict().unwrap() {
+                    references.observe(count, row);
                     write_ray(&mut writer, &row).unwrap();
                     count += 1;
                 }
             }
             writer.flush().unwrap();
         }
+        let estimated = references
+            .estimate(&sweep.reference_geometry().unwrap())
+            .unwrap();
+        let reference: std::collections::HashSet<u32> = estimated
+            .flags
+            .iter()
+            .filter(|(_, f)| f & (1 << 6) != 0)
+            .map(|&(i, _)| i as u32)
+            .collect();
+        use quicken_integrate::rotation_reference::{Kabsch, Profiles, Sampler, Spec};
+        let spec = Spec {
+            sigma_b: model.sigma_b,
+            sigma_m: model.sigma_m,
+            n_sigma: 4.5,
+            first_frame: model.frames[0],
+            first_angle: sweep.start,
+            oscillation: sweep.width,
+        };
+        let sampler = Sampler::new(panel.image_size, model.frames, sweep.degrees()).unwrap();
+        let mut profiles = Profiles::new(sampler.len());
+        let mut modelled = 0;
         let [w, h] = panel.image_size;
         let images = Images {
             source: src.as_ref(),
@@ -943,14 +1105,41 @@ mod tests {
                     dont_integrate: m.dont_integrate,
                     mean: quicken_integrate::shoebox::mean_background(&m.pixels),
                 };
+                if reference.contains(&key.index) {
+                    let ray = key.ray;
+                    let cs = Kabsch::new(model.axis, model.beam, ray.s1, ray.xyz_mm[2]);
+                    let spot = quicken_integrate::rotation_reference::reference_profile(
+                        &spec,
+                        &sweep.panel,
+                        &cs,
+                        key.geometry.partiality,
+                        &m,
+                    )
+                    .unwrap();
+                    if let Some(spot) = spot {
+                        profiles.add(&sampler.targets(ray.xyz_px).unwrap(), &spot);
+                        modelled += 1;
+                    }
+                }
                 assert!(!std::mem::replace(&mut seen[key.index as usize], true));
-                let k = (key.hkl, key.entering, key.geometry.bbox);
+                let k = (key.ray.hkl, key.ray.entering, key.geometry.bbox);
                 native.entry(k).or_default().push(row);
             },
         )
         .unwrap();
         let elapsed = clock.elapsed();
         assert!(seen.into_iter().all(|x| x), "every ray is measured once");
+        profiles.finalize().unwrap();
+        let created = profiles.data.iter().flatten().count();
+        eprintln!(
+            "{} references, {modelled} modelled, {created} of {} profiles created",
+            reference.len(),
+            profiles.data.len()
+        );
+        let npz = dir.join("profiles.npz");
+        if npz.exists() {
+            compare_profiles(&npz, &profiles);
+        }
         let tables = refl::read(&dir.join("integrated.refl")).unwrap();
         let t = &tables[0];
         macro_rules! col {

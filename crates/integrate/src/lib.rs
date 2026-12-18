@@ -12,5 +12,6 @@ pub mod rotation;
 pub mod rotation_box;
 pub mod rotation_pixels;
 pub mod rotation_profile;
+pub mod rotation_reference;
 pub mod shoebox;
 pub mod stats;
