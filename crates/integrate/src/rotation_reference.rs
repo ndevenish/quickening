@@ -279,6 +279,34 @@ pub struct Pixels<'a> {
     pub mask: &'a [bool],
 }
 
+// Keep each cell's e3 axis contiguous during scatter. Independent lanes
+// vectorize without changing the order of contributions to any grid point.
+struct ForwardGrid(Vec<[f64; GRID]>);
+
+impl ForwardGrid {
+    fn new() -> Self {
+        Self(vec![[0.; GRID]; GRID * GRID])
+    }
+
+    #[inline]
+    fn add(&mut self, cell: usize, value: f64, weights: &[f64; GRID]) {
+        let column = &mut self.0[cell];
+        for k in 0..GRID {
+            column[k] += value * weights[k];
+        }
+    }
+
+    fn into_planes(self) -> Vec<f64> {
+        let mut planes = vec![0.; POINTS];
+        for (cell, column) in self.0.into_iter().enumerate() {
+            for (k, value) in column.into_iter().enumerate() {
+                planes[k * GRID * GRID + cell] = value;
+            }
+        }
+        planes
+    }
+}
+
 /// DIALS `TransformForward`: the spot (and its background, if given)
 /// mapped onto the profile grid, as `[e3][e2][e1]`.
 pub fn transform(
@@ -321,8 +349,10 @@ pub fn transform(
         })
         .collect();
     let [w, h] = panel.image_size.map(|n| n as i32);
-    let mut profile = vec![0.; POINTS];
-    let mut background = pixels.background.map(|_| vec![0.; POINTS]);
+    let mut profile = ForwardGrid::new();
+    let mut background = pixels.background.map(|_| ForwardGrid::new());
+    let (weights, remainder) = zfraction.as_chunks::<GRID>();
+    debug_assert!(remainder.is_empty() && weights.len() == depth);
     let mut matches = Vec::new();
     let plane = width * height;
     for j in 0..height {
@@ -339,26 +369,22 @@ pub fn transform(
                 &mut matches,
             )?;
             for &(cell, fraction) in &matches {
-                for k in 0..depth {
+                for (k, zf) in weights.iter().enumerate() {
                     let p = k * plane + j * width + i;
                     if pixels.mask[p] {
-                        let value = pixels.data[p] * fraction;
-                        let zf = &zfraction[k * GRID..(k + 1) * GRID];
-                        for (kk, &f) in zf.iter().enumerate() {
-                            profile[kk * GRID * GRID + cell] += value * f;
-                        }
+                        profile.add(cell, pixels.data[p] * fraction, zf);
                         if let (Some(out), Some(b)) = (&mut background, pixels.background) {
-                            let value = b[p] * fraction;
-                            for (kk, &f) in zf.iter().enumerate() {
-                                out[kk * GRID * GRID + cell] += value * f;
-                            }
+                            out.add(cell, b[p] * fraction, zf);
                         }
                     }
                 }
             }
         }
     }
-    Ok((profile, background))
+    Ok((
+        profile.into_planes(),
+        background.map(ForwardGrid::into_planes),
+    ))
 }
 
 /// DIALS `check1`, then the forward transform: the profile of a measured
@@ -742,6 +768,25 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forward_scatter_matches_plane_order() {
+        let mut grid = ForwardGrid::new();
+        let mut scalar = vec![0.0_f64; POINTS];
+        for frame in 0..7 {
+            let weights = std::array::from_fn(|k| ((frame + 3 * k) % GRID) as f64 / 17.);
+            for cell in 0..GRID * GRID {
+                let value = (cell as f64 - 75.) / (frame + 1) as f64;
+                grid.add(cell, value, &weights);
+                for (k, &weight) in weights.iter().enumerate() {
+                    scalar[k * GRID * GRID + cell] += value * weight;
+                }
+            }
+        }
+        for (actual, expected) in grid.into_planes().into_iter().zip(scalar) {
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
 
     #[test]
     fn unit_square_overlaps() {
