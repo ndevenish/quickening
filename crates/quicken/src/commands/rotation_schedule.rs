@@ -12,7 +12,7 @@ use quicken_integrate::rotation_box::{BoxGeometry, ScanGeometry};
 use quicken_integrate::rotation_ledger::{Hold, Ledger};
 use quicken_integrate::rotation_pixels::{Counts, Measurement};
 use quicken_integrate::rotation_reference::{
-    Fit, Kabsch, POINTS, Profiles, Sampler, Spec, fit_reflection, reference_profile,
+    Fit, FitGrid, Kabsch, POINTS, Profiles, Sampler, Spec, fit_reflection, reference_profile,
 };
 use quicken_integrate::shoebox::{Centroid, Summed, mean_background};
 use quicken_reflection::table::Shoebox;
@@ -39,7 +39,13 @@ pub(super) mod flag {
 pub(super) const MIN_ZETA: f64 = 0.05;
 
 /// Bytes a waiting reflection holds besides its shoebox pixels.
-pub(super) const WAIT_OVERHEAD: usize = size_of::<Pending>();
+const WAIT_OVERHEAD: usize = size_of::<Pending>();
+
+/// The first pass retains the smaller of the packed shoebox (two f32
+/// arrays and a byte mask) and the two transformed f64 grids.
+pub(super) fn wait_bytes(voxels: usize) -> usize {
+    WAIT_OVERHEAD + voxels.saturating_mul(9).min(FitGrid::BYTES)
+}
 
 /// Which boxes the first pass measures besides the references.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +59,24 @@ pub(super) enum Policy {
 }
 
 impl Policy {
-    /// `QUICKEN_ROTATION_SCHEDULE` (`auto`, `single` or `two`). Two passes
-    /// are the default: on 9XYK a single pass is only 5% faster for four
-    /// times the memory, and the mixed schedule is slower than either.
-    pub(super) fn from_env() -> Result<Self, String> {
+    /// Select a full pass whenever it fits. Only explicit auto opts in
+    /// to a mixed run, which can cost more than two passes.
+    pub(super) fn select(requested: Option<Self>, budget: u64, single: u64) -> Self {
+        match requested {
+            Some(Self::Single) => Self::Single,
+            Some(Self::Two) => Self::Two,
+            _ if budget >= single => Self::Single,
+            Some(Self::Auto) => Self::Auto,
+            None => Self::Two,
+        }
+    }
+
+    pub(super) fn from_env() -> Result<Option<Self>, String> {
         match std::env::var("QUICKEN_ROTATION_SCHEDULE").as_deref() {
-            Err(_) | Ok("two") => Ok(Self::Two),
-            Ok("auto") => Ok(Self::Auto),
-            Ok("single") => Ok(Self::Single),
+            Err(_) => Ok(None),
+            Ok("two") => Ok(Some(Self::Two)),
+            Ok("auto") => Ok(Some(Self::Auto)),
+            Ok("single") => Ok(Some(Self::Single)),
             Ok(other) => Err(format!(
                 "QUICKEN_ROTATION_SCHEDULE={other:?}: expected auto, single or two"
             )),
@@ -81,6 +97,11 @@ pub(super) struct Row {
     pub fit: Option<Fit>,
 }
 
+enum FitInput {
+    Pixels(Shoebox),
+    Grid(FitGrid),
+}
+
 /// A measured reflection whose profile fit may still be to come.
 struct Pending {
     index: u32,
@@ -94,8 +115,8 @@ struct Pending {
     overloaded: bool,
     background_ok: bool,
     summed: bool,
-    /// The measured pixels, kept only if the reflection is to be fitted.
-    pixels: Option<Shoebox>,
+    /// Pixels or transformed grids, kept only for a pending fit.
+    input: Option<FitInput>,
 }
 
 impl Pending {
@@ -113,16 +134,29 @@ impl Pending {
             overloaded: m.overloaded,
             background_ok: m.background_ok,
             summed: m.sum.success && !dont_integrate,
-            pixels: (!dont_integrate).then_some(m.pixels),
+            input: (!dont_integrate).then_some(FitInput::Pixels(m.pixels)),
         }
     }
 
     /// Bytes held while waiting for a profile.
     fn bytes(&self) -> usize {
         WAIT_OVERHEAD
-            + self.pixels.as_ref().map_or(0, |sb| {
-                sb.data.len() * 4 + sb.background.len() * 4 + sb.mask.len()
-            })
+            + match &self.input {
+                Some(FitInput::Pixels(sb)) => sb.data.len() * 9,
+                Some(FitInput::Grid(_)) => FitGrid::BYTES,
+                None => 0,
+            }
+    }
+
+    /// Only transform early if the grids fit within the pixel reservation.
+    fn prepare(mut self, cx: &Context<'_>) -> Self {
+        if let Some(FitInput::Pixels(sb)) = &self.input
+            && sb.data.len() >= FitGrid::BYTES.div_ceil(9)
+        {
+            self.input = FitGrid::transform(&cx.spec, cx.model.panel, &cx.kabsch(&self.ray), sb)
+                .map(FitInput::Grid);
+        }
+        self
     }
 
     /// DIALS' flags for the finished reflection. None for reflections DIALS
@@ -183,7 +217,13 @@ impl Context<'_> {
     }
 
     fn fit(&self, p: &Pending, profiles: &Profiles) -> Option<Fit> {
-        let sb = p.pixels.as_ref()?;
+        let sb = match p.input.as_ref()? {
+            FitInput::Pixels(sb) => sb,
+            FitInput::Grid(grid) => {
+                let reference = profiles.data[self.sampler.nearest(p.ray.xyz_px)?].as_deref()?;
+                return grid.fit(&self.spec, &self.kabsch(&p.ray), reference);
+            }
+        };
         fit_reflection(
             &self.spec,
             self.model.panel,
@@ -226,7 +266,6 @@ struct First<'a> {
     cx: &'a Context<'a>,
     ledger: &'a Ledger,
     pool: &'a rayon::ThreadPool,
-    policy: Policy,
     reference: &'a [bool],
     profiles: Profiles,
     /// Reference boxes still to close, per profile.
@@ -242,8 +281,6 @@ struct First<'a> {
     deferred: usize,
     evicted: usize,
     modelled: usize,
-    /// Room kept free when admitting optional boxes.
-    reserve: usize,
 }
 
 impl First<'_> {
@@ -292,7 +329,7 @@ impl First<'_> {
 
     fn place(&mut self, w: Pending) {
         let target = w
-            .pixels
+            .input
             .as_ref()
             .and_then(|_| self.cx.sampler.nearest(w.ray.xyz_px));
         let Some(t) = target else {
@@ -365,29 +402,6 @@ impl Sink<Measured> for First<'_> {
         Ok(())
     }
 
-    fn admit(&mut self, key: &Started, plane_bytes: usize) -> bool {
-        let admit = self.reference[key.index as usize]
-            || match self.policy {
-                // Two passes never offer other boxes: see `integrate`.
-                Policy::Single | Policy::Two => true,
-                Policy::Auto => {
-                    // Planes now, and (if it will be fitted) a shoebox of
-                    // 9 bytes per voxel to wait for its profile later.
-                    let wait = if key.geometry.zeta.abs() < MIN_ZETA {
-                        0
-                    } else {
-                        plane_bytes / 5 * 9 + WAIT_OVERHEAD
-                    };
-                    self.ledger.available() >= plane_bytes + wait + self.reserve
-                }
-            };
-        if !admit {
-            self.later.push(key.index);
-            self.deferred += 1;
-        }
-        admit
-    }
-
     fn reclaim(&mut self, bytes: usize) {
         // Reflections whose profile is final cannot be evicted, but
         // fitting them now frees their bytes.
@@ -428,6 +442,7 @@ pub(super) fn integrate(
     limit: usize,
     pool: &rayon::ThreadPool,
     policy: Policy,
+    planned: &[bool],
 ) -> Result<Outcome, String> {
     let clock = Instant::now();
     let n = cx.sampler.len();
@@ -459,22 +474,25 @@ pub(super) fn integrate(
     }
     let inherited = |i: u32| flags.get(&i).copied().unwrap_or(0);
 
+    let planned_indices: Vec<u32> = planned
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &skip)| skip.then_some(i as u32))
+        .collect();
     let mut first = First {
         cx,
         ledger: &ledger,
         pool,
-        policy,
         reference: &reference,
         profiles: Profiles::new(n),
         is_final: vec![false; n],
         queues: (0..n).map(|_| Vec::new()).collect(),
         ready: Vec::new(),
         rows: Vec::new(),
-        later: Vec::new(),
-        deferred: 0,
+        deferred: planned_indices.len(),
+        later: planned_indices,
         evicted: 0,
         modelled: 0,
-        reserve: limit / 16,
         remaining,
         due,
     };
@@ -491,15 +509,18 @@ pub(super) fn integrate(
         images,
         &ledger,
         pool,
-        // Forced two passes open only references, sorted out up front.
-        |i| policy != Policy::Two || reference[i as usize],
+        |i| match policy {
+            Policy::Two => reference[i as usize],
+            Policy::Auto => !planned[i as usize],
+            Policy::Single => true,
+        },
         |key, m| Measured {
             spot: if reference[key.index as usize] {
                 cx.spot(key, &m)
             } else {
                 Ok(None)
             },
-            pending: Pending::new(key, m, inherited(key.index)),
+            pending: Pending::new(key, m, inherited(key.index)).prepare(cx),
         },
         &mut first,
     )?;

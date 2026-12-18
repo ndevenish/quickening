@@ -392,3 +392,134 @@ every box, as two-pass's integration pass does, but takes 78 s against
 The mixed run decodes every frame twice, because deferred boxes are
 spread over the whole sweep, and pays the single pass's extra cost on
 the boxes it measures first, so it is slower than either end.
+
+### Profiling the single pass on 9XYK
+
+On the same 72 workers at 64 GiB, before changing the code, `perf record`
+and `/usr/bin/time -v` gave 19.4 + 63.1 s for `two` and 78.7 s for
+`single`. Neither had major faults. Minor faults rose from 533,231 to
+868,729, but system CPU time was similar (110 and 109 s). A cycles sample
+during single pass attributed 2.26% to glibc `_int_malloc`, compared with
+0.77% over the full two-pass run. These are shares across all workers.
+Preloading jemalloc on the unchanged single-pass executable brought the
+pass to 69.9 s despite 2,277,585 minor faults.
+
+Temporary wall timers in `stream_sweep` gave the following breakdown
+in separate runs. The push and frame completion columns overlap the next
+frame's open and decode. Emission is included in push.
+
+| Pass | Total | Serial admission and box creation | Window push | Of which emit | Frame completion (ready fits) |
+|---|---:|---:|---:|---:|---:|
+| Reference | 20.7 s | 0.52 s | 12.78 s | 3.72 s | 0.42 s |
+| Integration | 63.2 s | 18.68 s | 41.90 s | 0.49 s | <0.01 s |
+| Single | 79.9 s | 26.86 s | 41.31 s | 3.24 s | 9.61 s |
+
+Serial opening alone accounted for 8.18 s of the 16.7 s difference.
+The integration pass fits within push. Single pass queues reflections
+and fits separately, with 623 frame completions taking at least 1 ms
+and the longest taking 327 ms. The 9.61 s includes fitting work shared
+by both schedules, so it cannot all be counted as overhead.
+
+Keeping admission and charging serial and allocating volumes on the
+first parallel push gave 56.1 s for single and 16.1 + 42.3 s for two.
+Peak RSS reached 33.0 and 10.35 GB respectively. Compacting rows with
+`Vec::truncate` had retained the padded capacity throughout the wait,
+although the ledger charged only the packed length.
+
+Packed rows reduced the single pass to 54.4 s at 28.2 GB RSS and two
+passes to 15.7 + 41.4 s at 8.19 GB. Transforming during measurement
+whenever the two grids fit in the pixel budget then gave 48.7 s at
+12.58 GB versus 19.7 + 40.7 s at 8.21 GB. Peak waiting storage fell
+from 20.42 to 4.66 GB. This changes both allocator traffic and cache
+locality, so the timing does not isolate a cache penalty.
+
+With preflight and admission using the smaller representation, the
+two-pass minimum is 8.54 GB and the single-pass bound is 13.45 GB.
+Final full-sweep runs used the release build, 72 workers, the same
+`refined.expt` and `refined.refl`, and no profiler or allocator override.
+These are individual runs. In particular, reference pass times varied.
+
+| Policy, limit | Passes | Deferred, evicted | Wall | Peak RSS | Ledger peak |
+|---|---|---|---|---|---|
+| `two`, 64 GiB | 21.1 + 40.6 s | 3,501,965, 0 | 67.39 s | 8.29 GB | 3.37 GB |
+| `single`, 64 GiB | 48.2 s | 0, 0 | 53.87 s | 12.63 GB | 7.96 GB |
+| `auto`, 10 GiB | 41.9 + 28.7 s | 501,177, 0 | 76.55 s | 11.05 GB | 5.24 GB |
+
+Single pass saved 20% wall time against the updated two-pass path.
+Its pass still took 7.6 s longer than integration alone. At 10 GiB
+the mixed run stayed within the 5.59 GB ledger but RSS reached 10.29 GiB,
+above the requested limit. The ledger tracks charged storage and does
+not cap process RSS. Allow headroom for allocator and other overhead.
+
+Against the original `two` run, every variant above, including each
+intermediate optimisation, matched all 32 HDF5 datasets (names, shapes,
+dtypes and decoded bytes, comparing variable-length values by content).
+The final outputs had 3,286,824 rows. Experiment JSON matched after
+excluding the integration history line containing the build and time.
+
+### Scheduling and SIMD on 9XYK
+
+A second `perf record -F 99` comparison on the packed, early-transform
+build gave 48.2 s for single and 18.4 + 40.6 s for two. Shares of sampled
+cycles over the full command were similar for the numerical kernels.
+
+| Function | Single | Two |
+|---|---:|---:|
+| GLM background | 27.22% | 26.32% |
+| Forward transform | 22.48% | 21.43% |
+| Panel pixel conversion | 7.89% | 8.19% |
+| FitGrid::fit | 2.27% | 2.35% |
+| glibc _int_malloc | 2.83% | 0.92% |
+
+Both schedules use the same packed pixels, forward transform and fit
+arithmetic. Try SIMD on independent pixel operations and transform cells
+first. For the Poisson iteration, vectorise residuals while retaining the
+scalar accumulation order for parity. The geometric clipping part of
+the transform is irregular. Single pass offers batches sharing a
+reference profile, while two-pass integration can fit immediately with
+the grid still hot. Fit time is a small fraction of sampled cycles.
+These are scalar profiles, not measurements of SIMD speedups.
+
+Temporary timers measured 2.21 s opening, 43.17 s pushing (including
+2.88 s emitting) and 1.37 s fitting ready batches in single pass.
+Integration alone took 1.73 s opening and 36.85 s pushing (0.39 s
+emitting, fits included). Preloading jemalloc gave 39.1 s versus
+20.9 + 31.5 s. Both benefited, so we retained the system allocator.
+
+With direct placement into ordered measurement slots, moving the
+predicted mask into the window and extracting only completed boxes,
+the single pass took 40.8 s versus 20.5 + 35.6 s. End-to-end times
+were 48.45 and 62.49 s. Each run matched the two-pass reference.
+
+At 10 GiB the old admission rule still peaked at 10.29 GiB RSS.
+Preflight now reserves a quarter of peak plane bytes (0.85 GB here)
+for allocator overhead. The thresholds are 9.39 GB for two passes
+and 14.30 GB for single. Deferring by opening frame and wait alone
+decoded 1,736 frames again at 10 GiB and 876 at 12 GiB. The final
+planner first tries to admit all candidates touching each frame.
+
+Final release runs on the full sweep (72 workers, system allocator)
+used `/usr/bin/time -v`. Default means `QUICKEN_ROTATION_SCHEDULE` unset.
+Times are individual observations. The two-pass ledger never came
+close to its limit, including at 10 GiB.
+
+| Policy, limit | Passes | Second-pass frames | Wall | Peak RSS |
+|---|---|---:|---:|---:|
+| Default, 64 GiB | 40.4 s | 0 | 46.16 s | 11.56 GiB |
+| Default, 10 GiB | 18.9 + 36.0 s | 1,800 | 61.20 s | 7.79 GiB |
+| `auto`, 12 GiB | 40.4 + 6.3 s | 489 | 53.17 s | 11.13 GiB |
+| `auto`, 10 GiB | 38.8 + 21.0 s | 1,413 | 66.43 s | 9.32 GiB |
+
+Mixed scheduling deferred 278,373 boxes at 12 GiB and 1,647,719 at
+10 GiB with zero evictions. At 10 GiB, skipping more frames meant
+deferring more boxes, and two passes were faster. The default chooses
+single when the bound fits and two otherwise. Explicit `auto` retains
+the mixed option. At 8 GiB preflight rejected the sweep before decoding
+and reported a minimum of 9,387,972,713 bytes. The allocator allowance
+is empirical and does not bound process RSS on other workloads.
+
+Forcing `single` at 10 GiB exercised eviction. It evicted 1,757,945
+boxes, decoded 1,763 frames again and took 75.46 s at 9.80 GiB peak
+RSS. Every completed variant above matched the original two-pass
+reference on all 32 decoded datasets. Experiment JSON matched apart
+from the timestamp and build history line.

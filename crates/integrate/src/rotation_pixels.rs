@@ -9,7 +9,6 @@ use std::sync::Arc;
 pub struct OpenBox {
     bbox: [i32; 6],
     next: i32,
-    stride: usize,
     data: Vec<f32>,
     mask: Vec<u8>,
 }
@@ -36,7 +35,7 @@ pub struct Measurement {
 }
 
 impl OpenBox {
-    fn layout(bbox: [i32; 6]) -> Result<(usize, usize, usize, usize), String> {
+    fn layout(bbox: [i32; 6]) -> Result<(usize, usize, usize), String> {
         let [x, x1, y, y1, z, z1] = bbox.map(i64::from);
         if [x1 - x, y1 - y, z1 - z]
             .iter()
@@ -45,49 +44,55 @@ impl OpenBox {
             return Err("invalid shoebox dimensions".into());
         }
         let (width, height, depth) = ((x1 - x) as usize, (y1 - y) as usize, (z1 - z) as usize);
-        let stride = width.next_multiple_of(16);
-        let len = stride
+        let len = width
             .checked_mul(height)
             .and_then(|n| n.checked_mul(depth))
             .ok_or("shoebox allocation overflow")?;
         if len > isize::MAX as usize / size_of::<f32>() {
             return Err("shoebox allocation overflow".into());
         }
-        Ok((width, height, stride, len))
+        Ok((width, height, len))
     }
 
     pub fn new(bbox: [i32; 6], plane: &[u8]) -> Result<Self, String> {
-        let (width, height, stride, len) = Self::layout(bbox)?;
+        Self::from_plane(bbox, plane.to_vec())
+    }
+
+    fn from_plane(bbox: [i32; 6], plane: Vec<u8>) -> Result<Self, String> {
+        let (width, height, _) = Self::layout(bbox)?;
         if plane.len() != width * height {
             return Err("wrong mask plane dimensions".into());
         }
-        let mut mask = vec![0; len];
-        for (dst, src) in mask
-            .chunks_exact_mut(stride)
-            .zip(plane.chunks_exact(width).cycle())
-        {
-            dst[..width].copy_from_slice(src);
-        }
+        // Admission is serial to preserve ledger and eviction order. Keep
+        // just the geometric plane until the parallel first push, when
+        // each worker allocates and first-touches its own volume.
         Ok(Self {
             bbox,
             next: bbox[4],
-            stride,
-            data: vec![0.; len],
-            mask,
+            data: Vec::new(),
+            mask: plane,
         })
     }
 
     /// Copy only in-panel columns. Off-panel pixels retain their geometric
-    /// mask but never acquire the Valid bit. Padding stays zero.
+    /// mask but never acquire the Valid bit.
     pub fn push(&mut self, frame: i32, image: &dyn PanelImage) -> Result<(), String> {
         let [x0, x1, y0, y1, z0, z1] = self.bbox;
         if frame != self.next || frame >= z1 {
             return Err(format!("unexpected frame {frame} for box {:?}", self.bbox));
         }
+        // Use the packed layout required by measurement from the start.
+        // Truncating padded rows would retain their capacity while waiting
+        // for a profile, beyond the bytes charged for the packed pixels.
+        let stride = (x1 - x0) as usize;
+        if frame == z0 {
+            self.mask = self.mask.repeat((z1 - z0) as usize);
+            self.data = vec![0.; self.mask.len()];
+        }
         let (width, height) = image.size();
-        let offset = (frame - z0) as usize * (y1 - y0) as usize * self.stride;
+        let offset = (frame - z0) as usize * (y1 - y0) as usize * stride;
         for y in y0.max(0)..y1.min(height as i32) {
-            let row = offset + (y - y0) as usize * self.stride;
+            let row = offset + (y - y0) as usize * stride;
             for x in x0.max(0)..x1.min(width as i32) {
                 let k = row + (x - x0) as usize;
                 let (value, valid) = image.pixel(y as usize * width + x as usize);
@@ -99,26 +104,14 @@ impl OpenBox {
         Ok(())
     }
 
-    pub fn finish(mut self, trusted_max: f64) -> Result<Measurement, String> {
+    pub fn finish(self, trusted_max: f64) -> Result<Measurement, String> {
         if self.next != self.bbox[5] {
             return Err("incomplete rotation shoebox".into());
-        }
-        // Compact in place for the shared GLM and summation routines.
-        let width = (self.bbox[1] - self.bbox[0]) as usize;
-        let rows = self.data.len() / self.stride;
-        if self.stride != width {
-            for r in 1..rows {
-                let range = r * self.stride..r * self.stride + width;
-                self.data.copy_within(range.clone(), r * width);
-                self.mask.copy_within(range, r * width);
-            }
-            self.data.truncate(rows * width);
-            self.mask.truncate(rows * width);
         }
         let mut pixels = Shoebox {
             panel: 0,
             bbox: self.bbox,
-            background: vec![0.; rows * width],
+            background: vec![0.; self.data.len()],
             data: self.data,
             mask: self.mask,
         };
@@ -164,13 +157,13 @@ pub const MEASURE_BYTES: usize = 256 << 20;
 /// centroid scratch.
 #[derive(Debug)]
 pub struct Window<T> {
-    active: std::collections::VecDeque<(T, OpenBox)>,
+    active: Vec<(T, OpenBox)>,
     budget: Arc<Ledger>,
 }
 
 /// Plane bytes an open box with `bbox` charges.
 pub fn plane_bytes(bbox: [i32; 6]) -> Result<usize, String> {
-    let (_, _, _, len) = OpenBox::layout(bbox)?;
+    let (_, _, len) = OpenBox::layout(bbox)?;
     len.checked_mul(5)
         .ok_or_else(|| "shoebox byte count overflow".into())
 }
@@ -193,10 +186,15 @@ impl<T> Window<T> {
 
     /// Add starts in prediction order immediately before pushing a frame.
     pub fn start(&mut self, key: T, bbox: [i32; 6], plane: &[u8]) -> Result<(), String> {
+        self.start_owned(key, bbox, plane.to_vec())
+    }
+
+    /// Take the predicted plane directly when the caller no longer needs it.
+    pub fn start_owned(&mut self, key: T, bbox: [i32; 6], plane: Vec<u8>) -> Result<(), String> {
         let needed = plane_bytes(bbox)?;
-        let b = OpenBox::new(bbox, plane)?;
+        let b = OpenBox::from_plane(bbox, plane)?;
         self.budget.charge(Hold::Planes, needed)?;
-        self.active.push_back((key, b));
+        self.active.push((key, b));
         Ok(())
     }
 
@@ -226,16 +224,11 @@ impl<T> Window<T> {
         self.active
             .par_iter_mut()
             .try_for_each(|(_, b)| b.push(frame, image))?;
-        let mut done = Vec::new();
-        for _ in 0..self.active.len() {
-            let entry = self.active.pop_front().unwrap();
-            if entry.1.next == entry.1.bbox[5] {
-                done.push(entry);
-            } else {
-                self.active.push_back(entry);
-            }
-        }
-        let mut done = done.into_iter().peekable();
+        // Extract in opening order without rotating the whole window.
+        let mut done = self
+            .active
+            .extract_if(.., |(_, b)| b.next == b.bbox[5])
+            .peekable();
         while done.peek().is_some() {
             // At least one box, then up to MEASURE_BYTES of planes.
             let mut batch = Vec::new();
@@ -251,26 +244,25 @@ impl<T> Window<T> {
             // Largest first, so no big box is left to run alone at the end.
             let mut order: Vec<usize> = (0..batch.len()).collect();
             order.sort_by_key(|&i| std::cmp::Reverse(batch[i].1.data.len()));
-            let mut slots: Vec<_> = batch.into_iter().map(Some).collect();
+            // Give each job its original output slot. Sorting the large
+            // measured results back into opening order was serial work.
+            let mut measured: Vec<_> = (0..batch.len()).map(|_| None).collect();
+            let mut slots: Vec<_> = batch.into_iter().zip(&mut measured).map(Some).collect();
             let jobs: Vec<_> = order
-                .iter()
-                .map(|&i| (i, slots[i].take().unwrap()))
+                .into_iter()
+                .map(|i| slots[i].take().unwrap())
                 .collect();
-            let mut measured: Vec<_> = jobs
-                .into_par_iter()
+            jobs.into_par_iter()
                 .with_max_len(1)
-                .map(|(i, (key, b))| {
+                .for_each(|((key, b), slot)| {
                     let bytes = b.data.len() * 5;
-                    let result = b.finish(trusted_max).map(|m| {
+                    *slot = Some(b.finish(trusted_max).map(|m| {
                         let r = work(&key, m);
                         (key, r, bytes)
-                    });
-                    (i, result)
-                })
-                .collect();
-            measured.sort_unstable_by_key(|(i, _)| *i);
-            for (_, result) in measured {
-                let (key, m, bytes) = result?;
+                    }));
+                });
+            for result in measured {
+                let (key, m, bytes) = result.expect("one result per job")?;
                 self.budget.release(Hold::Planes, bytes);
                 emit(key, m)?;
             }
@@ -286,7 +278,7 @@ mod tests {
 
     #[test]
     fn release_planes_on_last_frame() {
-        let budget = Arc::new(Ledger::new(3 * 16 * 5));
+        let budget = Arc::new(Ledger::new(3 * 15 * 5));
         let mut queue = Window::new(budget.clone());
         let plane = [BACKGROUND; 15];
         let short = [0, 15, 0, 1, 0, 1];
@@ -305,8 +297,8 @@ mod tests {
         queue.push(1, &image(), 100., measure, record).unwrap();
         assert_eq!(order, [2, 1, 3]);
         assert!(queue.is_empty());
-        assert_eq!(budget.available(), 240);
-        assert_eq!(budget.peak(Hold::Planes), 3 * 16 * 5);
+        assert_eq!(budget.available(), 225);
+        assert_eq!(budget.peak(Hold::Planes), 3 * 15 * 5);
         assert_eq!(budget.used(Hold::Planes), 0);
     }
 
@@ -317,6 +309,31 @@ mod tests {
             data: vec![2.; 15],
             valid: vec![true; 15],
         }
+    }
+
+    #[test]
+    fn first_push_repeats_only_geometry_across_packed_planes() {
+        let bbox = [0, 3, 0, 2, 4, 6];
+        let plane = [
+            FOREGROUND, BACKGROUND, BACKGROUND, BACKGROUND, FOREGROUND, BACKGROUND,
+        ];
+        let mut b = OpenBox::new(bbox, &plane).unwrap();
+        assert_eq!(plane_bytes(bbox).unwrap(), 12 * 5);
+        assert!(b.data.is_empty());
+        let mut img = VecImage {
+            width: 3,
+            height: 2,
+            data: vec![1.; 6],
+            valid: vec![true; 6],
+        };
+        b.push(4, &img).unwrap();
+        img.valid.fill(false);
+        img.data.fill(2.);
+        b.push(5, &img).unwrap();
+        assert_eq!(&b.mask[..6], &plane.map(|code| code | VALID));
+        assert_eq!(&b.mask[6..], &plane);
+        assert_eq!(&b.data[..6], &[1.; 6]);
+        assert_eq!(&b.data[6..], &[2.; 6]);
     }
 
     #[test]
