@@ -202,7 +202,9 @@ The release build at 0a0e7a6 then reproduced every single sweep value
 above and dials.merge logs identical apart from the timestamp. The five
 PAL pairs gave identical HDF5 datasets and experiment JSON from the 21:24
 pre-1VQR build and 0a0e7a6, with each fixture's scale.phil.
-verify_all.sh and merge_parity.sh also passed at 0a0e7a6.
+verify_all.sh and merge_parity.sh also passed at 0a0e7a6. After the
+optimisations, f18b691 reproduced the q6 outputs dataset for dataset on all
+five sweeps, the PAL pairs again matched and both stills scripts passed.
 
 Remaining work includes weak or disconnected sweep cases, short rotation
 end-to-end fixtures, independent frozen solver replay, model
