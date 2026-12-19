@@ -493,6 +493,10 @@ struct TransformScratch {
     model: Vec<f32>,
     /// Pixel columns with valid foreground in a used frame.
     needed: Vec<bool>,
+    /// The per-frame planes cell-major (`[cell][frame]`) while pixels are
+    /// added, and one pixel's per-frame values, per channel.
+    cells: [Vec<f32>; 3],
+    values: [Vec<f32>; 3],
 }
 
 thread_local! {
@@ -690,6 +694,8 @@ fn transform_core<const DENSE: bool>(
             background,
             model,
             needed,
+            cells,
+            values,
         } = scratch;
         spec.map_frames_into([z0, z1], cs.phi, cs.zeta, zfraction)?;
         let [w, h] = panel.image_size.map(|n| n as i32);
@@ -739,6 +745,18 @@ fn transform_core<const DENSE: bool>(
                 || (j > 0 && pixel(j - 1, i))
                 || (i > 0 && j > 0 && pixel(j - 1, i - 1))
         })?;
+        // Only the run of frames with nonzero e3 weight adds to the grids.
+        let first = (0..depth).find(|&k| used(k)).unwrap_or(depth);
+        let last = (0..depth).rev().find(|&k| used(k)).map_or(first, |k| k + 1);
+        let run = last - first;
+        // Channels: spot, then background and model where asked for.
+        let channels = 1 + usize::from(with_background) + usize::from(with_model);
+        for (c, v) in cells.iter_mut().zip(values.iter_mut()).take(channels) {
+            c.clear();
+            c.resize(run * PLANE, 0.);
+            v.clear();
+            v.resize(run, 0.);
+        }
         for j in 0..height {
             for i in 0..width {
                 let column = j * width + i;
@@ -750,32 +768,45 @@ fn transform_core<const DENSE: bool>(
                     [c(j, i), c(j, i + 1), c(j + 1, i + 1), c(j + 1, i)],
                     matches,
                 )?;
-                for k in 0..depth {
+                // The pixel's value in each frame; frames that add nothing
+                // carry +0, which leaves every sum unchanged.
+                let [vs, vb, vm] = values;
+                for (r, k) in (first..last).enumerate() {
                     let p = k * plane + column;
-                    if !used(k) || !mask(p) {
-                        continue;
-                    }
-                    let y = &mut spot[k * PLANE..(k + 1) * PLANE];
-                    let v = value(p);
-                    for &(cell, fraction) in matches.iter() {
-                        y[cell] += v * fraction;
-                    }
+                    let ok = used(k) && mask(p);
+                    vs[r] = if ok { value(p) } else { 0. };
                     if let Some(b) = &background_value {
-                        let y = &mut background[k * PLANE..(k + 1) * PLANE];
-                        let v = b(p);
-                        for &(cell, fraction) in matches.iter() {
-                            y[cell] += v * fraction;
-                        }
+                        vb[r] = if ok { b(p) } else { 0. };
                     }
                     if let Some(f) = &model_value {
-                        let y = &mut model[k * PLANE..(k + 1) * PLANE];
-                        let v = f(p);
-                        for &(cell, fraction) in matches.iter() {
-                            y[cell] += v * fraction;
-                        }
+                        vm[r] = if ok { f(p) } else { 0. };
                     }
                 }
+                let [cs_, cb, cm] = &mut *cells;
+                add_pixel(cs_, vs, matches);
+                if with_background {
+                    add_pixel(cb, vb, matches);
+                }
+                if with_model {
+                    add_pixel(cm, vm, matches);
+                }
             }
+        }
+        // Back to frame-major planes for the spread over e3.
+        let [cs_, cb, cm] = &*cells;
+        let transpose = |from: &[f32], to: &mut Vec<f32>| {
+            for (cell, frames) in from.chunks_exact(run.max(1)).enumerate() {
+                for (r, &v) in frames.iter().enumerate() {
+                    to[(first + r) * PLANE + cell] = v;
+                }
+            }
+        };
+        transpose(cs_, spot);
+        if with_background {
+            transpose(cb, background);
+        }
+        if with_model {
+            transpose(cm, model);
         }
         let spread = |frames: &[f32]| spread_frames(weights, lanes, frames);
         Ok(Grids {
@@ -787,6 +818,21 @@ fn transform_core<const DENSE: bool>(
 }
 
 quicken_accel::multiversion! {
+    /// Add one pixel's per-frame `values` to the cell-major planes of the
+    /// cells it overlaps, `cells[cell][k] += fraction · values[k]` with fused
+    /// multiply-adds (plan §6.4, changes 2a and 6). Frames are contiguous, so
+    /// this vectorises across frames; each cell's sums still take pixels in
+    /// raster order.
+    fn add_pixel(cells: &mut [f32], values: &[f32], matches: &[(usize, f32)]) {
+        let depth = values.len();
+        for &(cell, fraction) in matches {
+            let row = &mut cells[cell * depth..(cell + 1) * depth];
+            for (o, &v) in row.iter_mut().zip(values) {
+                *o = fraction.mul_add(v, *o);
+            }
+        }
+    }
+
     /// Spread the per-frame planes over e3:
     /// `grid[e3][cell] = Σ_k zfraction[k][e3] · Y[k][cell]` in frame order,
     /// with fused multiply-adds (plan §6.4, change 6), over each frame's
