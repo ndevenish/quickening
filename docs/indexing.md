@@ -553,6 +553,15 @@ auto-reduction rules, then Rust runs the four-iteration
 for scoring. DIALS evaluates unsupported candidates and handles shell refinement,
 with Rust normal equations where available. Without the shared library DIALS
 handles all these stages. Use `-v -v` to see successful native candidate fits.
+The native candidate fit landed in `97d68ae`. All 59 indexing-crate tests and
+the seven CLI cases in `tools/refinement/check.py` passed. The CLI check used a
+scratch debug build after the workspace disk quota blocked linking. On 50 paired
+synthetic candidates using the same observations, the largest RMSD differences
+were below 5 × 10⁻¹⁵ mm and 10⁻¹⁶ rad. HDRMX 8BXT matched DIALS's reported
+candidate ranking, experiment models and reflection columns, with 201,594 of
+205,469 spots assigned. The real-data check used 8BXT in place of
+thaumatin_i03_rotation.
+
 The steps below specify the target for the remaining native ports.
 
 The existing §4 plan covers independent stills. Running it
