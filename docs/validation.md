@@ -981,3 +981,75 @@ the unit test). Why is not yet measured. The likely suspects are the
 per-pixel coordinate work outside the weight loop, or wider nonzero
 ranges on real boxes. x86-64 timings (AVX2, AVX-512 via `multiversion!`) are not
 measured from this host.
+
+### Rotation integration timings against DIALS (2026-12-19)
+
+Build 874f149, full sweeps from the hdrbench baselines' `refined.expt` and
+`refined.refl`, on the 72-core aarch64 host (Neoverse-V2, one NUMA node). The
+host was otherwise quiet. Peak RSS comes from `/usr/bin/time`. quicken is one
+process, so its RSS bounds its PSS. The DIALS figures are the baseline runs'
+`dials.integrate nproc=24` steps (hdrbench `peak_pss_bytes`, PSS summed over
+the workers). Every quicken run below is byte-identical, column by column,
+to the reference output.
+
+| Dataset | DIALS nproc=24 | quicken 24 threads | on cores 0–23 | 72 threads | 1 thread |
+|---|---:|---:|---:|---:|---:|
+| 8BXT (720 × 16M) | 121.1 s, 13.4 GB | 30.3 s, 2.0 GB | 17.7 s, 2.2 GB | 16.6 s, 2.4 GB | 175.2 s, 1.8 GB |
+| 9XYK (1800 × 9M) | 206.7 s, 68.6 GB | 60.0 s, 8.6 GB | 42.4 s, 8.7 GB | 24.5 s, 9.6 GB | — |
+| 9S04 (1800 × 16M) | 463.5 s, 22.2 GB | 60.4 s, 4.7 GB | 36.6 s, 4.8 GB | 22.8 s, 5.1 GB | 475.1 s, 4.5 GB |
+
+At 24 threads quicken is 4.0×, 3.4× and 7.7× faster than DIALS. On cores 0–23
+it is 6.8×, 4.9× and 12.7× faster. Its peak memory is 16%, 13% and 22% of
+DIALS'. Plan §4's targets of ≥ 3–4× and ≤ ¼ hold on all three.
+
+**Clock rate.** The host uses the `ondemand` cpufreq governor: idle cores
+drop to 0.08–0.6 GHz, against 3.47 GHz at most. Under `perf stat` (cycles over
+task-clock):
+
+| Run (8BXT) | Average clock | CPU-s |
+|---|---:|---:|
+| DIALS nproc=24 | 3.30 GHz | 1,356 |
+| quicken 24 threads, any core | 1.75 GHz | 364 |
+| quicken 72 threads | 1.84 GHz | 500 |
+| quicken 24 threads, `taskset -c 0-23` | 2.36 GHz | 262 |
+
+DIALS' 24 workers stay busy and keep their cores at full clock. quicken's
+pool threads work in bursts between join points. The scheduler spreads them
+over all 72 cores, so a burst often starts on a cold core. In isolation, one
+frame's parallel bslz4 decode split into 24 equal parts had parts that took
+1.4 to 16 ms, though every part took 1.4–2.1 ms when run serially. With the
+process confined to 24 cores the same work used 28% fewer CPU-seconds. The
+"on cores 0–23" column shows quicken with its threads kept warm; the plain
+24-thread column is what an unconfined run gets on this host. A batch system
+that gives the job a cpuset of `nproc` cores (Slurm, cgroups) already behaves
+like the confined column. quicken does not pin threads itself.
+
+**Stage times on one thread** (cores pinned; the frame loop's own timers):
+
+| | 8BXT | 9S04 |
+|---|---:|---:|
+| Pass wall | 166.5 s | 455.5 s |
+| measure (background, sums, centroids, transform) | 23.7 s | 251.8 s |
+| profile fits (first-pass fitting) | 86.6 s (81.8 s) | 86.5 s (68.8 s) |
+| copy into open boxes | 8.1 s | 34.6 s |
+| opening boxes and decoding ahead | ~48 s | ~83 s |
+
+On 8BXT, half the single-thread time is profile fitting: 2.57 M fits against
+648 reference profiles. 9S04's narrower boxes per reflection but 1.6× the
+reflections make its measure stage the largest.
+
+**Kernels** (`quicken bench`, synthetic 4148 × 4362 frames, 2,000 boxes,
+35.5 M voxels, one thread, NEON; `target/rotation/bench/quiet-874f149.json`):
+
+| Kernel | bc99c77 | 874f149 | reference (874f149) |
+|---|---:|---:|---:|
+| `mask_plane` | 23.0 ms | 22.8 ms | 34.4 ms |
+| background | 180.2 ms | 179.5 ms | 250.6 ms |
+| transform | 208.2 ms | 144.3 ms | 150.3 ms |
+| fit | 31.6 ms | 32.2 ms | 36.8 ms |
+
+Each kernel's output is bit-identical to its reference. The transform's
+reference now takes the §6.1 shape (clip, project, spread), so it sped up
+with the kernel. The pipeline benchmark ran at 13.7, 226, 421 and 793
+frames/s on 1, 18, 36 and 72 threads. x86-64 timings are not measured from
+this host.
