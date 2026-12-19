@@ -1,7 +1,11 @@
 # Validation and benchmarking
 
 How quicken is checked against DIALS and against usefulness metrics. The top-level plan is
-[PLAN.md](../PLAN.md); parity is exact (PLAN §10, decision 27).
+[PLAN.md](../PLAN.md). See §10, decision 27 for the default parity rule.
+The [static refinement checks](quicken-refine-plan.md#native-static-benchmark-on-hdrmx)
+require exact flags, assignments and row order and allow floating-point
+roundoff in models and predictions. The same section records the five
+HDRMX runs and the 10× end-to-end target per dataset.
 
 ---
 

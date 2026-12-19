@@ -290,6 +290,12 @@ refinement. The indexing callers supply their own settings.
 
 ## 3. Implementation sequence
 
+The steps below describe the full native design. R1 runs in Rust for the
+[configurations listed above](#implementation-status), including joint
+static fits. Next, connect the static solver to [rotation indexing](indexing.md#45-rotation-indexing),
+then port R2. The current DIALS adapter already supports automatic and
+explicit scan-varying refinement.
+
 **R0 — Reference and models.** Record resolved settings, parameter names, selected
 row IDs, predictions, derivatives, objectives, steps and outputs with a Python
 harness around DIALS. In dx2rs add typed access to the current JSON crystal
@@ -335,8 +341,7 @@ N+1 boundaries of the resulting scan in dxtbx conventions, including varying
 beam, setting and detector where supported. Test input already containing scan
 points, nonzero array origins and optional set_scan_varying_errors (False by
 default). Validate shared instruments with distinct crystals and disjoint jobs.
-Enable Auto as the public default only when both passes work. Until then expose
-explicit static scans and fail clearly on unavailable modes.
+Keep the existing Auto default when moving both passes to Rust.
 
 **R3 — Broader compatibility.** Track coverage against the PHIL inventory.
 Add cross-experiment constraints and restraints with graph links before
