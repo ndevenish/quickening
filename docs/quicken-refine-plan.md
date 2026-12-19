@@ -49,6 +49,10 @@ N+1 image boundaries while the static crystal keeps its static parameters.
 Between macrocycles the predicted s₁ replaces the input s₁, as in DIALS'
 re-read table. In `tools/refinement/check.py` the `auto` and `varying` cases
 match DIALS to 10⁻⁸ relative, scan points included (0.1 s against 2.5–2.9 s).
+On dials_data `insulin_processed` (DIALS-indexed, default Auto), all 46 scan
+points agree to 1.1 × 10⁻¹⁵ relative, static bases and detector to 10⁻¹³,
+`xyzcal.px` to 5 × 10⁻¹² px, with the same 19,383 reflections used; 0.59 s
+against DIALS' 9.45 s.
 One deliberate difference: DIALS' `calculate_model_state_uncertainties` skips
 the covariance offset after a scan-varying parameterisation, so with a varying
 orientation and `unit_cell.force_static=True` its static `B_covariance` comes
