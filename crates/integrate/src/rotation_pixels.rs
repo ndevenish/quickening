@@ -206,6 +206,19 @@ pub struct Window<T> {
     active: Vec<(T, OpenBox)>,
     budget: Arc<Ledger>,
     batch_bytes: usize,
+    /// Wall time spent in each stage of [`Window::push_with`].
+    pub timing: WindowTiming,
+}
+
+/// Wall time per stage of pushing frames, for the pass summary.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WindowTiming {
+    /// Copying frames into open boxes.
+    pub copy: std::time::Duration,
+    /// Measuring completed boxes and the caller's per-box work, in parallel.
+    pub measure: std::time::Duration,
+    /// The caller's serial handling of each result.
+    pub emit: std::time::Duration,
 }
 
 /// Plane bytes an open box with `bbox` charges.
@@ -221,6 +234,7 @@ impl<T> Window<T> {
             active: Default::default(),
             budget,
             batch_bytes: MEASURE_BYTES,
+            timing: WindowTiming::default(),
         }
     }
 
@@ -302,7 +316,9 @@ impl<T> Window<T> {
         if self.active.iter().any(|(_, b)| b.next != frame) {
             return Err(format!("unexpected frame {frame} in rotation window"));
         }
+        let start = std::time::Instant::now();
         copy(&mut self.active)?;
+        self.timing.copy += start.elapsed();
         // Extract in opening order without rotating the whole window.
         let mut done = self
             .active
@@ -331,6 +347,7 @@ impl<T> Window<T> {
                 .into_iter()
                 .map(|i| slots[i].take().unwrap())
                 .collect();
+            let start = std::time::Instant::now();
             jobs.into_par_iter()
                 .with_max_len(1)
                 .for_each(|((key, b), slot)| {
@@ -340,11 +357,14 @@ impl<T> Window<T> {
                         (key, r, bytes)
                     }));
                 });
+            self.timing.measure += start.elapsed();
+            let start = std::time::Instant::now();
             for result in measured {
                 let (key, m, bytes) = result.expect("one result per job")?;
                 self.budget.release(Hold::Planes, bytes);
                 emit(key, m)?;
             }
+            self.timing.emit += start.elapsed();
         }
         Ok(())
     }

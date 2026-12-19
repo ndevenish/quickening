@@ -33,6 +33,7 @@ use quicken_integrate::rotation_box::{BoxGeometry, ScanGeometry};
 use quicken_integrate::rotation_ledger::Ledger;
 use quicken_integrate::rotation_pixels::{Finish, Measurement, Window, plane_bytes};
 use quicken_integrate::shoebox::RotationBackground;
+use std::time::Instant;
 
 fn matrix(flat: [f64; 9]) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| flat[3 * i + j]))
@@ -779,6 +780,14 @@ fn stream_sweep<R: Send>(
             )
             .map_err(|e| format!("decoding frame {frame}: {e}"))
     };
+    #[derive(Default)]
+    struct Timing {
+        frames: std::time::Duration,
+        frame_done: std::time::Duration,
+        serial_decode: std::time::Duration,
+        ahead: std::time::Duration,
+    }
+    let mut timing = Timing::default();
     let mut window = Window::new(ledger.clone());
     if strip {
         window = window.with_batch_limit(strips::BATCH);
@@ -810,8 +819,11 @@ fn stream_sweep<R: Send>(
         }
         decoded_frames += 1;
         if !ready {
+            let start = Instant::now();
             decode(frame, &mut buf)?;
+            timing.serial_decode += start.elapsed();
         }
+        let start = Instant::now();
         let (pushed, next) = pool.install(|| {
             rayon::join(
                 // The sink's per-frame work (fits whose profiles became
@@ -828,25 +840,47 @@ fn stream_sweep<R: Send>(
                             &work,
                             |key, r| sink.emit(key, r),
                         )
-                        .and_then(|()| sink.frame_done())
+                        .and_then(|()| {
+                            let start = Instant::now();
+                            let done = sink.frame_done();
+                            timing.frame_done += start.elapsed();
+                            done
+                        })
                 },
                 || {
                     ahead.then(|| {
+                        let start = Instant::now();
                         let boxes = open(frame + 1)?;
                         decode(frame + 1, &mut spare)?;
-                        Ok::<_, String>(boxes)
+                        Ok::<_, String>((boxes, start.elapsed()))
                     })
                 },
             )
         });
+        timing.frames += start.elapsed();
         pushed?;
         ready = next.is_some();
         if let Some(next) = next {
-            opened = next?;
+            let (boxes, ahead) = next?;
+            opened = boxes;
+            timing.ahead += ahead;
             std::mem::swap(&mut buf, &mut spare);
         }
     }
     tracing::info!("  Decoded {decoded_frames} of {frames} frames");
+    let w = window.timing;
+    let secs = |d: std::time::Duration| d.as_secs_f64();
+    tracing::info!(
+        "  Pass wall time: frames {:.1}s (copy {:.1}s, measure {:.1}s, emit {:.1}s, fits {:.1}s); \
+         serial decode {:.1}s; opening and decoding ahead {:.1}s alongside",
+        secs(timing.frames),
+        secs(w.copy),
+        secs(w.measure),
+        secs(w.emit),
+        secs(timing.frame_done),
+        secs(timing.serial_decode),
+        secs(timing.ahead),
+    );
     if !window.is_empty() {
         return Err("rotation boxes remained open after the last frame".into());
     }

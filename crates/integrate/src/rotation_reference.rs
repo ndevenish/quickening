@@ -43,6 +43,19 @@ impl Spec {
     /// `MapFramesForward`: for each frame of the box, the fraction of its
     /// intensity falling into each e3 grid point, as `[frame][e3]`.
     pub fn map_frames(&self, frames: [i32; 2], phi: f64, zeta: f64) -> Result<Vec<f64>, String> {
+        let mut fraction = Vec::new();
+        self.map_frames_into(frames, phi, zeta, &mut fraction)?;
+        Ok(fraction)
+    }
+
+    /// [`Spec::map_frames`] into a reused buffer.
+    fn map_frames_into(
+        &self,
+        frames: [i32; 2],
+        phi: f64,
+        zeta: f64,
+        fraction: &mut Vec<f64>,
+    ) -> Result<(), String> {
         let [j0, j1] = frames;
         if j1 <= j0 || zeta == 0. || self.sigma_m <= 0. {
             return Err("invalid frame mapping".into());
@@ -50,7 +63,8 @@ impl Spec {
         let step = 2. * self.sigma_m * self.n_sigma / GRID as f64;
         let sigr2 = zeta.abs() / (std::f64::consts::SQRT_2 * self.sigma_m);
         let erf = libm::erf;
-        let mut fraction = Vec::with_capacity((j1 - j0) as usize * GRID);
+        fraction.clear();
+        fraction.reserve((j1 - j0) as usize * GRID);
         for j in j0..j1 {
             let aj = self.first_angle + (j - self.first_frame) as f64 * self.oscillation;
             let bj = aj + self.oscillation;
@@ -75,7 +89,7 @@ impl Spec {
                 });
             }
         }
-        Ok(fraction)
+        Ok(())
     }
 }
 
@@ -87,7 +101,8 @@ impl Spec {
         frames: [i32; 2],
         phi: f64,
         zeta: f64,
-    ) -> Result<Vec<f64>, String> {
+        fraction: &mut Vec<f64>,
+    ) -> Result<(), String> {
         let [j0, j1] = frames;
         if j1 <= j0 || zeta == 0. || self.sigma_m <= 0. {
             return Err("invalid frame mapping".into());
@@ -95,7 +110,8 @@ impl Spec {
         let step = 2. * self.sigma_m * self.n_sigma / GRID as f64;
         let sigr2 = zeta.abs() / (std::f64::consts::SQRT_2 * self.sigma_m);
         let erf = libm::erf;
-        let mut fraction = Vec::with_capacity((j1 - j0) as usize * GRID);
+        fraction.clear();
+        fraction.reserve((j1 - j0) as usize * GRID);
         for v3 in -(HALF as i32)..=HALF as i32 {
             let mut b = ((v3 as f64 - 0.5) * step) / zeta + phi;
             let mut a = ((v3 as f64 + 0.5) * step) / zeta + phi;
@@ -119,15 +135,30 @@ impl Spec {
                 });
             }
         }
-        Ok(fraction)
+        Ok(())
     }
 
     /// The transform's mask: e3 planes whose profile the box's frames
     /// cover by more than 0.99.
     pub fn grid_mask(&self, frames: [i32; 2], phi: f64, zeta: f64) -> Result<Vec<bool>, String> {
+        let (mut reverse, mut mask) = (Vec::new(), Vec::new());
+        self.grid_mask_into(frames, phi, zeta, &mut reverse, &mut mask)?;
+        Ok(mask)
+    }
+
+    /// [`Spec::grid_mask`] into reused buffers.
+    fn grid_mask_into(
+        &self,
+        frames: [i32; 2],
+        phi: f64,
+        zeta: f64,
+        reverse: &mut Vec<f64>,
+        mask: &mut Vec<bool>,
+    ) -> Result<(), String> {
         let depth = (frames[1] - frames[0]) as usize;
-        let reverse = self.map_frames_reverse(frames, phi, zeta)?;
-        let mut mask = vec![false; POINTS];
+        self.map_frames_reverse(frames, phi, zeta, reverse)?;
+        mask.clear();
+        mask.resize(POINTS, false);
         for (kk, plane) in mask
             .as_chunks_mut::<{ GRID * GRID }>()
             .0
@@ -139,7 +170,7 @@ impl Spec {
                 plane.fill(true);
             }
         }
-        Ok(mask)
+        Ok(())
     }
 }
 
@@ -311,15 +342,31 @@ impl ForwardGrid {
         }
     }
 
-    fn into_planes(self) -> Vec<f64> {
+    /// The grid as `[e3][e2][e1]` planes, leaving it zeroed for reuse.
+    fn take_planes(&mut self) -> Vec<f64> {
         let mut planes = vec![0.; POINTS];
-        for (cell, column) in self.0.into_iter().enumerate() {
-            for (k, value) in column.into_iter().enumerate() {
-                planes[k * GRID * GRID + cell] = value;
+        for (cell, column) in self.0.iter_mut().enumerate() {
+            for (k, value) in column.iter_mut().enumerate() {
+                planes[k * GRID * GRID + cell] = std::mem::take(value);
             }
         }
         planes
     }
+}
+
+/// A transform's working buffers, reused across boxes on a thread.
+struct TransformScratch {
+    zfraction: Vec<f64>,
+    corners: Vec<Point>,
+    lanes: Vec<std::ops::Range<usize>>,
+    matches: Vec<(usize, f64)>,
+    profile: ForwardGrid,
+    background: ForwardGrid,
+}
+
+thread_local! {
+    static TRANSFORM: std::cell::RefCell<Option<TransformScratch>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// DIALS `TransformForward`: the spot (and its background, if given)
@@ -352,47 +399,140 @@ fn transform_with<const DENSE: bool>(
     cs: &Kabsch,
     pixels: Pixels<'_>,
 ) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
-    let [x0, x1, y0, y1, z0, z1] = pixels.bbox;
-    let (width, height, depth) = ((x1 - x0) as usize, (y1 - y0) as usize, (z1 - z0) as usize);
-    if pixels.data.len() != width * height * depth
-        || pixels.mask.len() != pixels.data.len()
-        || pixels
-            .background
-            .is_some_and(|b| b.len() != pixels.data.len())
-    {
+    let n = pixels.data.len();
+    if pixels.mask.len() != n || pixels.background.is_some_and(|b| b.len() != n) {
         return Err("profile transform shoebox size mismatch".into());
     }
-    let zfraction = spec.map_frames([z0, z1], cs.phi, cs.zeta)?;
-    let steps = spec.steps();
-    let centre = HALF as f64 + 0.5;
-    let length = norm(cs.s1);
-    let (e1, e2) = (scale(cs.e1, 1. / length), scale(cs.e2, 1. / length));
-    let centroid = panel.mm_to_px(
-        panel
-            .ray_intersection(cs.s1)
-            .ok_or("reference ray misses detector")?,
-    );
-    let depth_mm = panel.depth_at_pixel(centroid);
-    let corners: Vec<Point> = (0..=height)
-        .flat_map(|j| (0..=width).map(move |i| (i, j)))
-        .map(|(i, j)| {
-            let px = [(x0 + i as i32) as f64, (y0 + j as i32) as f64];
-            let lab = panel.mm_to_lab(panel.px_to_mm_at_depth(px, depth_mm));
-            let ds = sub(scale(normalize(lab), length), cs.s1);
-            [
-                centre + dot(e1, ds) / steps[2],
-                centre + dot(e2, ds) / steps[1],
-            ]
-        })
-        .collect();
-    let [w, h] = panel.image_size.map(|n| n as i32);
-    let mut profile = ForwardGrid::new();
-    let mut background = pixels.background.map(|_| ForwardGrid::new());
-    let (weights, remainder) = zfraction.as_chunks::<GRID>();
-    debug_assert!(remainder.is_empty() && weights.len() == depth);
-    let lanes: Vec<std::ops::Range<usize>> = weights
-        .iter()
-        .map(|w| {
+    let (d, m) = (pixels.data, pixels.mask);
+    match pixels.background {
+        Some(b) => transform_core::<DENSE>(
+            spec,
+            panel,
+            cs,
+            pixels.bbox,
+            n,
+            |p| d[p],
+            Some(|p| b[p]),
+            |p| m[p],
+        ),
+        None => transform_core::<DENSE>(
+            spec,
+            panel,
+            cs,
+            pixels.bbox,
+            n,
+            |p| d[p],
+            None::<fn(usize) -> f64>,
+            |p| m[p],
+        ),
+    }
+}
+
+/// The valid foreground of a mask code.
+#[inline(always)]
+fn foreground(code: u8) -> bool {
+    use crate::shoebox::{FOREGROUND, VALID};
+    code & (VALID | FOREGROUND) == VALID | FOREGROUND
+}
+
+/// [`transform`] reading a measured shoebox's planes in place. With
+/// `subtract`, the spot is `data − background` and no background grid is
+/// made (modelling); otherwise both are transformed (fitting).
+fn transform_shoebox(
+    spec: &Spec,
+    panel: &Panel,
+    cs: &Kabsch,
+    sb: &quicken_reflection::table::Shoebox,
+    subtract: bool,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
+    let (d, b, m) = (&sb.data, &sb.background, &sb.mask);
+    let n = d.len();
+    if m.len() != n || b.len() != n {
+        return Err("profile transform shoebox size mismatch".into());
+    }
+    let fg = |p: usize| foreground(m[p]);
+    if subtract {
+        let value = |p: usize| f64::from(d[p]) - f64::from(b[p]);
+        transform_core::<false>(
+            spec,
+            panel,
+            cs,
+            sb.bbox,
+            n,
+            value,
+            None::<fn(usize) -> f64>,
+            fg,
+        )
+    } else {
+        let value = |p: usize| f64::from(d[p]);
+        let background = |p: usize| f64::from(b[p]);
+        transform_core::<false>(spec, panel, cs, sb.bbox, n, value, Some(background), fg)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_core<const DENSE: bool>(
+    spec: &Spec,
+    panel: &Panel,
+    cs: &Kabsch,
+    bbox: [i32; 6],
+    len: usize,
+    value: impl Fn(usize) -> f64,
+    background_value: Option<impl Fn(usize) -> f64>,
+    mask: impl Fn(usize) -> bool,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
+    let [x0, x1, y0, y1, z0, z1] = bbox;
+    let (width, height, depth) = ((x1 - x0) as usize, (y1 - y0) as usize, (z1 - z0) as usize);
+    if len != width * height * depth {
+        return Err("profile transform shoebox size mismatch".into());
+    }
+    TRANSFORM.with_borrow_mut(|slot| {
+        let scratch = slot.get_or_insert_with(|| TransformScratch {
+            zfraction: Vec::new(),
+            corners: Vec::new(),
+            lanes: Vec::new(),
+            matches: Vec::new(),
+            profile: ForwardGrid::new(),
+            background: ForwardGrid::new(),
+        });
+        let TransformScratch {
+            zfraction,
+            corners,
+            lanes,
+            matches,
+            profile,
+            background,
+        } = scratch;
+        spec.map_frames_into([z0, z1], cs.phi, cs.zeta, zfraction)?;
+        let steps = spec.steps();
+        let centre = HALF as f64 + 0.5;
+        let length = norm(cs.s1);
+        let (e1, e2) = (scale(cs.e1, 1. / length), scale(cs.e2, 1. / length));
+        let centroid = panel.mm_to_px(
+            panel
+                .ray_intersection(cs.s1)
+                .ok_or("reference ray misses detector")?,
+        );
+        let depth_mm = panel.depth_at_pixel(centroid);
+        corners.clear();
+        corners.extend(
+            (0..=height)
+                .flat_map(|j| (0..=width).map(move |i| (i, j)))
+                .map(|(i, j)| {
+                    let px = [(x0 + i as i32) as f64, (y0 + j as i32) as f64];
+                    let lab = panel.mm_to_lab(panel.px_to_mm_at_depth(px, depth_mm));
+                    let ds = sub(scale(normalize(lab), length), cs.s1);
+                    [
+                        centre + dot(e1, ds) / steps[2],
+                        centre + dot(e2, ds) / steps[1],
+                    ]
+                }),
+        );
+        let [w, h] = panel.image_size.map(|n| n as i32);
+        let (weights, remainder) = zfraction.as_chunks::<GRID>();
+        debug_assert!(remainder.is_empty() && weights.len() == depth);
+        lanes.clear();
+        lanes.extend(weights.iter().map(|w| {
             if DENSE {
                 return 0..GRID;
             }
@@ -400,40 +540,53 @@ fn transform_with<const DENSE: bool>(
                 Some(lo) => lo..GRID - w.iter().rev().position(|&v| v != 0.).unwrap_or(0),
                 None => 0..0,
             }
-        })
-        .collect();
-    let mut matches = Vec::new();
-    let plane = width * height;
-    for j in 0..height {
-        if !(0..h).contains(&(y0 + j as i32)) {
-            continue;
-        }
-        for i in 0..width {
-            if !(0..w).contains(&(x0 + i as i32)) {
-                continue;
-            }
-            let c = |jj: usize, ii: usize| corners[jj * (width + 1) + ii];
-            quad_to_grid(
-                [c(j, i), c(j, i + 1), c(j + 1, i + 1), c(j + 1, i)],
-                &mut matches,
-            )?;
-            for &(cell, fraction) in &matches {
-                for (k, (zf, run)) in weights.iter().zip(&lanes).enumerate() {
-                    let p = k * plane + j * width + i;
-                    if !run.is_empty() && pixels.mask[p] {
-                        profile.add_range(cell, pixels.data[p] * fraction, zf, run.clone());
-                        if let (Some(out), Some(b)) = (&mut background, pixels.background) {
-                            out.add_range(cell, b[p] * fraction, zf, run.clone());
+        }));
+        let plane = width * height;
+        let result = (|| {
+            for j in 0..height {
+                if !(0..h).contains(&(y0 + j as i32)) {
+                    continue;
+                }
+                for i in 0..width {
+                    if !(0..w).contains(&(x0 + i as i32)) {
+                        continue;
+                    }
+                    // Only valid foreground adds to the grids: skip the
+                    // clipping for pixels with none in any frame.
+                    let column = j * width + i;
+                    if !lanes
+                        .iter()
+                        .enumerate()
+                        .any(|(k, run)| !run.is_empty() && mask(k * plane + column))
+                    {
+                        continue;
+                    }
+                    let c = |jj: usize, ii: usize| corners[jj * (width + 1) + ii];
+                    quad_to_grid(
+                        [c(j, i), c(j, i + 1), c(j + 1, i + 1), c(j + 1, i)],
+                        matches,
+                    )?;
+                    for &(cell, fraction) in matches.iter() {
+                        for (k, (zf, run)) in weights.iter().zip(lanes.iter()).enumerate() {
+                            let p = k * plane + j * width + i;
+                            if !run.is_empty() && mask(p) {
+                                profile.add_range(cell, value(p) * fraction, zf, run.clone());
+                                if let Some(b) = &background_value {
+                                    background.add_range(cell, b(p) * fraction, zf, run.clone());
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-    }
-    Ok((
-        profile.into_planes(),
-        background.map(ForwardGrid::into_planes),
-    ))
+            Ok::<(), String>(())
+        })();
+        // Leave both grids zeroed for the next box, even after an error.
+        let spot = profile.take_planes();
+        let back = background.take_planes();
+        result?;
+        Ok((spot, background_value.is_some().then_some(back)))
+    })
 }
 
 /// DIALS `check1`, then the forward transform: the profile of a measured
@@ -446,32 +599,13 @@ pub fn reference_profile(
     partiality: f64,
     m: &crate::rotation_pixels::Measurement,
 ) -> Result<Option<Vec<f64>>, String> {
-    use crate::shoebox::{FOREGROUND, VALID};
     let [x0, x1, y0, y1, _, _] = m.pixels.bbox;
     let [w, h] = panel.image_size.map(|n| n as i32);
     let inside = x0 >= 0 && y0 >= 0 && x1 <= w && y1 <= h;
     if !(partiality > 0.99 && m.sum.success && inside && m.counts.invalid_foreground == 0) {
         return Ok(None);
     }
-    let sb = &m.pixels;
-    let data: Vec<f64> = sb
-        .data
-        .iter()
-        .zip(&sb.background)
-        .map(|(&d, &b)| f64::from(d) - f64::from(b))
-        .collect();
-    let mask: Vec<bool> = sb
-        .mask
-        .iter()
-        .map(|&c| c & (VALID | FOREGROUND) == VALID | FOREGROUND)
-        .collect();
-    let pixels = Pixels {
-        bbox: sb.bbox,
-        data: &data,
-        background: None,
-        mask: &mask,
-    };
-    transform(spec, panel, cs, pixels).map(|(profile, _)| Some(profile))
+    transform_shoebox(spec, panel, cs, &m.pixels, true).map(|(profile, _)| Some(profile))
 }
 
 /// A profile-fitted intensity (DIALS `ProfileFitter`).
@@ -493,12 +627,19 @@ struct Active {
 }
 
 impl Active {
-    fn gather(d: &[f64], b: &[f64], m: &[bool], p: &[f64]) -> Self {
-        let mut a = Self {
+    const fn new() -> Self {
+        Self {
             signal: Vec::new(),
             profile: Vec::new(),
             floor: Vec::new(),
-        };
+        }
+    }
+
+    fn gather(&mut self, d: &[f64], b: &[f64], m: &[bool], p: &[f64]) {
+        let a = self;
+        a.signal.clear();
+        a.profile.clear();
+        a.floor.clear();
         for i in 0..p.len() {
             if m[i] && p[i] > 0. {
                 a.signal.push(d[i] - b[i]);
@@ -506,8 +647,24 @@ impl Active {
                 a.floor.push(1e-10 + b[i].abs());
             }
         }
-        a
     }
+}
+
+/// The fit's working buffers, reused across boxes on a thread.
+struct FitScratch {
+    reverse: Vec<f64>,
+    mask: Vec<bool>,
+    active: Active,
+}
+
+thread_local! {
+    static FIT: std::cell::RefCell<FitScratch> = const {
+        std::cell::RefCell::new(FitScratch {
+            reverse: Vec::new(),
+            mask: Vec::new(),
+            active: Active::new(),
+        })
+    };
 }
 
 /// One point's terms of `Σ (d − b)·p/v` and `Σ p²/v`, `v = 1e-10 + |b| + |I₀p|`.
@@ -575,10 +732,11 @@ pub fn fit_profile(
     eps: f64,
     maxiter: usize,
 ) -> Result<Fit, String> {
-    fit_profile_with(d, b, m, p, eps, maxiter, ml_step)
+    fit_profile_with(d, b, m, p, eps, maxiter, ml_step, &mut Active::new())
 }
 
 /// [`fit_profile`] with the given ML iteration sums.
+#[allow(clippy::too_many_arguments)]
 fn fit_profile_with(
     d: &[f64],
     b: &[f64],
@@ -587,6 +745,7 @@ fn fit_profile_with(
     eps: f64,
     maxiter: usize,
     step: fn(&Active, f64) -> Option<(f64, f64)>,
+    active: &mut Active,
 ) -> Result<Fit, String> {
     let fail = |what: &str| Err(format!("profile fit failed: {what}"));
     let (mut sumd, mut sumb, mut sump) = (0., 0., 0.);
@@ -606,9 +765,9 @@ fn fit_profile_with(
     let mut i0 = sumd - sumb;
     let (mut intensity, mut variance) = (0., 0.);
     let mut niter = 0;
-    let active = Active::gather(d, b, m, p);
+    active.gather(d, b, m, p);
     while niter < maxiter {
-        let Some((sum1, sum2)) = step(&active, i0) else {
+        let Some((sum1, sum2)) = step(active, i0) else {
             return fail("nonpositive variance");
         };
         if sum2.is_nan() || sum2 <= 0. {
@@ -700,21 +859,7 @@ impl FitGrid {
         cs: &Kabsch,
         sb: &quicken_reflection::table::Shoebox,
     ) -> Option<Self> {
-        use crate::shoebox::{FOREGROUND, VALID};
-        let data: Vec<f64> = sb.data.iter().map(|&d| f64::from(d)).collect();
-        let background: Vec<f64> = sb.background.iter().map(|&b| f64::from(b)).collect();
-        let mask: Vec<bool> = sb
-            .mask
-            .iter()
-            .map(|&c| c & (VALID | FOREGROUND) == VALID | FOREGROUND)
-            .collect();
-        let pixels = Pixels {
-            bbox: sb.bbox,
-            data: &data,
-            background: Some(&background),
-            mask: &mask,
-        };
-        let (c, b) = transform(spec, panel, cs, pixels).ok()?;
+        let (c, b) = transform_shoebox(spec, panel, cs, sb, false).ok()?;
         Some(Self {
             frames: [sb.bbox[4], sb.bbox[5]],
             counts: c,
@@ -723,17 +868,39 @@ impl FitGrid {
     }
 
     pub fn fit(&self, spec: &Spec, cs: &Kabsch, reference: &[f64]) -> Option<Fit> {
-        let mask = spec.grid_mask(self.frames, cs.phi, cs.zeta).ok()?;
-        fit_profile(&self.counts, &self.background, &mask, reference, 1e-3, 100).ok()
+        self.fit_with(spec, cs, reference, ml_step)
     }
 
     /// [`FitGrid::fit`] with the staged reference of the ML iteration.
     pub fn fit_reference(&self, spec: &Spec, cs: &Kabsch, reference: &[f64]) -> Option<Fit> {
-        let mask = spec.grid_mask(self.frames, cs.phi, cs.zeta).ok()?;
-        let (c, b) = (&self.counts, &self.background);
-        fit_profile_with(c, b, &mask, reference, 1e-3, 100, ml_step_reference).ok()
+        self.fit_with(spec, cs, reference, ml_step_reference)
+    }
+
+    fn fit_with(
+        &self,
+        spec: &Spec,
+        cs: &Kabsch,
+        reference: &[f64],
+        step: fn(&Active, f64) -> Option<(f64, f64)>,
+    ) -> Option<Fit> {
+        FIT.with_borrow_mut(
+            |FitScratch {
+                 reverse,
+                 mask,
+                 active,
+             }| {
+                spec.grid_mask_into(self.frames, cs.phi, cs.zeta, reverse, mask)
+                    .ok()?;
+                let (c, b) = (&self.counts, &self.background);
+                fit_profile_with(c, b, mask, reference, 1e-3, 100, step, active).ok()
+            },
+        )
     }
 }
+
+/// A transformed reference spot: the profiles it adds to with their
+/// weights, and its profile on the grid.
+pub type ReferenceSpot = (Vec<(usize, f64)>, Vec<f64>);
 
 /// DIALS `GridSampler`: profiles on a 3 × 3 detector grid × scan steps.
 #[derive(Debug, Clone, Copy)]
@@ -880,6 +1047,48 @@ impl Profiles {
         }
     }
 
+    /// [`Profiles::add`] for each spot in order, profiles in parallel. Each
+    /// profile takes its spots in the given order, so the sums are those of
+    /// adding the spots one at a time.
+    pub fn add_all(&mut self, spots: &[ReferenceSpot]) {
+        use rayon::prelude::*;
+        // Spot totals, and each profile's (spot, weight) in spot order.
+        let totals: Vec<f64> = spots.iter().map(|(_, p)| p.iter().sum()).collect();
+        let mut by_profile: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.data.len()];
+        for (i, ((targets, _), &total)) in spots.iter().zip(&totals).enumerate() {
+            // NaN totals are skipped too, as in DIALS.
+            if total.is_nan() || total <= 0. {
+                continue;
+            }
+            for &(index, weight) in targets {
+                by_profile[index].push((i, weight));
+            }
+        }
+        // Grid points are independent too: split each profile into its e3
+        // planes so a frame's few active profiles still fill the pool.
+        const PLANE: usize = GRID * GRID;
+        let mut work = Vec::new();
+        for ((data, count), list) in self.data.iter_mut().zip(&mut self.count).zip(&by_profile) {
+            if list.is_empty() {
+                continue;
+            }
+            *count += list.len();
+            let data = data.get_or_insert_with(|| vec![0.; POINTS]);
+            for (k, plane) in data.as_chunks_mut::<PLANE>().0.iter_mut().enumerate() {
+                work.push((k * PLANE, plane, list));
+            }
+        }
+        work.into_par_iter().for_each(|(start, plane, list)| {
+            for &(i, weight) in list {
+                let total = totals[i];
+                let profile = &spots[i].1[start..start + PLANE];
+                for (d, &p) in plane.iter_mut().zip(profile) {
+                    *d += weight * p / total;
+                }
+            }
+        });
+    }
+
     /// Clamp negative points to zero and normalise each created profile
     /// to unit sum. The `threshold` parameter is unused, as in DIALS.
     pub fn finalize(&mut self) -> Result<(), String> {
@@ -915,6 +1124,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parallel_profile_adds_match_sequential_adds() {
+        let spots: Vec<ReferenceSpot> = (0..40)
+            .map(|s| {
+                let targets = vec![(s % 5, 0.25 + (s % 3) as f64 / 7.), ((s * 3 + 1) % 5, 0.5)];
+                let profile = (0..POINTS)
+                    .map(|i| ((i * 31 + s * 17) % 101) as f64 / 13. - (s % 4) as f64)
+                    .collect();
+                (targets, profile)
+            })
+            .collect();
+        let (mut one, mut all) = (Profiles::new(5), Profiles::new(5));
+        for (targets, profile) in &spots {
+            one.add(targets, profile);
+        }
+        all.add_all(&spots);
+        assert_eq!(one.count, all.count);
+        for (a, b) in one.data.iter().zip(&all.data) {
+            let bits = |v: &Option<Vec<f64>>| {
+                v.as_ref()
+                    .map(|v| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())
+            };
+            assert_eq!(bits(a), bits(b));
+        }
+    }
+
+    #[test]
     fn forward_scatter_matches_plane_order() {
         let mut grid = ForwardGrid::new();
         let mut scalar = vec![0.0_f64; POINTS];
@@ -928,9 +1163,13 @@ mod tests {
                 }
             }
         }
-        for (actual, expected) in grid.into_planes().into_iter().zip(scalar) {
+        for (actual, expected) in grid.take_planes().into_iter().zip(scalar) {
             assert_eq!(actual.to_bits(), expected.to_bits());
         }
+        assert!(
+            grid.0.iter().flatten().all(|&v| v.to_bits() == 0),
+            "take_planes leaves the grid zeroed"
+        );
     }
 
     #[test]
@@ -1046,7 +1285,8 @@ mod tests {
             .collect();
         for len in [0, 1, 7, 8, 9, 100, n] {
             let m: Vec<bool> = (0..len).map(|i| i % 3 != 1).collect();
-            let a = Active::gather(&d[..len], &b[..len], &m, &p[..len]);
+            let mut a = Active::new();
+            a.gather(&d[..len], &b[..len], &m, &p[..len]);
             for i0 in [0., 1.5, -40., 1e6] {
                 let lanes = ml_step(&a, i0).map(|(x, y)| (x.to_bits(), y.to_bits()));
                 let reference = ml_step_reference(&a, i0).map(|(x, y)| (x.to_bits(), y.to_bits()));
@@ -1065,7 +1305,8 @@ mod tests {
                 assert!((l2 - s2).abs() <= 1e-12 * s2.abs().max(1.));
             }
         }
-        let a = Active::gather(&[1.], &[f64::NAN], &[true], &[0.5]);
+        let mut a = Active::new();
+        a.gather(&[1.], &[f64::NAN], &[true], &[0.5]);
         assert_eq!(ml_step(&a, 1.), None);
         assert_eq!(ml_step_reference(&a, 1.), None);
     }

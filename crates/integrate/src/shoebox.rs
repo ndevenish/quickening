@@ -398,23 +398,33 @@ fn fit_background(
     min_pixels: usize,
     step: Step,
 ) -> Result<(), String> {
-    let mut y: Vec<f64> = Vec::new();
-    for (d, &m) in sb.data.iter().zip(&sb.mask) {
-        if is_background(m) {
-            if *d < 0.0 {
-                return Err("negative background pixel".into());
+    thread_local! {
+        /// The background pixels and their copy for the median, reused
+        /// across boxes on a thread.
+        static SCRATCH: std::cell::RefCell<(Vec<f64>, Vec<f64>)> = const {
+            std::cell::RefCell::new((Vec::new(), Vec::new()))
+        };
+    }
+    let mean = SCRATCH.with_borrow_mut(|(y, sorted)| {
+        y.clear();
+        for (d, &m) in sb.data.iter().zip(&sb.mask) {
+            if is_background(m) {
+                if *d < 0.0 {
+                    return Err("negative background pixel".to_string());
+                }
+                y.push(f64::from(*d));
             }
-            y.push(f64::from(*d));
         }
-    }
-    if y.len() < min_pixels {
-        return Err(format!("{} background pixels", y.len()));
-    }
-    let mut sorted = y.clone();
-    let mid = sorted.len() / 2;
-    let (_, m, _) = sorted.select_nth_unstable_by(mid, f64::total_cmp);
-    let median = if *m == 0.0 { 1.0 } else { *m };
-    let mean = robust_poisson_mean(&y, median, c, 1e-3, max_iter, step)?;
+        if y.len() < min_pixels {
+            return Err(format!("{} background pixels", y.len()));
+        }
+        sorted.clear();
+        sorted.extend_from_slice(y);
+        let mid = sorted.len() / 2;
+        let (_, m, _) = sorted.select_nth_unstable_by(mid, f64::total_cmp);
+        let median = if *m == 0.0 { 1.0 } else { *m };
+        robust_poisson_mean(y, median, c, 1e-3, max_iter, step)
+    })?;
     let mean32 = mean as f32;
     for (b, m) in sb.background.iter_mut().zip(sb.mask.iter_mut()) {
         *b = mean32;

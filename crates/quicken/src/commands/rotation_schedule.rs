@@ -317,9 +317,35 @@ struct First<'a> {
     deferred: usize,
     evicted: usize,
     modelled: usize,
+    /// This frame's reference spots, added to their profiles in parallel
+    /// at the end of the frame, each profile in emission order.
+    spots: Vec<Spot>,
+    /// Profiles whose last reference box closed this frame.
+    closing: Vec<usize>,
+    /// Wall time adding spots to profiles and fitting.
+    add_time: std::time::Duration,
+    fit_time: std::time::Duration,
 }
 
 impl First<'_> {
+    /// Add the frame's spots to their profiles, then finalise the profiles
+    /// that closed. Each profile takes its spots in emission order, so the
+    /// sums are those of adding one spot at a time.
+    fn flush_spots(&mut self) -> Result<(), String> {
+        if !self.spots.is_empty() {
+            let start = std::time::Instant::now();
+            let spots = std::mem::take(&mut self.spots);
+            self.modelled += spots.len();
+            let profiles = &mut self.profiles;
+            self.pool.install(|| profiles.add_all(&spots));
+            self.add_time += start.elapsed();
+        }
+        for p in std::mem::take(&mut self.closing) {
+            self.finalise(p)?;
+        }
+        Ok(())
+    }
+
     fn finalise(&mut self, p: usize) -> Result<(), String> {
         self.profiles.finalize_one(p)?;
         self.is_final[p] = true;
@@ -396,6 +422,7 @@ impl First<'_> {
         if self.ready.is_empty() {
             return;
         }
+        let start = std::time::Instant::now();
         let ready = std::mem::take(&mut self.ready);
         let (cx, profiles) = (self.cx, &self.profiles);
         let done: Vec<_> = self.pool.install(|| {
@@ -412,14 +439,14 @@ impl First<'_> {
             self.ledger.release(Hold::Waiting, bytes);
             self.rows.push(row);
         }
+        self.fit_time += start.elapsed();
     }
 }
 
 impl Sink<Measured> for First<'_> {
     fn emit(&mut self, key: Started, m: Measured) -> Result<(), String> {
-        if let Some((targets, spot)) = m.spot? {
-            self.profiles.add(&targets, &spot);
-            self.modelled += 1;
+        if let Some(spot) = m.spot? {
+            self.spots.push(spot);
         }
         if self.reference[key.index as usize] {
             for p in self
@@ -430,7 +457,7 @@ impl Sink<Measured> for First<'_> {
             {
                 self.remaining[p] -= 1;
                 if self.remaining[p] == 0 {
-                    self.finalise(p)?;
+                    self.closing.push(p);
                 }
             }
         }
@@ -442,6 +469,9 @@ impl Sink<Measured> for First<'_> {
         // Reflections whose profile is final cannot be evicted, but
         // fitting them now frees their bytes.
         if self.ledger.available() < bytes {
+            if let Err(e) = self.flush_spots() {
+                tracing::warn!("{e}");
+            }
             self.fit_ready();
         }
         while self.ledger.available() < bytes {
@@ -453,6 +483,7 @@ impl Sink<Measured> for First<'_> {
     }
 
     fn frame_done(&mut self) -> Result<(), String> {
+        self.flush_spots()?;
         self.fit_ready();
         Ok(())
     }
@@ -615,6 +646,10 @@ pub(super) fn integrate(
         later: planned_indices,
         evicted: 0,
         modelled: 0,
+        spots: Vec::new(),
+        closing: Vec::new(),
+        add_time: Default::default(),
+        fit_time: Default::default(),
         remaining,
         due,
     };
@@ -648,6 +683,7 @@ pub(super) fn integrate(
         },
         &mut first,
     )?;
+    first.flush_spots()?;
     for p in 0..n {
         if !first.is_final[p] {
             first.finalise(p)?;
@@ -655,6 +691,11 @@ pub(super) fn integrate(
     }
     first.fit_ready();
     let first_pass = clock.elapsed();
+    tracing::info!(
+        "  First pass: adding spots to profiles {:.1?}, fitting {:.1?}",
+        first.add_time,
+        first.fit_time
+    );
     let First {
         profiles,
         mut rows,
