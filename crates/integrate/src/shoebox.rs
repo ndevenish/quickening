@@ -502,22 +502,96 @@ fn huber(yi: f64, mu: f64, inv: f64, c: f64) -> f64 {
     ((yi - mu) * inv).clamp(-c, c)
 }
 
-quicken_accel::multiversion! {
-    fn poisson_step_lanes(y: &[f64], mu: f64, svar: f64, c: f64, epsi1: f64, b: f64) -> f64 {
-        let inv = 1.0 / svar;
-        let mut lanes = [0.0; LANES];
-        let (groups, tail) = y.as_chunks::<LANES>();
-        for group in groups {
-            for k in 0..LANES {
-                lanes[k] += huber(group[k], mu, inv, c);
-            }
-        }
-        for (k, &yi) in tail.iter().enumerate() {
-            lanes[k] += huber(yi, mu, inv, c);
-        }
-        finish_step(lanes, y.len(), mu, inv, epsi1, b)
+fn poisson_step_lanes(y: &[f64], mu: f64, svar: f64, c: f64, epsi1: f64, b: f64) -> f64 {
+    let inv = 1.0 / svar;
+    let (groups, tail) = y.as_chunks::<LANES>();
+    let mut lanes = poisson_groups(groups, mu, inv, c);
+    for (k, &yi) in tail.iter().enumerate() {
+        lanes[k] += huber(yi, mu, inv, c);
     }
+    finish_step(lanes, y.len(), mu, inv, epsi1, b)
 }
+
+fn poisson_groups(groups: &[[f64; LANES]], mu: f64, inv: f64, c: f64) -> [f64; LANES] {
+    #[cfg(target_arch = "x86_64")]
+    match quicken_accel::level() {
+        // SAFETY: each dispatch arm checks the required CPU features.
+        quicken_accel::Level::Avx512 => {
+            return unsafe { poisson_groups_avx512(groups, mu, inv, c) };
+        }
+        // SAFETY: as above, for AVX2.
+        quicken_accel::Level::Avx2 => return unsafe { poisson_groups_avx2(groups, mu, inv, c) },
+        _ => {}
+    }
+    let mut lanes = [0.0; LANES];
+    for group in groups {
+        for k in 0..LANES {
+            lanes[k] += huber(group[k], mu, inv, c);
+        }
+    }
+    lanes
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! poisson_groups_x86 {
+    ($name:ident, $feature:literal, $width:literal, $splat:ident, $load:ident,
+     $store:ident, $add:ident, $sub:ident, $mul:ident, $min:ident, $max:ident) => {
+        #[target_feature(enable = $feature)]
+        fn $name(groups: &[[f64; LANES]], mu: f64, inv: f64, c: f64) -> [f64; LANES] {
+            use std::arch::x86_64::*;
+            if !groups.is_empty() {
+                assert!(-c <= c, "invalid Huber clamp bounds");
+            }
+            let (mu, inv, lower, upper) = ($splat(mu), $splat(inv), $splat(-c), $splat(c));
+            let mut sums = [$splat(0.); LANES / $width];
+            for group in groups {
+                for (i, sum) in sums.iter_mut().enumerate() {
+                    // SAFETY: each vector is entirely within the fixed-size array.
+                    let y = unsafe { $load(group.as_ptr().add(i * $width)) };
+                    let residual = $mul($sub(y, mu), inv);
+                    // x86 min/max return the second operand on a tie or NaN.
+                    let psi = $min(upper, $max(lower, residual));
+                    *sum = $add(*sum, psi);
+                }
+            }
+            let mut lanes = [0.; LANES];
+            for (i, sum) in sums.into_iter().enumerate() {
+                // SAFETY: each vector is entirely within the fixed-size array.
+                unsafe { $store(lanes.as_mut_ptr().add(i * $width), sum) };
+            }
+            lanes
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+poisson_groups_x86!(
+    poisson_groups_avx2,
+    "avx2",
+    4,
+    _mm256_set1_pd,
+    _mm256_loadu_pd,
+    _mm256_storeu_pd,
+    _mm256_add_pd,
+    _mm256_sub_pd,
+    _mm256_mul_pd,
+    _mm256_min_pd,
+    _mm256_max_pd
+);
+#[cfg(target_arch = "x86_64")]
+poisson_groups_x86!(
+    poisson_groups_avx512,
+    "avx512f",
+    8,
+    _mm512_set1_pd,
+    _mm512_loadu_pd,
+    _mm512_storeu_pd,
+    _mm512_add_pd,
+    _mm512_sub_pd,
+    _mm512_mul_pd,
+    _mm512_min_pd,
+    _mm512_max_pd
+);
 
 /// The staged scalar reference for [`poisson_step_lanes`]: one pixel at a time.
 fn poisson_step_reference(y: &[f64], mu: f64, svar: f64, c: f64, epsi1: f64, b: f64) -> f64 {

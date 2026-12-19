@@ -7,8 +7,9 @@ replace that step of the standard pipeline (import → find_spots → index → 
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
 Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
-9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, AVX-512 kernels (no test
-machine), and scaling past about 24 threads. See the
+9S04 (§4 bar, frozen tolerances). The x86-64 single-thread kernel benchmarks and
+12-worker full-sweep runs are recorded in [validation](validation.md#rotation-integration-simd-on-x86-64-2026-12-19).
+Open: single-thread full-sweep timings on x86-64 and scaling past about 24 threads. See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
@@ -42,7 +43,8 @@ measured on aarch64 only
 With a 2 GiB limit, 9S04 and 9XYK integrate in row strips at 1.27 and 1.55–1.82 GB
 peak on 24 and 72 threads, using the calibrated input reserve
 ([record](quicken-integrate-rotation-parity.md#input-reserve-calibration-2026-12-19)).
-Still open: x86-64 timings, and strip-pass scaling past 24 threads.
+Still open: single-thread full-sweep timings on x86-64 and strip-pass scaling past
+24 threads.
 
 Static sweeps go through the same predictor with their models repeated
 at every image boundary (§8). An interim DIALS backend for them, added
@@ -80,7 +82,8 @@ references. `quicken bench` times the four kernels against their staged
 references on synthetic 9XYK-like boxes (`rotation.kernels`) and stops
 on any differing bit. Quiet-machine kernel timings and stage timings on
 8BXT and 9S04 are in [validation.md](validation.md#rotation-integration-timings-against-dials-2026-12-19);
-x86-64 timings are still open. Sparse
+[x86-64 timings](validation.md#rotation-integration-simd-on-x86-64-2026-12-19)
+cover the four kernels and full-sweep integration. Sparse
 bitshuffle/LZ4 frames use fused decode with block skipping. Strip mode C processes whole boxes and spools the
 results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
 tracks memory and performance against the targets below.
@@ -317,8 +320,7 @@ models, but not necessarily its arithmetic order, random draws or job layout. Th
     judged.
 - **Performance** (decided 2026-12-17): as fast as possible, and at least 3–4× faster
   than `dials.integrate` in wall time on the same cores. Reported at 1 thread and all
-  threads, on this 72-core aarch64 host (NEON) and on an x86-64 AVX2 host. AVX-512 kernels
-  are not written until there is a machine to test them on.
+  threads, on this 72-core aarch64 host (NEON) and on an x86-64 AVX2 host.
 - **Memory.** Speed comes first; memory is the second goal and must scale down:
   - *Default:* the fastest mode that fits `memory_limit` (§6.3). The goal is a peak PSS
     far below DIALS' total on the same cores: at most a quarter on all three datasets
@@ -426,9 +428,9 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   with and without parallax. Prediction runs in parallel over image steps.
 - **Kernels.** Hot loops: the forward transform (`map_frames`, `beam_vector_map` with
   sub-pixel division), the ML profile fit over the 11³ grid, the GLM's IRLS loop, and the
-  mask. Each starts as a staged scalar reference, and its NEON and AVX2 versions are
-  bit-identical to it (CLAUDE.md). AVX-512 is pending a machine to test on. Store pixels and profiles as f32 and accumulate in
-  f64, wherever §4 still holds.
+  mask. Each has a staged scalar reference. The x86-64 paths dispatch at runtime to
+  AVX2 and AVX-512 and match the staged references bit for bit (CLAUDE.md). Store
+  pixels and profiles as f32 and accumulate in f64 wherever §4 still holds.
 - **SIMD-friendly by construction** (below): data layouts and algorithm shapes are chosen
   so the hot loops vectorise, from packet 5 on, not retrofitted in packet 9.
 - **GPU later.** The transform and fit are the candidates for M8's backend trait. The
@@ -436,14 +438,23 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
 - **Measurement.** A per-stage timing table like DIALS' (read, extract, process, by pass),
   `quicken bench` entries for each kernel, and hdrbench's per-step CPU, RSS and counters.
 
+Rotation integration selects its SIMD level once for the decoder and compute
+workers and logs the choice. AVX-512 is the automatic choice on recognized
+Intel Ice Lake and newer AVX-512 models and on AMD Zen 4 or newer, when the
+CPU and OS expose the full feature set. Other x86-64 hosts use the AVX2 or
+scalar path their hardware supports. `QUICKEN_SIMD` can override the policy
+up to the detected hardware limit. The policy for newer CPUs is provisional
+pending [full-sweep benchmarks](validation.md#rotation-integration-simd-on-x86-64-2026-12-19).
+
 ### 6.1 SIMD-friendly design
 
 The conventions are spotfinding's ([spotfinding §3.2](spotfinding.md#32-cpu-first-and-always-available)): kernels
 dispatched by `quicken_accel::multiversion!`, written so the compiler can vectorise them
 (no branches in inner loops, fixed-width lane chunks, slices re-sliced to the loop
 length), and hand-written intrinsics only where measured to be needed. Every kernel has
-a staged scalar reference that its NEON and AVX2 versions match bit for bit (AVX-512:
-pending a test machine; the layouts below already suit its 16 lanes).
+a staged scalar reference. The profile fit and background reductions use eight
+fixed f64 lanes, with two AVX2 vectors or one AVX-512 vector and the same final
+combination tree as the reference.
 For integration that means:
 
 - **Reductions have a fixed shape.** Benchmark candidate accumulator counts
