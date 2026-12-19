@@ -35,10 +35,9 @@ prediction, including the rows it drops.
 
 Static sweeps go through the same predictor with their models repeated
 at every image boundary (§8). An interim DIALS backend for them, added
-without being agreed, was removed on 2026-12-19. Predictions and the
-50- and 51-image intensities are checked against DIALS in the
-[verification record](quicken-integrate-rotation-parity.md#static-sweeps);
-the full static sweep's intensity comparison is pending.
+without being agreed, was removed on 2026-12-19. Predictions and
+intensities on static fixtures of 50, 51 and 1800 images meet the §4 bar
+against DIALS ([verification record](quicken-integrate-rotation-parity.md#static-sweeps)).
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;

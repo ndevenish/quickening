@@ -655,9 +655,15 @@ Integration with `QUICKEN_MEMORY_LIMIT=64GiB`, compared with
 |---|---:|---:|---:|---:|---:|---:|
 | 50 images | 111,913 / 111,913 | 1 / 1 | 0 | all 110,495 | 1.6e-4 σ | 0.99999 |
 | 51 images | 113,347 / 113,349 | 0 / 2 | 3 | all 111,874 | 1.8e-4 σ | 1.0 |
+| 1800 images | 3,274,333 / 3,274,338 | 9 / 14 | 38 | 3,221,857 of 3,221,862 | 1.5e-4 σ | 0.9999997 |
+
+On the full sweep 3,221,862 of DIALS' 3,221,865 summed rows and
+3,256,527 of 3,256,536 fitted rows matched, a recovery of 99.9997 %.
+quicken took 37 s on 72 cores at 11.7 GB peak RSS; DIALS took 51 min 51 s
+at nproc=1 (7.3 GB).
 
 σ_b and σ_m agreed with DIALS to the six digits it prints. lp, qe and ζ
-agreed to 2.4e-6 and partiality to 9.7e-4. The unit test
+agreed to 2.7e-6 and partiality to 1.1e-3. The unit test
 `static_prediction_ignores_goniometer_scan_points` checks that a static
 crystal and beam ignore goniometer scan points, as in DIALS.
 
