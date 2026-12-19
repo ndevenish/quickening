@@ -677,6 +677,17 @@ bit-identical cuts):
    clipping 14–18%) accumulates and clips in f32, using 4-lane f32 vectors. Saving
    7–10%. The profile fit stays in f64: f32 there could change iteration counts and fit
    failures.
+   Follow-ups that f32 enables, adopted 2026-12-19. AVX2 (8 f32 lanes) and AVX-512 (16)
+   are major targets, so a change is kept when it should pay there, even if the 4-lane
+   NEON host gains little; x86 gains are unmeasured until the x86 timings.
+   - **2a. Frame-innermost accumulation.** The per-frame planes are stored with each
+     cell's frames contiguous, so adding a pixel's value to a cell vectorises across
+     frames. Each cell's sum still adds pixels in raster order, so the kernel stays
+     bit-identical to its staged reference.
+   - **2b. Pixel corners in f32,** a row at a time, vectorised (a `sqrt` and a division
+     per corner). Small.
+   - Not adopted: clipping several pixels at once in SIMD. The clipping is branchy and
+     its polygons vary in size; the gain is uncertain.
 3. **Reciprocals in place of divisions** in the profile fit (one division per grid point per
    iteration) and in profile accumulation. The fit is about 12% of CPU; saving 3–5%. The
    convergence test can flip a rare marginal fit, so the acceptance run checks flags.
