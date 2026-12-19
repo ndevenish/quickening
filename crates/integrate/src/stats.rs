@@ -66,16 +66,69 @@ pub fn poisson_cdf(mean: f64, value: f64) -> f64 {
     } else if value < 0.0 {
         0.0
     } else {
+        let n = (value + 1.0).floor();
+        if n > DIRECT_SUM_LIMIT {
+            return gamma_q(n, mean);
+        }
         // Q(n, x) = e^-x Σ_{k<n} x^k / k! for integer n.
-        let n = (value + 1.0).floor() as u64;
         let ln_x = mean.ln();
-        (0..n)
+        (0..n as u64)
             .map(|k| {
                 let k = k as f64;
                 (k * ln_x - mean - libm::lgamma(k + 1.0)).exp()
             })
             .sum::<f64>()
             .min(1.0)
+    }
+}
+
+/// Above this many terms, [`poisson_cdf`] switches from the direct sum,
+/// whose cost grows with the count, to [`gamma_q`]. A background fit that
+/// runs away to a huge mean must stay cheap until it reports divergence.
+const DIRECT_SUM_LIMIT: f64 = 1024.0;
+
+/// The regularised upper incomplete gamma `Q(a, x)` in O(1) iterations:
+/// the series for `P` below `x = a + 1`, Lentz's continued fraction above.
+fn gamma_q(a: f64, x: f64) -> f64 {
+    const EPS: f64 = 1e-16;
+    const TINY: f64 = 1e-300;
+    let ln_front = a * x.ln() - x - libm::lgamma(a);
+    if x < a + 1.0 {
+        let (mut ap, mut del) = (a, 1.0 / a);
+        let mut sum = del;
+        for _ in 0..10_000 {
+            ap += 1.0;
+            del *= x / ap;
+            sum += del;
+            if del.abs() < sum.abs() * EPS {
+                break;
+            }
+        }
+        (1.0 - sum * ln_front.exp()).clamp(0.0, 1.0)
+    } else {
+        let mut b = x + 1.0 - a;
+        let mut c = 1.0 / TINY;
+        let mut d = 1.0 / b;
+        let mut h = d;
+        for i in 1..10_000 {
+            let an = -(i as f64) * (i as f64 - a);
+            b += 2.0;
+            d = an * d + b;
+            if d.abs() < TINY {
+                d = TINY;
+            }
+            c = b + an / c;
+            if c.abs() < TINY {
+                c = TINY;
+            }
+            d = 1.0 / d;
+            let del = d * c;
+            h *= del;
+            if (del - 1.0).abs() < EPS {
+                break;
+            }
+        }
+        (ln_front.exp() * h).clamp(0.0, 1.0)
     }
 }
 
@@ -91,6 +144,32 @@ pub fn mcd_consistency_2d(alpha: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamma_q_matches_direct_sum() {
+        // Both sides of x = a + 1, at the switch-over size.
+        for (n, mu) in [
+            (1025.0, 900.0),
+            (1025.0, 1025.0),
+            (1025.0, 1100.0),
+            (2000.0, 1990.0),
+        ] {
+            let ln_x = f64::ln(mu);
+            let direct: f64 = (0..n as u64)
+                .map(|k| {
+                    let k = k as f64;
+                    (k * ln_x - mu - libm::lgamma(k + 1.0)).exp()
+                })
+                .sum();
+            let q = gamma_q(n, mu);
+            assert!(
+                (q - direct.min(1.0)).abs() < 1e-11,
+                "{n} {mu}: {q} {direct}"
+            );
+        }
+        // A runaway mean returns at once.
+        assert!(poisson_cdf(1e15, 1e15).is_finite());
+    }
 
     #[test]
     fn quantiles() {
