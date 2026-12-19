@@ -33,6 +33,12 @@ each sweep it logs DIALS' summary tables: the profile model, and
 statistics per image, per resolution bin and overall over every
 prediction, including the rows it drops.
 
+Speed and default memory meet §4 on all three datasets at 24 threads (3.4–7.7×
+faster unconfined, 4.9–12.7× on 24 confined cores; 13–22% of DIALS' peak PSS),
+measured on aarch64 only
+([timings](validation.md#rotation-integration-timings-against-dials-2026-12-19)).
+Still open: x86-64 timings, the strips-mode 2 GB target and the ~1.3 GB floor.
+
 Static sweeps go through the same predictor with their models repeated
 at every image boundary (§8). An interim DIALS backend for them, added
 without being agreed, was removed on 2026-12-19. Predictions and
