@@ -265,11 +265,13 @@ pub fn glm_background(
     max_iter: usize,
     min_pixels: usize,
 ) -> Result<(), String> {
-    fit_background(sb, c, max_iter, min_pixels, poisson_step_ordered)
+    fit_background(sb, c, max_iter, min_pixels, poisson_step_ordered, false)
 }
 
+/// The rotation path: lane-summed steps, or steps over the histogram of
+/// small integer counts (plan §6.4, change 1).
 pub(crate) fn rotation_background(sb: &mut Shoebox) -> Result<(), String> {
-    fit_background(sb, 1.345, 100, 10, poisson_step_lanes)
+    fit_background(sb, 1.345, 100, 10, poisson_step_lanes, true)
 }
 
 /// DIALS' background algorithm for rotation integration (`background.algorithm`).
@@ -405,7 +407,7 @@ pub fn mean_data_background(sb: &Shoebox) -> f64 {
 
 /// [`rotation_background`] with the staged reference of its IRLS step.
 pub fn rotation_background_reference(sb: &mut Shoebox) -> Result<(), String> {
-    fit_background(sb, 1.345, 100, 10, poisson_step_reference)
+    fit_background(sb, 1.345, 100, 10, poisson_step_reference, true)
 }
 
 /// One IRLS step `u / h` of the robust Poisson mean (see [`poisson_step_ordered`]).
@@ -417,6 +419,7 @@ fn fit_background(
     max_iter: usize,
     min_pixels: usize,
     step: Step,
+    histogram: bool,
 ) -> Result<(), String> {
     thread_local! {
         /// The background pixels and their copy for the median, reused
@@ -438,9 +441,32 @@ fn fit_background(
         if y.len() < min_pixels {
             return Err(format!("{} background pixels", y.len()));
         }
+        if histogram && let Some(counts) = small_histogram(y) {
+            let mid = y.len() / 2;
+            let mut seen = 0;
+            let m = counts
+                .iter()
+                .position(|&n| {
+                    seen += n as usize;
+                    seen > mid
+                })
+                .unwrap_or(0) as f64;
+            let median = if m == 0.0 { 1.0 } else { m };
+            // The distinct values and their counts, in increasing order.
+            let bins: Vec<(f64, f64)> = (counts.iter().enumerate())
+                .filter(|&(_, &n)| n > 0)
+                .map(|(v, &n)| (v as f64, f64::from(n)))
+                .collect();
+            let n = y.len();
+            return robust_poisson_mean(median, c, 1e-3, max_iter, |mu, svar, epsi1, b| {
+                poisson_step_histogram(&bins, n, mu, svar, c, epsi1, b)
+            });
+        }
         let m = upper_median(y, sorted);
         let median = if m == 0.0 { 1.0 } else { m };
-        robust_poisson_mean(y, median, c, 1e-3, max_iter, step)
+        robust_poisson_mean(median, c, 1e-3, max_iter, |mu, svar, epsi1, b| {
+            step(y, mu, svar, c, epsi1, b)
+        })
     })?;
     sb.background.fill(mean as f32);
     for m in sb.mask.iter_mut() {
@@ -455,8 +481,26 @@ fn fit_background(
 /// a histogram; anything else falls back to selection on a copy in
 /// `scratch`. Both give the same order statistic, up to the sign of zero.
 fn upper_median(y: &[f64], scratch: &mut Vec<f64>) -> f64 {
-    const BINS: usize = 256;
     let mid = y.len() / 2;
+    if let Some(counts) = small_histogram(y) {
+        let mut seen = 0;
+        for (value, &n) in counts.iter().enumerate() {
+            seen += n as usize;
+            if seen > mid {
+                return value as f64;
+            }
+        }
+    }
+    scratch.clear();
+    scratch.extend_from_slice(y);
+    *scratch.select_nth_unstable_by(mid, f64::total_cmp).1
+}
+
+const BINS: usize = 256;
+
+/// The counts of each value in `y` when every value is an integer in
+/// `0..BINS`, else `None`.
+fn small_histogram(y: &[f64]) -> Option<[u32; BINS]> {
     // Four histograms, so runs of one value don't serialise on one counter.
     let mut counts = [[0u32; BINS]; 4];
     let mut small = true;
@@ -475,29 +519,39 @@ fn upper_median(y: &[f64], scratch: &mut Vec<f64>) -> f64 {
     for &v in tail {
         add(0, v);
     }
-    if small && y.len() <= u32::MAX as usize {
-        let mut seen = 0;
-        for value in 0..BINS {
-            let n: u32 = counts.iter().map(|c| c[value]).sum();
-            seen += n as usize;
-            if seen > mid {
-                return value as f64;
-            }
-        }
+    (small && y.len() <= u32::MAX as usize)
+        .then(|| std::array::from_fn(|v| counts.iter().map(|c| c[v]).sum()))
+}
+
+/// One IRLS step over the histogram of small integer counts: `Σ ψᵢ` as
+/// `Σ_v n_v ψ(v)` over the distinct values in increasing order, then the
+/// constant factors of [`finish_step`]. The same algebra as
+/// [`poisson_step_lanes`] over the pixels; the last bits differ.
+fn poisson_step_histogram(
+    bins: &[(f64, f64)],
+    n: usize,
+    mu: f64,
+    svar: f64,
+    c: f64,
+    epsi1: f64,
+    b: f64,
+) -> f64 {
+    let inv = 1.0 / svar;
+    let mut sum = 0.0;
+    for &(v, count) in bins {
+        sum += count * huber(v, mu, inv, c);
     }
-    scratch.clear();
-    scratch.extend_from_slice(y);
-    *scratch.select_nth_unstable_by(mid, f64::total_cmp).1
+    let n = n as f64;
+    (sum - n * epsi1) * (mu * inv) / (n * b)
 }
 
 /// DIALS `RobustPoissonMean` (Cantoni & Ronchetti 2001, constant model).
 fn robust_poisson_mean(
-    y: &[f64],
     mean0: f64,
     c: f64,
     tolerance: f64,
     max_iter: usize,
-    step: Step,
+    step: impl Fn(f64, f64, f64, f64) -> f64,
 ) -> Result<f64, String> {
     let mut beta = mean0.ln();
     let mut niter = 0;
@@ -507,7 +561,7 @@ fn robust_poisson_mean(
         let svar = mu.sqrt();
         let (epsi1, epsi2) = expectation(mu, svar, c);
         let b = epsi2 * dmu * dmu / svar;
-        let u = step(y, mu, svar, c, epsi1, b);
+        let u = step(mu, svar, epsi1, b);
         let error = (u * u / (beta * beta).max(1e-10)).sqrt();
         beta += u;
         if error < tolerance {
@@ -940,11 +994,41 @@ mod tests {
                 // The same step as DIALS' order, to rounding.
                 let ordered = poisson_step_ordered(y, mu, s, c, e, b);
                 assert!((lanes - ordered).abs() <= 1e-12 * ordered.abs().max(1.0));
-                let a = robust_poisson_mean(y, mu, 1.345, 1e-3, 100, poisson_step_lanes).unwrap();
-                let d = robust_poisson_mean(y, mu, 1.345, 1e-3, 100, poisson_step_ordered).unwrap();
+                let fit = |step: Step| {
+                    robust_poisson_mean(mu, 1.345, 1e-3, 100, |m, s, e, b| {
+                        step(y, m, s, 1.345, e, b)
+                    })
+                    .unwrap()
+                };
+                let (a, d) = (fit(poisson_step_lanes), fit(poisson_step_ordered));
                 assert!((a - d).abs() <= 1e-9 * d, "{a} {d}");
             }
         }
+    }
+
+    #[test]
+    fn histogram_step_matches_pixel_step() {
+        for n in [10usize, 37, 512, 5000] {
+            let y: Vec<f64> = (0..n)
+                .map(|i| ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59) as f64)
+                .collect();
+            let counts = small_histogram(&y).unwrap();
+            let bins: Vec<(f64, f64)> = (counts.iter().enumerate())
+                .filter(|&(_, &k)| k > 0)
+                .map(|(v, &k)| (v as f64, f64::from(k)))
+                .collect();
+            for mu in [0.125_f64, 1.0, 5.0, 100.0] {
+                let (s, c, e, b) = (mu.sqrt(), 1.345, 0.0123, 0.456);
+                let h = poisson_step_histogram(&bins, n, mu, s, c, e, b);
+                let lanes = poisson_step_lanes(&y, mu, s, c, e, b);
+                assert!(
+                    (h - lanes).abs() <= 1e-12 * lanes.abs().max(1.0),
+                    "{h} {lanes}"
+                );
+            }
+        }
+        assert!(small_histogram(&[1.0, 2.5]).is_none());
+        assert!(small_histogram(&[1.0, 256.0]).is_none());
     }
 
     #[test]
