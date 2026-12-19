@@ -79,8 +79,8 @@ gave the following results. These measurements predate native static refinement.
 
 ### Native static benchmark on HDRMX
 
-The end-to-end target is at least **4×** on the same CPU allocation with
-**8×** as a stretch goal. Measure from command startup through writing
+The target is at least **10×** faster than `dials.refine` on each HDRMX
+dataset with the same CPU allocation. Measure from command startup through writing
 both output files. The comparison starts with the archived indexed pair.
 It excludes indexing, scan-varying refinement and integration.
 
@@ -130,6 +130,10 @@ The ratio divides DIALS wall seconds by quicken wall seconds.
 | 9XYK | 43,325 | 4.99 | 0.48 | 10.4× | 462532 | 143372 |
 | 36GK | 569,770 | 58.88 | 6.03 | 9.8× | 3747996 | 2164984 |
 | 9S04 | 789,825 | 77.05 | 6.77 | 11.4× | 5151692 | 1926160 |
+
+Four of five datasets met the 10× target in this run. On 36GK, the
+58.88 s reference gives a budget of 5.888 s, about 0.14 s below the
+measured 6.03 s. Repeat paired runs to check the gap against I/O variability.
 
 For 9S04 quicken spent 1.94 s reading, 1.32 s fitting and predicting,
 and 3.47 s preparing and writing output. Reducing reflection table I/O
@@ -345,7 +349,8 @@ this monochromatic plan.
 Budget by measured phase. Record single-core and fixed-core wall time, peak RSS,
 rows/s, accepted and rejected steps and time in selection, prediction, gradients,
 normal equations, solve and I/O. Compare release builds with the pinned DIALS
-on identical inputs and CPU allocations. Proposed targets are ≥3× single-core
+on identical inputs and CPU allocations. Target ≥10× end-to-end speedup on
+each HDRMX static refinement benchmark. Also track ≥3× single-core
 speed and ≤50% peak RSS on large fits, reporting small-job latency separately.
 Establish baselines at R0 and benchmark each milestone.
 
