@@ -442,12 +442,10 @@ fn fit_background(
         let median = if m == 0.0 { 1.0 } else { m };
         robust_poisson_mean(y, median, c, 1e-3, max_iter, step)
     })?;
-    let mean32 = mean as f32;
-    for (b, m) in sb.background.iter_mut().zip(sb.mask.iter_mut()) {
-        *b = mean32;
-        if is_background(*m) {
-            *m |= BACKGROUND_USED;
-        }
+    sb.background.fill(mean as f32);
+    for m in sb.mask.iter_mut() {
+        // Branch-free so it vectorises.
+        *m |= u8::from(is_background(*m)) * BACKGROUND_USED;
     }
     Ok(())
 }
