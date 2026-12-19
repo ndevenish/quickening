@@ -506,61 +506,67 @@ pub struct Centroid {
 pub fn centroid(sb: &Shoebox) -> Centroid {
     let code = VALID | FOREGROUND;
     let (xs, ys) = dims(sb);
-    // Visit the points in (z, y, x) order. Two passes add the same terms
-    // in the same order as collecting them first, without the allocation.
-    let points = |f: &mut dyn FnMut(f32, V3)| {
-        for z in 0..(sb.bbox[5] - sb.bbox[4]) as usize {
-            for j in 0..ys {
-                let row = (z * ys + j) * xs;
-                for i in 0..xs {
-                    let k = row + i;
-                    let v = sb.data[k] - sb.background[k];
-                    let m = sb.mask[k];
-                    if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
-                        f(v, [i as f64 + 0.5, j as f64 + 0.5, z as f64 + 0.5]);
-                    }
-                }
-            }
-        }
-    };
+    // Collect the points in (z, y, x) order into a reused per-thread buffer.
+    thread_local! {
+        static POINTS: std::cell::RefCell<Vec<(f32, V3)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     let [x0, x1, y0, y1, z0, z1] = sb.bbox.map(f64::from);
     let fallback = Centroid {
         px: [(x1 + x0) / 2.0, (y1 + y0) / 2.0, (z1 + z0) / 2.0],
         variance: [0.0; 3],
     };
-    let (mut s32, mut q32) = (0f32, 0f32);
-    let mut count = 0usize;
-    let mut c = [0.0; 3];
-    points(&mut |v, x| {
-        s32 += v;
-        q32 += v * v;
-        count += 1;
-        for a in 0..3 {
-            c[a] += f64::from(v) * x[a];
+    let zs = (sb.bbox[5] - sb.bbox[4]) as usize;
+    let n_px = zs * ys * xs;
+    let (data, background, mask) = (&sb.data[..n_px], &sb.background[..n_px], &sb.mask[..n_px]);
+    POINTS.with_borrow_mut(|pts| {
+        pts.clear();
+        let mut k = 0;
+        for z in 0..zs {
+            for j in 0..ys {
+                for i in 0..xs {
+                    let v = data[k] - background[k];
+                    let m = mask[k];
+                    if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
+                        pts.push((v, [i as f64 + 0.5, j as f64 + 0.5, z as f64 + 0.5]));
+                    }
+                    k += 1;
+                }
+            }
         }
-    });
-    let (s, q) = (f64::from(s32), f64::from(q32));
-    if count == 0 || s <= 0.0 {
-        return fallback;
-    }
-    let m = c.map(|c| c / s);
-    let mut d = [0.0; 3];
-    points(&mut |v, x| {
-        for a in 0..3 {
-            d[a] += f64::from(v) * ((x[a] - m[a]) * (x[a] - m[a]));
+        let (mut s32, mut q32) = (0f32, 0f32);
+        for (v, _) in pts.iter() {
+            s32 += v;
+            q32 += v * v;
         }
-    });
-    let n = s * s - q;
-    // `extract_centroid_object`: without an unbiased variance (one pixel), 1/12.
-    let variance = if n > 0.0 {
-        d.map(|d| d * s / n / s + 1.0 / 12.0)
-    } else {
-        [1.0 / 12.0; 3]
-    };
-    Centroid {
-        px: [m[0] + x0, m[1] + y0, m[2] + z0],
-        variance,
-    }
+        let (s, q) = (f64::from(s32), f64::from(q32));
+        if pts.is_empty() || s <= 0.0 {
+            return fallback;
+        }
+        let mut c = [0.0; 3];
+        for (v, x) in pts.iter() {
+            for a in 0..3 {
+                c[a] += f64::from(*v) * x[a];
+            }
+        }
+        let m = c.map(|c| c / s);
+        let mut d = [0.0; 3];
+        for (v, x) in pts.iter() {
+            for a in 0..3 {
+                d[a] += f64::from(*v) * ((x[a] - m[a]) * (x[a] - m[a]));
+            }
+        }
+        let n = s * s - q;
+        // `extract_centroid_object`: without an unbiased variance (one pixel), 1/12.
+        let variance = if n > 0.0 {
+            d.map(|d| d * s / n / s + 1.0 / 12.0)
+        } else {
+            [1.0 / 12.0; 3]
+        };
+        Centroid {
+            px: [m[0] + x0, m[1] + y0, m[2] + z0],
+            variance,
+        }
+    })
 }
 
 /// gaussian_rs `ComputeEsdBeamDivergence` over strong spots: for each spot, the
