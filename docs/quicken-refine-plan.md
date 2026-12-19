@@ -58,6 +58,73 @@ slower here. The §4 performance targets have not been reached.
 | Varying only | 2.20 | 2.36 | 198608 | 199400 |
 | Joint stills | 1.36 | 1.41 | 154844 | 156196 |
 
+### HDRMX validation on 2026-12-19
+
+The release build at `60f55ad` used DIALS `f35ecd4b7` and AVX-512 dispatch.
+Reference pairs came from the HDRMX `*-base/work` directories recorded by
+DIALS `ac15cbd8d`. Run the checks in an activated DIALS environment from
+the repository root, setting `HDR_DATA` to the HDRMX directory.
+
+```bash
+set -eu
+root=$PWD
+q=$root/target/release/quicken
+for id in 1VQR 8BXT 9XYK 9S04 36GK; do
+    work=("$HDR_DATA"/results/runs/*-"$id"-base/work)
+    test "${#work[@]}" -eq 1
+    w=$(realpath "${work[0]}")
+    out="$root/target/refinement/hdr/$id"
+    mkdir -p "$out"
+    (
+        cd "$out"
+        "$q" index "$w/imported.expt" "$w/strong.refl" joint_indexing=False
+        "$q" refine "$w/indexed.expt" "$w/indexed.refl" refinement.reflections.outlier.nproc=4
+    )
+    for stage in indexed refined; do
+        python tools/refinement/compare_hdrmx.py "$w" "$out" "$stage"
+    done
+done
+```
+
+These are independent stage comparisons. Both programs see the same strong
+spots for indexing and the same archived assignments for refinement.
+The runs use existing spot tables and do not require detector image access.
+The comparison checks experiment JSON, row order, column types and values,
+including flags and shoebox arrays. It skips history, newly generated
+indexing UUIDs and calculated coordinates on unassigned indexing rows.
+Each reflection table must still refer to its own experiment identifiers.
+The 1VQR run also passed quicken's indexed pair to quicken refinement and
+reproduced the reference models after allowing for history and identifiers.
+
+All ten comparisons passed. The 2,100,403 indexing rows included
+1,983,501 assignments. Refinement produced 2,022,751 rows because DIALS
+drops unassigned rows when separating the independent multi-sweep inputs.
+
+| Dataset | Sweeps | Index rows | Assigned | Refined rows | Crystal scan points per sweep |
+|---|---:|---:|---:|---:|---:|
+| 1VQR | 2 | 64284 | 47426 | 47426 | 91 |
+| 8BXT | 1 | 205469 | 201594 | 205469 | 721 |
+| 9XYK | 1 | 81264 | 54653 | 81264 | 1801 |
+| 9S04 | 1 | 979398 | 970634 | 979398 | 1801 |
+| 36GK | 2 | 769988 | 709194 | 709194 | 1801 |
+
+All five index jobs logged native FFT3D and normal-equation calls. Standalone
+refinement logged native normal equations for 1VQR and 9XYK. For the three
+larger datasets the Jacobian exceeded the eight-million-entry limit even
+in the static fit, so the DIALS backend accumulated the equations.
+
+For a timing check, run the 1VQR commands above and the corresponding
+`dials.index` and `dials.refine` from the same active checkout, on CPUs 4–7
+with OpenBLAS and OpenMP limited to one thread. Run DIALS first in pass 1,
+quicken first in pass 2. The other validation jobs ran concurrently.
+GNU time reported the following wall times and maximum RSS in KiB.
+These two passes are insufficient to establish a speedup.
+
+| Stage | DIALS seconds | quicken seconds | DIALS peak KiB | quicken peak KiB |
+|---|---|---|---|---|
+| Index | 25.64, 22.26 | 24.03, 21.13 | 1829948, 1829488 | 1699996, 1699600 |
+| Refine | 23.98, 22.45 | 22.29, 22.38 | 642048, 644688 | 667360, 668444 |
+
 ## 1. Contract
 
 ```sh
