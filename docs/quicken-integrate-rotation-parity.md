@@ -615,6 +615,13 @@ copy of the shoebox bytes to the schedule during integration (0.84 GB on
 | 9XYK, 24 (cores 0–23) | 3 | 102.4 s | 1.55 GB |
 | 9XYK, 72 | 3 | 107.1 s | 1.82 GB |
 
+Two later changes speed strips up. Both leave output identical. The
+reference pass adds a frame's spots to the profiles together, in emission
+order, as the single pass does. Block routing is widened only when there is
+more than one strip, so a single strip decodes frames densely. On 24
+cores, 9S04 now takes 64.8 s (reference pass 28.4 → 13.4 s, strip 63.7 →
+41.0 s) and 9XYK 98.7 s, at the same peaks.
+
 9S04 used to need 2.81 GB to start, and 9XYK took 7 strips in 212 s.
 Strips use 40–43 workers' worth of CPU on 72 threads, and much of it is
 system time (394 s on 9S04): the strip pass does not scale past about 24

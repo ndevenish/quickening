@@ -710,6 +710,10 @@ impl<R, F: FnMut(Started, R)> Sink<R> for F {
 /// frame, but a box may open long before that frame (near the spindle it
 /// spans the scan), so rays are first bucketed by opening frame. Each box
 /// then rereads its ray from the spool when its first frame arrives.
+/// `strip` bounds measurement batches and keeps emission synchronous;
+/// `narrow` says the open rows cluster in part of the detector, so routing
+/// destination rows to the bitshuffle blocks they need beats a dense decode
+/// at higher row counts.
 #[allow(clippy::too_many_arguments)]
 fn stream_sweep<R: Send>(
     model: ScanGeometry<'_>,
@@ -720,6 +724,7 @@ fn stream_sweep<R: Send>(
     ledger: &Arc<Ledger>,
     pool: &rayon::ThreadPool,
     strip: bool,
+    narrow: bool,
     keep: impl Fn(u32) -> bool + Sync,
     work: impl Fn(&Started, Measurement) -> R + Sync,
     sink: &mut (impl Sink<R> + Send),
@@ -819,7 +824,7 @@ fn stream_sweep<R: Send>(
                 frame,
                 rows[(frame - first) as usize] as usize,
                 parts,
-                strip,
+                narrow,
             )
             .map_err(|e| format!("decoding frame {frame}: {e}"))
     };
@@ -2045,6 +2050,7 @@ mod tests {
             &ledger,
             &pool,
             false,
+            false,
             |_| true,
             |key, m| {
                 let spot = reference.contains(&key.index).then(|| {
@@ -2104,6 +2110,7 @@ mod tests {
             &images,
             &ledger,
             &pool,
+            false,
             false,
             |_| true,
             |key, m| {

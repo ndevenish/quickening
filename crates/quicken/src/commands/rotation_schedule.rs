@@ -541,19 +541,32 @@ pub(super) fn integrate(
         // Reference contributions must reach each profile in the same
         // order as a normal pass. Revisit references in their strip so
         // no measured boxes need to wait for a final profile.
-        struct Model {
+        // A frame's spots are added together, in emission order, as in
+        // the single pass (`Profiles::add_all` matches sequential adds).
+        struct Model<'a> {
             profiles: Profiles,
             modelled: usize,
+            spots: Vec<Spot>,
+            pool: &'a rayon::ThreadPool,
         }
-        impl Sink<Result<Option<Spot>, String>> for Model {
+        impl Sink<Result<Option<Spot>, String>> for Model<'_> {
             fn emit(
                 &mut self,
                 _: Started,
                 spot: Result<Option<Spot>, String>,
             ) -> Result<(), String> {
-                if let Some((targets, values)) = spot? {
-                    self.profiles.add(&targets, &values);
-                    self.modelled += 1;
+                if let Some(spot) = spot? {
+                    self.spots.push(spot);
+                }
+                Ok(())
+            }
+
+            fn frame_done(&mut self) -> Result<(), String> {
+                if !self.spots.is_empty() {
+                    let spots = std::mem::take(&mut self.spots);
+                    self.modelled += spots.len();
+                    let profiles = &mut self.profiles;
+                    self.pool.install(|| profiles.add_all(&spots));
                 }
                 Ok(())
             }
@@ -561,6 +574,8 @@ pub(super) fn integrate(
         let mut model = Model {
             profiles: Profiles::new(n),
             modelled: 0,
+            spots: Vec::new(),
+            pool,
         };
         let inherited = |i: u32| flags.get(&i).copied().unwrap_or(0);
         stream_sweep(
@@ -572,10 +587,12 @@ pub(super) fn integrate(
             &ledger,
             pool,
             true,
+            true,
             |i| inherited(i) & flag::REFERENCE_SPOT != 0,
             |key, m| cx.spot(key, &m),
             &mut model,
         )?;
+        model.frame_done()?;
         model.profiles.finalize()?;
         let mut results = strips::Results::new(count)?;
         for pass in 0..plan.passes {
@@ -589,6 +606,7 @@ pub(super) fn integrate(
                 &ledger,
                 pool,
                 true,
+                plan.passes > 1,
                 |i| plan.strip[i as usize] == pass,
                 |key, m| {
                     let w = Pending::new(key, m, inherited(key.index));
@@ -676,6 +694,7 @@ pub(super) fn integrate(
         &ledger,
         pool,
         false,
+        false,
         |i| match policy {
             Policy::Strips => unreachable!(),
             Policy::Two => reference[i as usize],
@@ -736,6 +755,7 @@ pub(super) fn integrate(
             images,
             &ledger,
             pool,
+            false,
             false,
             |i| keep[i as usize],
             |key, m| {
