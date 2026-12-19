@@ -19,7 +19,8 @@ miniCBF, ADSC SMV and Rayonix MMX images directly. See
 [Numbered rotation images](docs/formats.md#numbered-rotation-images) for
 multi-sweep examples and supported layouts. Rotation integration accepts
 `quicken integrate refined.expt refined.refl` from quicken or DIALS refinement with
-shoeboxes. It currently needs an activated DIALS Python environment on Unix.
+shoeboxes. Integration runs in Rust when every sweep is scan-varying.
+If any sweep is static, integration uses DIALS Python on Unix.
 Set `QUICKEN_MEMORY_LIMIT=16GiB` or pass `memory_limit=16GiB` to cap the
 run. The [rotation notes](docs/quicken-integrate-rotation-plan.md) describe
 the startup estimates and current backend.
@@ -27,7 +28,9 @@ the startup estimates and current backend.
 **Static refinement** runs entirely in Rust for stills and rotation sweeps.
 Build with `cargo build --release -p quicken`. For a sweep use
 `quicken refine indexed.expt indexed.refl scan_varying=False --nproc 8`.
-For stills, static refinement is the default.
+For stills, static refinement is the default. The native solver accepts
+single-panel monochromatic data without scan-point models. See the
+[supported settings and limits](docs/quicken-refine-plan.md#implementation-status).
 
 **Rotation indexing and scan-varying refinement** require DIALS Python.
 Activate the DIALS environment and build both targets with
@@ -78,6 +81,7 @@ benchmarks; the source docs have the exact conditions.
 | `find_spots` | `dials.find_spots` | **~15–20×**: thaumatin rotation 66 vs ~3 images/s; albion SSX 108 vs ~7 images/s (quicken 12 threads, DIALS `nproc=8`, M3 Pro) | 670 MB on Eiger2 16M (12 threads); 190–320 MB on 1440² PAL batches (20 threads). Bounded by design, independent of the number of images (bounded chunk queue, band-wise decode). DIALS not measured | Identical spots, every column, row for row: albion (44,012 spots), thaumatin rotation with 3D merge (8,928), and grid scans except 3 variances that differ by FMA rounding |
 | `screen` | none (closest: `dials.find_spots`) | 181 frames/s on albion (M3 Pro, 12 threads); 280 frames/s on synthetic Eiger2 16M (72-thread Xeon) | Same pipeline and bound as `find_spots`; not measured separately | No DIALS counterpart. Judged by usefulness (hit-classification ROC against `dials.ssx_index`), not parity |
 | `index` | `dials.ssx_index` | **~13×** albion (12 vs 159 s); **~100×** with a known cell (2.2 vs 236 s); **~5×** grid scans | not measured | Same 268 albion images indexed, same cells; with a known cell, 461 of DIALS' 462 images |
+| `refine` (static rotation) | `dials.refine scan_varying=False` | **9.8–14.4×** end-to-end on eight CPUs. Four of five [HDRMX datasets](docs/quicken-refine-plan.md#native-static-benchmark-on-hdrmx) reached the 10× target in single runs | 19–58% of DIALS peak RSS | All five matched models and predictions within tolerance, with exact flags and row order |
 | `integrate` | `dials.ssx_integrate` | **~19×** single-threaded (48 ms vs ~0.9 s per crystal) | not measured | Same 246 crystals integrate and the same 22 fail; 49,068 reflections with identical summed intensities, centroids, backgrounds and flags |
 | `scale` | `dials.scale` (as `xia2.ssx_reduce` runs it) | **~300×** CcP (71 s vs 5 h 54 min); **~1,300×** Helsinki, 72,856 crystals (4 min vs 88.7 h) (quicken 20 threads, DIALS 20 CPUs) | ~250 B per observation, no fixed cap: CcP 5.1 GB, Helsinki 30.1 GB. **~6–7×** less than DIALS (~34 and ~209 GB) | Same flags on every row; scale factors agree to rounding (median relative 1.6e-10) |
 | `merge` | `dials.merge` | **~2,300×** Helsinki (14.9 s vs 9 h 43 min) | Helsinki 2.6 GiB, **~48×** less than DIALS (125.6 GiB). Budget: < 8 GB at any size, plus 12 B per observation with R factors (capped by `merging.retain_limit`); 3.0 G rows ran in 3.8 GiB without them | Merged intensities and amplitudes identical in the MTZ; every split-independent statistic matches |

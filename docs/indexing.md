@@ -1,12 +1,12 @@
 # Indexing: candidate cells in `screen`, and `quicken index`
 
 Detailed design for deciding which of a few candidate unit cells a serial dataset has
-(in `quicken screen`), and for the later `quicken index`. The top-level plan is
+(in `quicken screen`), and for `quicken index`. The top-level plan is
 [PLAN.md](../PLAN.md); the spots these use come from `screen`
 ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)); how the results are
 judged is [validation.md](validation.md).
 
-Status (2026-11-29): §2 is implemented (M10) in `quicken-index` and `screen`, except
+Status as of 2026-12-19. §2 is implemented (M10) in `quicken-index` and `screen`, except
 where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
 (M11): `quicken index` without a cell, and with a known cell and space group. §4.3 is
 implemented (M12). Rotation indexing (§4.5) uses a hybrid backend. §3, the rest of §4.2, and §4.4 are design only.
@@ -548,6 +548,8 @@ The CLI selects rotation PHIL from the scans. DIALS supplies the sweep driver,
 reciprocal grid, peak finding and candidate evaluation. Rust computes the
 real-input FFT3D with half-spectrum storage and the dense normal equations for
 candidate and shell fits. Without the shared library DIALS handles both.
+The standalone [static refiner](quicken-refine-plan.md#implementation-status)
+now runs in Rust. Rotation indexing still uses DIALS for its internal fits.
 The steps below specify the target for the remaining native ports.
 
 The existing §4 plan covers independent stills. Running it
