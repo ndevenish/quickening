@@ -438,11 +438,8 @@ fn fit_background(
         if y.len() < min_pixels {
             return Err(format!("{} background pixels", y.len()));
         }
-        sorted.clear();
-        sorted.extend_from_slice(y);
-        let mid = sorted.len() / 2;
-        let (_, m, _) = sorted.select_nth_unstable_by(mid, f64::total_cmp);
-        let median = if *m == 0.0 { 1.0 } else { *m };
+        let m = upper_median(y, sorted);
+        let median = if m == 0.0 { 1.0 } else { m };
         robust_poisson_mean(y, median, c, 1e-3, max_iter, step)
     })?;
     let mean32 = mean as f32;
@@ -453,6 +450,46 @@ fn fit_background(
         }
     }
     Ok(())
+}
+
+/// The element at index `len / 2` of `y` in `f64::total_cmp` order. Small
+/// non-negative integers (background counts, almost always) are counted in
+/// a histogram; anything else falls back to selection on a copy in
+/// `scratch`. Both give the same order statistic, up to the sign of zero.
+fn upper_median(y: &[f64], scratch: &mut Vec<f64>) -> f64 {
+    const BINS: usize = 256;
+    let mid = y.len() / 2;
+    // Four histograms, so runs of one value don't serialise on one counter.
+    let mut counts = [[0u32; BINS]; 4];
+    let mut small = true;
+    let mut add = |h: usize, v: f64| {
+        // `v as usize` saturates, so the bin is in range only for 0..BINS.
+        let bin = v as usize;
+        small &= bin < BINS && bin as f64 == v;
+        counts[h][bin.min(BINS - 1)] += 1;
+    };
+    let (groups, tail) = y.as_chunks::<4>();
+    for g in groups {
+        for (h, &v) in g.iter().enumerate() {
+            add(h, v);
+        }
+    }
+    for &v in tail {
+        add(0, v);
+    }
+    if small && y.len() <= u32::MAX as usize {
+        let mut seen = 0;
+        for value in 0..BINS {
+            let n: u32 = counts.iter().map(|c| c[value]).sum();
+            seen += n as usize;
+            if seen > mid {
+                return value as f64;
+            }
+        }
+    }
+    scratch.clear();
+    scratch.extend_from_slice(y);
+    *scratch.select_nth_unstable_by(mid, f64::total_cmp).1
 }
 
 /// DIALS `RobustPoissonMean` (Cantoni & Ronchetti 2001, constant model).
@@ -734,6 +771,42 @@ pub fn beam_divergence(setup: &Setup, spots: &[(&Shoebox, V3)]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn histogram_median_matches_selection() {
+        let select = |y: &[f64]| {
+            let mut s = y.to_vec();
+            let mid = s.len() / 2;
+            *s.select_nth_unstable_by(mid, f64::total_cmp).1
+        };
+        let mut scratch = Vec::new();
+        for n in [1usize, 2, 3, 10, 101, 1000] {
+            for case in 0..6 {
+                let y: Vec<f64> = (0..n)
+                    .map(|i| {
+                        let h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+                        match case {
+                            0 => (h % 4) as f64,
+                            1 => (h % 256) as f64,
+                            2 => (h % 300) as f64,
+                            3 => (h % 7) as f64 + 0.5,
+                            4 => {
+                                if h.is_multiple_of(3) {
+                                    -0.0
+                                } else {
+                                    (h % 2) as f64
+                                }
+                            }
+                            _ => (h % 5) as f64 * 1e6,
+                        }
+                    })
+                    .collect();
+                let (got, want) = (upper_median(&y, &mut scratch), select(&y));
+                // The caller maps both zeros to 1.
+                assert!(got == want, "{case} {n}: {got} against {want}");
+            }
+        }
+    }
 
     #[test]
     fn f32_overload_limit_matches_f64_compare() {
