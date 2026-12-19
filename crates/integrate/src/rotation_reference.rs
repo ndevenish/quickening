@@ -777,26 +777,38 @@ fn transform_core<const DENSE: bool>(
                 }
             }
         }
-        let spread = |frames: &[f32]| {
-            let mut grid = vec![0f32; POINTS];
-            for (k, (zf, run)) in weights.iter().zip(lanes.iter()).enumerate() {
-                let y = &frames[k * PLANE..(k + 1) * PLANE];
-                for kk in run.clone() {
-                    let weight = zf[kk];
-                    let out = &mut grid[kk * PLANE..(kk + 1) * PLANE];
-                    for (o, &v) in out.iter_mut().zip(y) {
-                        *o += weight * v;
-                    }
-                }
-            }
-            grid
-        };
+        let spread = |frames: &[f32]| spread_frames(weights, lanes, frames);
         Ok(Grids {
             spot: spread(spot),
             background: with_background.then(|| spread(background)),
             model: with_model.then(|| spread(model)),
         })
     })
+}
+
+quicken_accel::multiversion! {
+    /// Spread the per-frame planes over e3:
+    /// `grid[e3][cell] = Σ_k zfraction[k][e3] · Y[k][cell]` in frame order,
+    /// with fused multiply-adds (plan §6.4, change 6), over each frame's
+    /// run of nonzero e3 lanes.
+    fn spread_frames(
+        weights: &[[f32; GRID]],
+        lanes: &[std::ops::Range<usize>],
+        frames: &[f32],
+    ) -> Vec<f32> {
+        let mut grid = vec![0f32; POINTS];
+        for (k, (zf, run)) in weights.iter().zip(lanes.iter()).enumerate() {
+            let y = &frames[k * PLANE..(k + 1) * PLANE];
+            for kk in run.clone() {
+                let weight = zf[kk];
+                let out = &mut grid[kk * PLANE..(kk + 1) * PLANE];
+                for (o, &v) in out.iter_mut().zip(y) {
+                    *o = weight.mul_add(v, *o);
+                }
+            }
+        }
+        grid
+    }
 }
 
 /// The grids of one [`transform_core`] pass: the spot, and the background
@@ -992,13 +1004,22 @@ thread_local! {
     };
 }
 
-/// One point's terms of `Σ (d − b)·p/v` and `Σ p²/v`, `v = 1e-10 + |b| + |I₀p|`.
+/// One point's `q = p/v`, `v = 1e-10 + |b| + |I₀p|`, for its terms
+/// `(d − b)·q` and `p·q` of `Σ (d − b)·p/v` and `Σ p²/v`; and whether `v`
+/// is not positive. One division for both terms (plan §6.4, change 3);
+/// DIALS divides each.
 #[inline(always)]
-fn ml_terms(signal: f64, p: f64, floor: f64, i0: f64) -> (f64, f64, bool) {
+fn ml_terms(p: f64, floor: f64, i0: f64) -> (f64, bool) {
     let v = floor + (i0 * p).abs();
-    // One division for both terms (plan §6.4, change 3); DIALS divides each.
-    let q = p / v;
-    (signal * q, p * q, v.is_nan() || v <= 0.)
+    (p / v, v.is_nan() || v <= 0.)
+}
+
+/// Add one point's terms `signal·q` and `p·q` to its lanes with fused
+/// multiply-adds (plan §6.4, change 6).
+#[inline(always)]
+fn ml_add(l1: &mut f64, l2: &mut f64, signal: f64, q: f64, p: f64) {
+    *l1 = signal.mul_add(q, *l1);
+    *l2 = p.mul_add(q, *l2);
 }
 
 #[inline(always)]
@@ -1018,17 +1039,15 @@ quicken_accel::multiversion! {
         let (f, _) = a.floor.as_chunks::<LANES>();
         for ((s, p), f) in s.iter().zip(p).zip(f) {
             for k in 0..LANES {
-                let (t1, t2, b) = ml_terms(s[k], p[k], f[k], i0);
-                l1[k] += t1;
-                l2[k] += t2;
+                let (q, b) = ml_terms(p[k], f[k], i0);
+                ml_add(&mut l1[k], &mut l2[k], s[k], q, p[k]);
                 bad |= b;
             }
         }
         let done = a.signal.len() / LANES * LANES;
         for i in done..a.signal.len() {
-            let (t1, t2, b) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
-            l1[i - done] += t1;
-            l2[i - done] += t2;
+            let (q, b) = ml_terms(a.profile[i], a.floor[i], i0);
+            ml_add(&mut l1[i - done], &mut l2[i - done], a.signal[i], q, a.profile[i]);
             bad |= b;
         }
         (!bad).then(|| (combine(l1), combine(l2)))
@@ -1039,12 +1058,12 @@ quicken_accel::multiversion! {
 fn ml_step_reference(a: &Active, i0: f64) -> Option<(f64, f64)> {
     let (mut l1, mut l2) = ([0.0; LANES], [0.0; LANES]);
     for i in 0..a.signal.len() {
-        let (t1, t2, bad) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
+        let (q, bad) = ml_terms(a.profile[i], a.floor[i], i0);
         if bad {
             return None;
         }
-        l1[i % LANES] += t1;
-        l2[i % LANES] += t2;
+        let (l1, l2) = (&mut l1[i % LANES], &mut l2[i % LANES]);
+        ml_add(l1, l2, a.signal[i], q, a.profile[i]);
     }
     Some((combine(l1), combine(l2)))
 }
