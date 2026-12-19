@@ -428,7 +428,7 @@ fn index_sweep(
             if idx.len() < n_indexed_threshold {
                 return None;
             }
-            let rows = Rows::from_parts(
+            let mut rows = Rows::from_parts(
                 vec![(0..idx.len()).collect()],
                 idx.iter().map(|&k| hkl[k].unwrap()).collect(),
                 idx.iter().map(|&k| spots.mm[pool_rows[k]]).collect(),
@@ -441,7 +441,7 @@ fn index_sweep(
                 &mut l,
                 &[0],
                 &candidate_options,
-                &rows,
+                &mut rows,
                 &mut results,
                 false,
                 false,
@@ -542,7 +542,7 @@ fn index_sweep(
             hkl[inside[k]] = a.map(|(_, h)| h);
         }
         let indexed: Vec<usize> = (0..n).filter(|&i| hkl[i].is_some()).collect();
-        let rows = Rows::from_parts(
+        let mut rows = Rows::from_parts(
             vec![indexed.clone()],
             hkl.iter().map(|h| h.unwrap_or([0; 3])).collect(),
             spots.mm.clone(),
@@ -554,7 +554,7 @@ fn index_sweep(
             &mut list,
             &[0],
             &shell_options,
-            &rows,
+            &mut rows,
             &mut outcome,
             true,
             false,

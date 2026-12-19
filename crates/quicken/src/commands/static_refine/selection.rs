@@ -138,7 +138,7 @@ impl Rows {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
-        &self,
+        &mut self,
         list: &ExperimentList,
         id: usize,
         k: usize,
@@ -157,6 +157,19 @@ impl Rows {
         let state = m
             .compose(&vec![0.; n])
             .ok_or("invalid experiment geometry")?;
+        // set_obs_s1: rows without a ray (failed predictions of an earlier
+        // macrocycle) take the observed one at this cycle's starting geometry,
+        // which then fixes their entering flag through prediction.
+        self.s1.resize(self.mm.len(), [0.; 3]);
+        for &i in &self.by_id[id] {
+            if norm(self.s1[i]) < 1e-6 && state.axis.is_some() {
+                let mm = self.mm[i];
+                self.s1[i] = scale(
+                    normalize(state.panel.mm_to_lab([mm[0], mm[1]])),
+                    norm(state.beam),
+                );
+            }
+        }
         let scan = list
             .scan(&list.experiments[id])
             .filter(|_| state.axis.is_some());
