@@ -151,9 +151,13 @@ pub fn fit(
         return Err("insufficient observations for static refinement".into());
     }
     if obs.iter().any(|o| o.model >= models.len())
-        || models
-            .iter()
-            .any(|m| m.columns.iter().flatten().any(|&i| i >= n) || m.metric.len() > 6)
+        || models.iter().any(|m| {
+            m.columns.iter().flatten().any(|&i| i >= n)
+                || m.metric.len() > 6
+                || m.varying
+                    .iter()
+                    .any(|(s, w)| *s >= SLOTS || w.iter().any(|&(k, _)| k >= n))
+        })
     {
         return Err("invalid model or parameter index".into());
     }

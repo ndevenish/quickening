@@ -23,6 +23,7 @@ pub mod real_space;
 pub mod refine;
 pub mod rotation;
 pub mod scale_asu;
+pub mod smoother;
 pub mod static_fit;
 pub mod stills;
 pub mod symmetry;

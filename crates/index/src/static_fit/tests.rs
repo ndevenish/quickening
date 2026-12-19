@@ -21,6 +21,7 @@ fn fixture(scan: bool) -> Model {
         fixed: IDENTITY,
         setting: IDENTITY,
         columns: std::array::from_fn(Some),
+        varying: Vec::new(),
     }
 }
 
@@ -115,4 +116,51 @@ fn recover_a_shared_distance_across_blocks() {
     let fit = run(1);
     assert!((fit.parameters[0] - 0.4).abs() < 1e-8);
     assert_eq!(fit.history, run(4).history);
+}
+
+#[test]
+fn smoothed_slots_chain_to_samples() {
+    // Phi1 and the first metric coordinate are weighted sums of samples 0–2
+    // and 3–5. The Jacobian must match perturbing each sample.
+    let mut model = fixture(true);
+    model.columns.fill(None);
+    model.varying = vec![
+        (11, vec![(0, 0.2), (1, 0.5), (2, 0.3)]),
+        (14, vec![(3, 0.6), (4, 0.4)]),
+    ];
+    let o = Observation {
+        model: 0,
+        mm: [0.; 3],
+        hkl: [3, 5, 1],
+        entering: true,
+        weights: [1.; 3],
+    };
+    let n = 6;
+    let mut p = [0.7, -0.4, 0.9, 1.3, -2.1, 0.];
+    let mut j = vec![0.; 3 * n];
+    model.compose(&p).unwrap().predict(&o, &mut j).unwrap();
+    for i in 0..5 {
+        let h = 1e-5;
+        let x = p[i];
+        let mut point = |v| {
+            p[i] = v;
+            model
+                .compose(&p)
+                .unwrap()
+                .predict(&o, &mut [])
+                .unwrap()
+                .value
+        };
+        let d = scale(sub(point(x + h), point(x - h)), 0.5 / h);
+        p[i] = x;
+        for k in 0..3 {
+            assert!(
+                (j[k * n + i] - d[k]).abs() < 1e-7 * (1. + d[k].abs()),
+                "sample {i} axis {k}: {} vs {}",
+                j[k * n + i],
+                d[k]
+            );
+        }
+    }
+    assert!(j.iter().skip(5).step_by(n).all(|&v| v == 0.));
 }

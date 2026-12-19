@@ -54,6 +54,9 @@ pub struct Model {
     pub setting: M3,
     /// Global parameter indices. Sharing a model shares its free indices.
     pub columns: [Option<usize>; SLOTS],
+    /// Slots whose value is a weighted sum of parameters `(index, weight)`,
+    /// in place of `columns`: scan-varying smoother samples at one frame.
+    pub varying: Vec<(usize, Vec<(usize, f64)>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +79,19 @@ pub(super) enum Derivative {
     Setting(V3),
     Crystal(M3),
     Cell { fa: M3, b: M3 },
+}
+
+impl Derivative {
+    fn scaled(&self, w: f64) -> Self {
+        let m = |m: &M3| m.map(|r| scale(r, w));
+        match self {
+            Self::Beam(v) => Self::Beam(scale(*v, w)),
+            Self::Panel(p) => Self::Panel(m(p)),
+            Self::Setting(v) => Self::Setting(scale(*v, w)),
+            Self::Crystal(c) => Self::Crystal(m(c)),
+            Self::Cell { fa, b } => Self::Cell { fa: m(fa), b: m(b) },
+        }
+    }
 }
 
 // For R = R₂ R₁ R₀, the generator for angle i is its axis carried
@@ -111,10 +127,19 @@ fn factor(g: M3) -> Option<M3> {
 
 impl Model {
     pub fn compose(&self, params: &[f64]) -> Option<State> {
-        let p = self.columns.map(|i| i.map_or(0., |k| params[k]));
+        let mut p = self.columns.map(|i| i.map_or(0., |k| params[k]));
+        let mut combination: [&[(usize, f64)]; SLOTS] = [&[]; SLOTS];
+        for (slot, weights) in &self.varying {
+            p[*slot] = weights.iter().map(|&(k, w)| w * params[k]).sum();
+            combination[*slot] = weights;
+        }
         let mut derivatives = Vec::new();
-        let mut push = |i: usize, d| {
-            if let Some(k) = self.columns[i] {
+        let mut push = |i: usize, d: Derivative| {
+            if !combination[i].is_empty() {
+                for &(k, w) in combination[i] {
+                    derivatives.push((k, d.scaled(w)));
+                }
+            } else if let Some(k) = self.columns[i] {
                 derivatives.push((k, d))
             }
         };

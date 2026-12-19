@@ -70,6 +70,7 @@ impl Candidate {
             fixed: self.fixed,
             setting: self.setting,
             columns,
+            varying: Vec::new(),
         };
         let observations = rows
             .iter()
