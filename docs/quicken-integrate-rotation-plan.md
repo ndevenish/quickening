@@ -7,8 +7,9 @@ replace that step of the standard pipeline (import → find_spots → index → 
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
 Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
-9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, AVX-512 kernels (no test
-machine), and scaling past about 24 threads. See the
+9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, including a check that
+`lz4-sys` decodes faster than `lz4_flex` there too (PLAN.md, key dependencies),
+AVX-512 kernels (no test machine), and scaling past about 24 threads. See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh

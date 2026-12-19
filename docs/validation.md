@@ -1089,3 +1089,35 @@ last frame took it to 47 s. Every concurrent stage slowed down: late
 measurement read cold data, and branches waiting at a join stole long
 measurement jobs. Removing the per-frame join needs a pipeline that does
 not wait at joins. That is worth at most 5% on 8 cores.
+
+### LZ4 decoding: C library against lz4_flex (2026-12-19)
+
+`quicken_codecs::bslz4` now decodes LZ4 blocks with `lz4-sys` 1.11.1 (liblz4 1.10.0,
+built from the crate's bundled source at `-O3` into a static library), replacing
+`lz4_flex` 0.14.2. Encoding stays on `lz4_flex`. Measured on the 72-core aarch64 host
+(Neoverse-V2), one pinned core. The test decompresses every full block of one real
+chunk, taking the best of 30 passes. Both libraries produced identical bytes for
+every block, and `lz4_flex` ran at the same speed without `checked-decode`.
+
+| Chunk | Output | `lz4_flex` | `lz4-sys` | Speedup |
+|---|---:|---:|---:|---:|
+| 8BXT frame 100 (u32, 8834 blocks) | 72.4 MB | 23.6 ms (3.07 GB/s) | 4.74 ms (15.3 GB/s) | 4.97× |
+| 9S04 (u16, 4428 blocks) | 36.3 MB | 12.0 ms (3.01 GB/s) | 2.83 ms (12.8 GB/s) | 4.26× |
+| 9XYK (u16, 2482 blocks) | 20.3 MB | 8.00 ms (2.54 GB/s) | 1.62 ms (12.6 GB/s) | 4.94× |
+
+On 8BXT, `quicken bench` decodes a frame (LZ4 plus unshuffle) in 22.0 ms, down from
+41.5 ms. Unshuffle (18.2 ms) is now most of it. The bench pipeline runs at 6.0 frames/s
+on 1 thread and 311 on 72, up from 5.4 and 288. `quicken integrate` on 24 confined
+cores, with output identical:
+
+| Dataset | Wall | CPU |
+|---|---:|---:|
+| 8BXT | 18.96 → 16.56 s | 256.9 → 228.0 s |
+| 9S04 | 37.88 → 35.68 s | 607.9 → 581.0 s |
+
+`find_spots` and `screen` decode through the same function, both the whole-frame
+reads and the block-streamed reader of the fused threshold paths. x86-64 is not yet
+measured. `cargo bench -p quicken-codecs -- lz4_only` compares `lz4_only` (C) with
+`lz4_only_flex` on synthetic chunks; run it there before relying on the choice. On
+this host it gives 13.5 against 3.51 GiB/s for u16 (3.8×) and 16.8 against 3.68 GiB/s
+for u32 (4.6×).

@@ -9,6 +9,11 @@
 //! Blocks decode independently into known element ranges ([`BlockIndex`]), which is what
 //! lets the decode stream into a threshold band or run in parallel (ingest §2).
 //! Whole-chunk [`decode`] is the staged reference built on [`decode_blocks`].
+//!
+//! LZ4 blocks decode with the C reference library (`lz4-sys`, compiled from its bundled
+//! source into a static library), 4.3–5× faster than `lz4_flex` on Eiger frames on
+//! aarch64 (validation.md); encoding, used only for tests and synthetic data, stays on
+//! `lz4_flex`.
 
 use std::fmt;
 use std::ops::Range;
@@ -27,6 +32,21 @@ pub const HEADER_LEN: usize = 12;
 /// A malformed chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
+
+/// Decompress one raw LZ4 block into `dst`, returning the bytes written. Uses
+/// `LZ4_decompress_safe`, which never reads past `src` or writes past `dst`, so
+/// malformed input is an error.
+pub fn lz4_decompress(src: &[u8], dst: &mut [u8]) -> Result<usize> {
+    let (Ok(n), Ok(cap)) = (i32::try_from(src.len()), i32::try_from(dst.len())) else {
+        return Err(bad("LZ4 block larger than 2 GiB"));
+    };
+    // SAFETY: the pointers and lengths describe the two live slices, and
+    // LZ4_decompress_safe stays within both for any input.
+    let got = unsafe {
+        lz4_sys::LZ4_decompress_safe(src.as_ptr().cast(), dst.as_mut_ptr().cast(), n, cap)
+    };
+    usize::try_from(got).map_err(|_| bad("malformed LZ4 block"))
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -208,8 +228,8 @@ pub fn decode_blocks(
         let blk = &index.blocks[b];
         let n = blk.elems.len();
         let nbytes = n * es;
-        let got = lz4_flex::block::decompress_into(&chunk[blk.bytes.clone()], &mut lz[..nbytes])
-            .map_err(|e| bad(format!("block {b}: LZ4: {e}")))?;
+        let got = lz4_decompress(&chunk[blk.bytes.clone()], &mut lz[..nbytes])
+            .map_err(|e| bad(format!("block {b}: LZ4: {}", e.0)))?;
         if got != nbytes {
             return Err(bad(format!(
                 "block {b}: LZ4 produced {got} bytes, expected {nbytes}"

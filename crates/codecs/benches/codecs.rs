@@ -108,6 +108,17 @@ fn benches(c: &mut Criterion) {
             b.iter(|| {
                 for blk in &index.blocks {
                     let m = blk.elems.len() * es;
+                    bslz4::lz4_decompress(black_box(&chunk[blk.bytes.clone()]), &mut lz[..m])
+                        .unwrap();
+                }
+            })
+        });
+        // The pure-Rust decoder decoding used before, to recheck the choice of the
+        // C library on each platform (PLAN.md, key dependencies).
+        g.bench_function("lz4_only_flex", |b| {
+            b.iter(|| {
+                for blk in &index.blocks {
+                    let m = blk.elems.len() * es;
                     lz4_flex::block::decompress_into(
                         black_box(&chunk[blk.bytes.clone()]),
                         &mut lz[..m],

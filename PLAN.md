@@ -143,7 +143,7 @@ code.
 | Need | Crate | Notes |
 |---|---|---|
 | HDF5 | `hdf5-metno` 0.15 / `-sys` 0.12.7 | **Require HDF5 ≥ 2.0** (decided). That gives one API surface (references, chunk I/O) and no 1.x compatibility code. The bindings support 2.0–2.2 (conda here has 2.1.0, brew 2.2.0). Needs `H5Dread_chunk` / `H5Dwrite_chunk` via `-sys`. A `build.rs` check fails the build with a clear message on 1.x. |
-| LZ4 | `lz4_flex` | Pure Rust and fast. Benchmark against `lz4` (C) before deciding. |
+| LZ4 | `lz4-sys` (decode), `lz4_flex` (encode) | Decided 2026-12-19 on aarch64: the C library, compiled from `lz4-sys`' bundled source into a static library (no system liblz4, no `*_DIR` setting; needs only the C compiler the bundled HDF5 build already uses), decodes Eiger frames 4.3–5× faster than `lz4_flex` ([benchmark](docs/validation.md#lz4-decoding-c-library-against-lz4_flex-2026-12-19)). Encoding, for tests and `quicken sim`, stays on `lz4_flex`. **Not yet validated on x86-64:** run `cargo bench -p quicken-codecs -- lz4_only` there (`lz4_only` against `lz4_only_flex`) before relying on it. |
 | Bitshuffle | in-house (`codecs`) | Small bit-transpose kernel. Write it with NEON/AVX2/AVX-512 variants. |
 | CLI | `clap` (derive) | Subcommand names are resolved *before* clap (§5). |
 | JSON | `serde`, `serde_json` (with `preserve_order`, `float_roundtrip`) | Keeps field order and float formatting stable for diffing. |
