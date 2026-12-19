@@ -308,8 +308,9 @@ packet 1b.
 
 ## Native command output
 
-`quicken integrate` integrates scan-varying sweeps natively (packet 8)
-and runs without a DIALS installation. Reproduce in an empty directory,
+`quicken integrate` integrates sweeps natively (packet 8) and runs
+without a DIALS installation. This section checks scan-varying sweeps;
+static ones are under [Static sweeps](#static-sweeps). Reproduce in an empty directory,
 then compare in a DIALS environment with h5py. `columns.py` is a
 throwaway check that matches rows on hkl, entering and bounding box and
 prints the worst difference per column. `compare.py` covers rows,
