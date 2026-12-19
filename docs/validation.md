@@ -969,7 +969,8 @@ samples, normalised by code that didn't change (bslz4 decode,
 After these changes `transform` is the largest stage at 20%,
 followed by `finish` (17%), push (8%), crossbeam/rayon overhead (~8%),
 `mask_plane` (4%) and `malloc` (4%). The zero-weight skip in `transform`
-did less than its weight counts suggested: on full sweeps the per-frame
-nonzero range is wide, so the gather and the remaining multiplies
-dominate. x86-64 timings (AVX2, AVX-512 via `multiversion!`) are not
+did less than its weight counts suggested (22 of 154 weights nonzero in
+the unit test). Why is not yet measured. The likely suspects are the
+per-pixel coordinate work outside the weight loop, or wider nonzero
+ranges on real boxes. x86-64 timings (AVX2, AVX-512 via `multiversion!`) are not
 measured from this host.
