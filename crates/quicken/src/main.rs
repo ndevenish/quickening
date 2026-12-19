@@ -37,7 +37,7 @@ enum Command {
     /// Index stills or rotation sweeps (rotation uses DIALS Python and FFT3D).
     #[command(name = "index")]
     Index(CommonArgs),
-    /// Refine indexed stills or rotation sweeps (requires DIALS Python).
+    /// Refine indexed stills or sweeps (scan-varying fits need DIALS Python).
     Refine(CommonArgs),
     /// Integrate indexed stills or refined rotation sweeps (rotation needs DIALS Python).
     #[command(name = "integrate")]
@@ -411,7 +411,29 @@ fn main() -> ExitCode {
             common.verbose,
         ),
         Command::Refine(_) => {
-            commands::refinement::run("refine", &classified, common.nproc, common.verbose)
+            let params = value.expect("master");
+            let static_only = params.get("refinement.parameterisation.scan_varying")
+                == Some(&phil_rs::Value::Bool(false));
+            if static_only
+                || params.get("refinement.parameterisation.treat_single_image_as_still")
+                    == Some(&phil_rs::Value::Bool(true))
+                    && commands::refinement::single_image(&classified)
+            {
+                commands::static_refine::run(&classified.inputs, params, common.nproc)
+            } else {
+                commands::refinement::rotation_inputs(&classified).and_then(|scan| {
+                    if scan {
+                        commands::refinement::run(
+                            "refine",
+                            &classified,
+                            common.nproc,
+                            common.verbose,
+                        )
+                    } else {
+                        commands::static_refine::run(&classified.inputs, params, common.nproc)
+                    }
+                })
+            }
         }
         Command::Index(_) => params::index::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())

@@ -14,6 +14,14 @@ pub const ROTATION_INDEX: Master = Master {
     dials_paths: "",
 };
 
+pub fn single_image(args: &Classified) -> bool {
+    args.inputs
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "expt"))
+        .all(|p| {
+            dx2rs::serialize::read(p).is_ok_and(|l| l.scans.iter().all(|s| s.num_images() == 1))
+        })
+}
 pub fn rotation_inputs(args: &Classified) -> Result<bool, String> {
     let mut rotation = None;
     for path in &args.inputs {

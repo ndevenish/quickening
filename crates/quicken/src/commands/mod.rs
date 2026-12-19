@@ -22,6 +22,7 @@ pub mod scale_checkpoint;
 pub mod scale_timing;
 pub mod screen;
 pub mod sim;
+pub mod static_refine;
 pub mod suggest;
 
 use std::path::{Path, PathBuf};

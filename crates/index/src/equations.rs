@@ -1,7 +1,7 @@
 //! Weighted least squares for refinement blocks. Match scitbx's packed
 //! upper triangle and row order so vector width cannot affect rejection tests.
 quicken_accel::multiversion! {
-    fn update(sparse:bool,jacobian: &[f64], residual: &[f64], weight: &[f64], matrix: &mut [f64], rhs: &mut [f64]) {
+    pub(crate) fn update(sparse:bool,jacobian: &[f64], residual: &[f64], weight: &[f64], matrix: &mut [f64], rhs: &mut [f64]) {
         let n = rhs.len();
         assert_eq!(jacobian.len(), n * residual.len());
         assert_eq!(weight.len(), residual.len());

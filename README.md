@@ -24,8 +24,13 @@ Set `QUICKEN_MEMORY_LIMIT=16GiB` or pass `memory_limit=16GiB` to cap the
 run. The [rotation notes](docs/quicken-integrate-rotation-plan.md) describe
 the startup estimates and current backend.
 
-**Rotation indexing and refinement.** Activate DIALS Python for rotation indexing
-and for refinement of either stills or sweeps. Build both targets with
+**Static refinement** runs entirely in Rust for stills and rotation sweeps.
+Build with `cargo build --release -p quicken`. For a sweep use
+`quicken refine indexed.expt indexed.refl scan_varying=False --nproc 8`.
+For stills, static refinement is the default.
+
+**Rotation indexing and scan-varying refinement** require DIALS Python.
+Activate the DIALS environment and build both targets with
 `cargo build --release -p quicken -p quicken-index` and keep the shared library
 beside the binary to enable Rust FFT3D and SIMD normal equations.
 
