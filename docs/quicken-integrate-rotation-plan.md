@@ -28,7 +28,10 @@ Explicit `QUICKEN_ROTATION_SCHEDULE=auto`
 also allows a mixed pass below the single-pass threshold. It applies
 DIALS' corrections and writes `integrated.refl` and `integrated.expt`. Output
 rows are ordered by prediction ordinal (`partial_id`), and boxes are
-never split, so the output does not depend on the thread count.
+never split, so the output does not depend on the thread count. After
+each sweep it logs DIALS' summary tables: the profile model, and
+statistics per image, per resolution bin and overall over every
+prediction, including the rows it drops.
 
 Static sweeps go through the same predictor with their models repeated
 at every image boundary (§8). An interim DIALS backend for them, added
@@ -48,8 +51,11 @@ in 8 fixed lanes, multiversioned through `quicken_accel` with a staged
 scalar reference. The forward transform skips zero weights, keeping the
 same bits. Centroids reuse a per-thread point buffer. Full 9XYK takes
 37.6 s on 72 cores ([timings](validation.md#rotation-integration-kernels-on-full-9xyk-2026-12-19)).
-Still open for 9c: `quicken bench` entries, timings on 8BXT and 9S04
-and on x86-64, and the `mask_plane` and `FitGrid::fit` kernels. Sparse
+The profile fit's ML iteration sums gathered grid points in 8 fixed
+lanes, and `mask_plane` tests each row of pixel corners in a
+multiversioned loop with the same bits; both have staged scalar
+references. Still open for 9c: `quicken bench` entries, timings of the
+last two kernels, timings on 8BXT and 9S04 and on x86-64. Sparse
 bitshuffle/LZ4 frames use fused decode with block skipping. Strip mode C processes whole boxes and spools the
 results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
 tracks memory and performance against the targets below.

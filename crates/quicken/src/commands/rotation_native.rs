@@ -1,8 +1,9 @@
 //! Native rotation integration of scan-varying sweeps: the schedule
 //! (`rotation_schedule.rs`) per sweep, then DIALS' corrections and the
 //! `integrated.refl` / `integrated.expt` output.
-use super::schedule::{self, Context, flag};
-use super::{Images, RAY_BYTES, Sweep, read_at};
+use super::report::{self, Report};
+use super::schedule::{self, Context, flag, integrated};
+use super::{Images, RAY_BYTES, Ray, Sweep, read_at};
 use dx2rs::ExperimentList;
 use dx2rs::image::Source;
 use quicken_index::linalg::{V3, angle, cross, dot, mat_vec, norm, normalize};
@@ -44,6 +45,27 @@ fn read_trailer(file: &std::fs::File, offset: u64, count: u64) -> Result<Trailer
         flags,
         end: at + 32 + n * 16,
     })
+}
+
+/// The smallest and largest d*² over a sweep's spooled predictions.
+fn d_star_sq_range(
+    spool: &std::fs::File,
+    offset: u64,
+    count: u64,
+    a: &quicken_index::linalg::M3,
+) -> Result<[f64; 2], String> {
+    let mut range = [f64::INFINITY, 0f64];
+    let mut buf = vec![0u8; 8192 * RAY_BYTES];
+    for base in (0..count).step_by(8192) {
+        let n = (count - base).min(8192) as usize;
+        let raw = &mut buf[..n * RAY_BYTES];
+        read_at(spool, raw, offset + base * RAY_BYTES as u64)?;
+        for ray in raw.as_chunks::<RAY_BYTES>().0 {
+            let q = quicken_index::linalg::norm_sq(mat_vec(a, Ray::parse(ray).hkl.map(f64::from)));
+            range = [range[0].min(q), range[1].max(q)];
+        }
+    }
+    Ok(range)
 }
 
 /// The columns of `integrated.refl`, in DIALS' layout.
@@ -244,22 +266,25 @@ pub(super) fn run(
             (disk.len, disk.summed, disk.fitted)
         } else {
             (
-                rows.len(),
+                rows.iter().filter(|r| integrated(r.flags)).count(),
                 rows.iter()
                     .filter(|r| r.flags & flag::INTEGRATED_SUM != 0)
                     .count(),
-                rows.iter().filter(|r| r.fit.is_some()).count(),
+                rows.iter()
+                    .filter(|r| r.flags & flag::INTEGRATED_PRF != 0)
+                    .count(),
             )
         };
         n += len;
         tracing::info!(
             "Sweep {id}: {} profiles from {} reference spots; integrated {} of {count} reflections ({summed} sum, {fitted} prf) in {:.1?}",
-            outcome.profiles,
+            outcome.profiles.iter().filter(|p| p.0).count(),
             outcome.modelled,
             len,
             clock.elapsed()
         );
 
+        report::log_profiles(id, &cx.sampler, &outcome.profiles);
         let corrections = Corrections {
             s0: beam.s0(),
             axis: model.axis,
@@ -271,7 +296,21 @@ pub(super) fn run(
             a: sweep.crystal.basis.a_matrix(),
         };
         rows.shrink_to_fit();
-        results.push((rows, outcome.disk, corrections, model, ordinal, offset));
+        let scan = sweep.scan.image_range;
+        let report = Report::new(
+            id,
+            d_star_sq_range(spool, offset, count, &corrections.a)?,
+            [scan[0] - 1, scan[1]],
+        );
+        results.push((
+            rows,
+            outcome.disk,
+            corrections,
+            model,
+            ordinal,
+            offset,
+            report,
+        ));
         out.profiles.push(serde_json::json!({
             "__id__": "gaussian_rs",
             "n_sigma": 3.0,
@@ -304,17 +343,24 @@ pub(super) fn run(
     let mut writer = quicken_reflection::refl::TableWriter::create(&partial(refl), n, &ids)
         .map_err(|e| e.to_string())?;
     let mut columns = Columns::default();
-    for (id, (rows, disk, corrections, model, ordinal, offset)) in results.into_iter().enumerate() {
+    for (id, (rows, disk, corrections, model, ordinal, offset, mut report)) in
+        results.into_iter().enumerate()
+    {
         let sweep = &sweeps[id];
         let pixel = sweep.panel.pixel_size;
         let osc = sweep.width;
         let mut emit = |r: schedule::Row| -> Result<(), String> {
+            let d = 1. / norm(mat_vec(&corrections.a, r.ray.hkl.map(f64::from)));
+            report.add(&r, d);
+            if !integrated(r.flags) {
+                return Ok(());
+            }
             let c = &mut columns;
             c.background_mean.push(r.background_mean);
             c.background_sum[0].push(r.sum.background);
             c.background_sum[1].push(r.sum.background_variance);
             c.bbox.push(r.geometry.bbox);
-            c.d.push(1. / norm(mat_vec(&corrections.a, r.ray.hkl.map(f64::from))));
+            c.d.push(d);
             c.entering.push(r.ray.entering);
             c.flags.push(r.flags);
             c.id.push(id as i32);
@@ -372,6 +418,7 @@ pub(super) fn run(
                 emit(row)?;
             }
         }
+        report.log();
     }
     if !columns.id.is_empty() {
         writer

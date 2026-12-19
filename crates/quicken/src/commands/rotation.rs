@@ -15,6 +15,8 @@ mod strips;
 
 #[path = "rotation_native.rs"]
 mod native;
+#[path = "rotation_report.rs"]
+mod report;
 #[path = "rotation_schedule.rs"]
 mod schedule;
 use dx2rs::image::ImageSource;
@@ -1034,8 +1036,9 @@ fn spool(
             needs.push(need);
             required
         };
+        // Strip output stays on disk; the summary report keeps its pairs.
         let per_ray = if needs.last().is_some_and(|n| n.strips.is_some()) {
-            4
+            4 + report::BYTES_PER_ROW
         } else {
             512
         };

@@ -2,7 +2,7 @@
 use crate::shoebox::{BACKGROUND, FOREGROUND};
 use quicken_index::{
     detector::Panel,
-    linalg::{V3, add, cross, dot, norm, normalize, scale, sub},
+    linalg::{V3, add, cross, dot, norm, normalize, scale},
 };
 
 /// Geometry after prediction always uses the static beam and setting rotation.
@@ -119,8 +119,58 @@ impl ScanGeometry<'_> {
     }
 
     /// One mask plane suffices for the entire depth. A pixel is foreground
-    /// if any of its four corners lies inside the profile radius.
+    /// if any of its four corners lies inside the profile radius. Each row
+    /// of corners is tested by [`corner_row`]; `mask_plane_reference` is
+    /// the staged scalar reference.
     pub fn mask_plane(&self, s1: V3, bbox: [i32; 6]) -> Result<Vec<u8>, String> {
+        let cs = Frame::new(self.beam, s1)?;
+        let [x0, x1, y0, y1, _, _] = bbox;
+        let panel = self.panel;
+        let centre = panel.mm_to_px(
+            panel
+                .ray_intersection(s1)
+                .ok_or("ray misses detector plane")?,
+        );
+        let width =
+            usize::try_from(i64::from(x1) - i64::from(x0)).map_err(|_| "invalid box width")?;
+        let height =
+            usize::try_from(i64::from(y1) - i64::from(y0)).map_err(|_| "invalid box height")?;
+        let mut result = Vec::with_capacity(width.checked_mul(height).ok_or("box size overflow")?);
+        let g = Corners {
+            origin: panel.origin,
+            fast: panel.fast,
+            slow: panel.slow,
+            pixel: panel.pixel_size,
+            depth: panel.depth_at_pixel(centre),
+            radius: norm(self.beam),
+            s1,
+            e1: cs.e1,
+            e2: cs.e2,
+            limit: (3. * self.sigma_b * cs.radius).powi(2),
+        };
+        let mut previous = vec![false; width + 1];
+        let mut current = vec![false; width + 1];
+        corner_row(&g, y0 as f64, x0, &mut previous);
+        for y in y0 + 1..=y1 {
+            corner_row(&g, y as f64, x0, &mut current);
+            let mut left = previous[0] || current[0];
+            for i in 1..=width {
+                let column = previous[i] || current[i];
+                result.push(if left || column {
+                    FOREGROUND
+                } else {
+                    BACKGROUND
+                });
+                left = column;
+            }
+            std::mem::swap(&mut previous, &mut current);
+        }
+        Ok(result)
+    }
+
+    /// The staged scalar reference for [`ScanGeometry::mask_plane`].
+    #[cfg(test)]
+    fn mask_plane_reference(&self, s1: V3, bbox: [i32; 6]) -> Result<Vec<u8>, String> {
         let cs = Frame::new(self.beam, s1)?;
         let [x0, x1, y0, y1, _, _] = bbox;
         let panel = self.panel;
@@ -142,7 +192,7 @@ impl ScanGeometry<'_> {
             for (i, x) in (x0..=x1).enumerate() {
                 let mm = panel.px_to_mm_at_depth([x as f64, y as f64], depth);
                 let beam = scale(normalize(panel.mm_to_lab(mm)), radius);
-                let delta = sub(beam, s1);
+                let delta = quicken_index::linalg::sub(beam, s1);
                 let inside = dot(delta, cs.e1).powi(2) + dot(delta, cs.e2).powi(2)
                     <= (3. * self.sigma_b * cs.radius).powi(2);
                 let column = previous[i] || inside;
@@ -161,9 +211,95 @@ impl ScanGeometry<'_> {
     }
 }
 
+/// What [`corner_row`] needs to test pixel corners against the profile radius.
+#[derive(Clone, Copy)]
+struct Corners {
+    origin: V3,
+    fast: V3,
+    slow: V3,
+    pixel: [f64; 2],
+    depth: f64,
+    radius: f64,
+    s1: V3,
+    e1: V3,
+    e2: V3,
+    limit: f64,
+}
+
+impl Corners {
+    /// The corner at pixel `(x, y)` in the operation order of
+    /// `px_to_mm_at_depth`, `mm_to_lab`, `normalize` and `dot`.
+    #[inline(always)]
+    fn inside(&self, x: f64, y: f64) -> bool {
+        let (o, f, s) = (self.origin, self.fast, self.slow);
+        let lab =
+            |m: [f64; 2]| std::array::from_fn::<f64, 3, _>(|k| o[k] + (f[k] * m[0] + s[k] * m[1]));
+        let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let unit = |v: V3| {
+            let inv = 1.0 / dot(v, v).sqrt();
+            [v[0] * inv, v[1] * inv, v[2] * inv]
+        };
+        let mut mm = [x * self.pixel[0], y * self.pixel[1]];
+        if self.depth != 0. {
+            let ray = unit(lab(mm));
+            mm = [
+                mm[0] - dot(ray, f) * self.depth,
+                mm[1] - dot(ray, s) * self.depth,
+            ];
+        }
+        let b = unit(lab(mm));
+        let delta = std::array::from_fn(|k| b[k] * self.radius - self.s1[k]);
+        dot(delta, self.e1).powi(2) + dot(delta, self.e2).powi(2) <= self.limit
+    }
+}
+
+quicken_accel::multiversion! {
+    /// Whether each corner `(x0 + i, y)` lies inside the profile radius.
+    fn corner_row(g: &Corners, y: f64, x0: i32, out: &mut [bool]) {
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = g.inside(f64::from(x0 + i as i32), y);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_plane_matches_reference() {
+        for parallax in [None, Some((3.9, 0.45))] {
+            let panel = Panel::new(
+                [-160.3, 170.1, -210.7],
+                [0.9999, 0.0141, 0.],
+                [0.0141, -0.9999, 0.0017],
+                [0.075; 2],
+                [4148, 4362],
+                parallax,
+            )
+            .unwrap();
+            for (sigma_b, ray) in [
+                (0.0005, [0.21, 0.13, -0.97]),
+                (0.002, [-0.33, 0.41, -0.85]),
+                (0.0003, [0.05, -0.62, -0.78]),
+            ] {
+                let scan = ScanGeometry {
+                    panel: &panel,
+                    beam: [0., 0., -1.0332],
+                    axis: [1., 0., 0.],
+                    frames: [0, 100],
+                    oscillation: 0.1f64.to_radians(),
+                    sigma_b,
+                    sigma_m: 0.003,
+                };
+                let s1 = scale(normalize(ray), 1.0332);
+                let geometry = scan.bounds(s1, 50.).unwrap();
+                let plane = scan.mask_plane(s1, geometry.bbox).unwrap();
+                assert_eq!(plane, scan.mask_plane_reference(s1, geometry.bbox).unwrap());
+                assert!(plane.contains(&FOREGROUND) && plane.contains(&BACKGROUND));
+            }
+        }
+    }
 
     #[test]
     fn padding_clips_only_the_scan_dimension() {

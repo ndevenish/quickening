@@ -660,3 +660,31 @@ Integration with `QUICKEN_MEMORY_LIMIT=64GiB`, compared with
 agreed to 2.4e-6 and partiality to 9.7e-4. The unit test
 `static_prediction_ignores_goniometer_scan_points` checks that a static
 crystal and beam ignore goniometer scan points, as in DIALS.
+
+## Summary tables
+
+`quicken integrate` logs DIALS' four integration tables after each
+sweep (`algorithms/integration/report.py`): the profile model, and the
+statistics per image, per resolution bin and overall. Like DIALS, they
+count every prediction, the dropped rows included. Dropped rows carry
+DIALS' flags: near the spindle only `dont_integrate`, otherwise
+`dont_integrate` where measurement refused the box, with the pixel and
+failure flags. Resolution bins follow cctbx's equal-volume binning over
+the predicted d* range (relative padding 1e-6). Compare every cell with
+a throwaway parser of both logs.
+
+On the 50-image 9XYK fixture, at nproc=4, all 18 profile rows, 50 image
+rows and 20 resolution rows agreed with DIALS to the printed digits, as
+did 18 of the 19 overall rows. Single-pass and strip schedules printed
+the same tables and wrote bit-identical `integrated.refl`. The output
+still matched DIALS as in [Native command output](#native-command-output).
+
+The exception is "number failed in background modelling": 2,598
+against DIALS' 2,596. Both extra rows are boxes DIALS also drops, so
+the output is unaffected. DIALS' fit converged to a background mean
+near 1e-33 on them. With the 8-lane sums of packet 9c, quicken's fit
+reports failure. With DIALS' summation order it matches DIALS' 2,596.
+The fit is ill-conditioned as the mean approaches zero, so reordering
+the sums can tip a box over the convergence limit. A box like this
+whose foreground was valid would be integrated by DIALS and dropped by
+quicken.

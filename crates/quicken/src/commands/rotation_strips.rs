@@ -236,9 +236,8 @@ impl Results {
     }
 }
 
-impl Sink<Option<Row>> for Results {
-    fn emit(&mut self, _: Started, row: Option<Row>) -> Result<(), String> {
-        let Some(r) = row else { return Ok(()) };
+impl Sink<Row> for Results {
+    fn emit(&mut self, _: Started, r: Row) -> Result<(), String> {
         let n = r.counts;
         let fit = r
             .fit
@@ -275,7 +274,7 @@ impl Sink<Option<Row>> for Results {
             .seek(SeekFrom::Start(u64::from(r.index) * SLOT as u64))
             .and_then(|_| self.file.write_all(&slot))
             .map_err(|e| format!("writing rotation results: {e}"))?;
-        self.len += 1;
+        self.len += usize::from(super::schedule::integrated(r.flags));
         self.summed += usize::from(r.flags & flag::INTEGRATED_SUM != 0);
         self.fitted += usize::from(r.fit.is_some());
         Ok(())

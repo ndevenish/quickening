@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 pub(super) mod flag {
     pub const PREDICTED: u64 = 1 << 0;
     pub const REFERENCE_SPOT: u64 = 1 << 6;
+    pub const DONT_INTEGRATE: u64 = 1 << 7;
     pub const INTEGRATED_SUM: u64 = 1 << 8;
     pub const INTEGRATED_PRF: u64 = 1 << 9;
     pub const OVERLOADED: u64 = 1 << 10;
@@ -88,7 +89,14 @@ impl Policy {
     }
 }
 
-/// One integrated reflection, before rows are put in prediction order.
+/// Whether DIALS keeps a row in `integrated.refl`.
+pub(super) fn integrated(flags: u64) -> bool {
+    flags & (flag::INTEGRATED_SUM | flag::INTEGRATED_PRF) != 0
+}
+
+/// One predicted reflection, before rows are put in prediction order.
+/// Rows that are not [`integrated`] carry DIALS' flags for the report
+/// and are dropped from the output.
 pub(super) struct Row {
     pub index: u32,
     pub ray: Ray,
@@ -119,13 +127,18 @@ struct Pending {
     overloaded: bool,
     background_ok: bool,
     summed: bool,
+    /// |zeta| below [`MIN_ZETA`]: DIALS never processes the reflection.
+    near_axis: bool,
+    /// Measurement refused the box (DIALS `dont_integrate`).
+    refused: bool,
     /// Pixels or transformed grids, kept only for a pending fit.
     input: Option<FitInput>,
 }
 
 impl Pending {
     fn new(key: &Started, m: Measurement, inherited: u64) -> Self {
-        let dont_integrate = m.dont_integrate || key.geometry.zeta.abs() < MIN_ZETA;
+        let near_axis = key.geometry.zeta.abs() < MIN_ZETA;
+        let dont_integrate = m.dont_integrate || near_axis;
         Self {
             index: key.index,
             ray: key.ray,
@@ -138,6 +151,8 @@ impl Pending {
             overloaded: m.overloaded,
             background_ok: m.background_ok,
             summed: m.sum.success && !dont_integrate,
+            near_axis,
+            refused: m.dont_integrate,
             input: (!dont_integrate).then_some(FitInput::Pixels(m.pixels)),
         }
     }
@@ -163,19 +178,41 @@ impl Pending {
         self
     }
 
-    /// DIALS' flags for the finished reflection. None for reflections DIALS
-    /// drops as unintegrated.
-    fn complete(self, fit: Option<Fit>) -> Option<Row> {
-        if !self.summed && fit.is_none() {
-            return None;
-        }
+    /// The finished reflection with DIALS' flags. Near the spindle DIALS
+    /// only marks it `dont_integrate`; otherwise a refused box keeps its
+    /// pixel and failure flags as well.
+    fn complete(self, fit: Option<Fit>) -> Row {
         let mut flags = flag::PREDICTED | self.inherited;
+        if self.near_axis {
+            flags |= flag::DONT_INTEGRATE;
+        } else {
+            flags |= self.flags(fit.is_some());
+        }
+        Row {
+            index: self.index,
+            ray: self.ray,
+            geometry: self.geometry,
+            flags,
+            counts: self.counts,
+            sum: self.sum,
+            background_mean: self.background_mean,
+            centroid: self.centroid,
+            fit,
+        }
+    }
+
+    fn flags(&self, fitted: bool) -> u64 {
+        let mut flags = if self.refused {
+            flag::DONT_INTEGRATE
+        } else {
+            0
+        };
         flags |= if self.summed {
             flag::INTEGRATED_SUM
         } else {
             flag::FAILED_DURING_SUMMATION
         };
-        flags |= if fit.is_some() {
+        flags |= if fitted {
             flag::INTEGRATED_PRF
         } else {
             flag::FAILED_DURING_PROFILE_FITTING
@@ -192,17 +229,7 @@ impl Pending {
         if !self.background_ok {
             flags |= flag::FAILED_DURING_BACKGROUND_MODELLING;
         }
-        Some(Row {
-            index: self.index,
-            ray: self.ray,
-            geometry: self.geometry,
-            flags,
-            counts: self.counts,
-            sum: self.sum,
-            background_mean: self.background_mean,
-            centroid: self.centroid,
-            fit,
-        })
+        flags
     }
 }
 
@@ -297,7 +324,7 @@ impl First<'_> {
         } else {
             for w in queue {
                 self.ledger.release(Hold::Waiting, w.bytes());
-                self.rows.extend(w.complete(None));
+                self.rows.push(w.complete(None));
             }
         }
         Ok(())
@@ -337,11 +364,11 @@ impl First<'_> {
             .as_ref()
             .and_then(|_| self.cx.sampler.nearest(w.ray.xyz_px));
         let Some(t) = target else {
-            self.rows.extend(w.complete(None));
+            self.rows.push(w.complete(None));
             return;
         };
         if self.is_final[t] && self.profiles.data[t].is_none() {
-            self.rows.extend(w.complete(None));
+            self.rows.push(w.complete(None));
             return;
         }
         let due = if self.is_final[t] {
@@ -378,7 +405,7 @@ impl First<'_> {
         });
         for (bytes, row) in done {
             self.ledger.release(Hold::Waiting, bytes);
-            self.rows.extend(row);
+            self.rows.push(row);
         }
     }
 }
@@ -430,8 +457,18 @@ impl Sink<Measured> for First<'_> {
 pub(super) struct Outcome {
     pub rows: Vec<Row>,
     pub disk: Option<strips::Results>,
-    pub profiles: usize,
+    /// Whether each grid point's profile was created, and its spot count.
+    pub profiles: Vec<(bool, usize)>,
     pub modelled: usize,
+}
+
+fn summary(profiles: &Profiles) -> Vec<(bool, usize)> {
+    profiles
+        .data
+        .iter()
+        .zip(&profiles.count)
+        .map(|(d, &n)| (d.is_some(), n))
+        .collect()
 }
 
 /// Integrate one spooled sweep within `limit` bytes of boxes, waiting
@@ -525,7 +562,7 @@ pub(super) fn integrate(
         return Ok(Outcome {
             rows: Vec::new(),
             disk: Some(results),
-            profiles: model.profiles.data.iter().flatten().count(),
+            profiles: summary(&model.profiles),
             modelled: model.modelled,
         });
     }
@@ -650,7 +687,7 @@ pub(super) fn integrate(
                 let fit = cx.fit(&w, &profiles);
                 w.complete(fit)
             },
-            &mut |_: Started, row: Option<Row>| rows.extend(row),
+            &mut |_: Started, row: Row| rows.push(row),
         )?;
     }
     let second_pass: Duration = clock.elapsed();
@@ -670,7 +707,7 @@ pub(super) fn integrate(
     Ok(Outcome {
         rows,
         disk: None,
-        profiles: profiles.data.iter().flatten().count(),
+        profiles: summary(&profiles),
         modelled,
     })
 }

@@ -472,6 +472,90 @@ pub struct Fit {
     pub correlation: f64,
 }
 
+const LANES: usize = 8;
+
+/// The grid points one ML iteration visits (masked, positive profile),
+/// gathered once per fit: `d − b`, `p` and the variance floor `1e-10 + |b|`.
+struct Active {
+    signal: Vec<f64>,
+    profile: Vec<f64>,
+    floor: Vec<f64>,
+}
+
+impl Active {
+    fn gather(d: &[f64], b: &[f64], m: &[bool], p: &[f64]) -> Self {
+        let mut a = Self {
+            signal: Vec::new(),
+            profile: Vec::new(),
+            floor: Vec::new(),
+        };
+        for i in 0..p.len() {
+            if m[i] && p[i] > 0. {
+                a.signal.push(d[i] - b[i]);
+                a.profile.push(p[i]);
+                a.floor.push(1e-10 + b[i].abs());
+            }
+        }
+        a
+    }
+}
+
+/// One point's terms of `Σ (d − b)·p/v` and `Σ p²/v`, `v = 1e-10 + |b| + |I₀p|`.
+#[inline(always)]
+fn ml_terms(signal: f64, p: f64, floor: f64, i0: f64) -> (f64, f64, bool) {
+    let v = floor + (i0 * p).abs();
+    (signal * p / v, p * p / v, v.is_nan() || v <= 0.)
+}
+
+#[inline(always)]
+fn combine(l: [f64; LANES]) -> f64 {
+    ((l[0] + l[1]) + (l[2] + l[3])) + ((l[4] + l[5]) + (l[6] + l[7]))
+}
+
+quicken_accel::multiversion! {
+    /// One ML iteration's sums, point `i` in lane `i % LANES`
+    /// ([`ml_step_reference`] is its staged reference). None if a variance
+    /// is not positive.
+    fn ml_step(a: &Active, i0: f64) -> Option<(f64, f64)> {
+        let (mut l1, mut l2) = ([0.0; LANES], [0.0; LANES]);
+        let mut bad = false;
+        let (s, _) = a.signal.as_chunks::<LANES>();
+        let (p, _) = a.profile.as_chunks::<LANES>();
+        let (f, _) = a.floor.as_chunks::<LANES>();
+        for ((s, p), f) in s.iter().zip(p).zip(f) {
+            for k in 0..LANES {
+                let (t1, t2, b) = ml_terms(s[k], p[k], f[k], i0);
+                l1[k] += t1;
+                l2[k] += t2;
+                bad |= b;
+            }
+        }
+        let done = a.signal.len() / LANES * LANES;
+        for i in done..a.signal.len() {
+            let (t1, t2, b) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
+            l1[i - done] += t1;
+            l2[i - done] += t2;
+            bad |= b;
+        }
+        (!bad).then(|| (combine(l1), combine(l2)))
+    }
+}
+
+/// The staged scalar reference for [`ml_step`]: one point at a time.
+#[cfg(test)]
+fn ml_step_reference(a: &Active, i0: f64) -> Option<(f64, f64)> {
+    let (mut l1, mut l2) = ([0.0; LANES], [0.0; LANES]);
+    for i in 0..a.signal.len() {
+        let (t1, t2, bad) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
+        if bad {
+            return None;
+        }
+        l1[i % LANES] += t1;
+        l2[i % LANES] += t2;
+    }
+    Some((combine(l1), combine(l2)))
+}
+
 /// DIALS' single-profile `ProfileFitter::fit`, iterating the Poisson
 /// maximum-likelihood estimate. Where DIALS asserts, this fails.
 pub fn fit_profile(
@@ -500,18 +584,11 @@ pub fn fit_profile(
     let mut i0 = sumd - sumb;
     let (mut intensity, mut variance) = (0., 0.);
     let mut niter = 0;
+    let active = Active::gather(d, b, m, p);
     while niter < maxiter {
-        let (mut sum1, mut sum2) = (0., 0.);
-        for i in 0..p.len() {
-            if m[i] && p[i] > 0. {
-                let v = 1e-10 + b[i].abs() + (i0 * p[i]).abs();
-                if v.is_nan() || v <= 0. {
-                    return fail("nonpositive variance");
-                }
-                sum1 += (d[i] - b[i]) * p[i] / v;
-                sum2 += p[i] * p[i] / v;
-            }
-        }
+        let Some((sum1, sum2)) = ml_step(&active, i0) else {
+            return fail("nonpositive variance");
+        };
         if sum2.is_nan() || sum2 <= 0. {
             return fail("empty profile");
         }
@@ -922,6 +999,46 @@ mod tests {
         assert_eq!(n.len(), 18);
         assert!((s.weight(4, s.coord(4)) - 1.).abs() < 1e-15);
         assert!(s.nearest([300., 0., 0.]).is_none());
+    }
+
+    #[test]
+    fn ml_step_matches_reference() {
+        let n = 1331;
+        let d: Vec<f64> = (0..n).map(|i| (i * 37 % 101) as f64 / 3.).collect();
+        let b: Vec<f64> = (0..n).map(|i| (i * 11 % 13) as f64 / 7. - 0.2).collect();
+        let p: Vec<f64> = (0..n)
+            .map(|i| {
+                if i % 5 == 0 {
+                    0.
+                } else {
+                    (i * 7 % 29) as f64 / 900.
+                }
+            })
+            .collect();
+        for len in [0, 1, 7, 8, 9, 100, n] {
+            let m: Vec<bool> = (0..len).map(|i| i % 3 != 1).collect();
+            let a = Active::gather(&d[..len], &b[..len], &m, &p[..len]);
+            for i0 in [0., 1.5, -40., 1e6] {
+                let lanes = ml_step(&a, i0).map(|(x, y)| (x.to_bits(), y.to_bits()));
+                let reference = ml_step_reference(&a, i0).map(|(x, y)| (x.to_bits(), y.to_bits()));
+                assert_eq!(lanes, reference, "{len} {i0}");
+                // DIALS' order, to rounding.
+                let (mut s1, mut s2) = (0., 0.);
+                for i in 0..len {
+                    if m[i] && p[i] > 0. {
+                        let v = 1e-10 + b[i].abs() + (i0 * p[i]).abs();
+                        s1 += (d[i] - b[i]) * p[i] / v;
+                        s2 += p[i] * p[i] / v;
+                    }
+                }
+                let (l1, l2) = ml_step(&a, i0).unwrap();
+                assert!((l1 - s1).abs() <= 1e-12 * s1.abs().max(1.));
+                assert!((l2 - s2).abs() <= 1e-12 * s2.abs().max(1.));
+            }
+        }
+        let a = Active::gather(&[1.], &[f64::NAN], &[true], &[0.5]);
+        assert_eq!(ml_step(&a, 1.), None);
+        assert_eq!(ml_step_reference(&a, 1.), None);
     }
 
     #[test]
