@@ -8,7 +8,7 @@ use quicken_integrate::rotation_box::ScanGeometry;
 use quicken_integrate::{
     rotation_pixels::Counts,
     rotation_reference::Fit,
-    shoebox::{Centroid, Summed},
+    shoebox::{BackgroundStats, Centroid, Summed},
 };
 use rayon::prelude::*;
 use std::fs::File;
@@ -143,7 +143,7 @@ pub(super) fn plan(
 
 // Each prediction owns one slot. Holes have zero flags, while every
 // surviving row carries PREDICTED. Reuse the ray spool for geometry.
-const SLOT: usize = 21 * 8;
+const SLOT: usize = 23 * 8;
 pub(super) struct Results {
     file: File,
     count: u64,
@@ -212,7 +212,11 @@ impl Results {
                         invalid_foreground: word(5) as usize,
                         invalid_background: word(6) as usize,
                     },
-                    background_mean: f(7),
+                    background: BackgroundStats {
+                        mean: f(7),
+                        mse: f(21),
+                        dispersion: f(22),
+                    },
                     sum: Summed {
                         intensity: f(8),
                         variance: f(9),
@@ -255,7 +259,7 @@ impl Sink<Row> for Results {
         .into_iter()
         .chain(
             [
-                r.background_mean,
+                r.background.mean,
                 r.sum.intensity,
                 r.sum.variance,
                 r.sum.background,
@@ -265,6 +269,7 @@ impl Sink<Row> for Results {
             .chain(r.centroid.px)
             .chain(r.centroid.variance)
             .chain(fit)
+            .chain([r.background.mse, r.background.dispersion])
             .map(f64::to_bits),
         );
         for (dst, w) in slot.as_chunks_mut::<8>().0.iter_mut().zip(words) {

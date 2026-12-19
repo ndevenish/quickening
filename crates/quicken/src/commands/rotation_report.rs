@@ -59,7 +59,7 @@ impl Bin {
         self.failed_fitting += has(flag::FAILED_DURING_PROFILE_FITTING);
         if integrated(f) {
             self.integrated += 1;
-            self.background += r.background_mean;
+            self.background += r.background.mean;
         }
         if f & flag::INTEGRATED_SUM != 0 {
             self.summed += 1;

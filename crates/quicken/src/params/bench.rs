@@ -16,10 +16,18 @@ pub struct Params {
     pub kernels: bool,
     pub reference: bool,
     pub pipeline: bool,
+    pub rotation: Rotation,
     pub frames: usize,
     pub pipeline_frames: usize,
     pub threads: Option<Vec<usize>>,
     pub synthetic: Synthetic,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Rotation {
+    pub kernels: bool,
+    pub boxes: usize,
+    pub repeats: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

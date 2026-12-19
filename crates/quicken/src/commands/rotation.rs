@@ -31,7 +31,8 @@ use quicken_index::{
 use quicken_integrate::rotation::{Boundary, Image, Prediction, detector_limit};
 use quicken_integrate::rotation_box::{BoxGeometry, ScanGeometry};
 use quicken_integrate::rotation_ledger::Ledger;
-use quicken_integrate::rotation_pixels::{Measurement, Window, plane_bytes};
+use quicken_integrate::rotation_pixels::{Finish, Measurement, Window, plane_bytes};
+use quicken_integrate::shoebox::RotationBackground;
 
 fn matrix(flat: [f64; 9]) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| flat[3 * i + j]))
@@ -609,6 +610,26 @@ struct Images<'a> {
     size: (usize, usize),
     /// Scan frame of the imageset's first image.
     first: i32,
+    background: RotationBackground,
+}
+
+impl Images<'_> {
+    fn finish(&self) -> Finish {
+        Finish {
+            trusted_max: self.trusted[1],
+            background: self.background,
+        }
+    }
+}
+
+/// DIALS' `Auto` background choice over every experiment's detector.
+fn background_algorithm(list: &ExperimentList) -> RotationBackground {
+    RotationBackground::auto(
+        list.experiments
+            .iter()
+            .filter_map(|e| list.detector(e))
+            .flat_map(|d| d.panels.iter().map(|p| (p.gain, p.kind.as_str()))),
+    )
 }
 
 /// A box opened from a spooled ray, keyed by the ray's index in the spool.
@@ -803,7 +824,7 @@ fn stream_sweep<R: Send>(
                                 buf.copy(images, frame, active)
                                     .map_err(|e| format!("copying frame {frame}: {e}"))
                             },
-                            images.trusted[1],
+                            images.finish(),
                             &work,
                             |key, r| sink.emit(key, r),
                         )
@@ -1819,6 +1840,7 @@ mod tests {
             correction: panel.pixel_correction(),
             size: (w, h),
             first: model.frames[0],
+            background: background_algorithm(&list),
         };
         let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
         // Everything except the pixels themselves, keyed as DIALS' rows are.
@@ -1866,7 +1888,7 @@ mod tests {
                     sum: m.sum,
                     centroid: m.centroid.px,
                     dont_integrate: m.dont_integrate,
-                    mean: quicken_integrate::shoebox::mean_background(&m.pixels),
+                    mean: m.background.mean,
                 };
                 (row, spot.flatten())
             },
@@ -2120,7 +2142,10 @@ mod tests {
             live.push(
                 frame,
                 &image,
-                panel.trusted_range[1],
+                Finish {
+                    trusted_max: panel.trusted_range[1],
+                    background: background_algorithm(&list),
+                },
                 |_, m| m,
                 |(t, i, b), result| {
                     let number = |name| match t.get(name) {
@@ -2152,10 +2177,7 @@ mod tests {
                     }
                     if flags[i] & quicken_reflection::table::flags::INTEGRATED_SUM != 0 {
                         for (key, actual) in [
-                            (
-                                "background.mean",
-                                quicken_integrate::shoebox::mean_background(&result.pixels),
-                            ),
+                            ("background.mean", result.background.mean),
                             ("intensity.sum.variance", result.sum.variance),
                             ("background.sum.value", result.sum.background),
                             ("background.sum.variance", result.sum.background_variance),

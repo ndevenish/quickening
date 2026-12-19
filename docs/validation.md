@@ -675,6 +675,13 @@ quicken bench a.json b.json c.json           # compare results side by side
   `poisson_local` threshold + label, each staged reference stage (`reference=False`
   skips them), and `filter`. Each timed frame also checks that the fused kernel equals
   the reference, and stops on a difference.
+- **Rotation kernels** (`rotation.kernels`), on one thread: the rotation integrator's
+  `mask_plane`, GLM background, forward transform and profile fit, each with its staged
+  scalar reference, over `rotation.boxes` deterministic synthetic shoeboxes on a
+  9XYK-like sweep (Eiger 9M with parallax at 200 mm, 0.2° images). Each timing is one
+  pass over every box (`rotation.repeats` passes); a box whose output bits differ from
+  the reference stops the run. Results go to `rotation` in the JSON, and `compare`
+  lists them with the frame kernels.
 - **Pipeline:** the `screen` pipeline at several thread counts, as frames/s, with
   per-frame CPU time in read, decode, kernel and post.
 - **Results JSON** (default `quicken-bench-<host>-<UTC>.json`): machine (CPU model,

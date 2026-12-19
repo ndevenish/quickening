@@ -333,6 +333,16 @@ pub fn transform(
     transform_with::<false>(spec, panel, cs, pixels)
 }
 
+/// The staged reference of [`transform`]: every e3 lane for every frame.
+pub fn transform_reference(
+    spec: &Spec,
+    panel: &Panel,
+    cs: &Kabsch,
+    pixels: Pixels<'_>,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
+    transform_with::<true>(spec, panel, cs, pixels)
+}
+
 /// The staged reference adds all `GRID` e3 lanes for every frame. A frame
 /// overlaps a short run of e3 cells, so the kernel adds only that run
 /// (see [`ForwardGrid::add_range`]); both give the same bits.
@@ -542,7 +552,6 @@ quicken_accel::multiversion! {
 }
 
 /// The staged scalar reference for [`ml_step`]: one point at a time.
-#[cfg(test)]
 fn ml_step_reference(a: &Active, i0: f64) -> Option<(f64, f64)> {
     let (mut l1, mut l2) = ([0.0; LANES], [0.0; LANES]);
     for i in 0..a.signal.len() {
@@ -566,6 +575,19 @@ pub fn fit_profile(
     eps: f64,
     maxiter: usize,
 ) -> Result<Fit, String> {
+    fit_profile_with(d, b, m, p, eps, maxiter, ml_step)
+}
+
+/// [`fit_profile`] with the given ML iteration sums.
+fn fit_profile_with(
+    d: &[f64],
+    b: &[f64],
+    m: &[bool],
+    p: &[f64],
+    eps: f64,
+    maxiter: usize,
+    step: fn(&Active, f64) -> Option<(f64, f64)>,
+) -> Result<Fit, String> {
     let fail = |what: &str| Err(format!("profile fit failed: {what}"));
     let (mut sumd, mut sumb, mut sump) = (0., 0., 0.);
     for i in 0..m.len() {
@@ -586,7 +608,7 @@ pub fn fit_profile(
     let mut niter = 0;
     let active = Active::gather(d, b, m, p);
     while niter < maxiter {
-        let Some((sum1, sum2)) = ml_step(&active, i0) else {
+        let Some((sum1, sum2)) = step(&active, i0) else {
             return fail("nonpositive variance");
         };
         if sum2.is_nan() || sum2 <= 0. {
@@ -703,6 +725,13 @@ impl FitGrid {
     pub fn fit(&self, spec: &Spec, cs: &Kabsch, reference: &[f64]) -> Option<Fit> {
         let mask = spec.grid_mask(self.frames, cs.phi, cs.zeta).ok()?;
         fit_profile(&self.counts, &self.background, &mask, reference, 1e-3, 100).ok()
+    }
+
+    /// [`FitGrid::fit`] with the staged reference of the ML iteration.
+    pub fn fit_reference(&self, spec: &Spec, cs: &Kabsch, reference: &[f64]) -> Option<Fit> {
+        let mask = spec.grid_mask(self.frames, cs.phi, cs.zeta).ok()?;
+        let (c, b) = (&self.counts, &self.background);
+        fit_profile_with(c, b, &mask, reference, 1e-3, 100, ml_step_reference).ok()
     }
 }
 

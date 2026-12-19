@@ -220,7 +220,7 @@ impl BackgroundModel {
         radial: Option<&RadialProfile>,
     ) -> Result<(), String> {
         match self {
-            Self::Simple => simple_background(sb, 10),
+            Self::Simple => simple_background(sb, 10).map(|_| ()),
             Self::Glm => glm_background(sb, 1.345, 100, 10),
             Self::Radial => radial_background(
                 sb,
@@ -236,34 +236,6 @@ pub(crate) fn is_background(mask: u8) -> bool {
     mask & code == code && mask & OVERLAPPED == 0
 }
 
-/// DIALS' simple constant3d background with the SSX default of no outlier rejection.
-fn simple_background(sb: &mut Shoebox, min_pixels: usize) -> Result<(), String> {
-    let mut count = 0;
-    let mut mean = 0.0;
-    for (&value, mask) in sb.data.iter().zip(&mut sb.mask) {
-        if is_background(*mask) {
-            *mask |= BACKGROUND_USED;
-        }
-        if *mask & BACKGROUND_USED != 0 {
-            count += 1;
-            mean += (f64::from(value) - mean) / f64::from(count);
-        }
-    }
-    // The modeller needs two samples. DIALS fills the shoebox before checking
-    // the configured minimum and rejecting a negative mean.
-    if count < 2 {
-        return Err(format!("{count} background pixels"));
-    }
-    sb.background.fill(mean as f32);
-    if (count as usize) < min_pixels {
-        return Err(format!("{count} background pixels"));
-    }
-    if mean < 0.0 {
-        return Err("negative background mean".into());
-    }
-    Ok(())
-}
-
 /// The GLM `constant3d` background (DIALS `GLMBackgroundCreator`, robust Poisson mean,
 /// Huber tuning constant `c`, at most `max_iter` iterations): fills the background and
 /// marks the pixels used. On failure the shoebox is unchanged.
@@ -273,18 +245,158 @@ pub fn glm_background(
     max_iter: usize,
     min_pixels: usize,
 ) -> Result<(), String> {
-    fit_background::<false>(sb, c, max_iter, min_pixels)
+    fit_background(sb, c, max_iter, min_pixels, poisson_step_ordered)
 }
 
 pub(crate) fn rotation_background(sb: &mut Shoebox) -> Result<(), String> {
-    fit_background::<true>(sb, 1.345, 100, 10)
+    fit_background(sb, 1.345, 100, 10, poisson_step_lanes)
 }
 
-fn fit_background<const BATCHED: bool>(
+/// DIALS' background algorithm for rotation integration (`background.algorithm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RotationBackground {
+    /// `glm`: the robust Poisson mean ([`rotation_background`]).
+    Glm,
+    /// `simple`, with its defaults `constant3d` and no outlier rejection
+    /// ([`simple_background`]).
+    Simple,
+}
+
+impl RotationBackground {
+    /// DIALS' default, `Auto`: `glm` only if every panel looks like a
+    /// counting detector, with a gain of exactly 1 and a type containing
+    /// `PAD`; otherwise `simple`.
+    pub fn auto<'a>(panels: impl IntoIterator<Item = (f64, &'a str)>) -> Self {
+        let counting = panels
+            .into_iter()
+            .all(|(gain, kind)| gain == 1.0 && kind.contains("PAD"));
+        if counting { Self::Glm } else { Self::Simple }
+    }
+}
+
+/// The background columns of one shoebox, as DIALS writes them.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BackgroundStats {
+    /// `background.mean`: for `glm` the modelled background, for `simple`
+    /// the data, averaged over the pixels used.
+    pub mean: f64,
+    /// `background.mse` and `background.dispersion` (`simple` only, zero
+    /// when it fails).
+    pub mse: f64,
+    pub dispersion: f64,
+}
+
+impl RotationBackground {
+    /// Model the background of `sb` and return its columns, with whether
+    /// the model succeeded (DIALS flags failures `dont_integrate`).
+    pub fn apply(self, sb: &mut Shoebox) -> (bool, BackgroundStats) {
+        match self {
+            RotationBackground::Glm => {
+                let ok = rotation_background(sb).is_ok();
+                let mean = mean_background(sb);
+                (
+                    ok,
+                    BackgroundStats {
+                        mean,
+                        ..Default::default()
+                    },
+                )
+            }
+            RotationBackground::Simple => {
+                let fit = simple_background(sb, 10);
+                let [mse, dispersion] = *fit.as_ref().unwrap_or(&[0.; 2]);
+                let mean = mean_data_background(sb);
+                (
+                    fit.is_ok(),
+                    BackgroundStats {
+                        mean,
+                        mse,
+                        dispersion,
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// DIALS' `simple` background with its defaults (`SimpleBackgroundCreator`
+/// with `Constant3dModeller` and no outlier rejector, the SSX default too): marks
+/// the background pixels used, fills the background with their mean and
+/// returns `[mse, dispersion]`. Errors where DIALS' assertions fail; the
+/// pixels stay marked, and the background is filled if the mean was found.
+pub fn simple_background(sb: &mut Shoebox, min_pixels: usize) -> Result<[f64; 2], String> {
+    for m in &mut sb.mask {
+        if is_background(*m) {
+            *m |= BACKGROUND_USED;
+        }
+    }
+    // Constant3dModeller: Welford's mean over the pixels used.
+    let (mut mean, mut count) = (0.0, 0usize);
+    for (&d, &m) in sb.data.iter().zip(&sb.mask) {
+        if m & BACKGROUND_USED != 0 {
+            count += 1;
+            mean += (f64::from(d) - mean) / count as f64;
+        }
+    }
+    if count <= 1 {
+        return Err(format!("{count} background pixels"));
+    }
+    // The model's value is stored at the shoebox's precision, and the
+    // residuals use the stored value.
+    let value = mean as f32;
+    sb.background.fill(value);
+    let (mut m, mut s, mut mse) = (0.0, 0.0, 0.0);
+    let mut n = 0usize;
+    for (&d, &code) in sb.data.iter().zip(&sb.mask) {
+        if code & BACKGROUND_USED != 0 {
+            n += 1;
+            let x = f64::from(d);
+            let old = m;
+            m += (x - m) / n as f64;
+            s += (x - m) * (x - old);
+            let residual = f64::from(value) - x;
+            mse += residual * residual;
+        }
+    }
+    if n < min_pixels {
+        return Err(format!("{n} background pixels"));
+    }
+    let var = s / (n - 1) as f64;
+    if m < 0.0 || var < 0.0 {
+        return Err("negative background mean or variance".into());
+    }
+    let dispersion = if m > 0.0 { var / m } else { 0.0 };
+    // DIALS returns both at the shoebox's precision.
+    Ok([mse / n as f64, dispersion].map(|v| f64::from(v as f32)))
+}
+
+/// The mean data value over the background pixels used (DIALS'
+/// `flex.shoebox.mean_background`; zero if none).
+pub fn mean_data_background(sb: &Shoebox) -> f64 {
+    let (mut s, mut n) = (0.0, 0usize);
+    for (d, m) in sb.data.iter().zip(&sb.mask) {
+        if m & BACKGROUND_USED != 0 {
+            s += f64::from(*d);
+            n += 1;
+        }
+    }
+    if n > 0 { s / n as f64 } else { 0.0 }
+}
+
+/// [`rotation_background`] with the staged reference of its IRLS step.
+pub fn rotation_background_reference(sb: &mut Shoebox) -> Result<(), String> {
+    fit_background(sb, 1.345, 100, 10, poisson_step_reference)
+}
+
+/// One IRLS step `u / h` of the robust Poisson mean (see [`poisson_step_ordered`]).
+type Step = fn(&[f64], f64, f64, f64, f64, f64) -> f64;
+
+fn fit_background(
     sb: &mut Shoebox,
     c: f64,
     max_iter: usize,
     min_pixels: usize,
+    step: Step,
 ) -> Result<(), String> {
     let mut y: Vec<f64> = Vec::new();
     for (d, &m) in sb.data.iter().zip(&sb.mask) {
@@ -302,7 +414,7 @@ fn fit_background<const BATCHED: bool>(
     let mid = sorted.len() / 2;
     let (_, m, _) = sorted.select_nth_unstable_by(mid, f64::total_cmp);
     let median = if *m == 0.0 { 1.0 } else { *m };
-    let mean = robust_poisson_mean::<BATCHED>(&y, median, c, 1e-3, max_iter)?;
+    let mean = robust_poisson_mean(&y, median, c, 1e-3, max_iter, step)?;
     let mean32 = mean as f32;
     for (b, m) in sb.background.iter_mut().zip(sb.mask.iter_mut()) {
         *b = mean32;
@@ -314,12 +426,13 @@ fn fit_background<const BATCHED: bool>(
 }
 
 /// DIALS `RobustPoissonMean` (Cantoni & Ronchetti 2001, constant model).
-fn robust_poisson_mean<const BATCHED: bool>(
+fn robust_poisson_mean(
     y: &[f64],
     mean0: f64,
     c: f64,
     tolerance: f64,
     max_iter: usize,
+    step: Step,
 ) -> Result<f64, String> {
     let mut beta = mean0.ln();
     let mut niter = 0;
@@ -329,7 +442,7 @@ fn robust_poisson_mean<const BATCHED: bool>(
         let svar = mu.sqrt();
         let (epsi1, epsi2) = expectation(mu, svar, c);
         let b = epsi2 * dmu * dmu / svar;
-        let u = poisson_step::<BATCHED>(y, mu, svar, c, epsi1, b);
+        let u = step(y, mu, svar, c, epsi1, b);
         let error = (u * u / (beta * beta).max(1e-10)).sqrt();
         beta += u;
         if error < tolerance {
@@ -346,22 +459,13 @@ fn robust_poisson_mean<const BATCHED: bool>(
     Ok(beta.exp())
 }
 
-/// One IRLS step `u / h` with `u = Σ (ψᵢ − E[ψ])·μ/σ` and `h = Σ b`.
-/// The stills path keeps DIALS' order. The rotation path (`LANES`) sums
-/// ψ into [`LANES`] fixed lanes, pixel `i` into lane `i % LANES`, then
-/// applies the constant factors once ([`poisson_step_reference`] is its
-/// staged reference). The algebra is the same; the last bits differ.
-fn poisson_step<const BATCHED: bool>(
-    y: &[f64],
-    mu: f64,
-    svar: f64,
-    c: f64,
-    epsi1: f64,
-    b: f64,
-) -> f64 {
-    if BATCHED {
-        return poisson_step_lanes(y, mu, svar, c, epsi1, b);
-    }
+/// One IRLS step `u / h` with `u = Σ (ψᵢ − E[ψ])·μ/σ` and `h = Σ b`, in
+/// DIALS' order, for the stills path. The rotation path
+/// ([`poisson_step_lanes`]) sums ψ into [`LANES`] fixed lanes, pixel `i`
+/// into lane `i % LANES`, then applies the constant factors once
+/// ([`poisson_step_reference`] is its staged reference). The algebra is the
+/// same; the last bits differ.
+fn poisson_step_ordered(y: &[f64], mu: f64, svar: f64, c: f64, epsi1: f64, b: f64) -> f64 {
     let mut u = 0.0;
     let mut h = 0.0;
     for &yi in y {
@@ -406,7 +510,6 @@ quicken_accel::multiversion! {
 }
 
 /// The staged scalar reference for [`poisson_step_lanes`]: one pixel at a time.
-#[cfg(test)]
 fn poisson_step_reference(y: &[f64], mu: f64, svar: f64, c: f64, epsi1: f64, b: f64) -> f64 {
     let inv = 1.0 / svar;
     let mut lanes = [0.0; LANES];
@@ -615,11 +718,63 @@ mod tests {
             VALID | BACKGROUND | OVERLAPPED,
             BACKGROUND,
         ]);
-        simple_background(&mut sb, 2).unwrap();
+        let [mse, dispersion] = simple_background(&mut sb, 2).unwrap();
         assert_eq!(sb.background, [3.0; 4]);
         assert_eq!(mean_background(&sb), 3.0);
         assert_eq!(sb.mask[2] & BACKGROUND_USED, 0);
         assert_eq!(sb.mask[3] & BACKGROUND_USED, 0);
+        // Residuals -5 and 5; sample variance 50 over the mean 3.
+        assert_eq!(mse, 25.0);
+        assert_eq!(dispersion, f64::from((50.0f64 / 3.0) as f32));
+    }
+
+    #[test]
+    fn simple_background_fails_as_dials_asserts() {
+        // One pixel: the modeller fails before filling the background.
+        let mut sb = allocate(0, [0, 2, 0, 1, 0, 1]);
+        sb.data.copy_from_slice(&[4.0, 9.0]);
+        sb.mask
+            .copy_from_slice(&[VALID | BACKGROUND, VALID | FOREGROUND]);
+        assert!(simple_background(&mut sb, 2).is_err());
+        assert_eq!(sb.background, [0.0; 2]);
+        // Below `min_pixels`: filled, pixels marked, still a failure.
+        let mut sb = allocate(0, [0, 3, 0, 1, 0, 1]);
+        sb.data.copy_from_slice(&[4.0, 6.0, 9.0]);
+        sb.mask
+            .copy_from_slice(&[VALID | BACKGROUND, VALID | BACKGROUND, VALID | FOREGROUND]);
+        assert!(simple_background(&mut sb, 10).is_err());
+        assert_eq!(sb.background, [5.0; 3]);
+        assert_eq!(sb.mask[0] & BACKGROUND_USED, BACKGROUND_USED);
+        // DIALS reports the data mean and zero statistics for the failure.
+        let mut sb = allocate(0, [0, 3, 0, 1, 0, 1]);
+        sb.data.copy_from_slice(&[4.0, 6.0, 9.0]);
+        sb.mask
+            .copy_from_slice(&[VALID | BACKGROUND, VALID | BACKGROUND, VALID | FOREGROUND]);
+        let (ok, stats) = RotationBackground::Simple.apply(&mut sb);
+        assert!(!ok);
+        assert_eq!(
+            stats,
+            BackgroundStats {
+                mean: 5.0,
+                mse: 0.0,
+                dispersion: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn auto_background_needs_unit_gain_pads() {
+        use RotationBackground::{Glm, Simple};
+        assert_eq!(RotationBackground::auto([(1.0, "SENSOR_PAD")]), Glm);
+        assert_eq!(
+            RotationBackground::auto([(1.0, "SENSOR_PAD"), (1.0, "SENSOR_CCD")]),
+            Simple
+        );
+        assert_eq!(RotationBackground::auto([(2.4, "SENSOR_PAD")]), Simple);
+        assert_eq!(
+            RotationBackground::auto([(1.0 + 1e-9, "SENSOR_PAD")]),
+            Simple
+        );
     }
 
     #[test]
@@ -635,16 +790,16 @@ mod tests {
             let y = &pixels[..n];
             for mu in [0.125_f64, 1.0, 5.0, 100.0] {
                 let (s, c, e, b) = (mu.sqrt(), 1.345, 0.0123, 0.456);
-                let lanes = poisson_step::<true>(y, mu, s, c, e, b);
+                let lanes = poisson_step_lanes(y, mu, s, c, e, b);
                 assert_eq!(
                     lanes.to_bits(),
                     poisson_step_reference(y, mu, s, c, e, b).to_bits()
                 );
                 // The same step as DIALS' order, to rounding.
-                let ordered = poisson_step::<false>(y, mu, s, c, e, b);
+                let ordered = poisson_step_ordered(y, mu, s, c, e, b);
                 assert!((lanes - ordered).abs() <= 1e-12 * ordered.abs().max(1.0));
-                let a = robust_poisson_mean::<true>(y, mu, 1.345, 1e-3, 100).unwrap();
-                let d = robust_poisson_mean::<false>(y, mu, 1.345, 1e-3, 100).unwrap();
+                let a = robust_poisson_mean(y, mu, 1.345, 1e-3, 100, poisson_step_lanes).unwrap();
+                let d = robust_poisson_mean(y, mu, 1.345, 1e-3, 100, poisson_step_ordered).unwrap();
                 assert!((a - d).abs() <= 1e-9 * d, "{a} {d}");
             }
         }

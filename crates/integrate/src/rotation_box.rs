@@ -169,8 +169,7 @@ impl ScanGeometry<'_> {
     }
 
     /// The staged scalar reference for [`ScanGeometry::mask_plane`].
-    #[cfg(test)]
-    fn mask_plane_reference(&self, s1: V3, bbox: [i32; 6]) -> Result<Vec<u8>, String> {
+    pub fn mask_plane_reference(&self, s1: V3, bbox: [i32; 6]) -> Result<Vec<u8>, String> {
         let cs = Frame::new(self.beam, s1)?;
         let [x0, x1, y0, y1, _, _] = bbox;
         let panel = self.panel;

@@ -30,6 +30,7 @@ pub struct Measurement {
     pub overloaded: bool,
     pub dont_integrate: bool,
     pub background_ok: bool,
+    pub background: shoebox::BackgroundStats,
     pub sum: shoebox::Summed,
     pub centroid: shoebox::Centroid,
 }
@@ -130,7 +131,7 @@ impl OpenBox {
         Ok(())
     }
 
-    pub fn finish(self, trusted_max: f64) -> Result<Measurement, String> {
+    pub fn finish(self, finish: Finish) -> Result<Measurement, String> {
         if self.next != self.bbox[5] {
             return Err("incomplete rotation shoebox".into());
         }
@@ -141,8 +142,8 @@ impl OpenBox {
             data: self.data,
             mask: self.mask,
         };
-        let overloaded = shoebox::check_overload(&mut pixels, trusted_max);
-        let background_ok = shoebox::rotation_background(&mut pixels).is_ok();
+        let overloaded = shoebox::check_overload(&mut pixels, finish.trusted_max);
+        let (background_ok, background) = finish.background.apply(&mut pixels);
         let mut counts = Counts::default();
         for &code in &pixels.mask {
             let valid = code & VALID != 0;
@@ -167,9 +168,28 @@ impl OpenBox {
             overloaded,
             dont_integrate,
             background_ok,
+            background,
             sum,
             centroid,
         })
+    }
+}
+
+/// How completed boxes are measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Finish {
+    /// Pixels above this are overloaded.
+    pub trusted_max: f64,
+    pub background: shoebox::RotationBackground,
+}
+
+impl Finish {
+    /// GLM background, for tests.
+    pub fn glm(trusted_max: f64) -> Self {
+        Self {
+            trusted_max,
+            background: shoebox::RotationBackground::Glm,
+        }
     }
 }
 
@@ -243,7 +263,7 @@ impl<T> Window<T> {
         &mut self,
         frame: i32,
         image: &dyn PanelImage,
-        trusted_max: f64,
+        finish: Finish,
         work: impl Fn(&T, Measurement) -> R + Sync,
         emit: impl FnMut(T, R) -> Result<(), String>,
     ) -> Result<(), String>
@@ -259,7 +279,7 @@ impl<T> Window<T> {
                     .par_iter_mut()
                     .try_for_each(|(_, b)| b.push(frame, image))
             },
-            trusted_max,
+            finish,
             work,
             emit,
         )
@@ -270,7 +290,7 @@ impl<T> Window<T> {
         &mut self,
         frame: i32,
         copy: impl FnOnce(&mut [(T, OpenBox)]) -> Result<(), String>,
-        trusted_max: f64,
+        finish: Finish,
         work: impl Fn(&T, Measurement) -> R + Sync,
         mut emit: impl FnMut(T, R) -> Result<(), String>,
     ) -> Result<(), String>
@@ -315,7 +335,7 @@ impl<T> Window<T> {
                 .with_max_len(1)
                 .for_each(|((key, b), slot)| {
                     let bytes = b.data.len() * 5;
-                    *slot = Some(b.finish(trusted_max).map(|m| {
+                    *slot = Some(b.finish(finish).map(|m| {
                         let r = work(&key, m);
                         (key, r, bytes)
                     }));
@@ -350,10 +370,18 @@ mod tests {
             Ok(())
         };
         let measure = |_: &i32, m: Measurement| m;
-        assert!(queue.push(1, &image(), 100., measure, &mut record).is_err());
-        queue.push(0, &image(), 100., measure, &mut record).unwrap();
+        assert!(
+            queue
+                .push(1, &image(), Finish::glm(100.), measure, &mut record)
+                .is_err()
+        );
+        queue
+            .push(0, &image(), Finish::glm(100.), measure, &mut record)
+            .unwrap();
         queue.start(3, [0, 15, 0, 1, 1, 2], &plane).unwrap();
-        queue.push(1, &image(), 100., measure, record).unwrap();
+        queue
+            .push(1, &image(), Finish::glm(100.), measure, record)
+            .unwrap();
         assert_eq!(order, [2, 1, 3]);
         assert!(queue.is_empty());
         assert_eq!(budget.available(), 225);
@@ -407,7 +435,7 @@ mod tests {
             }
             let mut b = OpenBox::new([-1, 15, 0, 1, 5, 6], &plane).unwrap();
             b.push(5, &img).unwrap();
-            let m = b.finish(100.).unwrap();
+            let m = b.finish(Finish::glm(100.)).unwrap();
             assert!(m.background_ok);
             assert_eq!(m.overloaded, overload);
             assert_eq!(m.dont_integrate, overload);
@@ -428,7 +456,7 @@ mod tests {
         assert!(b.push(3, &img).is_err());
         img.data[0] = 32.;
         b.push(4, &img).unwrap();
-        let m = b.finish(100.).unwrap();
+        let m = b.finish(Finish::glm(100.)).unwrap();
         // The robust Poisson estimate includes a bias correction.
         let bg = f64::from(m.pixels.background[0]);
         let expected = 3.5 + (32. - bg) / (44. - 2. * bg);
@@ -437,7 +465,7 @@ mod tests {
         assert!(
             OpenBox::new([0, 15, 0, 1, 3, 5], &plane)
                 .unwrap()
-                .finish(100.)
+                .finish(Finish::glm(100.))
                 .is_err()
         );
     }

@@ -14,7 +14,7 @@ use quicken_integrate::rotation_pixels::{Counts, Measurement};
 use quicken_integrate::rotation_reference::{
     Fit, FitGrid, Kabsch, POINTS, Profiles, Sampler, Spec, fit_reflection, reference_profile,
 };
-use quicken_integrate::shoebox::{Centroid, Summed, mean_background};
+use quicken_integrate::shoebox::{BackgroundStats, Centroid, Summed};
 use quicken_reflection::table::Shoebox;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -104,7 +104,7 @@ pub(super) struct Row {
     pub flags: u64,
     pub counts: Counts,
     pub sum: Summed,
-    pub background_mean: f64,
+    pub background: BackgroundStats,
     pub centroid: Centroid,
     pub fit: Option<Fit>,
 }
@@ -122,7 +122,7 @@ struct Pending {
     inherited: u64,
     counts: Counts,
     sum: Summed,
-    background_mean: f64,
+    background: BackgroundStats,
     centroid: Centroid,
     overloaded: bool,
     background_ok: bool,
@@ -146,7 +146,7 @@ impl Pending {
             inherited,
             counts: m.counts,
             sum: m.sum,
-            background_mean: mean_background(&m.pixels),
+            background: m.background,
             centroid: m.centroid,
             overloaded: m.overloaded,
             background_ok: m.background_ok,
@@ -195,7 +195,7 @@ impl Pending {
             flags,
             counts: self.counts,
             sum: self.sum,
-            background_mean: self.background_mean,
+            background: self.background,
             centroid: self.centroid,
             fit,
         }

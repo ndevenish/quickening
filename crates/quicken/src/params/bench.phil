@@ -13,6 +13,19 @@ reference = True
 pipeline = True
   .help = "Time whole screen pipeline runs."
   .type = bool
+rotation
+  .help = "Rotation integration kernels on synthetic 9XYK-like shoeboxes."
+{
+  kernels = True
+    .help = "Time each kernel and its staged reference over every box, on one"
+            "thread, and check they give the same bits."
+    .type = bool
+  boxes = 2000
+    .type = int(value_min=1)
+  repeats = 5
+    .help = "Timed passes over the boxes per kernel."
+    .type = int(value_min=1)
+}
 frames = 8
   .help = "Frames per kernel timing (spread evenly through the data)."
   .type = int(value_min=1)

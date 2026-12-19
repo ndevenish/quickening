@@ -8,6 +8,7 @@ use dx2rs::ExperimentList;
 use dx2rs::image::Source;
 use quicken_index::linalg::{V3, angle, cross, dot, mat_vec, norm, normalize};
 use quicken_integrate::rotation_reference::{Fit, Sampler, Spec};
+use quicken_integrate::shoebox::RotationBackground;
 use quicken_reflection::table::{Column, ReflectionTable};
 use std::collections::HashMap;
 
@@ -72,6 +73,8 @@ fn d_star_sq_range(
 #[derive(Default)]
 struct Columns {
     background_mean: Vec<f64>,
+    /// `background.mse` and `background.dispersion`, written by `simple` only.
+    background_simple: Option<[Vec<f64>; 2]>,
     background_sum: [Vec<f64>; 2],
     bbox: Vec<[i32; 6]>,
     d: Vec<f64>,
@@ -86,7 +89,9 @@ struct Columns {
     partial_id: Vec<u64>,
     partiality: Vec<f64>,
     correlation: Vec<f64>,
-    qe: Vec<f64>,
+    /// Written only if the last experiment's first panel has μ > 0, as in
+    /// DIALS' `compute_corrections`, whose test reads its loop variable after the loop.
+    qe: Option<Vec<f64>>,
     s1: Vec<V3>,
     xyzcal_mm: Vec<V3>,
     xyzcal_px: Vec<V3>,
@@ -110,6 +115,13 @@ impl Columns {
         let [valid, foreground, background, used] = self.num_pixels;
         let [mm, mm_var] = self.xyzobs_mm;
         let [px, px_var] = self.xyzobs_px;
+        if let Some(qe) = self.qe {
+            t.insert("qe", Column::Double(qe))?;
+        }
+        if let Some([mse, dispersion]) = self.background_simple {
+            t.insert("background.dispersion", Column::Double(dispersion))?;
+            t.insert("background.mse", Column::Double(mse))?;
+        }
         for (name, column) in [
             ("background.mean", Column::Double(self.background_mean)),
             ("background.sum.value", Column::Double(bsv)),
@@ -134,7 +146,6 @@ impl Columns {
             ("partial_id", Column::SizeT(self.partial_id)),
             ("partiality", Column::Double(self.partiality)),
             ("profile.correlation", Column::Double(self.correlation)),
-            ("qe", Column::Double(self.qe)),
             ("s1", Column::Vec3Double(self.s1)),
             ("xyzcal.mm", Column::Vec3Double(self.xyzcal_mm)),
             ("xyzcal.px", Column::Vec3Double(self.xyzcal_px)),
@@ -206,6 +217,19 @@ pub(super) fn run(
         .iter()
         .any(|n| n.strips.is_some())
         .then(super::Trimmer::start);
+    let background = super::background_algorithm(list);
+    let write_qe = list
+        .experiments
+        .last()
+        .and_then(|e| list.detector(e))
+        .is_some_and(|d| d.panels[0].mu > 0.0);
+    tracing::info!(
+        "Background: {}",
+        match background {
+            RotationBackground::Glm => "glm (counting detector)",
+            RotationBackground::Simple => "simple (constant3d, no outlier rejection)",
+        }
+    );
     let mut results = Vec::new();
     let mut n = 0;
     let mut out = list.clone();
@@ -230,6 +254,7 @@ pub(super) fn run(
             correction: panel.pixel_correction(),
             size: (w, h),
             first: model.frames[0],
+            background,
         };
         let spec = Spec {
             sigma_b: trailer.sigma_b,
@@ -356,7 +381,12 @@ pub(super) fn run(
                 return Ok(());
             }
             let c = &mut columns;
-            c.background_mean.push(r.background_mean);
+            c.background_mean.push(r.background.mean);
+            if background == RotationBackground::Simple {
+                let [mse, dispersion] = c.background_simple.get_or_insert_default();
+                mse.push(r.background.mse);
+                dispersion.push(r.background.dispersion);
+            }
             c.background_sum[0].push(r.sum.background);
             c.background_sum[1].push(r.sum.background_variance);
             c.bbox.push(r.geometry.bbox);
@@ -375,7 +405,9 @@ pub(super) fn run(
             c.sum[0].push(r.sum.intensity);
             c.sum[1].push(r.sum.variance);
             c.lp.push(corrections.lp(r.ray.s1));
-            c.qe.push(corrections.qe(r.ray.s1));
+            if write_qe {
+                c.qe.get_or_insert_default().push(corrections.qe(r.ray.s1));
+            }
             c.miller_index.push(r.ray.hkl);
             let n = r.counts;
             for (col, v) in c.num_pixels.iter_mut().zip([

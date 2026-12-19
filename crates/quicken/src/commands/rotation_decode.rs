@@ -248,8 +248,14 @@ mod tests {
             for (bbox, (_, b)) in boxes.into_iter().zip(sparse) {
                 let mut staged = make(bbox);
                 staged.push(0, &image).unwrap();
-                let expected = staged.finish(71.).unwrap().pixels;
-                let actual = b.finish(71.).unwrap().pixels;
+                let expected = staged
+                    .finish(quicken_integrate::rotation_pixels::Finish::glm(71.))
+                    .unwrap()
+                    .pixels;
+                let actual = b
+                    .finish(quicken_integrate::rotation_pixels::Finish::glm(71.))
+                    .unwrap()
+                    .pixels;
                 assert_eq!(actual.data, expected.data);
                 assert_eq!(actual.mask, expected.mask);
             }

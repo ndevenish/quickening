@@ -20,7 +20,8 @@ use tracing::info;
 
 use super::CommandResult;
 use super::bench_file::{
-    CpuPerFrame, Data, KernelCheck, PipelineRun, Results, SCHEMA_ID, SCHEMA_VERSION, Timing,
+    CpuPerFrame, Data, KernelCheck, PipelineRun, Results, RotationKernels, SCHEMA_ID,
+    SCHEMA_VERSION, Timing,
 };
 use super::machine::{build, machine};
 use super::screen::{Job, PipelineStats, Progress, run_pipeline};
@@ -79,6 +80,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         },
         kernels: None,
         kernel_check: None,
+        rotation: None,
         pipeline: None,
     };
     if params.kernels {
@@ -86,6 +88,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         out.kernels = Some(kernels);
         out.kernel_check = Some(check);
         out.data.compressed_mb_per_frame = Some(bytes / 1e6);
+    }
+    if params.rotation.kernels {
+        out.rotation = Some(bench_rotation(&params.rotation)?);
     }
     if params.pipeline {
         out.pipeline = Some(bench_pipeline(&job, params, nproc)?);
@@ -128,7 +133,7 @@ impl Timings {
                 s.sort_by(f64::total_cmp);
                 let median = s[s.len() / 2];
                 let mean = s.iter().sum::<f64>() / s.len() as f64;
-                info!("  {name:<28} {:9.2} ms median", median * 1e3);
+                info!("  {name:<32} {:9.2} ms median", median * 1e3);
                 Timing {
                     name: name.to_string(),
                     frames: s.len(),
@@ -144,6 +149,46 @@ impl Timings {
 
 fn values(buf: &ImageBuf, map: &ValueMap) -> Vec<i32> {
     map.values(buf)
+}
+
+/// Time each rotation kernel and its staged reference over the same
+/// synthetic boxes on one thread. A difference in output bits stops the run.
+fn bench_rotation(p: &bp::Rotation) -> Result<RotationKernels, String> {
+    use quicken_integrate::rotation_bench::{Kernel, Workload};
+    let w = Workload::new(p.boxes)?;
+    info!(
+        "Rotation kernels: {} boxes, {} voxels, one thread",
+        w.boxes(),
+        w.voxels()
+    );
+    let mut t = Timings::default();
+    let mut identical = 0;
+    for kernel in Kernel::ALL {
+        let reference = w.run(kernel, true);
+        let name = kernel.name();
+        let staged: &'static str = format!("{name} (reference)").leak();
+        let mut fused = Vec::new();
+        for _ in 0..p.repeats {
+            fused = t.time(name, || w.run(kernel, false));
+            t.time(staged, || w.run(kernel, true));
+        }
+        if fused != reference {
+            let n = fused.iter().zip(&reference).filter(|(a, b)| a != b).count();
+            return Err(format!(
+                "{name}: {n} boxes differ from the staged reference"
+            ));
+        }
+        identical += fused.len();
+    }
+    Ok(RotationKernels {
+        boxes: w.boxes(),
+        voxels: w.voxels(),
+        kernels: t.timings(w.voxels()),
+        check: KernelCheck {
+            frames: identical,
+            identical,
+        },
+    })
 }
 
 fn bench_kernels(job: &Job, params: &Params) -> Result<(Vec<Timing>, KernelCheck, f64), String> {
@@ -508,7 +553,13 @@ fn compare(files: &[&PathBuf]) -> CommandResult {
     // Kernel medians (ms), with the ratio to run 0.
     let mut names: Vec<String> = Vec::new();
     for r in &runs {
-        for k in r["kernels"].as_array().into_iter().flatten() {
+        let rotation = r["rotation"]["kernels"].as_array().into_iter().flatten();
+        for k in r["kernels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(rotation)
+        {
             let n = k["name"].as_str().unwrap_or("").to_string();
             if !names.contains(&n) {
                 names.push(n);
@@ -519,15 +570,18 @@ fn compare(files: &[&PathBuf]) -> CommandResult {
     let header: String = (0..runs.len())
         .map(|i| format!("{:>col$}", format!("[{i}]")))
         .collect();
+    let width = names.iter().map(|n| n.len() + 2).max().unwrap_or(0).max(28);
     println!(
-        "\nKernel median ms per frame (×speed vs [0]):\n{:<28}{header}",
+        "\nKernel median ms per frame, rotation per pass over its boxes (×speed vs [0]):\n{:<width$}{header}",
         ""
     );
     for n in &names {
         let get = |r: &Value| {
-            r["kernels"]
-                .as_array()
-                .and_then(|a| a.iter().find(|k| k["name"] == n.as_str()))
+            [&r["kernels"], &r["rotation"]["kernels"]]
+                .into_iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .find(|k| k["name"] == n.as_str())
                 .and_then(|k| k["median_ms"].as_f64())
         };
         let base = get(&runs[0]);
@@ -539,7 +593,7 @@ fn compare(files: &[&PathBuf]) -> CommandResult {
                 _ => format!("{:>col$}", "-"),
             })
             .collect();
-        println!("{n:<28}{cells}");
+        println!("{n:<width$}{cells}");
     }
     // Pipeline rates by thread count, and each run's best.
     let mut threads: Vec<u64> = runs

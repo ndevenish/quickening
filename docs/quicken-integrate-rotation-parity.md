@@ -694,3 +694,54 @@ The fit is ill-conditioned as the mean approaches zero, so reordering
 the sums can tip a box over the convergence limit. A box like this
 whose foreground was valid would be integrated by DIALS and dropped by
 quicken.
+
+## Two-sweep 1VQR
+
+1VQR is two ADSC Q315 sweeps of 90 SMV images each (gain 2.4). Build
+the reference in `target/rotation/1VQR`: import both templates, then
+`dials.find_spots nproc=4`, `dials.index joint_indexing=False`,
+`dials.refine`, and `dials.integrate nproc=1` in `1/`. The hdrbench
+download unpacks a nested `allimgs.tbz` into `data/data/jcsg/...`,
+duplicating every image; with both trees DIALS imports four sweeps, so
+move the nested tree aside first.
+
+```sh
+cd target/rotation/1VQR/quicken
+quicken integrate ../refined.expt ../refined.refl nproc=8
+python tools/rotation/compare.py ../1 . --degrees 0.001
+```
+
+DIALS' default background algorithm is `Auto`. It picks `glm` only if
+every panel is a PAD with a gain of exactly 1; otherwise it picks
+`simple` (`constant3d` with no outlier rejection), whose
+`background.mean` is the mean of the data over the pixels used and
+which adds `background.mse` and `background.dispersion` as f32 values.
+With GLM on this CCD, quicken's background means were 0.1–0.4 % high,
+the stopping point of DIALS' 1e-3 tolerance on log μ. Since the change
+quicken picks the same way and logs the choice.
+DIALS writes `qe` only if the last experiment's first panel has μ > 0
+(`compute_corrections` reads its loop variable after the loop). The
+1VQR detector has μ = 0, so neither writes it.
+
+After both fixes (2026-12-19), both writers gave 229,001 rows (153,757
+and 75,244 per sweep), the same identifiers, 0 flag differences and 0
+unmatched rows. Summed intensities and variances were identical, and
+the 224,093 fitted intensities differed by a median of 7e-13σ.
+`background.mean`, `.mse` and `.dispersion` were identical. lp and ζ
+agreed to 6e-16 and partiality to 3e-11. quicken took 9.2 s on 8
+threads at 484 MB peak RSS; DIALS took 2 min 31 s at nproc=1. A run
+at `QUICKEN_MEMORY_LIMIT=1320MiB` used row strips and wrote 33
+bit-identical datasets and the same tables. On the single-sweep
+30-image CCD fixture (`target/rotation/1vqr-small`, captured with
+`tools/rotation/capture.py`), the box, pixel and stream checks passed,
+with fitted intensities within a median of 1.4e-13σ.
+
+The image, resolution and overall tables agreed with DIALS in every
+cell for both sweeps (220 image and resolution rows). The profile
+table's `# reflections` did not: DIALS printed exactly twice quicken's
+count for every profile of both sweeps. With nproc=1 and two imagesets,
+DIALS' two jobs return the same modeller object, and
+`integrator.py` accumulates it into itself. Validity depends only on
+whether a profile received data, and profiles are normalised, so fits
+are unchanged. quicken prints the true counts. A single-sweep run
+matches DIALS' counts.

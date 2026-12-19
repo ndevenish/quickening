@@ -38,6 +38,10 @@ at every image boundary (§8). An interim DIALS backend for them, added
 without being agreed, was removed on 2026-12-19. Predictions and
 intensities on static fixtures of 50, 51 and 1800 images meet the §4 bar
 against DIALS ([verification record](quicken-integrate-rotation-parity.md#static-sweeps)).
+The two-sweep 1VQR (ADSC SMV) output matches DIALS row for row, which
+checks SMV input, multi-sweep identifiers and ordering, the `simple`
+background DIALS chooses for CCDs and its `qe` column rule
+([record](quicken-integrate-rotation-parity.md#two-sweep-1vqr)).
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;
@@ -53,8 +57,10 @@ same bits. Centroids reuse a per-thread point buffer. Full 9XYK takes
 The profile fit's ML iteration sums gathered grid points in 8 fixed
 lanes, and `mask_plane` tests each row of pixel corners in a
 multiversioned loop with the same bits; both have staged scalar
-references. Still open for 9c: `quicken bench` entries, timings of the
-last two kernels, timings on 8BXT and 9S04 and on x86-64. Sparse
+references. `quicken bench` times the four kernels against their staged
+references on synthetic 9XYK-like boxes (`rotation.kernels`) and stops
+on any differing bit. Still open for 9c: timings on a quiet machine, on
+8BXT and 9S04 and on x86-64. Sparse
 bitshuffle/LZ4 frames use fused decode with block skipping. Strip mode C processes whole boxes and spools the
 results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
 tracks memory and performance against the targets below.
@@ -100,7 +106,9 @@ quicken integrate refined.expt refined.refl [nproc=N] [PHIL]
 - **Output:** `integrated.expt` and `integrated.refl` that `dials.symmetry`,
   `dials.scale`, `dials.export` and `dials.merge` accept, with DIALS' columns and flags.
 - **Algorithms:** DIALS' defaults only: the `3d` integrator, `gaussian_rs` profile with
-  `sigma_m_algorithm = extended`, `glm` background with `constant3d` model, profile
+  `sigma_m_algorithm = extended`, DIALS' `Auto` background (`glm`, `constant3d`, when
+  every panel is a PAD with gain exactly 1; otherwise `simple`, `constant3d`, with no
+  outlier rejection, as for CCDs such as 1VQR's), profile
   fitting in reciprocal space on a `regular_grid`, `use_dynamic_mask`, and corrections
   for Lorentz–polarisation, detector efficiency and partiality.
 - **First cut:** one or more sweeps (decided 2026-12-17), each with its own imageset,

@@ -67,8 +67,17 @@ def compare(a, b, tolerance):
         print("median signed", np.median(residual), "absolute", median, "within 1 sigma", within,
               "median variance ratio", np.median(b[k+"variance"][y] / a[k+"variance"][x]))
         ok &= median <= 0.05 and within >= 0.995
-    for key in ("lp", "qe", "partiality", "zeta"):
-        print(key, "max absolute change", abs(a[key][i] - b[key][j]).max())
+    # Optional columns (qe; simple background statistics) must be written
+    # by both or neither.
+    for key in ("lp", "qe", "partiality", "zeta", "background.mean", "background.mse",
+                "background.dispersion"):
+        if (key in a) != (key in b):
+            print(key, "written by only one of the two")
+            ok = False
+        elif key in a:
+            change = abs(a[key][i] - b[key][j])
+            scale = np.maximum(abs(a[key][i]), 1)
+            print(key, "max absolute change", change.max(), "relative", (change / scale).max())
     return ok
 
 
