@@ -13,8 +13,8 @@ Status (2026-12-19) — partial implementation. See the
 QUICKEN_MEMORY_LIMIT=16GiB quicken integrate refined.expt refined.refl nproc=4
 ```
 
-When every sweep is scan-varying, integration is native and needs no
-DIALS installation. Rust predicts the sweeps, matches references and
+Integration is native for every sweep and never runs DIALS or Python.
+Rust predicts the sweeps, matches references and
 estimates the Gaussian profile widths. Prediction enumerates crossings
 by the symmetric difference of Ewald-sphere intervals along integer
 lattice rods, one frame at a time per worker. A temporary file in TMPDIR
@@ -30,13 +30,11 @@ DIALS' corrections and writes `integrated.refl` and `integrated.expt`. Output
 rows are ordered by prediction ordinal (`partial_id`), and boxes are
 never split, so the output does not depend on the thread count.
 
-A static sweep still needs an activated DIALS environment. The process
-then executes the active Python interpreter with DIALS libraries for
-static prediction and the whole integration, using one fitting worker to
-avoid split partials. Multiple static sweeps spool prepared tables in
-the working directory during preflight. This backend was added without
-being agreed and is to be removed (§8, decided 2026-12-19): static
-sweeps will go through the native varying predictor.
+Static sweeps go through the same predictor with their models repeated
+at every image boundary (§8). An interim DIALS backend for them, added
+without being agreed, was removed on 2026-12-19. Their parity against
+DIALS' static predictor is recorded in the
+[verification record](quicken-integrate-rotation-parity.md#static-sweeps).
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;
@@ -65,17 +63,14 @@ applicable value wins, including these additional inputs where available.
   cgroup ancestor under the standard v1 memory or v2 mount.
 - Slurm memory per node and per CPU times CPUs per task (one by default),
   and HTCondor's numeric RequestMemory from _CONDOR_JOB_AD, in MiB.
-- The inherited Linux address-space limit. The Python backend applies
-  the selected ceiling using RLIMIT_AS.
-  This also counts virtual mappings and can be stricter than resident memory.
+- The inherited Linux address-space limit. This also counts virtual
+  mappings and can be stricter than resident memory.
 
 Startup logs each limit and its source, the binding ceiling, input reserve,
 requested and selected prediction workers and the available schedule.
 The input check reserves 1 GiB plus three copies of the decoded shoebox
 data and 16 MiB per prediction worker. Native integration estimates
 open planes, profiles, indices, output and scratch as described in §6.3.
-The DIALS fallback budgets 16 bytes per open voxel, 2 KiB per prediction,
-48 bytes per detector pixel and 512 bytes per earlier output row.
 The native ceiling is an estimate. It does not enforce a process RSS cap.
 
 **Future batch submission tool.** Consider `quicken memestimate` or a
@@ -596,8 +591,11 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
     `ScanStaticReflectionPredictor.for_ub` through 50 images and
     `for_ub_old_index_generator` above 50. quicken does not port these (decided
     2026-12-19): it runs the varying predictor with the static `A`, `s0` and `S`
-    repeated at every image boundary. Interpolation within an image is then exact,
-    and Reeke runs per image rather than over the whole scan. Static input is
+    repeated at every image boundary, ignoring goniometer scan points as DIALS
+    does here. The varying predictor interpolates the reciprocal-lattice vector
+    linearly across an image (a chord), where DIALS' static predictor solves the
+    rotation exactly, so `xyzcal` differs slightly. Index generation covers every
+    crossing in each image, whichever generator DIALS uses. Static input is
     uncommon (`dials.refine`'s default `scan_varying=Auto` ends scan-varying on
     scans) but can be any length. Judge static fixtures of 50 and 51 images and a
     full static sweep by the §4 reflection-set bar, listing hkl differences, rather

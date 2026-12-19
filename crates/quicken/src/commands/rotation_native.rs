@@ -170,7 +170,7 @@ pub(super) fn run(
     list: &ExperimentList,
     sweeps: &[Sweep<'_>],
     spool: &std::fs::File,
-    counts: &[i64],
+    counts: &[u64],
     needs: &[super::Need],
     threads: usize,
     limit: u64,
@@ -190,7 +190,6 @@ pub(super) fn run(
     let mut offset = 0u64;
     let mut ordinal = 0u64;
     for (id, (sweep, &count)) in sweeps.iter().zip(counts).enumerate() {
-        let count = u64::try_from(count).map_err(|_| "static sweeps need the DIALS backend")?;
         let trailer = read_trailer(spool, offset, count)?;
         let e = &list.experiments[id];
         let det = list.detector(e).ok_or("missing detector")?;

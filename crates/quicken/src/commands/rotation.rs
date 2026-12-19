@@ -5,7 +5,6 @@ use rayon::prelude::*;
 use std::{
     io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
-    process::Command,
     sync::Arc,
 };
 
@@ -104,9 +103,11 @@ impl<'a> Sweep<'a> {
         })
     }
 
-    /// No scan-varying crystal or beam: prediction is left to DIALS.
-    fn is_static(&self) -> bool {
-        self.crystal.a_at_scan_points.is_empty() && self.beam.s0_at_scan_points.is_empty()
+    /// DIALS predicts with varying models only when the crystal or beam
+    /// has scan points. Otherwise its static predictor ignores goniometer
+    /// scan points, so prediction here repeats the static setting rotation.
+    fn varying(&self) -> bool {
+        !self.crystal.a_at_scan_points.is_empty() || !self.beam.s0_at_scan_points.is_empty()
     }
 
     fn box_geometry(
@@ -168,6 +169,11 @@ impl<'a> Sweep<'a> {
         let index = offset.clamp(0, self.scan.num_images() as i32 - 1) as usize;
         let phi = self.start + offset as f64 * self.width;
         let g = self.gonio;
+        let settings: &[[f64; 9]] = if self.varying() {
+            &g.setting_rotation_at_scan_points
+        } else {
+            &[]
+        };
         let boundaries = [0, 1].map(|step| {
             let i = index + step;
             let s0 = self
@@ -176,12 +182,7 @@ impl<'a> Sweep<'a> {
                 .get(i)
                 .copied()
                 .unwrap_or_else(|| self.beam.s0());
-            let setting = matrix(
-                g.setting_rotation_at_scan_points
-                    .get(i)
-                    .copied()
-                    .unwrap_or(g.setting_rotation),
-            );
+            let setting = matrix(settings.get(i).copied().unwrap_or(g.setting_rotation));
             let a = self
                 .crystal
                 .a_at_scan_points
@@ -296,24 +297,16 @@ struct Need {
     strips: Option<strips::Plan>,
 }
 
-/// A sweep's memory estimates: the DIALS backend's total, and the peak
-/// plane bytes native integration's open boxes hold if all are open.
-struct Estimate {
-    dials: u64,
-    planes: u64,
-}
-
-/// Replay a sweep once the Gaussian widths are known. Only the frame
-/// events and a bounded batch of rays are resident, even for long sweeps.
+/// Replay a sweep once the Gaussian widths are known and return the peak
+/// plane bytes its open boxes hold if all are open. Only the frame events
+/// and a bounded batch of rays are resident, even for long sweeps.
 fn estimate_sweep(
     model: quicken_integrate::rotation_box::ScanGeometry<'_>,
     reader: &mut impl Read,
     count: u64,
-    reserve: u64,
     pool: &rayon::ThreadPool,
-) -> Result<Estimate, String> {
+) -> Result<u64, String> {
     let [first, end] = model.frames;
-    let mut events = vec![0i128; (end - first) as usize + 1];
     let mut plane_events = vec![0i128; (end - first) as usize + 1];
     let mut buf = vec![0u8; RAY_BYTES * 8192];
     let mut left = count;
@@ -333,12 +326,7 @@ fn estimate_sweep(
         });
         for bbox in boxes {
             let bbox = bbox?;
-            let [x, x1, y, y1, z, z1] = bbox;
-            let pixels = (i128::from(x1) - i128::from(x))
-                * (i128::from(y1) - i128::from(y))
-                * i128::from(z1 - z);
-            events[(z - first) as usize] += pixels;
-            events[(z1 - first) as usize] -= pixels;
+            let [.., z, z1] = bbox;
             let planes = i128::try_from(plane_bytes(bbox)?).unwrap_or(i128::MAX);
             plane_events[(z - first) as usize] += planes;
             plane_events[(z1 - first) as usize] -= planes;
@@ -346,35 +334,15 @@ fn estimate_sweep(
         left -= n as u64;
     }
     let mut live = 0i128;
-    let mut peak = 0;
-    for delta in events {
-        live += delta;
-        peak = peak.max(live);
-    }
-    debug_assert_eq!(live, 0);
-    let mut live = 0i128;
     let mut planes = 0;
     for delta in plane_events {
         live += delta;
         planes = planes.max(live);
     }
+    debug_assert_eq!(live, 0);
     let planes = u64::try_from(planes).map_err(|_| "rotation box memory exceeds address space")?;
-    let boxes =
-        u64::try_from(peak * 16).map_err(|_| "rotation box memory exceeds address space")?;
-    let [w, h] = model.panel.image_size.map(|n| n as u64);
-    let frames = w.saturating_mul(h).saturating_mul(48);
-    let tables = count.saturating_mul(2048);
-    let estimate = reserve
-        .saturating_add(boxes)
-        .saturating_add(tables)
-        .saturating_add(frames);
-    tracing::info!(
-        "  Sweep estimate {estimate} bytes for the DIALS backend (input {reserve}, live boxes {boxes}, tables {tables}, frames {frames}); native open boxes peak at {planes} bytes"
-    );
-    Ok(Estimate {
-        dials: estimate,
-        planes,
-    })
+    tracing::info!("  Open boxes peak at {planes} plane bytes");
+    Ok(planes)
 }
 
 /// One optional box, in frame offsets relative to the sweep start.
@@ -927,14 +895,14 @@ fn temporary_file(kind: &str) -> Result<std::fs::File, String> {
 }
 
 /// Spool fixed-width rays in frame order. Only the current batch of frames is
-/// resident. The file is unlinked immediately and passed via the child's stdin.
+/// resident. The file is unlinked immediately.
 fn spool(
     sweeps: &[Sweep<'_>],
     threads: usize,
     table: &quicken_reflection::table::ReflectionTable,
     reserve: u64,
     limit: u64,
-) -> Result<(std::fs::File, Vec<i64>, Vec<Need>), String> {
+) -> Result<(std::fs::File, Vec<u64>, Vec<Need>), String> {
     let file = temporary_file("rays")?;
     let mut writer = BufWriter::with_capacity(1 << 20, file);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -944,13 +912,7 @@ fn spool(
     let mut counts = Vec::new();
     let mut needs = Vec::new();
     let mut output = 0u64;
-    let native = sweeps.iter().all(|s| !s.is_static());
     for (id, sweep) in sweeps.iter().enumerate() {
-        if sweep.is_static() {
-            // DIALS dispatches static prediction differently above 50 images.
-            counts.push(-1);
-            continue;
-        }
         use quicken_integrate::rotation_profile::References;
         let start = writer.stream_position().map_err(|e| e.to_string())?;
         let mut reference = References::new(table, id as i32)?;
@@ -982,10 +944,10 @@ fn spool(
             .seek(SeekFrom::Start(start))
             .map_err(|e| e.to_string())?;
         let geometry = sweep.box_geometry(model.sigma_b, model.sigma_m);
-        let estimate = estimate_sweep(geometry, writer.get_mut(), count, reserve, &pool)?;
+        let planes = estimate_sweep(geometry, writer.get_mut(), count, &pool)?;
         // Use the whole-sweep estimates for the fast schedules. Below
         // their floor, replay the spool to bound individual row strips.
-        let estimate = if native {
+        let estimate = {
             let sampler = quicken_integrate::rotation_reference::Sampler::new(
                 sweep.panel.image_size,
                 geometry.frames,
@@ -997,12 +959,12 @@ fn spool(
             let mut parts = native_outside(geometry, count, reserve).to_vec();
             // The ledger counts live buffers. Leave room for freed
             // allocations retained in worker arenas between fit batches.
-            parts.push(("allocator", estimate.planes.div_ceil(4)));
+            parts.push(("allocator", planes.div_ceil(4)));
             let mut outside = parts.iter().map(|(_, b)| b).sum::<u64>() + output;
             let budget = limit.saturating_sub(outside);
             let requested = schedule::Policy::from_env()?;
             let use_strips = requested == Some(schedule::Policy::Strips)
-                || (budget < estimate.planes + profiles
+                || (budget < planes + profiles
                     && matches!(requested, None | Some(schedule::Policy::Auto)));
             let (single_pass, deferred, policy, strips) = if use_strips {
                 u32::try_from(count)
@@ -1056,7 +1018,7 @@ fn spool(
             };
             let need = Need {
                 outside,
-                two_pass: estimate.planes + profiles,
+                two_pass: planes + profiles,
                 single_pass,
                 policy,
                 deferred,
@@ -1071,16 +1033,8 @@ fn spool(
                 - output;
             needs.push(need);
             required
-        } else {
-            let required = output.saturating_add(estimate.dials);
-            if required > limit {
-                return Err(format!(
-                    "rotation sweep {id} requires an estimated {required} bytes including {output} previous output bytes, memory limit {limit} bytes"
-                ));
-            }
-            estimate.dials
         };
-        let per_ray = if native && needs.last().is_some_and(|n| n.strips.is_some()) {
+        let per_ray = if needs.last().is_some_and(|n| n.strips.is_some()) {
             4
         } else {
             512
@@ -1104,7 +1058,7 @@ fn spool(
                 .write_all(&flags.to_le_bytes())
                 .map_err(|e| e.to_string())?;
         }
-        counts.push(count as i64);
+        counts.push(count);
     }
     writer.rewind().map_err(|e| e.to_string())?;
     Ok((
@@ -1171,7 +1125,6 @@ fn log_need(
 pub(super) fn run(
     params: &Params,
     list: &ExperimentList,
-    expt: &Path,
     refl: &Path,
     nproc: Option<usize>,
 ) -> Result<(), String> {
@@ -1241,9 +1194,7 @@ pub(super) fn run(
     tracing::info!(
         "  Prediction: {threads} of {requested} workers, 16 MiB reserved per worker ({decision})"
     );
-    tracing::info!(
-        "  Integration: native for scan-varying sweeps, otherwise the sequential DIALS backend with one fitting worker. Checking all sweep estimates before decoding images."
-    );
+    tracing::info!("  Integration: checking all sweep estimates before decoding images.");
     let mut seen = std::collections::HashSet::new();
     let mut sweeps = Vec::new();
     let mut identifiers = std::collections::HashSet::new();
@@ -1283,52 +1234,66 @@ pub(super) fn run(
     }
     let (file, counts, needs) = spool(&sweeps, threads, table, floor, limit)?;
     drop(tables);
-    if counts.iter().all(|&n| n >= 0) {
-        tracing::info!("  Integration: native on {threads} workers");
-        return native::run(list, &sweeps, &file, &counts, &needs, threads, limit);
-    }
-    // The backend replaces this process and inherits its ceiling. Native
-    // integration enforces the limit itself: an address-space limit counts
-    // the virtual reservations of every worker thread, not memory in use.
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::process::{Resource, Rlimit, setrlimit};
-        setrlimit(
-            Resource::As,
-            Rlimit {
-                current: Some(limit),
-                maximum: Some(limit),
-            },
-        )
-        .map_err(|e| format!("cannot enforce rotation memory limit: {e}"))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let error = Command::new("python")
-            .arg("-c")
-            .arg(include_str!("rotation_backend.py"))
-            .arg(limit.to_string())
-            .arg(floor.to_string())
-            .arg(expt)
-            .arg(refl)
-            .args(counts.iter().map(i64::to_string))
-            .env("OPENBLAS_NUM_THREADS", "1")
-            .env("OMP_NUM_THREADS", "1")
-            .stdin(file)
-            .exec();
-        Err(format!(
-            "rotation integration needs Python in the DIALS environment: {error}"
-        ))
-    }
-    #[cfg(not(unix))]
-    Err("rotation integration currently requires Unix".into())
+    tracing::info!("  Integration: native on {threads} workers");
+    native::run(list, &sweeps, &file, &counts, &needs, threads, limit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use quicken_reflection::{refl, table::Column};
+
+    #[test]
+    fn static_prediction_ignores_goniometer_scan_points() {
+        // DIALS predicts statically unless the crystal or beam varies,
+        // without the goniometer's scan points. A varying crystal uses them.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../dx2rs/tests/data/thaumatin_rotation.expt"
+        );
+        let mut list = dx2rs::serialize::read(Path::new(path)).unwrap();
+        list.crystals = vec![serde_json::json!({
+            "real_space_a": [58.4, 0.3, 0.1],
+            "real_space_b": [-0.2, 58.5, 0.4],
+            "real_space_c": [0.5, -0.1, 151.2],
+            "space_group_hall_symbol": " P 1",
+        })];
+        list.experiments[0].crystal = Some(0);
+        let predict = |list: &ExperimentList| {
+            let sweep = Sweep::read(list, &list.experiments[0]).unwrap();
+            let first = sweep.frames().start + 5;
+            sweep.image(first).predict().unwrap()
+        };
+        let reference = predict(&list);
+        assert!(!reference.is_empty());
+        let e = &list.experiments[0];
+        let n = list.scan(e).unwrap().num_images();
+        let g = e.goniometer.unwrap();
+        let tilt = |i: usize| {
+            let m = axis_angle([1., 0., 0.], 1e-3 * (i + 1) as f64);
+            std::array::from_fn(|k| m[k / 3][k % 3])
+        };
+        list.goniometers[g].setting_rotation_at_scan_points = (0..=n).map(tilt).collect();
+        let same = predict(&list);
+        assert_eq!(same.len(), reference.len());
+        for (a, b) in same.iter().zip(&reference) {
+            assert_eq!((a.hkl, a.xyz_px), (b.hkl, b.xyz_px));
+        }
+        let a = RefinedCrystal::from_json(&list.crystals[0])
+            .unwrap()
+            .basis
+            .a_matrix();
+        list.crystals[0]["A_at_scan_points"] =
+            serde_json::json!(vec![a.as_flattened().to_vec(); n + 1]);
+        let moved = predict(&list);
+        assert!(
+            moved.len() != reference.len()
+                || moved
+                    .iter()
+                    .zip(&reference)
+                    .any(|(a, b)| a.xyz_px != b.xyz_px)
+        );
+    }
 
     #[test]
     fn default_skips_mixed_and_explicit_policies_win() {
@@ -1481,25 +1446,54 @@ mod tests {
                     .is_none()
             );
         }
+        // Static models go through the varying predictor's linear
+        // interpolation (a chord), not DIALS' exact rotation (§8). The chord
+        // moves rays near a panel edge across it, and shifts phi most where
+        // the rotation axis lies in the diffraction plane, where DIALS does
+        // not integrate (|zeta| < 0.05). Varying models must match exactly.
+        let exact = sweep.varying();
+        let geometry = sweep.box_geometry(0., 0.);
+        let s0 = normalize(sweep.beam.s0());
+        let size = sweep.panel.image_size.map(|n| n as f64);
         let mut extra = 0;
         let mut max = 0f64;
+        let mut worst = None;
         for frame in sweep.frames() {
             for pred in sweep.image(frame).predict().unwrap() {
-                if let Some(point) = expected.remove(&(frame, pred.hkl, pred.entering)) {
-                    for (a, b) in pred.xyz_px.into_iter().zip(point) {
-                        max = max.max((a - b).abs());
+                let Some(point) = expected.remove(&(frame, pred.hkl, pred.entering)) else {
+                    let [x, y, _] = pred.xyz_px;
+                    let edge = x.min(y).min(size[0] - x).min(size[1] - y);
+                    if exact || edge > 2. {
+                        eprintln!("extra {frame} {pred:?}");
+                        extra += 1;
                     }
-                } else {
-                    extra += 1;
+                    continue;
+                };
+                let zeta = quicken_index::linalg::dot(
+                    normalize(geometry.axis),
+                    quicken_index::linalg::cross(normalize(pred.s1), s0),
+                );
+                if !exact && zeta.abs() < 0.05 {
+                    continue;
+                }
+                for (a, b) in pred.xyz_px.into_iter().zip(point) {
+                    if (a - b).abs() > max {
+                        max = (a - b).abs();
+                        worst = Some((pred, point));
+                    }
                 }
             }
         }
+        for (key, point) in expected.iter().take(20) {
+            eprintln!("missing {key:?} {point:?}");
+        }
         eprintln!(
-            "d_min {}, missing {}, extra {extra}, max error {max}",
+            "d_min {}, missing {}, extra {extra}, max error {max} at {worst:?}",
             sweep.d_min,
             expected.len()
         );
-        assert!(expected.is_empty() && extra == 0 && max < 1e-6);
+        let tolerance = if exact { 1e-6 } else { 1e-2 };
+        assert!(expected.is_empty() && extra == 0 && max < tolerance);
     }
 
     #[test]
@@ -1604,14 +1598,8 @@ mod tests {
             .build()
             .unwrap();
         let bbox = model.bounds(s1, 21.5).unwrap().bbox;
-        let [x0, x1, y0, y1, z0, z1] = bbox;
-        let pixels = ((x1 - x0) * (y1 - y0) * (z1 - z0)) as u64;
-        let estimate = estimate_sweep(model, &mut &bytes[..], 8194, 123, &pool).unwrap();
-        assert_eq!(
-            estimate.dials,
-            123 + 4097 * pixels * 16 + 8194 * 2048 + 10000 * 48
-        );
-        assert_eq!(estimate.planes, 4097 * plane_bytes(bbox).unwrap() as u64);
+        let planes = estimate_sweep(model, &mut &bytes[..], 8194, &pool).unwrap();
+        assert_eq!(planes, 4097 * plane_bytes(bbox).unwrap() as u64);
         // Only two overlapping boxes fit. The second frame range can
         // reuse the same budget. Three mandatory references cannot.
         let pair = 2 * plane_bytes(bbox).unwrap() as u64;
@@ -1638,7 +1626,7 @@ mod tests {
                 .unwrap_err()
                 .contains("reference planes")
         );
-        assert!(estimate_sweep(model, &mut &bytes[..87], 1, 123, &pool).is_err());
+        assert!(estimate_sweep(model, &mut &bytes[..87], 1, &pool).is_err());
     }
     /// The arrays of an uncompressed `np.savez` file, as (descr, shape,
     /// little-endian bytes). numpy writes zip64 local headers.

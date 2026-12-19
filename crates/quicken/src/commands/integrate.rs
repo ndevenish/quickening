@@ -169,7 +169,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .iter()
         .any(|e| list.kind(e) == ExperimentKind::Rotation)
     {
-        return super::rotation::run(params, &list, expt_path, refl_path, nproc);
+        return super::rotation::run(params, &list, refl_path, nproc);
     }
     let ip = integrator_params(params)?;
     let tables = refl::read(refl_path).map_err(|e| e.to_string())?;

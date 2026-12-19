@@ -611,3 +611,51 @@ summed, 3,268,925 profile-fitted. Wall time fell from 44.3 s to 40.1 s
 one term per count. A background fit that ran away to a huge mean then
 stalled inside a single call. `poisson_cdf` now switches to the
 incomplete gamma above 1024 terms.
+
+## Static sweeps
+
+Static sweeps use the varying predictor with their models repeated at
+each image boundary (plan §8). Build the DIALS fixtures in an activated
+DIALS environment with `bash tools/rotation/static.sh`. It refines 9XYK
+images 1–50, 1–51 and all 1800 with `scan_varying=False` and integrates at
+nproc=1 into target/rotation/static. Write DIALS' prediction table and
+compare predictions per frame:
+
+```sh
+for n in 50 51 full; do
+    d=target/rotation/static/$n
+    python - "$d" <<'PY'
+import sys
+from dials.array_family import flex
+from dxtbx.model.experiment_list import ExperimentListFactory
+d = sys.argv[1]
+el = ExperimentListFactory.from_json_file(d + "/refined.expt", check_format=False)
+flex.reflection_table.from_predictions_multi(el, padding=1.0).as_file(d + "/predictions.refl")
+PY
+    ROTATION_FIXTURE=$PWD/$d cargo test --release -p quicken --bin quicken prediction_fixture -- --ignored --nocapture
+done
+```
+
+DIALS uses `for_ub` (Reeke over the scan) for 50 images and
+`for_ub_old_index_generator` for 51 and 1800. quicken's per-image
+enumeration found every DIALS prediction on all three: 121,025, 122,537
+and 3,533,193. The full sweep had 11 more, each within 2 px of a panel
+edge (about 1e-4 mm from it), so none reached the output. The varying
+predictor interpolates linearly across an image while DIALS solves the
+rotation exactly. Where |ζ| ≥ 0.05, `xyzcal.px` agreed within 0.0039 px
+on all three. Nearer the rotation axis φ is ill-conditioned: the largest
+difference was 0.25 frames at ζ ≈ 1e-4, a reflection DIALS does not
+integrate. The scan-varying 9XYK fixture still agreed within 1e-11 px.
+
+Integration with `QUICKEN_MEMORY_LIMIT=64GiB`, compared with
+`compare.py --degrees 0.001`:
+
+| Fixture | Integrated, DIALS / quicken | Unmatched, DIALS / quicken | Flag diffs | Sum within 1σ | prf median abs | prf within 1σ |
+|---|---:|---:|---:|---:|---:|---:|
+| 50 images | 111,913 / 111,913 | 1 / 1 | 0 | all 110,495 | 1.6e-4 σ | 0.99999 |
+| 51 images | 113,347 / 113,349 | 0 / 2 | 3 | all 111,874 | 1.8e-4 σ | 1.0 |
+
+σ_b and σ_m agreed with DIALS to the six digits it prints. lp, qe and ζ
+agreed to 2.4e-6 and partiality to 9.7e-4. The unit test
+`static_prediction_ignores_goniometer_scan_points` checks that a static
+crystal and beam ignore goniometer scan points, as in DIALS.
