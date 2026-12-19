@@ -614,6 +614,12 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   - The predictor has no path for a varying detector, so neither does quicken.
   - Everything after prediction (bounding boxes, masks, the profile frame, σ_b and σ_m,
     corrections) uses the static beam and goniometer. quicken does the same.
+- **Lane-summed background fit stays** (decided 2026-12-19). Its 8-lane
+  sums can flip DIALS' convergence on near-empty backgrounds (2 of 120,983
+  boxes on the 9XYK fixture, both dropped by DIALS too;
+  [record](quicken-integrate-rotation-parity.md#summary-tables)). The
+  speed is worth it. Watch flag differences in the full-sweep comparisons;
+  if this causes any, refit only the failed box in DIALS' order.
 - **Strip speed is deferred** (decided 2026-12-18). Strip mode meets the
   2 GB target on full 9XYK but runs about 8× slower than two passes
   ([measurements](quicken-integrate-rotation-parity.md#row-strips-on-full-9xyk)).
