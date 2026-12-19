@@ -31,7 +31,16 @@ struct Reference<'a> {
 
 #[derive(Debug)]
 pub struct References<'a> {
-    lookup: HashMap<([i32; 3], bool), Vec<Reference<'a>>>,
+    refs: Vec<Reference<'a>>,
+    /// Indices into `refs` by Miller index and entering flag, in table order.
+    lookup: HashMap<([i32; 3], bool), Vec<u32>>,
+}
+
+/// The reference spot nearest a prediction, from [`References::nearest`].
+#[derive(Debug, Clone, Copy)]
+pub struct Nearest {
+    reference: u32,
+    distance: f64,
 }
 
 #[derive(Debug)]
@@ -71,6 +80,7 @@ impl<'a> References<'a> {
         let boxes = column!("shoebox", Shoebox);
         let panels = column!("panel", SizeT);
         let mut refs = Self {
+            refs: Vec::new(),
             lookup: HashMap::new(),
         };
         for i in 0..ids.len() {
@@ -84,45 +94,64 @@ impl<'a> References<'a> {
             if panels[i] != 0 || boxes[i].panel != 0 {
                 return Err("reference shoebox panel mismatch".into());
             }
+            let index = u32::try_from(refs.refs.len())
+                .map_err(|_| "too many reference spots".to_string())?;
             refs.lookup
                 .entry((hkl[i], entering[i]))
                 .or_default()
-                .push(Reference {
-                    px: px[i],
-                    flags: flags[i],
-                    pixels: &boxes[i],
-                    best: None,
-                });
+                .push(index);
+            refs.refs.push(Reference {
+                px: px[i],
+                flags: flags[i],
+                pixels: &boxes[i],
+                best: None,
+            });
         }
         Ok(refs)
     }
 
     pub fn observe(&mut self, index: u64, pred: Prediction) {
-        let Some(refs) = self.lookup.get_mut(&(pred.hkl, pred.entering)) else {
-            return;
-        };
-        let distance = |r: &Reference<'_>| norm_sq(sub(r.px, pred.xyz_px));
-        let Some(nearest) = refs
-            .iter_mut()
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-        else {
-            return;
-        };
-        let d = distance(nearest);
-        if nearest.best.as_ref().is_none_or(|hit| d < hit.distance) {
-            nearest.best = Some(Hit {
+        if let Some(nearest) = self.nearest(&pred) {
+            self.record(nearest, index, pred);
+        }
+    }
+
+    /// The reference spot with the prediction's index nearest to it, the
+    /// first of equals. Read-only, so predictions can be matched in
+    /// parallel and then recorded in order.
+    pub fn nearest(&self, pred: &Prediction) -> Option<Nearest> {
+        let candidates = self.lookup.get(&(pred.hkl, pred.entering))?;
+        let distance = |&r: &u32| norm_sq(sub(self.refs[r as usize].px, pred.xyz_px));
+        let &reference = candidates
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+        Some(Nearest {
+            reference,
+            distance: distance(&reference),
+        })
+    }
+
+    /// Keep prediction `index` as its nearest reference's match if it is
+    /// closer than the match so far. [`References::observe`] in two steps.
+    pub fn record(&mut self, nearest: Nearest, index: u64, pred: Prediction) {
+        let Nearest {
+            reference,
+            distance,
+        } = nearest;
+        let r = &mut self.refs[reference as usize];
+        if r.best.as_ref().is_none_or(|hit| distance < hit.distance) {
+            r.best = Some(Hit {
                 index,
                 pred,
-                distance: d,
+                distance,
             });
         }
     }
 
     pub fn estimate(self, geom: &Geometry<'_>) -> Result<Profile, String> {
         let mut matched: Vec<_> = self
-            .lookup
-            .into_values()
-            .flatten()
+            .refs
+            .into_iter()
             .filter_map(|r| Some((r.best?, r.flags, r.pixels)))
             .collect();
         matched.sort_unstable_by_key(|r| r.0.index);
@@ -157,8 +186,7 @@ impl<'a> References<'a> {
             geom.axis,
         );
         let mut other = 0;
-        let mut variances = Vec::new();
-        let mut samples = Samples::default();
+        let mut selected = Vec::new();
         for (hit, f, pixels) in matched {
             if !used(f) {
                 let take = step > 0 && other % step == 0;
@@ -172,9 +200,28 @@ impl<'a> References<'a> {
             if zeta < 0.05 {
                 continue;
             }
-            if let Some(var) = samples.add(geom, &p, pixels, zeta)? {
-                variances.push(var);
+            selected.push((p, pixels, zeta));
+        }
+        // Spots are independent: measure them in parallel, then combine in
+        // order so every sum is the serial one.
+        use rayon::prelude::*;
+        let measured = selected
+            .par_iter()
+            .map(|(p, pixels, zeta)| {
+                let mut one = Samples::default();
+                let var = one.add(geom, p, pixels, *zeta)?;
+                Ok((one.frames, var))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut variances = Vec::new();
+        let mut samples = Samples::default();
+        for (frames, var) in measured {
+            if !frames.is_empty() {
+                let start = samples.frames.len();
+                samples.frames.extend(frames);
+                samples.spots.push(start..samples.frames.len());
             }
+            variances.extend(var);
         }
         if variances.is_empty() || samples.spots.is_empty() {
             return Err("no usable profile pixels".into());
@@ -261,17 +308,27 @@ impl Samples {
         Ok((weight > 1.).then(|| sum / (weight - 1.)))
     }
 
+    /// The negative log-likelihood of `sigma`. Spot terms are computed in
+    /// parallel and summed in spot order.
     fn target(&self, sigma: f64) -> f64 {
+        use rayon::prelude::*;
+        let terms: Vec<f64> = self
+            .spots
+            .par_iter()
+            .map(|range| {
+                let (mut total, mut counts, mut log_sum) = (0., 0., 0.);
+                for &[a, b, n] in &self.frames[range.clone()] {
+                    let z = (0.5 * (libm::erf(b / sigma) - libm::erf(a / sigma))).max(1e-10);
+                    total += z;
+                    counts += n;
+                    log_sum += n * z.ln();
+                }
+                (counts - 1.) * total.ln() - log_sum
+            })
+            .collect();
         let mut loss = 0.;
-        for range in &self.spots {
-            let (mut total, mut counts, mut log_sum) = (0., 0., 0.);
-            for &[a, b, n] in &self.frames[range.clone()] {
-                let z = (0.5 * (libm::erf(b / sigma) - libm::erf(a / sigma))).max(1e-10);
-                total += z;
-                counts += n;
-                log_sum += n * z.ln();
-            }
-            loss += (counts - 1.) * total.ln() - log_sum;
+        for term in terms {
+            loss += term;
         }
         loss
     }

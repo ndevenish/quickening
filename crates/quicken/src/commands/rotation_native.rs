@@ -365,99 +365,103 @@ pub(super) fn run(
         .enumerate()
         .map(|(i, id)| (i as u64, id.clone()))
         .collect();
-    let mut writer = quicken_reflection::refl::TableWriter::create(&partial(refl), n, &ids)
-        .map_err(|e| e.to_string())?;
-    let mut columns = Columns::default();
-    for (id, (rows, disk, corrections, model, ordinal, offset, mut report)) in
-        results.into_iter().enumerate()
-    {
-        let sweep = &sweeps[id];
-        let pixel = sweep.panel.pixel_size;
-        let osc = sweep.width;
-        let mut emit = |r: schedule::Row| -> Result<(), String> {
-            let d = 1. / norm(mat_vec(&corrections.a, r.ray.hkl.map(f64::from)));
-            report.add(&r, d);
-            if !integrated(r.flags) {
-                return Ok(());
-            }
-            let c = &mut columns;
-            c.background_mean.push(r.background.mean);
-            if background == RotationBackground::Simple {
-                let [mse, dispersion] = c.background_simple.get_or_insert_default();
-                mse.push(r.background.mse);
-                dispersion.push(r.background.dispersion);
-            }
-            c.background_sum[0].push(r.sum.background);
-            c.background_sum[1].push(r.sum.background_variance);
-            c.bbox.push(r.geometry.bbox);
-            c.d.push(d);
-            c.entering.push(r.ray.entering);
-            c.flags.push(r.flags);
-            c.id.push(id as i32);
-            let fit = r.fit.unwrap_or(Fit {
-                intensity: 0.,
-                variance: -1.,
-                correlation: 0.,
-            });
-            c.prf[0].push(fit.intensity);
-            c.prf[1].push(fit.variance);
-            c.correlation.push(fit.correlation);
-            c.sum[0].push(r.sum.intensity);
-            c.sum[1].push(r.sum.variance);
-            c.lp.push(corrections.lp(r.ray.s1));
-            if write_qe {
-                c.qe.get_or_insert_default().push(corrections.qe(r.ray.s1));
-            }
-            c.miller_index.push(r.ray.hkl);
-            let n = r.counts;
-            for (col, v) in c.num_pixels.iter_mut().zip([
-                n.valid,
-                n.foreground,
-                n.background,
-                n.background_used,
-            ]) {
-                col.push(v as i32);
-            }
-            c.partial_id.push(ordinal + u64::from(r.index));
-            c.partiality.push(r.geometry.partiality);
-            c.s1.push(r.ray.s1);
-            c.xyzcal_mm.push(r.ray.xyz_mm);
-            c.xyzcal_px.push(r.ray.xyz_px);
-            let [x, y, z] = r.centroid.px;
-            let mm = sweep.panel.px_to_mm([x, y]);
-            let phi = sweep.start + (z - model.frames[0] as f64) * osc;
-            let [vx, vy, vz] = r.centroid.variance;
-            c.xyzobs_mm[0].push([mm[0], mm[1], phi]);
-            c.xyzobs_mm[1].push([
-                vx * pixel[0] * pixel[0],
-                vy * pixel[1] * pixel[1],
-                vz * osc * osc,
-            ]);
-            c.xyzobs_px[0].push(r.centroid.px);
-            c.xyzobs_px[1].push(r.centroid.variance);
-            c.zeta.push(r.geometry.zeta);
-            if columns.id.len() == 8192 {
-                writer
-                    .append(&std::mem::take(&mut columns).into_table(identifiers.clone())?)
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        };
-        if let Some(disk) = disk {
-            disk.replay(spool, offset, model, emit)?;
-        } else {
-            for row in rows {
-                emit(row)?;
-            }
-        }
-        report.log();
-    }
-    if !columns.id.is_empty() {
-        writer
-            .append(&columns.into_table(identifiers)?)
+    // The writer compresses columns in parallel: keep it on the sized pool.
+    pool.install(|| -> Result<(), String> {
+        let mut writer = quicken_reflection::refl::TableWriter::create(&partial(refl), n, &ids)
             .map_err(|e| e.to_string())?;
-    }
-    writer.finish().map_err(|e| e.to_string())?;
+        let mut columns = Columns::default();
+        for (id, (rows, disk, corrections, model, ordinal, offset, mut report)) in
+            results.into_iter().enumerate()
+        {
+            let sweep = &sweeps[id];
+            let pixel = sweep.panel.pixel_size;
+            let osc = sweep.width;
+            let mut emit = |r: schedule::Row| -> Result<(), String> {
+                let d = 1. / norm(mat_vec(&corrections.a, r.ray.hkl.map(f64::from)));
+                report.add(&r, d);
+                if !integrated(r.flags) {
+                    return Ok(());
+                }
+                let c = &mut columns;
+                c.background_mean.push(r.background.mean);
+                if background == RotationBackground::Simple {
+                    let [mse, dispersion] = c.background_simple.get_or_insert_default();
+                    mse.push(r.background.mse);
+                    dispersion.push(r.background.dispersion);
+                }
+                c.background_sum[0].push(r.sum.background);
+                c.background_sum[1].push(r.sum.background_variance);
+                c.bbox.push(r.geometry.bbox);
+                c.d.push(d);
+                c.entering.push(r.ray.entering);
+                c.flags.push(r.flags);
+                c.id.push(id as i32);
+                let fit = r.fit.unwrap_or(Fit {
+                    intensity: 0.,
+                    variance: -1.,
+                    correlation: 0.,
+                });
+                c.prf[0].push(fit.intensity);
+                c.prf[1].push(fit.variance);
+                c.correlation.push(fit.correlation);
+                c.sum[0].push(r.sum.intensity);
+                c.sum[1].push(r.sum.variance);
+                c.lp.push(corrections.lp(r.ray.s1));
+                if write_qe {
+                    c.qe.get_or_insert_default().push(corrections.qe(r.ray.s1));
+                }
+                c.miller_index.push(r.ray.hkl);
+                let n = r.counts;
+                for (col, v) in c.num_pixels.iter_mut().zip([
+                    n.valid,
+                    n.foreground,
+                    n.background,
+                    n.background_used,
+                ]) {
+                    col.push(v as i32);
+                }
+                c.partial_id.push(ordinal + u64::from(r.index));
+                c.partiality.push(r.geometry.partiality);
+                c.s1.push(r.ray.s1);
+                c.xyzcal_mm.push(r.ray.xyz_mm);
+                c.xyzcal_px.push(r.ray.xyz_px);
+                let [x, y, z] = r.centroid.px;
+                let mm = sweep.panel.px_to_mm([x, y]);
+                let phi = sweep.start + (z - model.frames[0] as f64) * osc;
+                let [vx, vy, vz] = r.centroid.variance;
+                c.xyzobs_mm[0].push([mm[0], mm[1], phi]);
+                c.xyzobs_mm[1].push([
+                    vx * pixel[0] * pixel[0],
+                    vy * pixel[1] * pixel[1],
+                    vz * osc * osc,
+                ]);
+                c.xyzobs_px[0].push(r.centroid.px);
+                c.xyzobs_px[1].push(r.centroid.variance);
+                c.zeta.push(r.geometry.zeta);
+                if columns.id.len() == 8192 {
+                    writer
+                        .append(&std::mem::take(&mut columns).into_table(identifiers.clone())?)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            };
+            if let Some(disk) = disk {
+                disk.replay(spool, offset, model, emit)?;
+            } else {
+                for row in rows {
+                    emit(row)?;
+                }
+            }
+            report.log();
+        }
+        if !columns.id.is_empty() {
+            writer
+                .append(&columns.into_table(identifiers)?)
+                .map_err(|e| e.to_string())?;
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
 
     dx2rs::serialize::history::append_with_flags(
         &mut out.history,

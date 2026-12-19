@@ -363,8 +363,16 @@ fn pearson(x: &[f64], y: &[f64]) -> f64 {
 
 /// Ranks from 1 with ties averaged (DIALS `rank`).
 fn rank(data: &[f64]) -> Vec<f64> {
-    let mut index: Vec<usize> = (0..data.len()).collect();
-    index.sort_by(|&a, &b| data[a].total_cmp(&data[b]));
+    use rayon::prelude::*;
+    // Sort (total-order key, index) pairs: the order of a stable sort by
+    // `total_cmp`, since the index breaks every tie.
+    let key = |x: f64| {
+        let b = x.to_bits() as i64;
+        b ^ (((b >> 63) as u64) >> 1) as i64
+    };
+    let mut pairs: Vec<(i64, usize)> = data.iter().map(|&x| key(x)).zip(0..).collect();
+    pairs.par_sort_unstable();
+    let index: Vec<usize> = pairs.into_iter().map(|(_, i)| i).collect();
     let mut result = vec![0.; data.len()];
     let mut i = 0;
     while i < index.len() {
@@ -390,7 +398,7 @@ fn spearman(x: &[f64], y: &[f64]) -> f64 {
     if den <= 0. {
         return 0.;
     }
-    let (rx, ry) = (rank(x), rank(y));
+    let (rx, ry) = rayon::join(|| rank(x), || rank(y));
     let num: f64 = rx.iter().zip(&ry).map(|(a, b)| (a - b) * (a - b)).sum();
     1. - 6. * num / den
 }

@@ -485,44 +485,94 @@ fn single_pass_peak(
     let frames = (end - first) as usize;
     // A profile is final once the last reference box adding to it closes.
     let mut due = vec![first; sampler.len()];
-    for (i, _) in references
+    let mut wanted: Vec<u64> = references
         .iter()
         .filter(|(_, f)| f & schedule::flag::REFERENCE_SPOT != 0)
-    {
-        let mut raw = [0u8; RAY_BYTES];
-        reader
-            .seek(SeekFrom::Start(start + i * RAY_BYTES as u64))
-            .and_then(|_| reader.read_exact(&mut raw))
-            .map_err(|e| format!("reading prediction spool: {e}"))?;
-        let ray = Ray::parse(&raw);
-        let closes = model.bounds(ray.s1, ray.xyz_px[2])?.bbox[5];
-        for p in sampler.nearest_n(ray.xyz_px).unwrap_or_default() {
-            due[p] = due[p].max(closes);
+        .map(|&(i, _)| i)
+        .collect();
+    wanted.sort_unstable();
+    let mut refs = vec![0u8; RAY_BYTES * 8192];
+    // Read the spool in order and bound the reference rays of each batch
+    // in parallel. A profile's due frame is a maximum, so order is free.
+    let mut next = 0;
+    let mut done = 0u64;
+    reader
+        .seek(SeekFrom::Start(start))
+        .map_err(|e| e.to_string())?;
+    while next < wanted.len() {
+        let n = (count - done).min(8192) as usize;
+        if n == 0 {
+            return Err("reference index beyond the prediction spool".into());
         }
+        let data = &mut refs[..n * RAY_BYTES];
+        reader
+            .read_exact(data)
+            .map_err(|e| format!("reading prediction spool: {e}"))?;
+        let end = next + wanted[next..].partition_point(|&i| i < done + n as u64);
+        let batch = &wanted[next..end];
+        let closes = pool.install(|| {
+            batch
+                .par_iter()
+                .map(|&i| {
+                    let o = (i - done) as usize * RAY_BYTES;
+                    let ray = Ray::parse(&data[o..o + RAY_BYTES]);
+                    let closes = model.bounds(ray.s1, ray.xyz_px[2])?.bbox[5];
+                    Ok::<_, String>((ray.xyz_px, closes))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        for (xyz, closes) in closes {
+            for p in sampler.nearest_n(xyz).unwrap_or_default() {
+                due[p] = due[p].max(closes);
+            }
+        }
+        next = end;
+        done += n as u64;
     }
-    let mut buf = vec![0u8; RAY_BYTES * 8192];
-    // Read every ray in batches, with its box and its index in the sweep.
-    let mut replay = |f: &mut dyn FnMut(Ray, BoxGeometry)| -> Result<(), String> {
+    // What the replay needs of each ray, found in parallel: its frames,
+    // plane bytes, and the profile it waits for if it fits at all.
+    struct Replayed {
+        z: i32,
+        z1: i32,
+        planes: usize,
+        wait: Option<usize>,
+    }
+    const BATCH: usize = 1 << 16;
+    let mut buf = vec![0u8; RAY_BYTES * BATCH];
+    let mut replayed: Vec<Result<Replayed, String>> = Vec::with_capacity(BATCH);
+    // Read every ray in batches, in sweep order.
+    let mut replay = |f: &mut dyn FnMut(Replayed)| -> Result<(), String> {
         reader
             .seek(SeekFrom::Start(start))
             .map_err(|e| e.to_string())?;
         let mut done = 0u64;
         while done < count {
-            let n = (count - done).min(8192) as usize;
+            let n = (count - done).min(BATCH as u64) as usize;
             let data = &mut buf[..n * RAY_BYTES];
             reader
                 .read_exact(data)
                 .map_err(|e| format!("reading prediction spool: {e}"))?;
-            let boxes = pool.install(|| {
+            pool.install(|| {
                 data.par_chunks_exact(RAY_BYTES)
                     .map(|ray| {
                         let ray = Ray::parse(ray);
-                        model.bounds(ray.s1, ray.xyz_px[2]).map(|b| (ray, b))
+                        let geometry = model.bounds(ray.s1, ray.xyz_px[2])?;
+                        let [_, _, _, _, z, z1] = geometry.bbox;
+                        let planes = plane_bytes(geometry.bbox)?;
+                        let wait = (geometry.zeta.abs() >= schedule::MIN_ZETA)
+                            .then(|| sampler.nearest(ray.xyz_px))
+                            .flatten();
+                        Ok(Replayed {
+                            z,
+                            z1,
+                            planes,
+                            wait,
+                        })
                     })
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
-            for (ray, geometry) in boxes {
-                f(ray, geometry);
+                    .collect_into_vec(&mut replayed)
+            });
+            for r in replayed.drain(..) {
+                f(r?);
             }
             done += n as u64;
         }
@@ -540,24 +590,18 @@ fn single_pass_peak(
         }
     }
     let mut index = 0usize;
-    let mut failed = None;
-    replay(&mut |ray, geometry| {
+    replay(&mut |r| {
         let i = index;
         index += 1;
-        let [_, _, _, _, z, z1] = geometry.bbox;
-        let planes = match plane_bytes(geometry.bbox) {
-            Ok(b) => b,
-            Err(e) => {
-                failed.get_or_insert(e);
-                return;
-            }
-        };
+        let Replayed {
+            z,
+            z1,
+            planes,
+            wait,
+        } = r;
         events[(z - first) as usize] += planes as i128;
         events[(z1 - first) as usize] -= planes as i128;
-        if geometry.zeta.abs() < schedule::MIN_ZETA {
-            return;
-        }
-        if let Some(p) = sampler.nearest(ray.xyz_px)
+        if let Some(p) = wait
             && due[p] > z1
         {
             // Long boxes would make the second pass decode frames far
@@ -579,9 +623,6 @@ fn single_pass_peak(
             events[(due[p] - first) as usize] -= bytes;
         }
     })?;
-    if let Some(e) = failed {
-        return Err(e);
-    }
     let (mut live, mut peak) = (0i128, 0i128);
     for delta in &events {
         live += delta;
@@ -692,13 +733,15 @@ fn stream_sweep<R: Send>(
     // Difference array for the number of open shoebox rows. Decide
     // whether to decode ahead before the next window has been opened.
     let mut rows = vec![0_i64; frames + 1];
-    let mut buf = vec![0u8; RAY_BYTES * 8192];
+    const BATCH: usize = 1 << 16;
+    let mut buf = vec![0u8; RAY_BYTES * BATCH];
+    let mut batch = Vec::with_capacity(BATCH);
     let mut done = 0u64;
     while done < count {
-        let n = (count - done).min(8192) as usize;
+        let n = (count - done).min(BATCH as u64) as usize;
         let data = &mut buf[..n * RAY_BYTES];
         read_at(spool, data, offset + done * RAY_BYTES as u64)?;
-        let batch = pool.install(|| {
+        pool.install(|| {
             data.par_chunks_exact(RAY_BYTES)
                 .enumerate()
                 .map(|(i, ray)| {
@@ -708,10 +751,10 @@ fn stream_sweep<R: Send>(
                     let ray = Ray::parse(ray);
                     model.bounds(ray.s1, ray.xyz_px[2]).map(|b| Some(b.bbox))
                 })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        for bbox in batch {
-            if let Some(bbox) = bbox {
+                .collect_into_vec(&mut batch)
+        });
+        for bbox in batch.drain(..) {
+            if let Some(bbox) = bbox? {
                 let z = bbox[4];
                 let height = i64::from(bbox[3]) - i64::from(bbox[2]);
                 rows[(z - first) as usize] += height;
@@ -975,23 +1018,40 @@ fn spool(
         let mut reference = References::new(table, id as i32)?;
         let mut count = 0u64;
         let frames = sweep.frames();
-        for first in frames.clone().step_by(threads) {
-            let end = frames.end.min(first.saturating_add(threads as i32));
+        // Workers predict, match against the references and serialise each
+        // frame; this thread records matches in prediction order and writes.
+        let batch_frames = threads.saturating_mul(4).max(1);
+        for first in frames.clone().step_by(batch_frames) {
+            let end = frames.end.min(first.saturating_add(batch_frames as i32));
+            let shared = &reference;
             let batch = pool.install(|| {
                 (first..end)
                     .into_par_iter()
-                    .map(|frame| sweep.image(frame).predict())
+                    .map(|frame| {
+                        let rows = sweep.image(frame).predict()?;
+                        let mut bytes = Vec::with_capacity(rows.len() * RAY_BYTES);
+                        let mut near = Vec::new();
+                        for (i, row) in rows.iter().enumerate() {
+                            if let Some(n) = shared.nearest(row) {
+                                near.push((i as u64, n, *row));
+                            }
+                            write_ray(&mut bytes, row).map_err(|e| e.to_string())?;
+                        }
+                        Ok::<_, String>((rows.len() as u64, bytes, near))
+                    })
                     .collect::<Vec<_>>()
             });
-            for rows in batch {
-                for row in rows? {
-                    reference.observe(count, row);
-                    write_ray(&mut writer, &row).map_err(|e| e.to_string())?;
-                    count += 1;
+            for frame in batch {
+                let (rows, bytes, near) = frame?;
+                for (i, n, row) in near {
+                    reference.record(n, count + i, row);
                 }
+                writer.write_all(&bytes).map_err(|e| e.to_string())?;
+                count += rows;
             }
         }
-        let model = reference.estimate(&sweep.reference_geometry()?)?;
+        let geometry = sweep.reference_geometry()?;
+        let model = pool.install(|| reference.estimate(&geometry))?;
         tracing::info!(
             "Sweep {id}: {count} predictions, sigma_b {:.9}°, sigma_m {:.9}°",
             model.sigma_b.to_degrees(),
