@@ -45,7 +45,7 @@ background DIALS chooses for CCDs and its `qe` column rule
 9S04 sweep matches DIALS in every row and table cell
 ([record](quicken-integrate-rotation-parity.md#full-9s04-sweep)). Downstream, scaling and merging quicken's output gives merged CCs of
 0.9998 (1VQR) and 0.99999 (9S04) against DIALS'; 36GK is blocked on
-non-NXmx input ([record](quicken-integrate-rotation-parity.md#downstream-checks-packet-8)).
+non-NXmx input and out of scope (§8) ([record](quicken-integrate-rotation-parity.md#downstream-checks-packet-8)).
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;
@@ -626,6 +626,9 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   - The predictor has no path for a varying detector, so neither does quicken.
   - Everything after prediction (bounding boxes, masks, the profile frame, σ_b and σ_m,
     corrections) uses the static beam and goniometer. quicken does the same.
+- **36GK is out of scope** (decided 2026-12-19). Its Eiger master file is not
+  NXmx (DIALS reads it with `FormatHDF5EigerNearlyNexus`), and quicken
+  reads NXmx only. Packets 8 and 10 use 1VQR as the multi-sweep dataset.
 - **Lane-summed background fit stays** (decided 2026-12-19). Its 8-lane
   sums can flip DIALS' convergence on near-empty backgrounds (2 of 120,983
   boxes on the 9XYK fixture, both dropped by DIALS too;
