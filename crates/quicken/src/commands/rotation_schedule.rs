@@ -296,6 +296,58 @@ struct Measured {
     spot: Result<Option<Spot>, String>,
 }
 
+impl Context<'_> {
+    /// A measured box for the first pass: its pending fit and, for a
+    /// reference, its modelled spot. A reference that is modelled and
+    /// would be transformed early anyway gets both grids from one
+    /// transform, which share pixel corners and clipping; the results are
+    /// those of [`Context::spot`] and [`Pending::prepare`].
+    fn measured(&self, key: &Started, m: Measurement, inherited: u64, reference: bool) -> Measured {
+        let shared = reference
+            && !m.dont_integrate
+            && key.geometry.zeta.abs() >= MIN_ZETA
+            && m.pixels.data.len() >= FitGrid::BYTES.div_ceil(9)
+            && quicken_integrate::rotation_reference::reference_eligible(
+                self.model.panel,
+                key.geometry.partiality,
+                &m,
+            );
+        if !shared {
+            return Measured {
+                spot: if reference {
+                    self.spot(key, &m)
+                } else {
+                    Ok(None)
+                },
+                pending: Pending::new(key, m, inherited).prepare(self),
+            };
+        }
+        let both = quicken_integrate::rotation_reference::transform_for_reference(
+            &self.spec,
+            self.model.panel,
+            &self.kabsch(&key.ray),
+            &m.pixels,
+        );
+        let mut pending = Pending::new(key, m, inherited);
+        let (spot, grid) = match both {
+            Ok((model, grid)) => (Ok(Some(model)), Some(grid)),
+            Err(e) => (Err(e), None),
+        };
+        pending.input = grid.map(FitInput::Grid);
+        let spot = spot.and_then(|spot| {
+            spot.map(|spot| {
+                let targets = self
+                    .sampler
+                    .targets(key.ray.xyz_px)
+                    .ok_or("reference outside the scan or image")?;
+                Ok((targets, spot))
+            })
+            .transpose()
+        });
+        Measured { spot, pending }
+    }
+}
+
 /// The first pass: references always, other boxes as policy and memory
 /// allow, fits as profiles become final.
 struct First<'a> {
@@ -701,14 +753,7 @@ pub(super) fn integrate(
             Policy::Auto => !planned[i as usize],
             Policy::Single => true,
         },
-        |key, m| Measured {
-            spot: if reference[key.index as usize] {
-                cx.spot(key, &m)
-            } else {
-                Ok(None)
-            },
-            pending: Pending::new(key, m, inherited(key.index)).prepare(cx),
-        },
+        |key, m| cx.measured(key, m, inherited(key.index), reference[key.index as usize]),
         &mut first,
     )?;
     first.flush_spots()?;

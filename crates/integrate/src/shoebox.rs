@@ -28,6 +28,17 @@ pub trait PanelImage: Sync {
     /// `(width, height)`.
     fn size(&self) -> (usize, usize);
     fn pixel(&self, index: usize) -> (f32, bool);
+    /// Copy pixels `start..start + data.len()` into `data`, OR-ing
+    /// [`VALID`] into `mask` where they pass. The same values as
+    /// [`PanelImage::pixel`]; images may resolve per-row work once.
+    #[inline]
+    fn row(&self, start: usize, data: &mut [f32], mask: &mut [u8]) {
+        for (i, (d, m)) in data.iter_mut().zip(mask).enumerate() {
+            let (value, valid) = self.pixel(start + i);
+            *d = value;
+            *m |= u8::from(valid) * VALID;
+        }
+    }
 }
 
 /// A [`PanelImage`] held as arrays.

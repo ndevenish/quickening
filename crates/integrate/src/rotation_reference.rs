@@ -480,9 +480,11 @@ struct TransformScratch {
     corners: Vec<Point>,
     lanes: Vec<std::ops::Range<usize>>,
     matches: Vec<(usize, f64)>,
-    /// Per frame, the e1/e2 plane of the spot and of the background.
+    /// Per frame, the e1/e2 plane of the spot, of the background and of
+    /// the modelled spot (`data − background`).
     spot: Vec<f64>,
     background: Vec<f64>,
+    model: Vec<f64>,
     /// Pixel columns with valid foreground in a used frame.
     needed: Vec<bool>,
 }
@@ -537,8 +539,10 @@ fn transform_with<const DENSE: bool>(
             n,
             |p| d[p],
             Some(|p| b[p]),
+            None::<fn(usize) -> f64>,
             |p| m[p],
-        ),
+        )
+        .map(|g| (g.spot, g.background)),
         None => transform_core::<DENSE>(
             spec,
             panel,
@@ -547,8 +551,10 @@ fn transform_with<const DENSE: bool>(
             n,
             |p| d[p],
             None::<fn(usize) -> f64>,
+            None::<fn(usize) -> f64>,
             |p| m[p],
-        ),
+        )
+        .map(|g| (g.spot, g.background)),
     }
 }
 
@@ -585,13 +591,57 @@ fn transform_shoebox(
             n,
             value,
             None::<fn(usize) -> f64>,
+            None::<fn(usize) -> f64>,
             fg,
         )
+        .map(|g| (g.spot, g.background))
     } else {
         let value = |p: usize| f64::from(d[p]);
         let background = |p: usize| f64::from(b[p]);
-        transform_core::<false>(spec, panel, cs, sb.bbox, n, value, Some(background), fg)
+        transform_core::<false>(
+            spec,
+            panel,
+            cs,
+            sb.bbox,
+            n,
+            value,
+            Some(background),
+            None::<fn(usize) -> f64>,
+            fg,
+        )
+        .map(|g| (g.spot, g.background))
     }
+}
+
+/// A reference spot's modelling grid and its fit grids from one pass:
+/// the same sums as [`reference_profile`] and [`FitGrid::transform`], which
+/// share the pixel corners and clipping. For spots [`reference_eligible`]
+/// accepts.
+pub fn transform_for_reference(
+    spec: &Spec,
+    panel: &Panel,
+    cs: &Kabsch,
+    sb: &quicken_reflection::table::Shoebox,
+) -> Result<(Vec<f64>, FitGrid), String> {
+    let (d, b, m) = (&sb.data, &sb.background, &sb.mask);
+    let n = d.len();
+    if m.len() != n || b.len() != n {
+        return Err("profile transform shoebox size mismatch".into());
+    }
+    let g = transform_core::<false>(
+        spec,
+        panel,
+        cs,
+        sb.bbox,
+        n,
+        |p| f64::from(d[p]),
+        Some(|p| f64::from(b[p])),
+        Some(|p| f64::from(d[p]) - f64::from(b[p])),
+        |p| foreground(m[p]),
+    )?;
+    let model = g.model.expect("model channel requested");
+    let background = g.background.expect("background channel requested");
+    Ok((model, FitGrid::from_grids(sb.bbox, g.spot, background)))
 }
 
 /// DIALS `TransformForward` in the shape of plan §6.1. Clip each pixel's
@@ -610,8 +660,9 @@ fn transform_core<const DENSE: bool>(
     len: usize,
     value: impl Fn(usize) -> f64,
     background_value: Option<impl Fn(usize) -> f64>,
+    model_value: Option<impl Fn(usize) -> f64>,
     mask: impl Fn(usize) -> bool,
-) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
+) -> Result<Grids, String> {
     let [x0, x1, y0, y1, z0, z1] = bbox;
     let (width, height, depth) = ((x1 - x0) as usize, (y1 - y0) as usize, (z1 - z0) as usize);
     if len != width * height * depth {
@@ -625,6 +676,7 @@ fn transform_core<const DENSE: bool>(
             matches,
             spot,
             background,
+            model,
             needed,
         } = scratch;
         spec.map_frames_into([z0, z1], cs.phi, cs.zeta, zfraction)?;
@@ -647,6 +699,11 @@ fn transform_core<const DENSE: bool>(
         background.clear();
         if with_background {
             background.resize(depth * PLANE, 0.);
+        }
+        let with_model = model_value.is_some();
+        model.clear();
+        if with_model {
+            model.resize(depth * PLANE, 0.);
         }
         let plane = width * height;
         // Frames whose zfraction is all zero add nothing to the grid.
@@ -696,6 +753,13 @@ fn transform_core<const DENSE: bool>(
                             y[cell] += v * fraction;
                         }
                     }
+                    if let Some(f) = &model_value {
+                        let y = &mut model[k * PLANE..(k + 1) * PLANE];
+                        let v = f(p);
+                        for &(cell, fraction) in matches.iter() {
+                            y[cell] += v * fraction;
+                        }
+                    }
                 }
             }
         }
@@ -713,9 +777,20 @@ fn transform_core<const DENSE: bool>(
             }
             grid
         };
-        let profile = spread(spot);
-        Ok((profile, with_background.then(|| spread(background))))
+        Ok(Grids {
+            spot: spread(spot),
+            background: with_background.then(|| spread(background)),
+            model: with_model.then(|| spread(model)),
+        })
     })
+}
+
+/// The grids of one [`transform_core`] pass: the spot, and the background
+/// and model channels where asked for.
+struct Grids {
+    spot: Vec<f64>,
+    background: Option<Vec<f64>>,
+    model: Option<Vec<f64>>,
 }
 
 /// The e1/e2 grid coordinates of the pixel corners in `bbox`, row-major
@@ -822,13 +897,22 @@ pub fn reference_profile(
     partiality: f64,
     m: &crate::rotation_pixels::Measurement,
 ) -> Result<Option<Vec<f64>>, String> {
-    let [x0, x1, y0, y1, _, _] = m.pixels.bbox;
-    let [w, h] = panel.image_size.map(|n| n as i32);
-    let inside = x0 >= 0 && y0 >= 0 && x1 <= w && y1 <= h;
-    if !(partiality > 0.99 && m.sum.success && inside && m.counts.invalid_foreground == 0) {
+    if !reference_eligible(panel, partiality, m) {
         return Ok(None);
     }
     transform_shoebox(spec, panel, cs, &m.pixels, true).map(|(profile, _)| Some(profile))
+}
+
+/// Whether [`reference_profile`] models a measured reference spot.
+pub fn reference_eligible(
+    panel: &Panel,
+    partiality: f64,
+    m: &crate::rotation_pixels::Measurement,
+) -> bool {
+    let [x0, x1, y0, y1, _, _] = m.pixels.bbox;
+    let [w, h] = panel.image_size.map(|n| n as i32);
+    let inside = x0 >= 0 && y0 >= 0 && x1 <= w && y1 <= h;
+    partiality > 0.99 && m.sum.success && inside && m.counts.invalid_foreground == 0
 }
 
 /// A profile-fitted intensity (DIALS `ProfileFitter`).
@@ -1090,12 +1174,16 @@ impl FitGrid {
         sb: &quicken_reflection::table::Shoebox,
     ) -> Option<Self> {
         let (c, b) = transform_shoebox(spec, panel, cs, sb, false).ok()?;
+        Some(Self::from_grids(sb.bbox, c, b?))
+    }
+
+    fn from_grids(bbox: [i32; 6], counts: Vec<f64>, background: Vec<f64>) -> Self {
         let narrow = |v: Vec<f64>| v.into_iter().map(|x| x as f32).collect();
-        Some(Self {
-            frames: [sb.bbox[4], sb.bbox[5]],
-            counts: narrow(c),
-            background: narrow(b?),
-        })
+        Self {
+            frames: [bbox[4], bbox[5]],
+            counts: narrow(counts),
+            background: narrow(background),
+        }
     }
 
     pub fn fit(&self, spec: &Spec, cs: &Kabsch, reference: &[f64]) -> Option<Fit> {
@@ -1467,6 +1555,51 @@ mod tests {
                 assert!(worst <= 1e-13 * largest, "{worst} against {largest}");
             }
         }
+    }
+
+    #[test]
+    fn reference_transform_matches_separate_transforms() {
+        use crate::shoebox::{FOREGROUND, VALID};
+        let panel = Panel::new(
+            [-50., 50., -100.],
+            [1., 0., 0.],
+            [0., -1., 0.],
+            [1.; 2],
+            [100; 2],
+            None,
+        )
+        .unwrap();
+        let s1 = scale(normalize([0.2, 0.1, -1.]), 1.);
+        let bbox = [62, 79, 32, 49, 20, 34];
+        let n = 17 * 17 * 14;
+        let spec = Spec {
+            sigma_b: 0.0006,
+            sigma_m: 0.007,
+            n_sigma: 4.5,
+            first_frame: 0,
+            first_angle: 0.,
+            oscillation: 0.0035,
+        };
+        let cs = Kabsch::new([0., 1., 0.], [0., 0., -1.], s1, 27. * 0.0035);
+        let sb = quicken_reflection::table::Shoebox {
+            panel: 0,
+            bbox,
+            data: (0..n).map(|i| ((i * 37 % 101) as f32 - 9.) / 7.).collect(),
+            background: (0..n).map(|i| (i % 13) as f32 / 3.).collect(),
+            mask: (0..n)
+                .map(|i| if i % 11 == 0 { 0 } else { VALID | FOREGROUND })
+                .collect(),
+        };
+        let (model, grid) = transform_for_reference(&spec, &panel, &cs, &sb).unwrap();
+        let (alone, _) = transform_shoebox(&spec, &panel, &cs, &sb, true).unwrap();
+        let fit = FitGrid::transform(&spec, &panel, &cs, &sb).unwrap();
+        assert!(model.iter().any(|&v| v != 0.));
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let bits32 = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&model), bits(&alone));
+        assert_eq!(bits32(&grid.counts), bits32(&fit.counts));
+        assert_eq!(bits32(&grid.background), bits32(&fit.background));
+        assert_eq!(grid.frames, fit.frames);
     }
 
     #[test]
