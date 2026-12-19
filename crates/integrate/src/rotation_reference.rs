@@ -996,7 +996,9 @@ thread_local! {
 #[inline(always)]
 fn ml_terms(signal: f64, p: f64, floor: f64, i0: f64) -> (f64, f64, bool) {
     let v = floor + (i0 * p).abs();
-    (signal * p / v, p * p / v, v.is_nan() || v <= 0.)
+    // One division for both terms (plan §6.4, change 3); DIALS divides each.
+    let q = p / v;
+    (signal * q, p * q, v.is_nan() || v <= 0.)
 }
 
 #[inline(always)]
@@ -1378,8 +1380,9 @@ impl Profiles {
         }
         for &(index, weight) in targets {
             let data = self.data[index].get_or_insert_with(|| vec![0.; POINTS]);
+            let factor = weight / total;
             for (d, &p) in data.iter_mut().zip(profile) {
-                *d += weight * p / total;
+                *d += factor * p;
             }
             self.count[index] += 1;
         }
@@ -1418,10 +1421,11 @@ impl Profiles {
         }
         work.into_par_iter().for_each(|(start, plane, list)| {
             for &(i, weight) in list {
-                let total = totals[i];
+                // One division per spot, not per point (plan §6.4, change 3).
+                let factor = weight / totals[i];
                 let profile = &spots[i].1[start..start + PLANE];
                 for (d, &p) in plane.iter_mut().zip(profile) {
-                    *d += weight * p / total;
+                    *d += factor * p;
                 }
             }
         });
