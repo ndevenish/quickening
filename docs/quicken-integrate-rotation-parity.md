@@ -800,3 +800,78 @@ rated every downstream step "minor". 36GK did not run: its
 master file has an `NXentry` without `definition = NXmx` (DIALS reads
 it with `FormatHDF5EigerNearlyNexus`), and quicken's ingest accepts
 NXmx only.
+
+## Acceptance against DIALS nproc=1
+
+`tools/rotation/acceptance.sh` (2026-12-19) runs the checks behind the frozen
+tolerances of plan §4. For each dataset it takes the latest complete hdrbench
+baseline. It integrates the baseline's `refined.expt`/`refined.refl` with DIALS
+at `nproc=1`; 1VQR is run twice. It then runs two hdrbench tests through merge:
+`dials-integrate-nproc1`, which copies the `nproc=1` output in place of
+`integrate`, and `quicken-integrate` (quicken built from b0229a3).
+
+```sh
+QUICKEN=<quicken> tools/rotation/acceptance.sh dials tests
+```
+
+Both DIALS `nproc=1` runs on 1VQR are byte-identical, so DIALS has no
+run-to-run variation at a fixed job layout. Its only variation is the change
+from 1 to 24 workers, which the `dials-integrate-nproc1` test records against
+the `nproc=24` baseline.
+
+Reflection-level checks of quicken against DIALS `nproc=1`
+(`tools/rotation/compare.py`, window one image width). The binned checks
+judged all 20 resolution bins and all 5 I/σ bins on every dataset:
+
+| Dataset | Window | Unmatched | Ambiguous | Flag diffs | sum, prf matched | prf median, worst bin | lp, qe, ζ | partiality |
+|---|---|---|---|---|---|---|---|---|
+| 1VQR | 1.0° | 0, 0 | 0, 0 | 0 | 226,186, 224,093 (all) | 7.3e-13σ, 4.8e-12σ | ≤ 6e-16 | 2.5e-11 |
+| 8BXT | 0.5° | 0, 0 | 80, 80 | 0 | 2,544,237, 2,570,897 (all) | 6.8e-12σ, 1.2e-11σ | ≤ 1.3e-15 | 7.2e-13 |
+| 9XYK | 0.2° | 0, 0 | 180, 180 | 0 | 3,236,019, 3,268,925 (all) | 1.5e-12σ, 3.6e-12σ | ≤ 1.7e-15 | 1.9e-12 |
+| 9S04 | 0.2° | 0, 0 | 32, 32 | 0 | 4,204,369, 4,243,560 (all) | 8.6e-12σ, 4.4e-11σ | ≤ 1.2e-14 | 7.7e-11 |
+
+Summed intensities and `background.mean` are identical on every dataset
+(9XYK `background.mean` within 7.5e-9 absolute). The variance ratio median is
+1 to 5e-14. On 8BXT, hdrbench's own matcher reports 8 flag differences, all
+`integrated_prf`. compare.py, which leaves ambiguous rows out, finds none.
+
+Downstream, against DIALS `nproc=1`, through hdrbench's comparer
+(`compare_dials.py` on the two test runs' work directories):
+
+| Dataset | merged IMEAN CC | median, max \|ΔI\|/σ | unique |
+|---|---|---|---|
+| 1VQR | 1.000000 | 0, 5.6e-6 | 63,841 → 63,842 |
+| 8BXT | 1.000000 | 0, 4.8e-7 | 103,443 → 103,453 |
+| 9XYK | 1.000000 | 0, 7.5e-8 | 172,757 → 172,755 |
+| 9S04 | 1.000000 | 3.3e-7, 3.5e-5 | 312,358 → 312,356 |
+
+`dials.merge` statistics, as DIALS `nproc=24` (baseline) / `nproc=1` / quicken.
+The space groups are identical in all three runs (I2/m, P6₁, P2₁, P2₁2₁2 as
+`P 21 2 21`).
+
+| Dataset | CC½ | CC½ outer | ⟨I/σ⟩ | completeness (outer) | Rpim (outer) | d_min | n_unique |
+|---|---|---|---|---|---|---|---|
+| 1VQR | 0.980 / 0.981 / 0.981 | 0.282 / 0.292 / 0.280 | 22.6 all | 94.8 / 94.7 / 94.7 (62.4 / 62.4 / 62.5) | 0.055 / 0.056 / 0.056 (0.873 / 0.877 / 0.870) | 2.16 all | 62,501 / 62,577 / 62,691 |
+| 8BXT | 0.998 all | 0.286 / 0.287 / 0.279 | 7.4 all | 100 all | 0.072 / 0.071 / 0.072 (1.228 / 1.178 / 1.226) | 1.46 / 1.47 / 1.46 | 103,238 / 102,156 / 103,453 |
+| 9XYK | 0.981 / 0.982 / 0.982 | 0.276 / 0.288 / 0.286 | 4.7 all | 100 all | 0.135 / 0.134 / 0.134 (0.940 / 0.912 / 0.919) | 1.92 all | 157,835 / 156,928 / 157,343 |
+| 9S04 | 0.999 all | 0.253 / 0.250 / 0.251 | 14.6 / 14.5 / 14.5 | 98.9 all (87.9 / 87.7 / 87.8) | 0.020 all (1.464 / 1.474 / 1.475) | 1.42 all | 312,126 / 312,358 / 312,356 |
+
+Every quicken difference from `nproc=1` is within the frozen tolerances. The
+largest are CC½ outer on 1VQR (−0.012 of ±0.02) and 8BXT (−0.008). Both are
+noise in the random half-dataset split: the merged intensities agree to
+CC 1.000000, and DIALS' own 1 → 24 change on 1VQR (−0.010) and 9XYK
+(−0.012) is as large. On 8BXT, `d_min=auto` cut quicken's data at 1.46 Å
+against 1.47 Å for `nproc=1` (the `nproc=24` baseline also chose 1.46 Å). The
+outer-shell Rpim and n_unique therefore describe different shells and are
+not judged, as the tolerances specify.
+
+DIALS' 1 → 24 change against the baseline, which sets the scale: merged
+IMEAN CC 0.999808 (1VQR), 0.999987 (8BXT), 0.999127 (9XYK), 0.999994 (9S04),
+with median |ΔI|/σ of 0.021, 0.010, 0.039 and 0.008. On 9XYK the split
+partials also change 31 Miller indices in the matched set. The scaler's cutoff
+moves from 1.85 to 1.86 Å, so scaled.mtz has 3,552 fewer unique reflections.
+
+quicken integrate at 24 threads in these runs, as hdrbench measured it with
+the b0229a3 build: 1VQR 5.8 s / 0.64 GB, 8BXT 46.4 s / 2.45 GB, 9XYK
+104.3 s / 11.2 GB, 9S04 119.9 s / 7.03 GB. Later speed work is recorded in
+`docs/validation.md`.

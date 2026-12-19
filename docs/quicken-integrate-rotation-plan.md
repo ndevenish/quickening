@@ -20,7 +20,7 @@ by the symmetric difference of Ewald-sphere intervals along integer
 lattice rods, one frame at a time per worker. A temporary file in TMPDIR
 holds ordered predictions (88 bytes per ray plus the profile and sparse
 reference flags). After estimating the widths, Rust replays the rays in
-batches of 8,192 to estimate simultaneous box volume, and rejects an
+batches of 65,536 to estimate simultaneous box volume, and rejects an
 oversized sweep before decoding any image. Integration then runs the schedule
 of §6.3. By default each sweep uses a single pass when the memory estimate
 fits, two passes below that, and row strips below the two-pass minimum.
@@ -46,6 +46,10 @@ background DIALS chooses for CCDs and its `qe` column rule
 ([record](quicken-integrate-rotation-parity.md#full-9s04-sweep)). Downstream, scaling and merging quicken's output gives merged CCs of
 0.9998 (1VQR) and 0.99999 (9S04) against DIALS'; 36GK is blocked on
 non-NXmx input and out of scope (§8) ([record](quicken-integrate-rotation-parity.md#downstream-checks-packet-8)).
+The §4 tolerances are frozen. Against DIALS `nproc=1` on 1VQR, 8BXT, 9XYK
+and 9S04, quicken passes every reflection-level and downstream check; its
+merged intensities agree to CC 1.000000
+([record](quicken-integrate-rotation-parity.md#acceptance-against-dials-nproc1)).
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;
@@ -254,6 +258,51 @@ models, but not necessarily its arithmetic order, random draws or job layout. Th
   1 to 24 workers separately, including split partials. Before testing quicken, record
   numerical tolerances for these metrics and the column and residual checks above,
   with bin edges, minimum sample sizes and the rationale for each tolerance.
+- **Frozen tolerances** (decided 2026-12-19). They were written after the first quicken
+  downstream runs (packet 8), not before as planned. Their scale comes from DIALS
+  against itself: a repeated `nproc=1` run is byte-identical (1VQR), so the only
+  reference variation is DIALS' change from 1 to 24 workers. That was measured on all
+  four datasets (parity record, "Acceptance against DIALS nproc=1"). quicken is compared
+  with DIALS `nproc=1` on the same `refined.expt`/`refined.refl`. A check fails if a
+  quicken difference exceeds the tolerance, even if DIALS' 1 → 24 change also does.
+  - *Models:* σ_b and σ_m within 0.5 %. Reference profiles: correlation > 0.999 at each
+    created grid point, and the same created set.
+  - *Reflection set:* match within ±1 image width in φ (the `--degrees` of
+    `tools/rotation/compare.py`). ≥ 99.9 % recovery each way for integrated rows,
+    `integrated_sum` and `integrated_prf`. Ambiguous rows (several candidates within the
+    window) are reported, not judged.
+  - *Intensities,* overall: median |ΔI|/σ_DIALS ≤ 0.05 and ≥ 99.5 % within 1 σ, for sum
+    and prf separately. Median variance ratio within 1 ± 10⁻³. Rationale: the plan's
+    original bar. DIALS' own 1 → 24 change has a median of 0–0.04 σ on rows it matches
+    (9XYK highest).
+  - *Intensities, binned:* DIALS' 20 equal-volume d*² bins (`resolution_edges` of
+    `rotation_report.rs`) and DIALS I/σ bins with edges 1, 3, 10 and 30. Each bin with
+    ≥ 100 matched rows needs median |ΔI|/σ ≤ 0.05 and ≥ 99 % within 1 σ. Smaller bins are
+    reported only: below 100 rows one outlier moves the fraction by > 1 %.
+  - *Geometry columns:* `lp`, `qe` and `zeta` within 10⁻⁶ relative (they are pure
+    geometry; varying models reach 10⁻¹⁵). `partiality` within 10⁻³ absolute on ≥ 99.9 %
+    of rows, so that static sweeps with chord prediction pass. `background.mean` within
+    10⁻⁴ relative on ≥ 99.9 % of rows.
+  - *Downstream,* `dials.symmetry` → `dials.scale d_min=auto` → `dials.merge`:
+    | Metric | Tolerance | DIALS 1 → 24 (largest) |
+    |---|---|---|
+    | Space group | identical | identical |
+    | Merged IMEAN on common indices | CC ≥ 0.9999, median \|ΔI\|/σ ≤ 0.01 | CC 0.99913, 0.039 σ (9XYK) |
+    | CC½ overall | ±0.002 | 0.001 |
+    | CC½ outer shell | ±0.02 | 0.012 (9XYK) |
+    | ⟨I/σ⟩ overall | ±0.1 | 0.1 (9S04) |
+    | Completeness, overall and outer | ±0.2 points | 0.2 (9S04) |
+    | Rpim overall | ±0.002 | 0.001 |
+    | Rpim outer, n_unique | ±3 % and ±0.5 %, only when d_min is equal | 3.0 %, 0.57 % (9XYK) |
+    | d_min (`d_min=auto`) | ±0.01 Å (one cutoff step) | 0.01 Å (8BXT) |
+
+    The merged-intensity tolerance is ten times tighter than DIALS' own worst change:
+    with the same inputs and models quicken should track DIALS `nproc=1` far more closely
+    than another job layout does. The others sit just above the reported precision and
+    DIALS' change, because the scaler's random half-dataset CC½ and its automatic
+    resolution cutoff jump on any input change. Outer-shell Rpim and n_unique follow the
+    cutoff: when d_min differs by a step they describe different shells and are not
+    judged.
 - **Performance** (decided 2026-12-17): as fast as possible, and at least 3–4× faster
   than `dials.integrate` in wall time on the same cores. Reported at 1 thread and all
   threads, on this 72-core aarch64 host (NEON) and on an x86-64 AVX2 host. AVX-512 kernels
