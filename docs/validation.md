@@ -982,6 +982,53 @@ per-pixel coordinate work outside the weight loop, or wider nonzero
 ranges on real boxes. x86-64 timings (AVX2, AVX-512 via `multiversion!`) are not
 measured from this host.
 
+### Rotation integration SIMD on x86-64 (2026-12-19)
+
+Build `ae410ea`, Rust 1.100.1, release with LTO disabled, on a Xeon
+W-2275 (14 physical cores). The kernel benchmark used one pinned core
+and 10,000 deterministic 9XYK-like shoeboxes (177,812,910 voxels).
+Times are median milliseconds per pass over nine passes in
+`quicken bench kernels=false pipeline=false rotation.boxes=10000 rotation.repeats=9`.
+Each of the 40,000 kernel/box comparisons in each mode matched its
+staged reference bit for bit.
+
+| Kernel | Scalar | AVX2 | AVX-512 |
+|---|---:|---:|---:|
+| Mask plane | 107.52 | 92.19 | 95.31 |
+| Background GLM | 1,044.02 | 1,070.01 | 1,059.63 |
+| Forward transform | 1,378.52 | 1,373.95 | 1,449.46 |
+| Profile fit | 189.82 | 189.87 | 190.66 |
+
+The full hdrmx runs used each dataset's archived refined inputs and
+`quicken integrate nproc=12 memory_limit=24GiB`, pinned to physical
+cores 0–13. The detector files were read into the filesystem cache
+before the three runs for each dataset. The table gives one
+`/usr/bin/time` wall measurement per mode, including decoding and
+output. `QUICKEN_SIMD` also controls the decoder, so the wall times
+measure the entire integration command. Each run used single-pass
+integration.
+
+| Dataset | Scalar (s) | AVX2 (s) | AVX-512 (s) | Integrated rows |
+|---|---:|---:|---:|---:|
+| 1VQR | 3.36 | 3.20 | 3.45 | 229,001 |
+| 8BXT | 31.79 | 25.86 | 27.86 | 2,585,086 |
+| 9XYK | 105.24 | 98.88 | 105.68 | 3,286,824 |
+| 9S04 | 88.97 | 77.75 | 83.07 | 4,266,844 |
+
+Every reflection column, in output order, was bit-identical to scalar
+at both SIMD levels. The experiment models were identical after removing
+run history. AVX2 took 5–19% less wall time than scalar across these
+four runs. The mask was the only isolated kernel with a clear speedup
+at both SIMD levels in the single-core benchmark.
+
+The direct reflection comparison against the archived DIALS
+`nproc=24` outputs passed on 8BXT. It exceeded the frozen tolerances
+on 1VQR, 9XYK and 9S04. The counts of unmatched DIALS rows on these
+three datasets (587, 26,665 and 8,569) equal the counts of extra rows
+with repeated DIALS `partial_id` values. Every quicken row had a DIALS
+match. The [acceptance study](quicken-integrate-rotation-parity.md#acceptance-against-dials-nproc1)
+used DIALS `nproc=1` outputs.
+
 ### Rotation integration timings against DIALS (2026-12-19)
 
 Build 874f149, full sweeps from the hdrbench baselines' `refined.expt` and

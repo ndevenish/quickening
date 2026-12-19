@@ -7,7 +7,9 @@ replace that step of the standard pipeline (import → find_spots → index → 
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
 Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
-9S04 (§4 bar, frozen tolerances). Open: x86-64 timings and scaling past about 24 threads. See the
+9S04 (§4 bar, frozen tolerances). The x86-64 single-thread kernel benchmarks and
+12-worker full-sweep runs are recorded in [validation](validation.md#rotation-integration-simd-on-x86-64-2026-12-19).
+Open: single-thread full-sweep timings on x86-64 and scaling past about 24 threads. See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
@@ -41,7 +43,8 @@ measured on aarch64 only
 With a 2 GiB limit, 9S04 and 9XYK integrate in row strips at 1.27 and 1.55–1.82 GB
 peak on 24 and 72 threads, using the calibrated input reserve
 ([record](quicken-integrate-rotation-parity.md#input-reserve-calibration-2026-12-19)).
-Still open: x86-64 timings, and strip-pass scaling past 24 threads.
+Still open: single-thread full-sweep timings on x86-64 and strip-pass scaling past
+24 threads.
 
 Static sweeps go through the same predictor with their models repeated
 at every image boundary (§8). An interim DIALS backend for them, added
@@ -79,7 +82,8 @@ references. `quicken bench` times the four kernels against their staged
 references on synthetic 9XYK-like boxes (`rotation.kernels`) and stops
 on any differing bit. Quiet-machine kernel timings and stage timings on
 8BXT and 9S04 are in [validation.md](validation.md#rotation-integration-timings-against-dials-2026-12-19);
-x86-64 timings are still open. Sparse
+[x86-64 timings](validation.md#rotation-integration-simd-on-x86-64-2026-12-19)
+cover the four kernels and full-sweep integration. Sparse
 bitshuffle/LZ4 frames use fused decode with block skipping. Strip mode C processes whole boxes and spools the
 results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
 tracks memory and performance against the targets below.
