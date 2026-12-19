@@ -588,3 +588,26 @@ decodes the whole sweep. The 1.60 GB outside reserve includes a
 provisional 1 GiB input overhead, while PSS before the first strip was
 about 0.2 GB. Calibrating that reserve would allow fewer, larger strips.
 
+
+### Lane-summed background fit (packet 9c)
+
+The rotation background GLM now sums Huber scores into 8 fixed lanes
+(`shoebox.rs`, staged reference `poisson_step_reference`). The forward
+transform skips zero weights, which leaves the bits unchanged. Both changes
+were checked against DIALS with `compare.py --degrees 0.5` on 2026-12-19:
+
+| Fixture | Rows matched | Flag diffs | Sum | prf median abs | prf within 1σ |
+|---|---:|---:|---|---:|---:|
+| 9XYK 50 images | all, 0 unmatched | 0 | identical | 5.2e-11 | 1.0 |
+| 8BXT 50 images | all, 0 unmatched | 0 | identical | 1.9e-12 | 1.0 |
+| 9S04 50 images | all, 0 unmatched | 0 | identical | 6.6e-7 | 1.0 |
+
+The lp, qe and zeta columns agree to 1.3e-15. 9S04's partiality
+difference of 1.2e-3 predates this change; its earlier record is the
+same to 13 digits. On full 9XYK (72 cores, single pass) the counts are
+unchanged from the two-pass reference: 3,286,824 integrated, 3,236,019
+summed, 3,268,925 profile-fitted. Wall time fell from 44.3 s to 40.1 s
+(11.4 GB peak PSS). The first attempt hung because `poisson_cdf` summed
+one term per count. A background fit that ran away to a huge mean then
+stalled inside a single call. `poisson_cdf` now switches to the
+incomplete gamma above 1024 terms.
