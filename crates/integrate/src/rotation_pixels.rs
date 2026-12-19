@@ -23,6 +23,46 @@ pub struct Counts {
     pub invalid_background: usize,
 }
 
+impl Counts {
+    /// Count mask codes. Branch-free u32 lanes, so it vectorises; the
+    /// background and foreground bits are exclusive classes only when one is
+    /// set alone.
+    pub fn of(mask: &[u8]) -> Self {
+        let mut c = Counts::default();
+        // Chunks keep the u32 lanes from overflowing.
+        for chunk in mask.chunks(1 << 24) {
+            let [
+                mut valid,
+                mut used,
+                mut fg,
+                mut fg_valid,
+                mut bg,
+                mut bg_valid,
+            ] = [0u32; 6];
+            for &code in chunk {
+                let code = u32::from(code);
+                let v = code & u32::from(VALID);
+                let class = code & u32::from(BACKGROUND | FOREGROUND);
+                let is_fg = u32::from(class == u32::from(FOREGROUND));
+                let is_bg = u32::from(class == u32::from(BACKGROUND));
+                valid += v;
+                used += (code >> BACKGROUND_USED.trailing_zeros()) & 1;
+                fg += is_fg;
+                fg_valid += is_fg & v;
+                bg += is_bg;
+                bg_valid += is_bg & v;
+            }
+            c.valid += valid as usize;
+            c.background_used += used as usize;
+            c.foreground += fg_valid as usize;
+            c.invalid_foreground += (fg - fg_valid) as usize;
+            c.background += bg_valid as usize;
+            c.invalid_background += (bg - bg_valid) as usize;
+        }
+        c
+    }
+}
+
 #[derive(Debug)]
 pub struct Measurement {
     pub pixels: Shoebox,
@@ -140,19 +180,7 @@ impl OpenBox {
         };
         let overloaded = shoebox::check_overload(&mut pixels, finish.trusted_max);
         let (background_ok, background) = finish.background.apply(&mut pixels);
-        let mut counts = Counts::default();
-        for &code in &pixels.mask {
-            let valid = code & VALID != 0;
-            counts.valid += usize::from(valid);
-            counts.background_used += usize::from(code & BACKGROUND_USED != 0);
-            match (code & (BACKGROUND | FOREGROUND), valid) {
-                (FOREGROUND, true) => counts.foreground += 1,
-                (FOREGROUND, false) => counts.invalid_foreground += 1,
-                (BACKGROUND, true) => counts.background += 1,
-                (BACKGROUND, false) => counts.invalid_background += 1,
-                _ => {}
-            }
-        }
+        let counts = Counts::of(&pixels.mask);
         let dont_integrate = !background_ok
             || counts.foreground == 0
             || counts.foreground < 3 * counts.invalid_foreground;
@@ -439,6 +467,45 @@ impl<T> Window<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_match_per_code_classification() {
+        let mask: Vec<u8> = (0..20_000u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8 & 63)
+            .collect();
+        let mut want = Counts::default();
+        for &code in &mask {
+            let valid = code & VALID != 0;
+            want.valid += usize::from(valid);
+            want.background_used += usize::from(code & BACKGROUND_USED != 0);
+            match (code & (BACKGROUND | FOREGROUND), valid) {
+                (FOREGROUND, true) => want.foreground += 1,
+                (FOREGROUND, false) => want.invalid_foreground += 1,
+                (BACKGROUND, true) => want.background += 1,
+                (BACKGROUND, false) => want.invalid_background += 1,
+                _ => {}
+            }
+        }
+        let got = Counts::of(&mask);
+        assert_eq!(
+            [
+                got.valid,
+                got.background_used,
+                got.foreground,
+                got.invalid_foreground,
+                got.background,
+                got.invalid_background
+            ],
+            [
+                want.valid,
+                want.background_used,
+                want.foreground,
+                want.invalid_foreground,
+                want.background,
+                want.invalid_background
+            ]
+        );
+    }
     use shoebox::VecImage;
 
     #[test]

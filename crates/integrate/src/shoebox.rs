@@ -111,14 +111,23 @@ pub fn extract(sb: &mut Shoebox, img: &dyn PanelImage) -> Result<(), String> {
 /// DIALS `OverloadChecker`: pixels above the trusted maximum lose `Valid`. Returns
 /// whether any did.
 pub fn check_overload(sb: &mut Shoebox, trusted_max: f64) -> bool {
-    let mut any = false;
+    let limit = f32_at_most(trusted_max);
+    let mut any = 0u8;
     for (d, m) in sb.data.iter().zip(sb.mask.iter_mut()) {
-        if f64::from(*d) > trusted_max {
-            *m &= !VALID;
-            any = true;
-        }
+        // Branch-free so it vectorises; the same test as `f64::from(*d) > trusted_max`.
+        let over = u8::from(*d > limit);
+        *m &= !(over * VALID);
+        any |= over;
     }
-    any
+    any != 0
+}
+
+/// The largest f32 not above `t` (NaN stays NaN). For every f32 `d`,
+/// `d > f32_at_most(t)` exactly when `f64::from(d) > t`: each f32 is an f64,
+/// and the next f32 up is above `t`.
+fn f32_at_most(t: f64) -> f32 {
+    let r = t as f32;
+    if f64::from(r) > t { r.next_down() } else { r }
 }
 
 /// gaussian_rs `BBoxCalculator2D::single` with `δ_D = delta_d` around `s1`.
@@ -585,20 +594,19 @@ pub fn summation(sb: &Shoebox) -> Summed {
     let bg_code = VALID | BACKGROUND | BACKGROUND_USED;
     let (mut sum_p, mut sum_b) = (0f32, 0f32);
     let (mut n_signal, mut n_background) = (0usize, 0usize);
-    let mut success = true;
-    for ((d, b), &m) in sb.data.iter().zip(&sb.background).zip(&sb.mask) {
-        if m & FOREGROUND == FOREGROUND {
-            if m & VALID == VALID && m & OVERLAPPED == 0 {
-                sum_p += d;
-                sum_b += b;
-                n_signal += 1;
-            } else {
-                success = false;
-            }
-        } else if m & bg_code == bg_code {
-            n_background += 1;
-        }
+    let mut failed = false;
+    // Selects, not branches: adding +0.0 leaves both sums unchanged, as they
+    // start at +0.0 and so are never -0.0.
+    for ((&d, &b), &m) in sb.data.iter().zip(&sb.background).zip(&sb.mask) {
+        let foreground = m & FOREGROUND == FOREGROUND;
+        let signal = foreground && m & (VALID | OVERLAPPED) == VALID;
+        sum_p += if signal { d } else { 0.0 };
+        sum_b += if signal { b } else { 0.0 };
+        n_signal += usize::from(signal);
+        failed |= foreground & !signal;
+        n_background += usize::from(!foreground && m & bg_code == bg_code);
     }
+    let success = !failed;
     let is = sum_p - sum_b;
     let m_n = if n_background > 0 {
         n_signal as f32 / n_background as f32
@@ -645,32 +653,30 @@ pub fn centroid(sb: &Shoebox) -> Centroid {
     POINTS.with_borrow_mut(|pts| {
         pts.clear();
         let mut k = 0;
+        let (mut s32, mut q32) = (0f32, 0f32);
+        let mut c = [0.0; 3];
         for z in 0..zs {
             for j in 0..ys {
                 for i in 0..xs {
                     let v = data[k] - background[k];
                     let m = mask[k];
                     if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
-                        pts.push((v, [i as f64 + 0.5, j as f64 + 0.5, z as f64 + 0.5]));
+                        let x = [i as f64 + 0.5, j as f64 + 0.5, z as f64 + 0.5];
+                        // The sums run in point order, as over the list.
+                        s32 += v;
+                        q32 += v * v;
+                        for a in 0..3 {
+                            c[a] += f64::from(v) * x[a];
+                        }
+                        pts.push((v, x));
                     }
                     k += 1;
                 }
             }
         }
-        let (mut s32, mut q32) = (0f32, 0f32);
-        for (v, _) in pts.iter() {
-            s32 += v;
-            q32 += v * v;
-        }
         let (s, q) = (f64::from(s32), f64::from(q32));
         if pts.is_empty() || s <= 0.0 {
             return fallback;
-        }
-        let mut c = [0.0; 3];
-        for (v, x) in pts.iter() {
-            for a in 0..3 {
-                c[a] += f64::from(*v) * x[a];
-            }
         }
         let m = c.map(|c| c / s);
         let mut d = [0.0; 3];
@@ -728,6 +734,50 @@ pub fn beam_divergence(setup: &Setup, spots: &[(&Shoebox, V3)]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f32_overload_limit_matches_f64_compare() {
+        let ds: Vec<f32> = [
+            0.0,
+            -0.0,
+            1.0,
+            65535.0,
+            65535.5,
+            65536.0,
+            1e7,
+            16777216.0,
+            16777217.0,
+            f32::MAX,
+            f32::INFINITY,
+            -1.0,
+            f32::NAN,
+            f32::MIN_POSITIVE,
+        ]
+        .into_iter()
+        .flat_map(|d: f32| [d, d.next_up(), d.next_down()])
+        .collect();
+        for t in [
+            0.0,
+            -0.0,
+            65535.0,
+            65535.4,
+            65535.5 + 1e-9,
+            16777216.5,
+            1e300,
+            -1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            1e-50,
+            3.0e38,
+            3.4028235e38 + 1e25,
+        ] {
+            let limit = f32_at_most(t);
+            for &d in &ds {
+                assert_eq!(d > limit, f64::from(d) > t, "{d} against {t}");
+            }
+        }
+    }
 
     #[test]
     fn simple_background_uses_signed_values_and_excludes_masked_pixels() {
