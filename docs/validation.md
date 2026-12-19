@@ -938,3 +938,38 @@ Remaining single-core profile (8BXT, AVX2) is flat: outlier rejection 7%,
 the variance expansion 5%, copying in table reads and writes 6%, the group
 index sort 6%, the gathers of scaled intensities 5%, LZ4 4%, bitshuffle 3%.
 The 10× goal is not yet met on 8BXT, 9XYK, 9S04 and 36GK here (9.4–9.9×).
+
+### Rotation integration kernels on full 9XYK (2026-12-19)
+
+Full 1800-image 9XYK sweep, `quicken integrate nproc=72
+memory_limit=64GiB` (single pass) on the 72-core aarch64 host. Wall time
+and peak PSS were measured by `/proc` polling. Every row's output is
+identical to the two-pass reference except for the background fit's
+last bits ([parity](quicken-integrate-rotation-parity.md#lane-summed-background-fit-packet-9c)).
+
+| Build | Wall | Integration pass |
+|---|---:|---:|
+| 653739e (before packet 9c) | 46–48 s | — |
+| sparse transform, generic push, centroid | 44.3 s | — |
+| + 8-lane background GLM | 40.1 s | 33.4 s |
+| + centroid point buffer (70ac6b3) | 37.6 s | 31.0 s |
+
+Peak PSS was 11.5 GB. The stage changes come from `perf record`
+samples, normalised by code that didn't change (bslz4 decode,
+`mask_plane`, `FitGrid::fit`, which agree to ±2%):
+
+| Stage | Change |
+|---|---:|
+| `OpenBox::finish` (background GLM, summation, fit) | −51% |
+| `centroid` | −53% |
+| push copy into open boxes | −23% |
+| forward `transform` | −9% |
+| `mask_plane`, `FitGrid::fit`, median select | unchanged |
+
+After these changes `transform` is the largest stage at 20%,
+followed by `finish` (17%), push (8%), crossbeam/rayon overhead (~8%),
+`mask_plane` (4%) and `malloc` (4%). The zero-weight skip in `transform`
+did less than its weight counts suggested: on full sweeps the per-frame
+nonzero range is wide, so the gather and the remaining multiplies
+dominate. x86-64 timings (AVX2, AVX-512 via `multiversion!`) are not
+measured from this host.
