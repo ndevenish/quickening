@@ -438,6 +438,14 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
 - **Measurement.** A per-stage timing table like DIALS' (read, extract, process, by pass),
   `quicken bench` entries for each kernel, and hdrbench's per-step CPU, RSS and counters.
 
+Rotation integration selects its SIMD level once for the decoder and compute
+workers and logs the choice. AVX-512 is the automatic choice on recognized
+Intel Ice Lake and newer AVX-512 models and on AMD Zen 4 or newer, when the
+CPU and OS expose the full feature set. Other x86-64 hosts use the AVX2 or
+scalar path their hardware supports. `QUICKEN_SIMD` can override the policy
+up to the detected hardware limit. The policy for newer CPUs is provisional
+pending [full-sweep benchmarks](validation.md#rotation-integration-simd-on-x86-64-2026-12-19).
+
 ### 6.1 SIMD-friendly design
 
 The conventions are spotfinding's ([spotfinding §3.2](spotfinding.md#32-cpu-first-and-always-available)): kernels
