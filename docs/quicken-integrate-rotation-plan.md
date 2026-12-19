@@ -37,7 +37,10 @@ Speed and default memory meet §4 on all three datasets at 24 threads (3.4–7.7
 faster unconfined, 4.9–12.7× on 24 confined cores; 13–22% of DIALS' peak PSS),
 measured on aarch64 only
 ([timings](validation.md#rotation-integration-timings-against-dials-2026-12-19)).
-Still open: x86-64 timings, the strips-mode 2 GB target and the ~1.3 GB floor.
+With a 2 GiB limit, 9S04 and 9XYK integrate in row strips at 1.27 and 1.55–1.82 GB
+peak on 24 and 72 threads, using the calibrated input reserve
+([record](quicken-integrate-rotation-parity.md#input-reserve-calibration-2026-12-19)).
+Still open: x86-64 timings, and strip-pass scaling past 24 threads.
 
 Static sweeps go through the same predictor with their models repeated
 at every image boundary (§8). An interim DIALS backend for them, added

@@ -589,6 +589,37 @@ decodes the whole sweep. The 1.60 GB outside reserve includes a
 provisional 1 GiB input overhead, while PSS before the first strip was
 about 0.2 GB. Calibrating that reserve would allow fewer, larger strips.
 
+### Input reserve calibration (2026-12-19)
+
+RSS sampled every 50 ms through `nproc=24` runs (single pass, 64 GiB limit)
+gives these peaks before integration starts:
+
+| Dataset | Shoebox bytes in `refined.refl` | RSS at start | Peak while reading and predicting |
+|---|---:|---:|---:|
+| 1VQR | 18 MB | 0.19 GB | 0.19 GB |
+| 8BXT | 28 MB | 0.21 GB | 0.22 GB |
+| 9XYK | 33 MB | 0.12 GB | 0.14 GB |
+| 9S04 | 575 MB | 0.18 GB | 1.18 GB |
+
+On 9S04, RSS falls to 0.35 GB within 0.3 s of the first frame. The table is
+dropped before integration begins. Preflight now reserves 256 MiB plus twice
+the shoebox bytes for reading (1.42 GB on 9S04). It charges 256 MiB plus one
+copy of the shoebox bytes to the schedule during integration (0.84 GB on
+9S04, 0.30 GB on 9XYK). Before, it charged 1 GiB plus three copies to both
+(2.80 GB and 1.17 GB). With a 2 GiB limit, output identical to the single pass:
+
+| Dataset, threads | Strips | Wall | Peak RSS |
+|---|---:|---:|---:|
+| 9S04, 24 (cores 0–23) | 1 | 102.2 s | 1.27 GB |
+| 9S04, 72 requested (43 workers fit) | 1 | 147.4 s | 1.27 GB |
+| 9XYK, 24 (cores 0–23) | 3 | 102.4 s | 1.55 GB |
+| 9XYK, 72 | 3 | 107.1 s | 1.82 GB |
+
+9S04 used to need 2.81 GB to start, and 9XYK took 7 strips in 212 s.
+Strips use 40–43 workers' worth of CPU on 72 threads, and much of it is
+system time (394 s on 9S04): the strip pass does not scale past about 24
+threads.
+
 
 ### Lane-summed background fit (packet 9c)
 

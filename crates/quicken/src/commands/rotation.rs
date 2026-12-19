@@ -1367,9 +1367,17 @@ pub(super) fn run(
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let input = quicken_reflection::refl::rotation_input_bytes(refl).map_err(|e| e.to_string())?;
     const WORKER: u64 = 16 << 20;
-    let floor = (1u64 << 30).saturating_add(input.saturating_mul(3));
+    // Calibrated on 1VQR, 8BXT, 9XYK and 9S04 (2026-12-19, RSS sampled every
+    // 50 ms): the process holds 0.12-0.21 GB before reading the table, and
+    // peaks at 1.18 GB on 9S04 (575 MB of shoeboxes, 24 workers) while
+    // reading it and predicting. The table is dropped before integration;
+    // what integration retains outside its own accounting is charged as
+    // the base plus one copy of the shoebox bytes.
+    const BASE: u64 = 256 << 20;
+    let floor = BASE.saturating_add(input.saturating_mul(2));
+    let retained = BASE.saturating_add(input);
     tracing::info!(
-        "  Input reserve: {floor} bytes (1 GiB overhead + 3 × {input} decoded shoebox bytes)"
+        "  Input reserve: {floor} bytes while reading (256 MiB + 2 × {input} decoded shoebox bytes), {retained} during integration"
     );
     let minimum = floor.saturating_add(WORKER);
     if limit < minimum {
@@ -1424,7 +1432,7 @@ pub(super) fn run(
             return Err(format!("experiment identifier mismatch for sweep {i}"));
         }
     }
-    let (file, counts, needs) = spool(&sweeps, threads, table, floor, limit)?;
+    let (file, counts, needs) = spool(&sweeps, threads, table, retained, limit)?;
     drop(tables);
     tracing::info!("  Integration: native on {threads} workers");
     native::run(list, &sweeps, &file, &counts, &needs, threads, limit)
