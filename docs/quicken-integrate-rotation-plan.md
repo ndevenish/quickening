@@ -34,7 +34,9 @@ A static sweep still needs an activated DIALS environment. The process
 then executes the active Python interpreter with DIALS libraries for
 static prediction and the whole integration, using one fitting worker to
 avoid split partials. Multiple static sweeps spool prepared tables in
-the working directory during preflight.
+the working directory during preflight. This backend was added without
+being agreed and is to be removed (§8, decided 2026-12-19): static
+sweeps will go through the native varying predictor.
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;
@@ -280,7 +282,7 @@ Packet 10 checks the combined result.
 | **1. Baselines and fixtures** | Run DIALS refine → integrate at `nproc=1` and `nproc=24` on 8BXT and 9XYK, then 9S04. Also run `dials.refine beam.force_static=False goniometer.fix=None goniometer.force_static=False` on 8BXT, then integrate: the fixture with a scan-varying beam and goniometer (check both scan-point fields are written). Write a `dials.python` capture script for the checkpoints of §3: predictions, σ_b and σ_m, bounding boxes, masks and shoeboxes for a sample of reflections, background, sums, reference profiles, profile-fitted intensities. Cut a small fixture (about 50 images of 9XYK) small enough for `cargo test`. Capture failures, variances, corrections and sampler assignments. Include static sweeps of 50, 51 and more images. Record both baseline comparisons and freeze §4 tolerances. Measure the decode reference (§6): quicken decoding each sweep once, at 1 and all threads. Agree the CLI. | Captures and commands committed outside `target/`, bulk data outside Git. Fixture captured twice gives the same checkpoints. |
 | **1b. Streaming feasibility** | Replay captured boxes and sampler assignments without decoding. Establish profile readiness and peak live bytes (§6), including sparse profiles and sweep ends. Microbenchmark the transform and fit on representative captured shoeboxes and record stage budgets. | Reproduce full-sweep profile assignments, show no late contributions after finalisation and report the measured window, memory and projected cost per dataset. Resolve any unbounded dependency before packet 5. |
 | **2. Models** | Read and write the scan-varying crystal (`A_at_scan_points`) and `B_covariance` in `quicken-index`'s `Crystal`, and the scan-varying beam (`s0_at_scan_points`) and goniometer (`setting_rotation_at_scan_points`) in dx2rs. Give dx2rs typed access to what the corrections need: detector sensor material, thickness and μ; beam polarisation fraction and normal. Read the `refined.refl` columns, shoeboxes included. | DIALS' `refined.expt` round-trips, the scan-varying beam and goniometer fixture included. The values at every scan point match dxtbx's `get_A_at_scan_point`, `get_s0_at_scan_point` and `get_setting_rotation_at_scan_point` to 1e-12. |
-| **3. Prediction** | Implement §8 dispatch or demonstrate equivalence for each branch. For varying models use `A`, `s0` and `S` given per image boundary (a static model repeated), Reeke index generation, ray prediction with linear interpolation within each image, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture, on 9XYK and on the scan-varying beam and goniometer fixture, and on static fixtures of 50 and 51 images plus a full static sweep. `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
+| **3. Prediction** | Implement §8 dispatch or demonstrate equivalence for each branch. For varying models use `A`, `s0` and `S` given per image boundary (a static model repeated), Reeke index generation, ray prediction with linear interpolation within each image, `d_min` from the detector, `margin`, `padding`. Then zeta, d and `match_with_reference`. Reuse the rotation geometry of `quicken-sim`'s `predict` where it fits. | Same hkl set as DIALS on the fixture, on 9XYK and on the scan-varying beam and goniometer fixture, and, by the §4 reflection-set bar (§8), on static fixtures of 50 and 51 images plus a full static sweep. `xyzcal.px` within 1e-6 px. Matched reference spots equal. |
 | **4. Profile model** | Filter neighbouring pixels, estimate σ_b from pixel spread and compute σ_m with the extended estimator and a 1D port of scitbx's `simplex_opt`. | Both estimates within 0.5 % on all three datasets. Test the missing-shoebox diagnostic. |
 | **5. Boxes, masks and shoeboxes** | 3D bounding boxes, partiality, the foreground/background mask in the Kabsch frame, dynamic mask (trusted range and static mask), overload and invalid-pixel flags, the 75 % valid-foreground rule. Read frames through `quicken-h5io` into per-reflection 3D shoeboxes, streaming over the sweep in frame order (§6): pixels are copied into open shoeboxes and each frame is freed at once. Shoeboxes use packed f32 and u8 planes (§6.3). Predictions are generated per frame range ahead of the pass, not as a whole-sweep table. Implement the up-front box memory estimate and build mode A's bounded queues and lifetime tracking. Benchmark A at each packet from here through 8. | Bounding boxes identical to DIALS. Mask codes agree on ≥ 99.99 % of pixels in the sampled shoeboxes, and the pixel values are identical. Peak PSS on 9XYK is within 10 % between its first 900 images and all 1800, and within 10 % of the up-front estimate. |
 | **6. Background, summation, centroids** | The robust Poisson GLM, `constant3d` (IRLS, Huber 1.345, at least 10 pixels), its fallbacks and flags: reuse the stills integrator's (`crates/integrate/src/shoebox.rs`) as it is. Summed intensity and variance, `xyzobs.px` centroids and variances, `num_pixels.*`. Pass 1 needs all of these on the reference spots. | `background.mean` within 1e-4 relative and `intensity.sum` within 0.01 σ on 99.9 % of reflections. Centroids within 0.01 px. |
@@ -590,9 +592,18 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   - Use varying prediction when the crystal or beam has one scan point per image
     boundary and static prediction is not forced. With only the crystal varying,
     call the equivalent of `for_ub` on its scan-point matrices.
-  - Otherwise, for static prediction (including a varying goniometer alone), use
+  - Otherwise DIALS predicts statically (including a varying goniometer alone), with
     `ScanStaticReflectionPredictor.for_ub` through 50 images and
-    `for_ub_old_index_generator` above 50.
+    `for_ub_old_index_generator` above 50. quicken does not port these (decided
+    2026-12-19): it runs the varying predictor with the static `A`, `s0` and `S`
+    repeated at every image boundary. Interpolation within an image is then exact,
+    and Reeke runs per image rather than over the whole scan. Static input is
+    uncommon (`dials.refine`'s default `scan_varying=Auto` ends scan-varying on
+    scans) but can be any length. Judge static fixtures of 50 and 51 images and a
+    full static sweep by the §4 reflection-set bar, listing hkl differences, rather
+    than requiring DIALS' exact hkl set above 50 images.
+  - **No DIALS backend** (decided 2026-12-19). `quicken integrate` never executes
+    DIALS or Python; every sweep, static or varying, is integrated natively.
   - For varying prediction with beam or goniometer scan points, the beam (`s0`) and the goniometer setting rotation (`S`) then vary alongside `A`,
     through `for_varying_models(A, s0, S)`, and models without scan points are repeated
     as static.
