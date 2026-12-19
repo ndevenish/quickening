@@ -118,6 +118,7 @@ def compare(name, command, inputs, settings):
 
     if command == "index":
         assert "quicken-index FFT3D" in run.stdout
+        assert "Native rotation candidate fit:" in run.stdout
 
     def models(prefix):
         data = json.loads(Path(prefix + name + ".expt").read_text())
@@ -174,7 +175,7 @@ for key in ["id", "panel", "xyzobs.px.value", "xyzobs.px.variance"]:
 t["flags"] = flex.size_t(len(t), t.flags.strong)
 t.experiment_identifiers()[0] = "sweep"
 t.as_file("strong.refl")
-compare("rotation", "index", ["imported.expt", "strong.refl"], [])
+compare("rotation", "index", ["imported.expt", "strong.refl"], ["-v", "-v"])
 
 compare("auto", "refine", ["nativerotation.expt", "nativerotation.refl"], [])
 compare(

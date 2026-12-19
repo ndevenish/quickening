@@ -545,11 +545,14 @@ to worker time and can exceed wall time. Set the same variable on
 Initial implementation (2026-12-18). Run `quicken index imported.expt strong.refl`
 in a DIALS environment with the [shared library](quicken-refine-plan.md#implementation-status).
 The CLI selects rotation PHIL from the scans. DIALS supplies the sweep driver,
-reciprocal grid, peak finding and candidate evaluation. Rust computes the
-real-input FFT3D with half-spectrum storage and the dense normal equations for
-candidate and shell fits. Without the shared library DIALS handles both.
-The standalone [static refiner](quicken-refine-plan.md#implementation-status)
-now runs in Rust. Rotation indexing still uses DIALS for its internal fits.
+reciprocal grid, peak finding, candidate assignment and ranking. Rust computes
+the real-input FFT3D with half-spectrum storage. For single-panel, single-sweep
+LevMar candidates, DIALS prepares the fit observations and applies its
+auto-reduction rules, then Rust runs the four-iteration
+[static fit](quicken-refine-plan.md#implementation-status) and returns RMSDs
+for scoring. DIALS evaluates unsupported candidates and handles shell refinement,
+with Rust normal equations where available. Without the shared library DIALS
+handles all these stages. Use `-v -v` to see successful native candidate fits.
 The steps below specify the target for the remaining native ports.
 
 The existing §4 plan covers independent stills. Running it

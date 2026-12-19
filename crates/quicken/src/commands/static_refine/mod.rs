@@ -4,10 +4,8 @@ use dx2rs::{ExperimentKind, ExperimentList};
 use phil_rs::Value;
 use quicken_index::{
     crystal::{Crystal, RefinedCrystal},
-    known::KnownSymmetry,
     linalg::*,
     static_fit::{self, Model, NAMES, Observation, Prediction, SLOTS, State},
-    symmetry::SpaceGroup,
 };
 use quicken_reflection::{
     refl,
@@ -57,18 +55,7 @@ fn build(
     let hall = raw["space_group_hall_symbol"]
         .as_str()
         .ok_or("missing crystal symmetry")?;
-    let symmetry = KnownSymmetry::new(
-        None,
-        SpaceGroup::from_name(&format!("hall:{}", hall.trim()))?,
-    )?;
-    let metric: Vec<_> = symmetry
-        .metric_basis()
-        .iter()
-        .map(|&m| {
-            let largest = m.as_flattened().iter().map(|x| x.abs()).fold(0., f64::max);
-            m.map(|row| scale(row, 1e-5 / largest))
-        })
-        .collect();
+    let metric = static_fit::metric_basis(hall)?;
     let still = list.kind(e) == ExperimentKind::Still
         || (options.boolean("refinement.parameterisation.treat_single_image_as_still")
             && list.scan(e).is_some_and(|s| s.num_images() == 1));
