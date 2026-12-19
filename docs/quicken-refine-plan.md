@@ -4,25 +4,45 @@ Proposed 2026-12-18. Target the default monochromatic still and rotation workflo
 and common configurations of [dials.refine](https://dials.github.io/documentation/programs/dials_refine.html).
 Reference checkout `../dist/modules/dials` at `f35ecd4b7`, paths relative to
 `src/dials`. Capture full PHIL and revision with each fixture.
-[Rotation indexing](indexing.md#45-rotation-indexing) shares the static backend.
+See also [rotation indexing](indexing.md#45-rotation-indexing).
 
 ## Implementation status
 
-Build with `cargo build --release -p quicken -p quicken-index` and activate
-DIALS Python. Keep the quicken_index shared library beside the executable.
-The static and scan-varying backend uses DIALS for model parameterisations, selection,
-prediction, LevMar control and I/O. Rust resolves PHIL for help and validation.
-The frozen master comes from `working_phil.as_str(attributes_level=2, expert_level=10)`.
-The Python adapter uses the original user settings to preserve multi-choice semantics.
+Build standalone static refinement with `cargo build --release -p quicken`.
+Stills default to this path. For rotation data request it explicitly.
 
-LevMar blocks up to eight million Jacobian entries use the Rust packed
+```sh
+quicken refine indexed.expt indexed.refl scan_varying=False --nproc 8
+```
+
+The executable reads the models and reflection table, selects observations,
+rejects outliers, fits the shared parameters and writes predictions in Rust.
+It evaluates analytic derivatives and accumulates packed normal equations
+with runtime SIMD dispatch. Fixed blocks merge in observation order across
+thread counts. The command reports read, fit and output wall times.
+
+Use one experiment file and one combined HDF5 reflection table. The native
+solver supports monochromatic single-panel models without scan points, up to
+512 free parameters per connected set, and fixed multi-axis goniometers.
+Group freezes and parameter lists, static macrocycles, sampling, outlier
+controls and selected weights and convergence settings are available.
+Constraints, restraints and other unsupported settings return errors.
+History JSON records each cycle's experiments, parameter names, observation
+count, objective and RMSDs. Its schema differs from DIALS history.
+
+Rotation indexing, automatic rotation refinement and explicit scan-varying
+refinement still use DIALS Python. Build these with
+`cargo build --release -p quicken -p quicken-index` and keep the shared
+library beside the executable. The adapter passes user settings to DIALS.
+
+In the Python adapter, LevMar blocks up to eight million Jacobian entries use the Rust packed
 normal equations with runtime SIMD dispatch. The limit bounds the extra flex
 to NumPy Jacobian copy to 64 MB. Pack sparse blocks only through 128 parameters,
 using the sparse solver’s multiplication order for the weighted residual.
 Larger blocks, dense blocks over 512 parameters and installations
 without the shared library use DIALS accumulation. Run
 `python tools/refinement/check.py target/release/quicken` for synthetic parity.
-The fully native solver and performance targets below remain outstanding.
+The static comparisons run quicken with an empty executable search path.
 Use one combined reflection table for refinement, as required by the current
 DIALS backend. The multi-pair input handling in §1 remains a design goal.
 
@@ -43,10 +63,9 @@ position. On Linux with GNU time the script prints peak RSS and wall time,
 including process start and imports, for each invocation. These small cases
 are correctness tests. Benchmark large sweeps separately as in §4.
 
-Release run on 2026-12-18 with AVX-512 dispatch and DIALS `f35ecd4b7`.
+Historical adapter baseline on 2026-12-18 with AVX-512 dispatch and DIALS `f35ecd4b7`.
 All seven comparisons passed. Single invocations including Python startup
-gave the following results. The full refinement commands are still slightly
-slower here. The §4 performance targets have not been reached.
+gave the following results. These measurements predate native static refinement.
 
 | Case | DIALS s | quicken s | DIALS peak KiB | quicken peak KiB |
 |---|---:|---:|---:|---:|
@@ -57,6 +76,64 @@ slower here. The §4 performance targets have not been reached.
 | Auto rotation | 2.56 | 2.61 | 219028 | 219800 |
 | Varying only | 2.20 | 2.36 | 198608 | 199400 |
 | Joint stills | 1.36 | 1.41 | 154844 | 156196 |
+
+### Native static benchmark on HDRMX
+
+The end-to-end target is at least **4×** on the same CPU allocation with
+**8×** as a stretch goal. Measure from command startup through writing
+both output files. The comparison starts with the archived indexed pair.
+It excludes indexing, scan-varying refinement and integration.
+
+Run the following in a DIALS environment on Linux after building the
+release executable. DIALS and Python are used for the reference and
+comparison only. Set `HDR_DATA` to the HDRMX root and adjust the CPU
+list if needed. Keep the thread counts equal to the number of CPUs.
+
+```bash
+set -eu
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+q=$PWD/target/release/quicken
+for id in 1VQR 8BXT 9XYK 36GK 9S04; do
+    work=("$HDR_DATA"/results/runs/*-"$id"-base/work)
+    test "${#work[@]}" -eq 1
+    w=$(realpath "${work[0]}")
+    inputs=("$w/indexed.expt" "$w/indexed.refl" scan_varying=False)
+    out=$PWD/target/refinement/static/$id
+    mkdir -p "$out"/{dials,quicken}
+    (
+        cd "$out/dials"
+        /usr/bin/time -f '%e %M %x' -o time taskset -c 0-7 dials.refine \
+            "${inputs[@]}" refinement.reflections.outlier.nproc=8 >run.log 2>&1
+    )
+    (
+        cd "$out/quicken"
+        /usr/bin/time -f '%e %M %x' -o time taskset -c 0-7 env PATH=/nonexistent \
+            "$q" refine "${inputs[@]}" --nproc 8 output.history=history.json >run.log 2>&1
+    )
+    python tools/refinement/compare_hdrmx.py "$out/dials" "$out/quicken" refined --static
+done
+```
+
+The static check allows floating-point differences in models (relative
+tolerance 1e-8, absolute 1e-10) and predictions (relative 1e-8, absolute
+1e-9). It checks flags, assignment, row order and other columns exactly.
+
+On 2026-12-19 all five pairs passed the comparison against DIALS
+`f35ecd4b7`. These are single runs per program on CPUs 0–7 with the
+reference runs first. Cache state and filesystem load were uncontrolled.
+The ratio divides DIALS wall seconds by quicken wall seconds.
+
+| Dataset | Used reflections | DIALS s | quicken s | Speedup | DIALS peak KiB | quicken peak KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 1VQR | 40,719 | 5.22 | 0.51 | 10.2× | 383816 | 120768 |
+| 8BXT | 175,102 | 13.82 | 0.96 | 14.4× | 1157764 | 220972 |
+| 9XYK | 43,325 | 4.99 | 0.48 | 10.4× | 462532 | 143372 |
+| 36GK | 569,770 | 58.88 | 6.03 | 9.8× | 3747996 | 2164984 |
+| 9S04 | 789,825 | 77.05 | 6.77 | 11.4× | 5151692 | 1926160 |
+
+For 9S04 quicken spent 1.94 s reading, 1.32 s fitting and predicting,
+and 3.47 s preparing and writing output. Reducing reflection table I/O
+is the next opportunity. Peak RSS on 36GK exceeded the 50% goal in §4.
 
 ### HDRMX validation on 2026-12-19
 

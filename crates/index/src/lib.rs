@@ -22,5 +22,6 @@ pub mod powder;
 pub mod real_space;
 pub mod refine;
 pub mod scale_asu;
+pub mod static_fit;
 pub mod stills;
 pub mod symmetry;

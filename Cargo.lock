@@ -1441,6 +1441,7 @@ dependencies = [
 name = "quicken-index"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "quicken-accel",
  "rayon",
  "realfft",

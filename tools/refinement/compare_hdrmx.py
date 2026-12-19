@@ -13,7 +13,26 @@ import hdf5plugin  # noqa: F401  registers the reflection compression filters
 import numpy as np
 
 
-def compare(reference, candidate, stage):
+PREDICTION_COLUMNS = {"s1", "xyzcal.mm", "xyzcal.px", "delpsical.rad"}
+
+
+def same_model(a, b, static):
+    """Allow roundoff from independent static solvers, preserving model structure."""
+    if not static or a == b:
+        return a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_model(a[k], b[k], static) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same_model(x, y, static) for x, y in zip(a, b))
+    if isinstance(a, float) and isinstance(b, (float, int)):
+        return np.isclose(a, b, rtol=1e-8, atol=1e-10)
+    return False
+
+
+def compare(reference, candidate, stage, static=False):
+    if static and stage != "refined":
+        raise ValueError("--static applies only to refined data")
+
     def models(directory, table):
         data = json.loads((directory / f"{stage}.expt").read_text())
         data.pop("history", None)
@@ -47,7 +66,9 @@ def compare(reference, candidate, stage):
             "assigned",
         )
         differences = [
-            key for key in left.keys() | right.keys() if left.get(key) != right.get(key)
+            key
+            for key in left.keys() | right.keys()
+            if not same_model(left.get(key), right.get(key), static)
         ]
         if differences:
             print("Different experiment fields", differences)
@@ -78,6 +99,11 @@ def compare(reference, candidate, stage):
                 if stage == "indexed" and key in ("xyzcal.mm", "xyzcal.px"):
                     keep = a["id"][block] >= 0
                     u, v = u[keep], v[keep]
+                if static and key in PREDICTION_COLUMNS:
+                    count += np.count_nonzero(
+                        ~np.isclose(u, v, rtol=1e-8, atol=1e-9, equal_nan=True)
+                    )
+                    continue
                 unequal = u != v
                 if u.dtype.kind == "f":
                     unequal &= ~(np.isnan(u) & np.isnan(v))
@@ -95,5 +121,10 @@ if __name__ == "__main__":
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("stage", choices=["indexed", "refined"])
+    parser.add_argument(
+        "--static",
+        action="store_true",
+        help="allow roundoff in static model and prediction values",
+    )
     args = parser.parse_args()
-    compare(args.reference, args.candidate, args.stage)
+    compare(args.reference, args.candidate, args.stage, args.static)

@@ -21,6 +21,8 @@ from dxtbx.imageset import ImageSetFactory
 from dials.array_family import flex
 import numpy as np
 
+from compare_hdrmx import PREDICTION_COLUMNS, same_model
+
 binary = Path(sys.argv[1]).resolve()
 scratch = tempfile.TemporaryDirectory()
 os.chdir(scratch.name)
@@ -77,6 +79,7 @@ s.as_file("still.refl")
 
 
 def compare(name, command, inputs, settings):
+    static = name in {"still", "default_still", "static", "joint"}
     for prefix, program in [
         ("reference", ["dials." + command]),
         ("native", [binary, command]),
@@ -95,6 +98,9 @@ def compare(name, command, inputs, settings):
                 "output.experiments=" + out + ".expt",
                 "output.reflections=" + out + ".refl",
             ],
+            env={**os.environ, "PATH": "/nonexistent"}
+            if static and prefix == "native"
+            else None,
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -103,7 +109,11 @@ def compare(name, command, inputs, settings):
             run.check_returncode()
         rss = f" {Path(out + '.rss').read_text().strip()} KiB peak RSS" if timer else ""
         print(f"{name} {prefix} {perf_counter() - start:.2f} s{rss}", flush=True)
-        if prefix == "native" and "native normal equations:" not in run.stdout:
+        if (
+            not static
+            and prefix == "native"
+            and "native normal equations:" not in run.stdout
+        ):
             raise AssertionError("Build quicken-index alongside quicken to test SIMD")
 
     if command == "index":
@@ -112,11 +122,15 @@ def compare(name, command, inputs, settings):
     def models(prefix):
         data = json.loads(Path(prefix + name + ".expt").read_text())
         data.pop("history", None)
+        if static:
+            for imageset in data.get("imageset", []):
+                if "template" in imageset:
+                    imageset["template"] = str(Path(imageset["template"]))
         if command == "index":
             data["experiment"][0].pop("identifier")
         return data
 
-    assert models("reference") == models("native"), name
+    assert same_model(models("reference"), models("native"), static), name
 
     def table(prefix):
         base = prefix + name
@@ -134,7 +148,12 @@ def compare(name, command, inputs, settings):
             # DIALS leaves calculated coordinates undefined for unassigned rows.
             assigned = a["id"] >= 0
             left, right = left.select(assigned), right.select(assigned)
-        np.testing.assert_array_equal(list(left), list(right), err_msg=key)
+        if static and key in PREDICTION_COLUMNS:
+            np.testing.assert_allclose(
+                list(left), list(right), rtol=1e-8, atol=1e-9, err_msg=key
+            )
+        else:
+            np.testing.assert_array_equal(list(left), list(right), err_msg=key)
     print(name, "matches DIALS")
 
 
