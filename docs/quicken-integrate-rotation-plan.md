@@ -7,8 +7,7 @@ replace that step of the standard pipeline (import → find_spots → index → 
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
 Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
-9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, AVX-512 kernels (no test
-machine), and scaling past about 24 threads. See the
+9S04 (§4 bar, frozen tolerances). Open: x86-64 timings and scaling past about 24 threads. See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
@@ -317,8 +316,7 @@ models, but not necessarily its arithmetic order, random draws or job layout. Th
     judged.
 - **Performance** (decided 2026-12-17): as fast as possible, and at least 3–4× faster
   than `dials.integrate` in wall time on the same cores. Reported at 1 thread and all
-  threads, on this 72-core aarch64 host (NEON) and on an x86-64 AVX2 host. AVX-512 kernels
-  are not written until there is a machine to test them on.
+  threads, on this 72-core aarch64 host (NEON) and on an x86-64 AVX2 host.
 - **Memory.** Speed comes first; memory is the second goal and must scale down:
   - *Default:* the fastest mode that fits `memory_limit` (§6.3). The goal is a peak PSS
     far below DIALS' total on the same cores: at most a quarter on all three datasets
@@ -426,9 +424,9 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   with and without parallax. Prediction runs in parallel over image steps.
 - **Kernels.** Hot loops: the forward transform (`map_frames`, `beam_vector_map` with
   sub-pixel division), the ML profile fit over the 11³ grid, the GLM's IRLS loop, and the
-  mask. Each starts as a staged scalar reference, and its NEON and AVX2 versions are
-  bit-identical to it (CLAUDE.md). AVX-512 is pending a machine to test on. Store pixels and profiles as f32 and accumulate in
-  f64, wherever §4 still holds.
+  mask. Each has a staged scalar reference. The x86-64 paths dispatch at runtime to
+  AVX2 and AVX-512 and match the staged references bit for bit (CLAUDE.md). Store
+  pixels and profiles as f32 and accumulate in f64 wherever §4 still holds.
 - **SIMD-friendly by construction** (below): data layouts and algorithm shapes are chosen
   so the hot loops vectorise, from packet 5 on, not retrofitted in packet 9.
 - **GPU later.** The transform and fit are the candidates for M8's backend trait. The
@@ -442,8 +440,9 @@ The conventions are spotfinding's ([spotfinding §3.2](spotfinding.md#32-cpu-fir
 dispatched by `quicken_accel::multiversion!`, written so the compiler can vectorise them
 (no branches in inner loops, fixed-width lane chunks, slices re-sliced to the loop
 length), and hand-written intrinsics only where measured to be needed. Every kernel has
-a staged scalar reference that its NEON and AVX2 versions match bit for bit (AVX-512:
-pending a test machine; the layouts below already suit its 16 lanes).
+a staged scalar reference. The profile fit and background reductions use eight
+fixed f64 lanes, with two AVX2 vectors or one AVX-512 vector and the same final
+combination tree as the reference.
 For integration that means:
 
 - **Reductions have a fixed shape.** Benchmark candidate accumulator counts

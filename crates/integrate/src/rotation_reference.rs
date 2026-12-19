@@ -700,22 +700,49 @@ fn transform_core<const DENSE: bool>(
             }
         }
         let spread = |frames: &[f64]| {
-            let mut grid = vec![0.; POINTS];
-            for (k, (zf, run)) in weights.iter().zip(lanes.iter()).enumerate() {
-                let y = &frames[k * PLANE..(k + 1) * PLANE];
-                for kk in run.clone() {
-                    let weight = zf[kk];
-                    let out = &mut grid[kk * PLANE..(kk + 1) * PLANE];
-                    for (o, &v) in out.iter_mut().zip(y) {
-                        *o += weight * v;
-                    }
-                }
+            if DENSE {
+                spread_frames_reference(frames, weights)
+            } else {
+                spread_frames(frames, weights, lanes)
             }
-            grid
         };
         let profile = spread(spot);
         Ok((profile, with_background.then(|| spread(background))))
     })
+}
+
+quicken_accel::multiversion! {
+    /// Spread the projected XY planes over the occupied e3 cells in frame order.
+    fn spread_frames(
+        frames: &[f64],
+        weights: &[[f64; GRID]],
+        lanes: &[std::ops::Range<usize>],
+    ) -> Vec<f64> {
+        let mut grid = vec![0.; POINTS];
+        for ((frame, zf), run) in frames.as_chunks::<PLANE>().0.iter().zip(weights).zip(lanes) {
+            for kk in run.clone() {
+                let weight = zf[kk];
+                let out = &mut grid[kk * PLANE..(kk + 1) * PLANE];
+                for (o, &v) in out.iter_mut().zip(frame) {
+                    *o += weight * v;
+                }
+            }
+        }
+        grid
+    }
+}
+
+/// Visit all e3 cells, including those with zero weight.
+fn spread_frames_reference(frames: &[f64], weights: &[[f64; GRID]]) -> Vec<f64> {
+    let mut grid = vec![0.; POINTS];
+    for (frame, zf) in frames.as_chunks::<PLANE>().0.iter().zip(weights) {
+        for (k, &weight) in zf.iter().enumerate() {
+            for (cell, &value) in frame.iter().enumerate() {
+                grid[k * PLANE + cell] += weight * value;
+            }
+        }
+    }
+    grid
 }
 
 /// The e1/e2 grid coordinates of the pixel corners in `bbox`, row-major
@@ -906,16 +933,32 @@ fn combine(l: [f64; LANES]) -> f64 {
     ((l[0] + l[1]) + (l[2] + l[3])) + ((l[4] + l[5]) + (l[6] + l[7]))
 }
 
-quicken_accel::multiversion! {
-    /// One ML iteration's sums, point `i` in lane `i % LANES`
-    /// ([`ml_step_reference`] is its staged reference). None if a variance
-    /// is not positive.
-    fn ml_step(a: &Active, i0: f64) -> Option<(f64, f64)> {
-        let (mut l1, mut l2) = ([0.0; LANES], [0.0; LANES]);
-        let mut bad = false;
-        let (s, _) = a.signal.as_chunks::<LANES>();
-        let (p, _) = a.profile.as_chunks::<LANES>();
-        let (f, _) = a.floor.as_chunks::<LANES>();
+/// One ML iteration's sums, point `i` in lane `i % LANES`
+/// ([`ml_step_reference`] is its staged reference). None if a variance
+/// is not positive.
+fn ml_step(a: &Active, i0: f64) -> Option<(f64, f64)> {
+    let (mut l1, mut l2) = ([0.0; LANES], [0.0; LANES]);
+    let mut bad = false;
+    let (s, _) = a.signal.as_chunks::<LANES>();
+    let (p, _) = a.profile.as_chunks::<LANES>();
+    let (f, _) = a.floor.as_chunks::<LANES>();
+    #[cfg(target_arch = "x86_64")]
+    let vectorized = match quicken_accel::level() {
+        quicken_accel::Level::Avx512 => {
+            // SAFETY: dispatch checked AVX-512 support, and the inputs have equal lengths.
+            bad = unsafe { ml_step_avx512(s, p, f, i0, &mut l1, &mut l2) };
+            true
+        }
+        quicken_accel::Level::Avx2 => {
+            // SAFETY: dispatch checked AVX2 support, and the inputs have equal lengths.
+            bad = unsafe { ml_step_avx2(s, p, f, i0, &mut l1, &mut l2) };
+            true
+        }
+        _ => false,
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let vectorized = false;
+    if !vectorized {
         for ((s, p), f) in s.iter().zip(p).zip(f) {
             for k in 0..LANES {
                 let (t1, t2, b) = ml_terms(s[k], p[k], f[k], i0);
@@ -924,16 +967,114 @@ quicken_accel::multiversion! {
                 bad |= b;
             }
         }
-        let done = a.signal.len() / LANES * LANES;
-        for i in done..a.signal.len() {
-            let (t1, t2, b) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
-            l1[i - done] += t1;
-            l2[i - done] += t2;
-            bad |= b;
-        }
-        (!bad).then(|| (combine(l1), combine(l2)))
     }
+    let done = a.signal.len() / LANES * LANES;
+    for i in done..a.signal.len() {
+        let (t1, t2, b) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
+        l1[i - done] += t1;
+        l2[i - done] += t2;
+        bad |= b;
+    }
+    (!bad).then(|| (combine(l1), combine(l2)))
 }
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! ml_step_x86 {
+    ($name:ident, $feature:literal, $width:literal, $splat:ident, $load:ident,
+     $store:ident, $add:ident, $mul:ident, $div:ident, $abs:ident, $bad:ident) => {
+        #[target_feature(enable = $feature)]
+        fn $name(
+            signal: &[[f64; LANES]],
+            profile: &[[f64; LANES]],
+            floor: &[[f64; LANES]],
+            i0: f64,
+            l1: &mut [f64; LANES],
+            l2: &mut [f64; LANES],
+        ) -> bool {
+            use std::arch::x86_64::*;
+            let intensity = $splat(i0);
+            let zero = $splat(0.);
+            let mut numerator = [zero; LANES / $width];
+            let mut denominator = [zero; LANES / $width];
+            let mut bad = false;
+            for ((s, p), f) in signal.iter().zip(profile).zip(floor) {
+                for i in 0..LANES / $width {
+                    let offset = i * $width;
+                    // SAFETY: each vector is entirely within the fixed-size array.
+                    let (s, p, f) = unsafe {
+                        (
+                            $load(s.as_ptr().add(offset)),
+                            $load(p.as_ptr().add(offset)),
+                            $load(f.as_ptr().add(offset)),
+                        )
+                    };
+                    let variance = $add(f, $abs($mul(intensity, p)));
+                    bad |= $bad(variance, zero);
+                    numerator[i] = $add(numerator[i], $div($mul(s, p), variance));
+                    denominator[i] = $add(denominator[i], $div($mul(p, p), variance));
+                }
+            }
+            for i in 0..LANES / $width {
+                // SAFETY: each vector is entirely within the fixed-size array.
+                unsafe {
+                    $store(l1.as_mut_ptr().add(i * $width), numerator[i]);
+                    $store(l2.as_mut_ptr().add(i * $width), denominator[i]);
+                }
+            }
+            bad
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn abs_avx2(v: std::arch::x86_64::__m256d) -> std::arch::x86_64::__m256d {
+    use std::arch::x86_64::*;
+    _mm256_andnot_pd(_mm256_set1_pd(-0.), v)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn bad_variance_avx2(v: std::arch::x86_64::__m256d, zero: std::arch::x86_64::__m256d) -> bool {
+    use std::arch::x86_64::*;
+    _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_NGT_UQ>(v, zero)) != 0
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+fn bad_variance_avx512(v: std::arch::x86_64::__m512d, zero: std::arch::x86_64::__m512d) -> bool {
+    use std::arch::x86_64::*;
+    _mm512_cmp_pd_mask::<_CMP_NGT_UQ>(v, zero) != 0
+}
+
+#[cfg(target_arch = "x86_64")]
+ml_step_x86!(
+    ml_step_avx2,
+    "avx2",
+    4,
+    _mm256_set1_pd,
+    _mm256_loadu_pd,
+    _mm256_storeu_pd,
+    _mm256_add_pd,
+    _mm256_mul_pd,
+    _mm256_div_pd,
+    abs_avx2,
+    bad_variance_avx2
+);
+#[cfg(target_arch = "x86_64")]
+ml_step_x86!(
+    ml_step_avx512,
+    "avx512f",
+    8,
+    _mm512_set1_pd,
+    _mm512_loadu_pd,
+    _mm512_storeu_pd,
+    _mm512_add_pd,
+    _mm512_mul_pd,
+    _mm512_div_pd,
+    _mm512_abs_pd,
+    bad_variance_avx512
+);
 
 /// The staged scalar reference for [`ml_step`]: one point at a time.
 fn ml_step_reference(a: &Active, i0: f64) -> Option<(f64, f64)> {
@@ -1610,9 +1751,20 @@ mod tests {
             }
         }
         let mut a = Active::new();
-        a.gather(&[1.], &[f64::NAN], &[true], &[0.5]);
-        assert_eq!(ml_step(&a, 1.), None);
-        assert_eq!(ml_step_reference(&a, 1.), None);
+        a.gather(
+            &[1.; LANES + 1],
+            &[0.; LANES + 1],
+            &[true; LANES + 1],
+            &[0.5; LANES + 1],
+        );
+        for index in [0, LANES - 1, LANES] {
+            for floor in [f64::NAN, -0.5, -1.] {
+                a.floor[index] = floor;
+                assert_eq!(ml_step(&a, 1.), None);
+                assert_eq!(ml_step_reference(&a, 1.), None);
+            }
+            a.floor[index] = 1e-10;
+        }
     }
 
     #[test]
