@@ -692,8 +692,12 @@ bit-identical cuts):
    iteration) and in profile accumulation. The fit is about 12% of CPU; saving 3–5%. The
    convergence test can flip a rare marginal fit, so the acceptance run checks flags.
 4. **Vectorised sums in summation and the centroid**, in fixed lanes in place of DIALS'
-   serial f32 order. About 6% of CPU; saving 3–4%. Summed intensities stop matching DIALS
-   bit for bit.
+   serial f32 order. **Tried and dropped (2026-12-19).** Lane-summed f32 moved summed
+   intensities from exact agreement with DIALS `nproc=1` to a median of 4.1e-5σ on 9S04
+   (worst bin 7.3e-5σ), well beyond the about 1e-6σ this decision assumed, because f32
+   rounding of a large sum is large in σ units for strong spots. Without compaction the
+   centroid also did its f64 work for every voxel twice, not only for the points, so
+   9S04 CPU rose 4.9% and 8BXT 2% on NEON. Summation stays in DIALS' serial order.
 5. **Faster foreground mask** (`corner_row`, about 7%; saving 4–5%): the parallax depth
    correction once per box, not per corner, and corners far from the boundary decided by a
    cheap test. **Not adopted; to be investigated separately.** Unlike the others it
@@ -705,7 +709,8 @@ bit-identical cuts):
    where the reference fixes its placement, so NEON and AVX2 still agree bit for bit. A
    few percent, spread across kernels.
 
-Together 1–4 and 6 are estimated at 20–25% of CPU on 9S04. A later GPU backend (M8)
+Together 1–4 and 6 were estimated at 20–25% of CPU on 9S04; measured results are in the
+[parity record](quicken-integrate-rotation-parity.md). A later GPU backend (M8)
 benefits too: f32 references with FMA are much easier for a GPU to match exactly.
 
 ## 7. The stills path stays unchanged
@@ -780,7 +785,7 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   speed is worth it. Watch flag differences in the full-sweep comparisons;
   if this causes any, refit only the failed box in DIALS' order.
 - **Relaxed agreement with DIALS** (decided 2026-12-19, §6.4). Changes 1–4 and 6 are
-  adopted; the §4 tolerances stay the bar, and near-bit agreement with DIALS `nproc=1` is
+  adopted (4 was then dropped after its trial: slower and less accurate than assumed); the §4 tolerances stay the bar, and near-bit agreement with DIALS `nproc=1` is
   given up. Change 5 (the foreground mask) is a recorded option, to be investigated
   separately because it changes pixel classes.
 - **Strip speed is deferred** (decided 2026-12-18). Strip mode meets the
