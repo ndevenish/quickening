@@ -219,6 +219,8 @@ pub struct WindowTiming {
     pub measure: std::time::Duration,
     /// The caller's serial handling of each result.
     pub emit: std::time::Duration,
+    /// Thread time inside measurement jobs, summed over threads.
+    pub measure_busy: std::time::Duration,
 }
 
 /// Plane bytes an open box with `bbox` charges.
@@ -312,61 +314,129 @@ impl<T> Window<T> {
         T: Send,
         R: Send,
     {
-        use rayon::prelude::*;
-        if self.active.iter().any(|(_, b)| b.next != frame) {
-            return Err(format!("unexpected frame {frame} in rotation window"));
-        }
-        let start = std::time::Instant::now();
-        copy(&mut self.active)?;
-        self.timing.copy += start.elapsed();
-        // Extract in opening order without rotating the whole window.
-        let mut done = self
-            .active
-            .extract_if(.., |(_, b)| b.next == b.bbox[5])
-            .peekable();
-        while done.peek().is_some() {
-            // At least one box, then up to the batch limit of planes.
-            let mut batch = Vec::new();
-            let mut bytes = 0;
-            while let Some((_, b)) = done.peek() {
-                let size = b.data.len() * 5;
-                if !batch.is_empty() && bytes + size > self.batch_bytes {
-                    break;
-                }
-                bytes += size;
-                batch.push(done.next().unwrap());
-            }
-            // Largest first, so no big box is left to run alone at the end.
-            let mut order: Vec<usize> = (0..batch.len()).collect();
-            order.sort_by_key(|&i| std::cmp::Reverse(batch[i].1.data.len()));
-            // Give each job its original output slot. Sorting the large
-            // measured results back into opening order was serial work.
-            let mut measured: Vec<_> = (0..batch.len()).map(|_| None).collect();
-            let mut slots: Vec<_> = batch.into_iter().zip(&mut measured).map(Some).collect();
-            let jobs: Vec<_> = order
-                .into_iter()
-                .map(|i| slots[i].take().unwrap())
-                .collect();
+        self.copy_frame(frame, copy)?;
+        while let Some(batch) = self.measure_batch(finish, &work, self.batch_bytes) {
             let start = std::time::Instant::now();
-            jobs.into_par_iter()
-                .with_max_len(1)
-                .for_each(|((key, b), slot)| {
-                    let bytes = b.data.len() * 5;
-                    *slot = Some(b.finish(finish).map(|m| {
-                        let r = work(&key, m);
-                        (key, r, bytes)
-                    }));
-                });
-            self.timing.measure += start.elapsed();
-            let start = std::time::Instant::now();
-            for result in measured {
-                let (key, m, bytes) = result.expect("one result per job")?;
+            for result in batch {
+                let (key, m, bytes) = result?;
                 self.budget.release(Hold::Planes, bytes);
                 emit(key, m)?;
             }
             self.timing.emit += start.elapsed();
         }
         Ok(())
+    }
+
+    /// Copy `frame` into the open boxes and measure every box it completes,
+    /// in opening order, without emitting. Each result keeps its planes'
+    /// bytes charged; release them with [`Window::release`] when the caller
+    /// takes the result.
+    pub fn measure_frame<R>(
+        &mut self,
+        frame: i32,
+        copy: impl FnOnce(&mut [(T, OpenBox)]) -> Result<(), String>,
+        finish: Finish,
+        work: impl Fn(&T, Measurement) -> R + Sync,
+    ) -> Result<Vec<(T, R, usize)>, String>
+    where
+        T: Send,
+        R: Send,
+    {
+        self.copy_frame(frame, copy)?;
+        self.measure_batch(finish, &work, usize::MAX)
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    }
+
+    /// Release the plane bytes of a result from [`Window::measure_frame`].
+    pub fn release(&self, bytes: usize) {
+        self.budget.release(Hold::Planes, bytes);
+    }
+
+    fn copy_frame(
+        &mut self,
+        frame: i32,
+        copy: impl FnOnce(&mut [(T, OpenBox)]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.active.iter().any(|(_, b)| b.next != frame) {
+            return Err(format!("unexpected frame {frame} in rotation window"));
+        }
+        let start = std::time::Instant::now();
+        copy(&mut self.active)?;
+        self.timing.copy += start.elapsed();
+        Ok(())
+    }
+
+    /// Measure the next batch of completed boxes, in opening order: at
+    /// least one box, then up to `limit` plane bytes. None when no box is
+    /// complete.
+    #[allow(clippy::type_complexity)]
+    fn measure_batch<R>(
+        &mut self,
+        finish: Finish,
+        work: &(impl Fn(&T, Measurement) -> R + Sync),
+        limit: usize,
+    ) -> Option<Vec<Result<(T, R, usize), String>>>
+    where
+        T: Send,
+        R: Send,
+    {
+        use rayon::prelude::*;
+        // Extract in opening order without rotating the whole window.
+        let mut done = self
+            .active
+            .extract_if(.., |(_, b)| b.next == b.bbox[5])
+            .peekable();
+        done.peek()?;
+        let mut batch = Vec::new();
+        let mut bytes = 0usize;
+        while let Some((_, b)) = done.peek() {
+            let size = b.data.len() * 5;
+            if !batch.is_empty() && bytes.saturating_add(size) > limit {
+                break;
+            }
+            bytes += size;
+            batch.push(done.next().unwrap());
+        }
+        // Boxes past the limit stay open for the next batch.
+        let rest: Vec<_> = done.collect();
+        self.active.splice(0..0, rest);
+        // Largest first, so no big box is left to run alone at the end.
+        let mut order: Vec<usize> = (0..batch.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(batch[i].1.data.len()));
+        // Give each job its original output slot. Sorting the large
+        // measured results back into opening order was serial work.
+        let mut measured: Vec<_> = (0..batch.len()).map(|_| None).collect();
+        let mut slots: Vec<_> = batch.into_iter().zip(&mut measured).map(Some).collect();
+        let jobs: Vec<_> = order
+            .into_iter()
+            .map(|i| slots[i].take().unwrap())
+            .collect();
+        let start = std::time::Instant::now();
+        let busy = std::sync::atomic::AtomicU64::new(0);
+        jobs.into_par_iter()
+            .with_max_len(1)
+            .for_each(|((key, b), slot)| {
+                let t = std::time::Instant::now();
+                let bytes = b.data.len() * 5;
+                *slot = Some(b.finish(finish).map(|m| {
+                    let r = work(&key, m);
+                    (key, r, bytes)
+                }));
+                busy.fetch_add(
+                    t.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            });
+        self.timing.measure += start.elapsed();
+        self.timing.measure_busy += std::time::Duration::from_nanos(busy.into_inner());
+        Some(
+            measured
+                .into_iter()
+                .map(|r| r.expect("one result per job"))
+                .collect(),
+        )
     }
 }
 

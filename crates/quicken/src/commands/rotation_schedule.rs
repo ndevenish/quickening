@@ -325,6 +325,7 @@ struct First<'a> {
     /// Wall time adding spots to profiles and fitting.
     add_time: std::time::Duration,
     fit_time: std::time::Duration,
+    fit_busy: std::time::Duration,
 }
 
 impl First<'_> {
@@ -425,16 +426,23 @@ impl First<'_> {
         let start = std::time::Instant::now();
         let ready = std::mem::take(&mut self.ready);
         let (cx, profiles) = (self.cx, &self.profiles);
+        let busy = std::sync::atomic::AtomicU64::new(0);
         let done: Vec<_> = self.pool.install(|| {
             ready
                 .into_par_iter()
                 .map(|w| {
+                    let t = std::time::Instant::now();
                     let bytes = w.bytes();
                     let fit = cx.fit(&w, profiles);
+                    busy.fetch_add(
+                        t.elapsed().as_nanos() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                     (bytes, w.complete(fit))
                 })
                 .collect()
         });
+        self.fit_busy += std::time::Duration::from_nanos(busy.into_inner());
         for (bytes, row) in done {
             self.ledger.release(Hold::Waiting, bytes);
             self.rows.push(row);
@@ -650,6 +658,7 @@ pub(super) fn integrate(
         closing: Vec::new(),
         add_time: Default::default(),
         fit_time: Default::default(),
+        fit_busy: Default::default(),
         remaining,
         due,
     };
@@ -692,9 +701,10 @@ pub(super) fn integrate(
     first.fit_ready();
     let first_pass = clock.elapsed();
     tracing::info!(
-        "  First pass: adding spots to profiles {:.1?}, fitting {:.1?}",
+        "  First pass: adding spots to profiles {:.1?}, fitting {:.1?} with {:.1} threads busy",
         first.add_time,
-        first.fit_time
+        first.fit_time,
+        first.fit_busy.as_secs_f64() / first.fit_time.as_secs_f64().max(1e-9)
     );
     let First {
         profiles,

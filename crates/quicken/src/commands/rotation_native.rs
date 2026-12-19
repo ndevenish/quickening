@@ -161,6 +161,85 @@ impl Columns {
     }
 }
 
+/// Integrated rows per table appended to `integrated.refl`.
+const ROWS_PER_APPEND: usize = 8192;
+
+/// What turning a row into output columns needs from its sweep.
+struct RowOutput<'a> {
+    id: usize,
+    sweep: &'a Sweep<'a>,
+    corrections: &'a Corrections,
+    first_frame: i32,
+    ordinal: u64,
+    background: RotationBackground,
+    write_qe: bool,
+}
+
+impl RowOutput<'_> {
+    fn d(&self, r: &schedule::Row) -> f64 {
+        1. / norm(mat_vec(&self.corrections.a, r.ray.hkl.map(f64::from)))
+    }
+
+    fn push(&self, c: &mut Columns, r: &schedule::Row, d: f64) {
+        c.background_mean.push(r.background.mean);
+        if self.background == RotationBackground::Simple {
+            let [mse, dispersion] = c.background_simple.get_or_insert_default();
+            mse.push(r.background.mse);
+            dispersion.push(r.background.dispersion);
+        }
+        c.background_sum[0].push(r.sum.background);
+        c.background_sum[1].push(r.sum.background_variance);
+        c.bbox.push(r.geometry.bbox);
+        c.d.push(d);
+        c.entering.push(r.ray.entering);
+        c.flags.push(r.flags);
+        c.id.push(self.id as i32);
+        let fit = r.fit.unwrap_or(Fit {
+            intensity: 0.,
+            variance: -1.,
+            correlation: 0.,
+        });
+        c.prf[0].push(fit.intensity);
+        c.prf[1].push(fit.variance);
+        c.correlation.push(fit.correlation);
+        c.sum[0].push(r.sum.intensity);
+        c.sum[1].push(r.sum.variance);
+        c.lp.push(self.corrections.lp(r.ray.s1));
+        if self.write_qe {
+            c.qe.get_or_insert_default()
+                .push(self.corrections.qe(r.ray.s1));
+        }
+        c.miller_index.push(r.ray.hkl);
+        let n = r.counts;
+        for (col, v) in
+            c.num_pixels
+                .iter_mut()
+                .zip([n.valid, n.foreground, n.background, n.background_used])
+        {
+            col.push(v as i32);
+        }
+        c.partial_id.push(self.ordinal + u64::from(r.index));
+        c.partiality.push(r.geometry.partiality);
+        c.s1.push(r.ray.s1);
+        c.xyzcal_mm.push(r.ray.xyz_mm);
+        c.xyzcal_px.push(r.ray.xyz_px);
+        let (pixel, osc) = (self.sweep.panel.pixel_size, self.sweep.width);
+        let [x, y, z] = r.centroid.px;
+        let mm = self.sweep.panel.px_to_mm([x, y]);
+        let phi = self.sweep.start + (z - self.first_frame as f64) * osc;
+        let [vx, vy, vz] = r.centroid.variance;
+        c.xyzobs_mm[0].push([mm[0], mm[1], phi]);
+        c.xyzobs_mm[1].push([
+            vx * pixel[0] * pixel[0],
+            vy * pixel[1] * pixel[1],
+            vz * osc * osc,
+        ]);
+        c.xyzobs_px[0].push(r.centroid.px);
+        c.xyzobs_px[1].push(r.centroid.variance);
+        c.zeta.push(r.geometry.zeta);
+    }
+}
+
 /// Per-sweep constants for the corrections and centroid conversion.
 struct Corrections {
     s0: V3,
@@ -373,83 +452,65 @@ pub(super) fn run(
         for (id, (rows, disk, corrections, model, ordinal, offset, mut report)) in
             results.into_iter().enumerate()
         {
-            let sweep = &sweeps[id];
-            let pixel = sweep.panel.pixel_size;
-            let osc = sweep.width;
-            let mut emit = |r: schedule::Row| -> Result<(), String> {
-                let d = 1. / norm(mat_vec(&corrections.a, r.ray.hkl.map(f64::from)));
-                report.add(&r, d);
-                if !integrated(r.flags) {
-                    return Ok(());
+            let out = RowOutput {
+                id,
+                sweep: &sweeps[id],
+                corrections: &corrections,
+                first_frame: model.frames[0],
+                ordinal,
+                background,
+                write_qe,
+            };
+            if let Some(disk) = disk {
+                disk.replay(
+                    spool,
+                    offset,
+                    model,
+                    |r: schedule::Row| -> Result<(), String> {
+                        let d = out.d(&r);
+                        report.add(&r, d);
+                        if integrated(r.flags) {
+                            out.push(&mut columns, &r, d);
+                            if columns.id.len() == ROWS_PER_APPEND {
+                                writer
+                                    .append(
+                                        &std::mem::take(&mut columns)
+                                            .into_table(identifiers.clone())?,
+                                    )
+                                    .map_err(|e| e.to_string())?;
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+            } else {
+                // The report sums in row order; the columns are built in parallel
+                // tables of ROWS_PER_APPEND rows, appended in order.
+                for r in &rows {
+                    report.add(r, out.d(r));
                 }
-                let c = &mut columns;
-                c.background_mean.push(r.background.mean);
-                if background == RotationBackground::Simple {
-                    let [mse, dispersion] = c.background_simple.get_or_insert_default();
-                    mse.push(r.background.mse);
-                    dispersion.push(r.background.dispersion);
-                }
-                c.background_sum[0].push(r.sum.background);
-                c.background_sum[1].push(r.sum.background_variance);
-                c.bbox.push(r.geometry.bbox);
-                c.d.push(d);
-                c.entering.push(r.ray.entering);
-                c.flags.push(r.flags);
-                c.id.push(id as i32);
-                let fit = r.fit.unwrap_or(Fit {
-                    intensity: 0.,
-                    variance: -1.,
-                    correlation: 0.,
-                });
-                c.prf[0].push(fit.intensity);
-                c.prf[1].push(fit.variance);
-                c.correlation.push(fit.correlation);
-                c.sum[0].push(r.sum.intensity);
-                c.sum[1].push(r.sum.variance);
-                c.lp.push(corrections.lp(r.ray.s1));
-                if write_qe {
-                    c.qe.get_or_insert_default().push(corrections.qe(r.ray.s1));
-                }
-                c.miller_index.push(r.ray.hkl);
-                let n = r.counts;
-                for (col, v) in c.num_pixels.iter_mut().zip([
-                    n.valid,
-                    n.foreground,
-                    n.background,
-                    n.background_used,
-                ]) {
-                    col.push(v as i32);
-                }
-                c.partial_id.push(ordinal + u64::from(r.index));
-                c.partiality.push(r.geometry.partiality);
-                c.s1.push(r.ray.s1);
-                c.xyzcal_mm.push(r.ray.xyz_mm);
-                c.xyzcal_px.push(r.ray.xyz_px);
-                let [x, y, z] = r.centroid.px;
-                let mm = sweep.panel.px_to_mm([x, y]);
-                let phi = sweep.start + (z - model.frames[0] as f64) * osc;
-                let [vx, vy, vz] = r.centroid.variance;
-                c.xyzobs_mm[0].push([mm[0], mm[1], phi]);
-                c.xyzobs_mm[1].push([
-                    vx * pixel[0] * pixel[0],
-                    vy * pixel[1] * pixel[1],
-                    vz * osc * osc,
-                ]);
-                c.xyzobs_px[0].push(r.centroid.px);
-                c.xyzobs_px[1].push(r.centroid.variance);
-                c.zeta.push(r.geometry.zeta);
-                if columns.id.len() == 8192 {
+                if !columns.id.is_empty() {
                     writer
                         .append(&std::mem::take(&mut columns).into_table(identifiers.clone())?)
                         .map_err(|e| e.to_string())?;
                 }
-                Ok(())
-            };
-            if let Some(disk) = disk {
-                disk.replay(spool, offset, model, emit)?;
-            } else {
-                for row in rows {
-                    emit(row)?;
+                let kept: Vec<&schedule::Row> =
+                    rows.iter().filter(|r| integrated(r.flags)).collect();
+                for group in kept.chunks(ROWS_PER_APPEND * 64) {
+                    use rayon::prelude::*;
+                    let tables = group
+                        .par_chunks(ROWS_PER_APPEND)
+                        .map(|chunk| {
+                            let mut c = Columns::default();
+                            for r in chunk {
+                                out.push(&mut c, r, out.d(r));
+                            }
+                            c.into_table(identifiers.clone())
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    for t in &tables {
+                        writer.append(t).map_err(|e| e.to_string())?;
+                    }
                 }
             }
             report.log();

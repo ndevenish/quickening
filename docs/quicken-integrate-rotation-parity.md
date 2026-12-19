@@ -875,3 +875,40 @@ quicken integrate at 24 threads in these runs, as hdrbench measured it with
 the b0229a3 build: 1VQR 5.8 s / 0.64 GB, 8BXT 46.4 s / 2.45 GB, 9XYK
 104.3 s / 11.2 GB, 9S04 119.9 s / 7.03 GB. Later speed work is recorded in
 `docs/validation.md`.
+
+## Transform order and f32 waiting grids
+
+Three changes after the acceptance runs (2026-12-19) move the profile-fit
+bits away from DIALS' arithmetic.
+
+1. The forward transform now has plan §6.1's shape. A per-pixel clipping
+   table is projected onto each frame's e1/e2 plane, then spread over e3.
+   DIALS scatters each pixel straight into the grid, so the sums now run in
+   a different order. The staged reference spreads every e3 lane; the kernel
+   skips zero lanes and gives the same bits. A test keeps DIALS' per-pixel
+   order as an oracle: the grids agree to 10⁻¹³ of their largest value.
+2. Pixels are clipped once per row of cells, with crossing points placed
+   exactly on the cell lines and areas taken about a local vertex. DIALS
+   clips every cell by four edges, with areas about the origin. Over 20,000
+   random quads, the fractions agree with DIALS' `quad_to_grid` within
+   10⁻¹⁰. DIALS' own areas lose about 10⁻¹² on small pixels far from the
+   grid origin.
+3. Reflections waiting for their profile keep their transformed grids as
+   f32 (plan §6: store as f32, accumulate in f64), 10.6 KB instead of
+   21.3 KB. Every fit reads the grid through the same narrowing, so the
+   result does not depend on the wait or the schedule. On 9S04 this cut the
+   peak of waiting bytes from 3.10 to 1.77 GB.
+
+Against DIALS `nproc=1` with `compare.py` after these changes, sums,
+flags and geometry columns are unchanged. prf moves as follows:
+
+| Data | prf median \|ΔI\|/σ (before) | worst bin median | max |
+|---|---|---|---|
+| 9S04 full | 1.4e-8 (8.6e-12) | 1.8e-7 | — |
+| 1VQR full | 7.1e-8 (7.3e-13) | 2.1e-7 | — |
+| 9XYK fixture | 1.2e-8 (6.2e-14) | — | 1.2e-6 |
+| 1VQR-small fixture | 8.3e-8 | — | 3.9e-6 |
+
+All of these are within the frozen tolerances by five or more orders of
+magnitude. Output is still byte-identical across thread counts (9S04 at 24
+and 72 threads).

@@ -829,6 +829,7 @@ fn stream_sweep<R: Send>(
         frame_done: std::time::Duration,
         serial_decode: std::time::Duration,
         ahead: std::time::Duration,
+        open: std::time::Duration,
     }
     let mut timing = Timing::default();
     let mut window = Window::new(ledger.clone());
@@ -840,7 +841,37 @@ fn stream_sweep<R: Send>(
     let mut spare = decode::Input::default();
     let mut ready = false;
     let mut open_until = first;
+    // Outside strip mode, emit a frame's measured boxes and run the sink's
+    // per-frame work while the next frame is copied and measured. Emission
+    // order and the sink's calls are unchanged, one frame later. The
+    // results keep their plane bytes charged until they are emitted.
+    let pipelined = !strip;
+    let mut pending: Vec<(Started, R, usize)> = Vec::new();
+    let deliver = |pending: Vec<(Started, R, usize)>,
+                   sink: &mut (dyn Sink<R> + Send),
+                   timing: &mut std::time::Duration|
+     -> Result<(), String> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let start = Instant::now();
+        for (key, r, bytes) in pending {
+            ledger.release(quicken_integrate::rotation_ledger::Hold::Planes, bytes);
+            sink.emit(key, r)?;
+        }
+        let done = sink.frame_done();
+        *timing += start.elapsed();
+        done
+    };
     for frame in first..end {
+        // Free the last frame's results before evicting anything for room.
+        let wanted: usize = opened
+            .iter()
+            .map(|(key, _)| plane_bytes(key.geometry.bbox).unwrap_or(0))
+            .sum();
+        if ledger.available() < wanted {
+            deliver(std::mem::take(&mut pending), sink, &mut timing.frame_done)?;
+        }
         for (key, plane) in opened.drain(..) {
             let bytes = plane_bytes(key.geometry.bbox)?;
             if ledger.available() < bytes {
@@ -867,6 +898,52 @@ fn stream_sweep<R: Send>(
             timing.serial_decode += start.elapsed();
         }
         let start = Instant::now();
+        let decode_ahead = |spare: &mut decode::Input| {
+            ahead.then(|| {
+                let start = Instant::now();
+                let boxes = open(frame + 1)?;
+                let opened = start.elapsed();
+                decode(frame + 1, spare)?;
+                Ok::<_, String>((boxes, start.elapsed(), opened))
+            })
+        };
+        if pipelined {
+            let last = std::mem::take(&mut pending);
+            let frame_done = &mut timing.frame_done;
+            let (measured, (delivered, next)) = pool.install(|| {
+                rayon::join(
+                    || {
+                        window.measure_frame(
+                            frame,
+                            |active| {
+                                buf.copy(images, frame, active)
+                                    .map_err(|e| format!("copying frame {frame}: {e}"))
+                            },
+                            images.finish(),
+                            &work,
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || deliver(last, sink, frame_done),
+                            || decode_ahead(&mut spare),
+                        )
+                    },
+                )
+            });
+            timing.frames += start.elapsed();
+            delivered?;
+            pending = measured?;
+            ready = next.is_some();
+            if let Some(next) = next {
+                let (boxes, ahead, open_time) = next?;
+                opened = boxes;
+                timing.ahead += ahead;
+                timing.open += open_time;
+                std::mem::swap(&mut buf, &mut spare);
+            }
+            continue;
+        }
         let (pushed, next) = pool.install(|| {
             rayon::join(
                 // The sink's per-frame work (fits whose profiles became
@@ -890,38 +967,35 @@ fn stream_sweep<R: Send>(
                             done
                         })
                 },
-                || {
-                    ahead.then(|| {
-                        let start = Instant::now();
-                        let boxes = open(frame + 1)?;
-                        decode(frame + 1, &mut spare)?;
-                        Ok::<_, String>((boxes, start.elapsed()))
-                    })
-                },
+                || decode_ahead(&mut spare),
             )
         });
         timing.frames += start.elapsed();
         pushed?;
         ready = next.is_some();
         if let Some(next) = next {
-            let (boxes, ahead) = next?;
+            let (boxes, ahead, open_time) = next?;
             opened = boxes;
             timing.ahead += ahead;
+            timing.open += open_time;
             std::mem::swap(&mut buf, &mut spare);
         }
     }
+    deliver(pending, sink, &mut timing.frame_done)?;
     tracing::info!("  Decoded {decoded_frames} of {frames} frames");
     let w = window.timing;
     let secs = |d: std::time::Duration| d.as_secs_f64();
     tracing::info!(
-        "  Pass wall time: frames {:.1}s (copy {:.1}s, measure {:.1}s, emit {:.1}s, fits {:.1}s); \
-         serial decode {:.1}s; opening and decoding ahead {:.1}s alongside",
+        "  Pass wall time: frames {:.1}s (copy {:.1}s, measure {:.1}s with {:.1} threads busy, emit {:.1}s, fits {:.1}s); \
+         serial decode {:.1}s; opening ({:.1}s) and decoding ahead {:.1}s alongside",
         secs(timing.frames),
         secs(w.copy),
         secs(w.measure),
+        secs(w.measure_busy) / secs(w.measure).max(1e-9),
         secs(w.emit),
         secs(timing.frame_done),
         secs(timing.serial_decode),
+        secs(timing.open),
         secs(timing.ahead),
     );
     if !window.is_empty() {
