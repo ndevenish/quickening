@@ -684,8 +684,10 @@ bit-identical cuts):
      cell's frames contiguous, so adding a pixel's value to a cell vectorises across
      frames. Each cell's sum still adds pixels in raster order, so the kernel stays
      bit-identical to its staged reference.
-   - **2b. Pixel corners in f32,** a row at a time, vectorised (a `sqrt` and a division
-     per corner). Small.
+   - **2b. Pixel corners in f32.** Not adopted (2026-12-19): a corner's grid
+     coordinate comes from `ds = s1_pixel − s1`, the small difference of two vectors of
+     length 1/λ, so f32 keeps only 4–5 significant digits of it and moves corners by
+     about 1e-4 of a cell, far more error than the other changes, for about 1% of CPU.
    - Not adopted: clipping several pixels at once in SIMD. The clipping is branchy and
      its polygons vary in size; the gain is uncertain.
 3. **Reciprocals in place of divisions** in the profile fit (one division per grid point per
