@@ -288,10 +288,25 @@ impl ForwardGrid {
         Self(vec![[0.; GRID]; GRID * GRID])
     }
 
-    #[inline]
+    #[cfg(test)]
     fn add(&mut self, cell: usize, value: f64, weights: &[f64; GRID]) {
+        self.add_range(cell, value, weights, 0..GRID);
+    }
+
+    /// [`Self::add`] over the lanes where a frame's weights can be nonzero.
+    /// A lane starts at +0 and `x + ±0 == x` for every finite sum other
+    /// than -0, which a column never holds, so skipped zero products
+    /// leave every bit unchanged.
+    #[inline]
+    fn add_range(
+        &mut self,
+        cell: usize,
+        value: f64,
+        weights: &[f64; GRID],
+        lanes: std::ops::Range<usize>,
+    ) {
         let column = &mut self.0[cell];
-        for k in 0..GRID {
+        for k in lanes {
             column[k] += value * weights[k];
         }
     }
@@ -310,6 +325,18 @@ impl ForwardGrid {
 /// DIALS `TransformForward`: the spot (and its background, if given)
 /// mapped onto the profile grid, as `[e3][e2][e1]`.
 pub fn transform(
+    spec: &Spec,
+    panel: &Panel,
+    cs: &Kabsch,
+    pixels: Pixels<'_>,
+) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
+    transform_with::<false>(spec, panel, cs, pixels)
+}
+
+/// The staged reference adds all `GRID` e3 lanes for every frame. A frame
+/// overlaps a short run of e3 cells, so the kernel adds only that run
+/// (see [`ForwardGrid::add_range`]); both give the same bits.
+fn transform_with<const DENSE: bool>(
     spec: &Spec,
     panel: &Panel,
     cs: &Kabsch,
@@ -353,6 +380,18 @@ pub fn transform(
     let mut background = pixels.background.map(|_| ForwardGrid::new());
     let (weights, remainder) = zfraction.as_chunks::<GRID>();
     debug_assert!(remainder.is_empty() && weights.len() == depth);
+    let lanes: Vec<std::ops::Range<usize>> = weights
+        .iter()
+        .map(|w| {
+            if DENSE {
+                return 0..GRID;
+            }
+            match w.iter().position(|&v| v != 0.) {
+                Some(lo) => lo..GRID - w.iter().rev().position(|&v| v != 0.).unwrap_or(0),
+                None => 0..0,
+            }
+        })
+        .collect();
     let mut matches = Vec::new();
     let plane = width * height;
     for j in 0..height {
@@ -369,12 +408,12 @@ pub fn transform(
                 &mut matches,
             )?;
             for &(cell, fraction) in &matches {
-                for (k, zf) in weights.iter().enumerate() {
+                for (k, (zf, run)) in weights.iter().zip(&lanes).enumerate() {
                     let p = k * plane + j * width + i;
-                    if pixels.mask[p] {
-                        profile.add(cell, pixels.data[p] * fraction, zf);
+                    if !run.is_empty() && pixels.mask[p] {
+                        profile.add_range(cell, pixels.data[p] * fraction, zf, run.clone());
                         if let (Some(out), Some(b)) = (&mut background, pixels.background) {
-                            out.add(cell, b[p] * fraction, zf);
+                            out.add_range(cell, b[p] * fraction, zf, run.clone());
                         }
                     }
                 }
@@ -785,6 +824,59 @@ mod tests {
         }
         for (actual, expected) in grid.into_planes().into_iter().zip(scalar) {
             assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn sparse_transform_matches_dense_reference() {
+        let panel = Panel::new(
+            [-50., 50., -100.],
+            [1., 0., 0.],
+            [0., -1., 0.],
+            [1.; 2],
+            [100; 2],
+            None,
+        )
+        .unwrap();
+        let s0 = [0., 0., -1.];
+        let s1 = scale(normalize([0.2, 0.1, -1.]), 1.);
+        let bbox = [62, 79, 32, 49, 20, 34];
+        let n = 17 * 17 * 14;
+        // A frame spans few e3 cells (9XYK-like), or many (8BXT-like).
+        for (sigma_m, oscillation) in [(0.007, 0.0035), (0.0009, 0.0087)] {
+            let spec = Spec {
+                sigma_b: 0.0006,
+                sigma_m,
+                n_sigma: 4.5,
+                first_frame: 0,
+                first_angle: 0.,
+                oscillation,
+            };
+            let cs = Kabsch::new([0., 1., 0.], s0, s1, 27. * oscillation);
+            let data: Vec<f64> = (0..n).map(|i| ((i * 37 % 101) as f64 - 9.) / 7.).collect();
+            let background: Vec<f64> = (0..n).map(|i| (i % 13) as f64 / 3.).collect();
+            let mask: Vec<bool> = (0..n).map(|i| i % 11 != 0).collect();
+            let pixels = Pixels {
+                bbox,
+                data: &data,
+                background: Some(&background),
+                mask: &mask,
+            };
+            let zf = spec.map_frames([20, 34], cs.phi, cs.zeta).unwrap();
+            let nonzero = zf.iter().filter(|&&v| v != 0.).count();
+            if sigma_m > oscillation {
+                assert!(2 * nonzero < zf.len());
+            }
+            let (a, ab) = transform_with::<false>(&spec, &panel, &cs, pixels).unwrap();
+            let (b, bb) = transform_with::<true>(&spec, &panel, &cs, pixels).unwrap();
+            assert!(a.iter().any(|&v| v != 0.));
+            for (x, y) in a
+                .iter()
+                .chain(&ab.unwrap())
+                .zip(b.iter().chain(&bb.unwrap()))
+            {
+                assert_eq!(x.to_bits(), y.to_bits());
+            }
         }
     }
 

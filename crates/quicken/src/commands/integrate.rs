@@ -522,6 +522,7 @@ impl PanelImage for Frame<'_> {
         self.size
     }
 
+    #[inline]
     fn pixel(&self, i: usize) -> (f32, bool) {
         corrected_pixel(
             self.buf.get(i),

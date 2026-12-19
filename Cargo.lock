@@ -1453,6 +1453,7 @@ name = "quicken-integrate"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "quicken-accel",
  "quicken-index",
  "quicken-reflection",
  "rayon",

@@ -76,7 +76,8 @@ impl OpenBox {
 
     /// Copy only in-panel columns. Off-panel pixels retain their geometric
     /// mask but never acquire the Valid bit.
-    pub fn push(&mut self, frame: i32, image: &dyn PanelImage) -> Result<(), String> {
+    /// Generic so a concrete image's `pixel` inlines into the row loop.
+    pub fn push<I: PanelImage + ?Sized>(&mut self, frame: i32, image: &I) -> Result<(), String> {
         self.visit_rows(frame, image.size(), |start, data, mask| {
             for (i, (d, m)) in data.iter_mut().zip(mask).enumerate() {
                 let (value, valid) = image.pixel(start + i);

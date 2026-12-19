@@ -346,8 +346,11 @@ fn robust_poisson_mean<const BATCHED: bool>(
     Ok(beta.exp())
 }
 
-// Group independent pixel operations for LLVM's SIMD vectorizer. Keep both
-// reductions in pixel order so the convergence test sees the scalar bits.
+/// One IRLS step `u / h` with `u = Σ (ψᵢ − E[ψ])·μ/σ` and `h = Σ b`.
+/// The stills path keeps DIALS' order. The rotation path (`LANES`) sums
+/// ψ into [`LANES`] fixed lanes, pixel `i` into lane `i % LANES`, then
+/// applies the constant factors once ([`poisson_step_reference`] is its
+/// staged reference). The algebra is the same; the last bits differ.
 fn poisson_step<const BATCHED: bool>(
     y: &[f64],
     mu: f64,
@@ -356,32 +359,61 @@ fn poisson_step<const BATCHED: bool>(
     epsi1: f64,
     b: f64,
 ) -> f64 {
+    if BATCHED {
+        return poisson_step_lanes(y, mu, svar, c, epsi1, b);
+    }
     let mut u = 0.0;
     let mut h = 0.0;
-    let tail = if BATCHED {
-        let (groups, tail) = y.as_chunks::<4>();
-        for group in groups {
-            let scores = group.map(|yi| {
-                let res = (yi - mu) / svar;
-                let psi = res.clamp(-c, c);
-                (psi - epsi1) * mu / svar
-            });
-            for score in scores {
-                u += score;
-                h += b;
-            }
-        }
-        tail
-    } else {
-        y
-    };
-    for &yi in tail {
+    for &yi in y {
         let res = (yi - mu) / svar;
         let psi = if res.abs() < c { res } else { res.signum() * c };
         u += (psi - epsi1) * mu / svar;
         h += b;
     }
     u / h
+}
+
+const LANES: usize = 8;
+
+/// The fixed combination of the lanes and the constant factors.
+#[inline(always)]
+fn finish_step(l: [f64; LANES], n: usize, mu: f64, inv: f64, epsi1: f64, b: f64) -> f64 {
+    let sum = ((l[0] + l[1]) + (l[2] + l[3])) + ((l[4] + l[5]) + (l[6] + l[7]));
+    let n = n as f64;
+    (sum - n * epsi1) * (mu * inv) / (n * b)
+}
+
+#[inline(always)]
+fn huber(yi: f64, mu: f64, inv: f64, c: f64) -> f64 {
+    ((yi - mu) * inv).clamp(-c, c)
+}
+
+quicken_accel::multiversion! {
+    fn poisson_step_lanes(y: &[f64], mu: f64, svar: f64, c: f64, epsi1: f64, b: f64) -> f64 {
+        let inv = 1.0 / svar;
+        let mut lanes = [0.0; LANES];
+        let (groups, tail) = y.as_chunks::<LANES>();
+        for group in groups {
+            for k in 0..LANES {
+                lanes[k] += huber(group[k], mu, inv, c);
+            }
+        }
+        for (k, &yi) in tail.iter().enumerate() {
+            lanes[k] += huber(yi, mu, inv, c);
+        }
+        finish_step(lanes, y.len(), mu, inv, epsi1, b)
+    }
+}
+
+/// The staged scalar reference for [`poisson_step_lanes`]: one pixel at a time.
+#[cfg(test)]
+fn poisson_step_reference(y: &[f64], mu: f64, svar: f64, c: f64, epsi1: f64, b: f64) -> f64 {
+    let inv = 1.0 / svar;
+    let mut lanes = [0.0; LANES];
+    for (i, &yi) in y.iter().enumerate() {
+        lanes[i % LANES] += huber(yi, mu, inv, c);
+    }
+    finish_step(lanes, y.len(), mu, inv, epsi1, b)
 }
 
 /// scitbx `glmtbx::expectation<poisson>`: `E[ψ]` and `E[ψ·(Y − μ)]/σ` terms.
@@ -474,46 +506,50 @@ pub struct Centroid {
 pub fn centroid(sb: &Shoebox) -> Centroid {
     let code = VALID | FOREGROUND;
     let (xs, ys) = dims(sb);
-    let mut pts: Vec<(f32, V3)> = Vec::new();
-    for z in 0..(sb.bbox[5] - sb.bbox[4]) as usize {
-        for j in 0..ys {
-            for i in 0..xs {
-                let k = (z * ys + j) * xs + i;
-                let v = sb.data[k] - sb.background[k];
-                let m = sb.mask[k];
-                if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
-                    pts.push((v, [i as f64 + 0.5, j as f64 + 0.5, z as f64 + 0.5]));
+    // Visit the points in (z, y, x) order. Two passes add the same terms
+    // in the same order as collecting them first, without the allocation.
+    let points = |f: &mut dyn FnMut(f32, V3)| {
+        for z in 0..(sb.bbox[5] - sb.bbox[4]) as usize {
+            for j in 0..ys {
+                let row = (z * ys + j) * xs;
+                for i in 0..xs {
+                    let k = row + i;
+                    let v = sb.data[k] - sb.background[k];
+                    let m = sb.mask[k];
+                    if m & code == code && m & OVERLAPPED == 0 && v > 0.0 {
+                        f(v, [i as f64 + 0.5, j as f64 + 0.5, z as f64 + 0.5]);
+                    }
                 }
             }
         }
-    }
+    };
     let [x0, x1, y0, y1, z0, z1] = sb.bbox.map(f64::from);
     let fallback = Centroid {
         px: [(x1 + x0) / 2.0, (y1 + y0) / 2.0, (z1 + z0) / 2.0],
         variance: [0.0; 3],
     };
     let (mut s32, mut q32) = (0f32, 0f32);
-    for (v, _) in &pts {
+    let mut count = 0usize;
+    let mut c = [0.0; 3];
+    points(&mut |v, x| {
         s32 += v;
         q32 += v * v;
-    }
-    let (s, q) = (f64::from(s32), f64::from(q32));
-    if pts.is_empty() || s <= 0.0 {
-        return fallback;
-    }
-    let mut c = [0.0; 3];
-    for (v, x) in &pts {
+        count += 1;
         for a in 0..3 {
-            c[a] += f64::from(*v) * x[a];
+            c[a] += f64::from(v) * x[a];
         }
+    });
+    let (s, q) = (f64::from(s32), f64::from(q32));
+    if count == 0 || s <= 0.0 {
+        return fallback;
     }
     let m = c.map(|c| c / s);
     let mut d = [0.0; 3];
-    for (v, x) in &pts {
+    points(&mut |v, x| {
         for a in 0..3 {
-            d[a] += f64::from(*v) * ((x[a] - m[a]) * (x[a] - m[a]));
+            d[a] += f64::from(v) * ((x[a] - m[a]) * (x[a] - m[a]));
         }
-    }
+    });
     let n = s * s - q;
     // `extract_centroid_object`: without an unbiased variance (one pixel), 1/12.
     let variance = if n > 0.0 {
@@ -581,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn rotation_glm_matches_scalar() {
+    fn rotation_glm_matches_reference() {
         let pixels: Vec<_> = (0..513)
             .map(|i| match i % 7 {
                 0 => 0.0,
@@ -593,14 +629,17 @@ mod tests {
             let y = &pixels[..n];
             for mu in [0.125_f64, 1.0, 5.0, 100.0] {
                 let (s, c, e, b) = (mu.sqrt(), 1.345, 0.0123, 0.456);
+                let lanes = poisson_step::<true>(y, mu, s, c, e, b);
                 assert_eq!(
-                    poisson_step::<true>(y, mu, s, c, e, b).to_bits(),
-                    poisson_step::<false>(y, mu, s, c, e, b).to_bits(),
+                    lanes.to_bits(),
+                    poisson_step_reference(y, mu, s, c, e, b).to_bits()
                 );
-                assert_eq!(
-                    robust_poisson_mean::<true>(y, mu, 1.345, 1e-3, 100).map(f64::to_bits),
-                    robust_poisson_mean::<false>(y, mu, 1.345, 1e-3, 100).map(f64::to_bits),
-                );
+                // The same step as DIALS' order, to rounding.
+                let ordered = poisson_step::<false>(y, mu, s, c, e, b);
+                assert!((lanes - ordered).abs() <= 1e-12 * ordered.abs().max(1.0));
+                let a = robust_poisson_mean::<true>(y, mu, 1.345, 1e-3, 100).unwrap();
+                let d = robust_poisson_mean::<false>(y, mu, 1.345, 1e-3, 100).unwrap();
+                assert!((a - d).abs() <= 1e-9 * d, "{a} {d}");
             }
         }
     }
