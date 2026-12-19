@@ -112,6 +112,124 @@ def install_fft(path):
     FFT3D._fft = transform
 
 
+def install_rotation_candidates(path):
+    """Fit DIALS-selected candidate observations with the native static solver."""
+    import json
+    import logging
+    import math
+
+    import numpy as np
+    from dials.algorithms.indexing import model_evaluation
+    from dials.algorithms.refinement.target import (
+        LeastSquaresPositionalResidualWithRmsdCutoff,
+    )
+
+    kernel = getattr(ctypes.CDLL(path), "quicken_rotation_candidate_v1", None)
+    if kernel is None:
+        return
+    array = np.ctypeslib.ndpointer(dtype=np.float64, flags=("C_CONTIGUOUS", "ALIGNED"))
+    kernel.argtypes = [ctypes.c_char_p, ctypes.c_size_t, array, array]
+    kernel.restype = ctypes.c_bool
+    original = model_evaluation.ModelEvaluation.evaluate
+
+    def native_rmsds(refiner, exp):
+        target = refiner._target
+        if (
+            not isinstance(target, LeastSquaresPositionalResidualWithRmsdCutoff)
+            or refiner._refinery._constr_manager is not None
+            or target._restraints_parameterisation is not None
+        ):
+            return
+        matches = refiner.get_matches()
+        if not len(matches):
+            return
+        rows = np.empty((len(matches), 10))
+        rows[:, :3] = np.asarray(list(matches["miller_index"]))
+        rows[:, 3:6] = matches["xyzobs.mm.value"].as_numpy_array()
+        rows[:, 6:9] = matches["xyzobs.mm.weights"].as_numpy_array()
+        rows[:, 9] = matches["entering"].as_numpy_array()
+        panel = exp.detector[0]
+        gonio = exp.goniometer
+
+        def matrix(values):
+            return [values[:3], values[3:6], values[6:9]]
+
+        model = dict(
+            a=matrix(exp.crystal.get_A()),
+            hall=exp.crystal.get_space_group().type().hall_symbol(),
+            origin=panel.get_origin(),
+            fast=panel.get_fast_axis(),
+            slow=panel.get_slow_axis(),
+            pixel_size=panel.get_pixel_size(),
+            image_size=panel.get_image_size(),
+            beam=exp.beam.get_s0(),
+            polarization_normal=exp.beam.get_polarization_normal(),
+            axis=gonio.get_rotation_axis_datum(),
+            fixed=matrix(gonio.get_fixed_rotation()),
+            setting=matrix(gonio.get_setting_rotation()),
+            free=refiner._pred_param.get_param_names(),
+            cutoff=target._binsize_cutoffs,
+        )
+        rmsds = np.empty(3)
+        if kernel(json.dumps(model).encode(), len(matches), rows, rmsds):
+            result = tuple(map(float, rmsds))
+            model_evaluation.logger.debug(
+                "Native rotation candidate fit: %d observations, RMSDs %s",
+                len(matches),
+                result,
+            )
+            return result
+
+    def evaluate(self, experiments, reflections):
+        if len(experiments) != 1 or self._params.refinement.refinery.engine != "LevMar":
+            return original(self, experiments, reflections)
+        exp = experiments[0]
+        if (
+            len(exp.detector) != 1
+            or exp.goniometer is None
+            or exp.scan is None
+            or exp.scan.is_still()
+            or any(
+                model.num_scan_points
+                for model in (exp.beam, exp.goniometer, exp.crystal)
+            )
+        ):
+            return original(self, experiments, reflections)
+        settings = self._params.indexing.basis_vector_combinations
+        indexed = reflections.select(reflections["id"] > -1)
+        if len(indexed) < settings.n_indexed_threshold:
+            return
+        with model_evaluation.LoggingContext(
+            "dials.algorithms.refinement", level=logging.ERROR
+        ):
+            try:
+                refiner = (
+                    model_evaluation.RefinerFactory.from_parameters_data_experiments(
+                        self._params, indexed, experiments
+                    )
+                )
+                rmsds = native_rmsds(refiner, exp)
+                if rmsds is None:
+                    refiner.run()
+                    rmsds = refiner.rmsds()
+            except (RuntimeError, ValueError):
+                return
+        xy = math.hypot(*rmsds[:2])
+        if xy / exp.detector[0].get_pixel_size()[0] > settings.xy_rmsd_threshold:
+            return
+        return model_evaluation.Result(
+            model_likelihood=1.0 - xy,
+            # DIALS scores the fit but passes the input crystal to shell refinement.
+            crystal=experiments.crystals()[0],
+            rmsds=rmsds,
+            n_indexed=len(indexed),
+            fraction_indexed=len(indexed) / len(reflections),
+            hkl_offset=(0, 0, 0),
+        )
+
+    model_evaluation.ModelEvaluation.evaluate = evaluate
+
+
 if __name__ == "__main__":
     command, path = sys.argv[1:3]
     try:
@@ -125,4 +243,5 @@ if __name__ == "__main__":
         install_equations(path)
         if command == "index":
             install_fft(path)
+            install_rotation_candidates(path)
     driver.run(args=sys.argv[3:])

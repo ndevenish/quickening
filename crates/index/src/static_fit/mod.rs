@@ -1,10 +1,11 @@
 //! Joint static refinement of monochromatic stills or scans.
 use crate::{detector::Panel, linalg::*};
 use rayon::prelude::*;
+mod candidate;
 mod model;
 mod predict;
 pub mod reject;
-pub use model::{Model, NAMES, SLOTS, State};
+pub use model::{Model, NAMES, SLOTS, State, metric_basis};
 pub use predict::Prediction;
 
 #[derive(Clone, Copy, Debug)]

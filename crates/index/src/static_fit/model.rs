@@ -1,7 +1,7 @@
 //! Static model composition. Angular increments are in mrad and reciprocal
 //! metric coefficients in 10^-5 inverse square Angstroms.
 use super::*;
-use crate::crystal::Crystal;
+use crate::{crystal::Crystal, known::KnownSymmetry, symmetry::SpaceGroup};
 
 pub const SLOTS: usize = 20;
 pub const NAMES: [&str; SLOTS] = [
@@ -26,6 +26,21 @@ pub const NAMES: [&str; SLOTS] = [
     "g_param_4",
     "g_param_5",
 ];
+
+pub fn metric_basis(hall: &str) -> Result<Vec<M3>, String> {
+    let symmetry = KnownSymmetry::new(
+        None,
+        SpaceGroup::from_name(&format!("hall:{}", hall.trim()))?,
+    )?;
+    Ok(symmetry
+        .metric_basis()
+        .iter()
+        .map(|&m| {
+            let largest = m.as_flattened().iter().map(|x| x.abs()).fold(0., f64::max);
+            m.map(|row| scale(row, 1e-5 / largest))
+        })
+        .collect())
+}
 
 #[derive(Clone, Debug)]
 pub struct Model {

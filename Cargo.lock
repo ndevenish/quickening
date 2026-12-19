@@ -1457,6 +1457,7 @@ dependencies = [
  "rayon",
  "realfft",
  "rustfft",
+ "serde",
  "serde_json",
  "tracing",
 ]
