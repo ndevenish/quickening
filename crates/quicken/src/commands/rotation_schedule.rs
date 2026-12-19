@@ -268,6 +268,11 @@ impl Context<'_> {
 
     /// The transformed reference spot and the profiles it adds to.
     fn spot(&self, key: &Started, m: &Measurement) -> Result<Option<Spot>, String> {
+        // DIALS flags these `dont_integrate`, so they never gain
+        // `integrated_sum` and fail its modelling check.
+        if m.dont_integrate || key.geometry.zeta.abs() < MIN_ZETA {
+            return Ok(None);
+        }
         let spot = reference_profile(
             &self.spec,
             self.model.panel,

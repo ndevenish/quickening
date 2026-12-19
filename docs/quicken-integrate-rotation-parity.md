@@ -745,3 +745,28 @@ DIALS' two jobs return the same modeller object, and
 whether a profile received data, and profiles are normalised, so fits
 are unchanged. quicken prints the true counts. A single-sweep run
 matches DIALS' counts.
+
+## Full 9S04 sweep
+
+The reference is DIALS `dials.integrate nproc=1` on the refined
+experiment from hdrbench's 9S04 baseline, in
+`target/rotation/9S04/1`. DIALS took 52 min 60 s at 5.9 GB peak RSS.
+
+The first run showed 72 profiles with one or two more reference spots
+than DIALS counted. quicken modelled references that DIALS flags
+`dont_integrate`: near the spindle (|ζ| < 0.05, 9 references here) or
+refused by measurement. DIALS never sums those rows, so they fail its
+`integrated_sum` test for modelling. Fitted intensities in the
+affected frame ranges moved by up to 0.087σ. quicken now skips them
+(2026-12-19).
+
+After the fix, both gave 4,266,844 rows, with 0 flag differences, 0
+unmatched rows and 12 ambiguous hkl pairs on each side, which matched
+equally. All 4,204,369 summed intensities and variances were
+identical. The 4,243,560 fitted intensities differed by a median of
+8.6e-12σ and at most 2.3e-8σ. `background.mean` was identical, lp, qe
+and ζ agreed to 1e-14 and partiality to 8e-11. Every cell of the
+profile (657 rows), image (1,800), resolution and overall tables
+matched DIALS, apart from two overall totals that DIALS prints in
+`%g` form (`4.59958e+06`). quicken took 1 min 4 s on 72 cores at
+6.6 GB peak RSS.

@@ -41,7 +41,9 @@ against DIALS ([verification record](quicken-integrate-rotation-parity.md#static
 The two-sweep 1VQR (ADSC SMV) output matches DIALS row for row, which
 checks SMV input, multi-sweep identifiers and ordering, the `simple`
 background DIALS chooses for CCDs and its `qe` column rule
-([record](quicken-integrate-rotation-parity.md#two-sweep-1vqr)).
+([record](quicken-integrate-rotation-parity.md#two-sweep-1vqr)). The full
+9S04 sweep matches DIALS in every row and table cell
+([record](quicken-integrate-rotation-parity.md#full-9s04-sweep)).
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;
