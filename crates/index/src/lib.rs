@@ -21,6 +21,7 @@ pub mod outliers;
 pub mod powder;
 pub mod real_space;
 pub mod refine;
+pub mod rotation;
 pub mod scale_asu;
 pub mod static_fit;
 pub mod stills;

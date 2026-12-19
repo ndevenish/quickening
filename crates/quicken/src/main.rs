@@ -8,7 +8,7 @@ mod schemas;
 use std::process::ExitCode;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use tracing::{debug, error};
+use tracing::{debug, error, info};
 
 use cli::CommandName;
 
@@ -404,12 +404,21 @@ fn main() -> ExitCode {
         Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),
-        Command::Index(_) if rotation_index => commands::refinement::run(
-            cli.command.name(),
-            &classified,
-            common.nproc,
-            common.verbose,
-        ),
+        Command::Index(_) if rotation_index => {
+            let params = value.expect("master");
+            match commands::rotation_index::unsupported(params, &classified.inputs) {
+                None => commands::rotation_index::run(params, &classified.inputs, common.nproc),
+                Some(reason) => {
+                    info!("Native rotation indexing does not support {reason}: using DIALS");
+                    commands::refinement::run(
+                        cli.command.name(),
+                        &classified,
+                        common.nproc,
+                        common.verbose,
+                    )
+                }
+            }
+        }
         Command::Refine(_) => {
             let params = value.expect("master");
             let static_only = params.get("refinement.parameterisation.scan_varying")

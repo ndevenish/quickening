@@ -44,6 +44,23 @@ fn block_count(angles: &[f64], opt: &Options) -> (usize, f64, f64) {
 }
 
 impl Rows {
+    /// Rows from columns already in memory; `by_id` lists each experiment's rows.
+    pub(crate) fn from_parts(
+        by_id: Vec<Vec<usize>>,
+        hkl: Vec<[i32; 3]>,
+        mm: Vec<V3>,
+        var: Vec<V3>,
+        s1: Vec<V3>,
+    ) -> Self {
+        Self {
+            by_id,
+            hkl,
+            mm,
+            var,
+            s1,
+        }
+    }
+
     pub fn read(table: &ReflectionTable, list: &ExperimentList) -> Result<Self, String> {
         let Some(Column::Int(ids)) = table.get("id") else {
             return Err("expected id column".into());

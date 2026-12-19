@@ -9,7 +9,7 @@ judged is [validation.md](validation.md).
 Status as of 2026-12-19. §2 is implemented (M10) in `quicken-index` and `screen`, except
 where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
 (M11): `quicken index` without a cell, and with a known cell and space group. §4.3 is
-implemented (M12). Rotation indexing (§4.5) uses a hybrid backend. §3, the rest of §4.2, and §4.4 are design only.
+implemented (M12). Rotation indexing (§4.5) runs natively for single-panel sweeps, with a DIALS fallback. §3, the rest of §4.2, and §4.4 are design only.
 
 ---
 
@@ -542,27 +542,37 @@ to worker time and can exceed wall time. Set the same variable on
 
 ### 4.5 Rotation indexing
 
-Initial implementation (2026-12-18). Run `quicken index imported.expt strong.refl`
-in a DIALS environment with the [shared library](quicken-refine-plan.md#implementation-status).
-The CLI selects rotation PHIL from the scans. DIALS supplies the sweep driver,
-reciprocal grid, peak finding, candidate assignment and ranking. Rust computes
-the real-input FFT3D with half-spectrum storage. For single-panel, single-sweep
-LevMar candidates, DIALS prepares the fit observations and applies its
-auto-reduction rules, then Rust runs the four-iteration
-[static fit](quicken-refine-plan.md#implementation-status) and returns RMSDs
-for scoring. DIALS evaluates unsupported candidates and handles shell refinement,
-with Rust normal equations where available. Without the shared library DIALS
-handles all these stages. Use `-v -v` to see successful native candidate fits.
-The native candidate fit landed in `97d68ae`. All 59 indexing-crate tests and
-the seven CLI cases in `tools/refinement/check.py` passed. The CLI check used a
-scratch debug build after the workspace disk quota blocked linking. On 50 paired
-synthetic candidates using the same observations, the largest RMSD differences
-were below 5 × 10⁻¹⁵ mm and 10⁻¹⁶ rad. HDRMX 8BXT matched DIALS's reported
-candidate ranking, experiment models and reflection columns, with 201,594 of
-205,469 spots assigned. The real-data check used 8BXT in place of
-thaumatin_i03_rotation.
+Native implementation (2026-12-19). `quicken index imported.expt strong.refl`
+runs steps 1–4 below in Rust with no Python
+(`crates/quicken/src/commands/rotation_index.rs`, `crates/index/src/rotation/`):
+mm/φ mapping with parallax, entering flags, max_cell estimation (ice-ring and
+overlap filters, 45° nearest-neighbour blocks, log histogram), FFT3D (DIALS
+gridding and weights, real-input transform, periodic flood fill, five-number
+outlier cut, vector grouping and harmonic removal), candidate combinations,
+rotation assignment (duplicate hkl compete only within π/4 in φ),
+non-primitive correction with rstbx's modularity tests, four-iteration static
+candidate fits on at most 20 reflections per degree in parallel, weighted
+ranking, and five refine_shells macro-cycles through the
+[static fitter](quicken-refine-plan.md#implementation-status). Several sweeps
+index independently (`joint_indexing=False`; Auto with several sweeps errors as
+DIALS does). Inputs or options outside this set (multi-panel detectors, input
+crystals, `joint_indexing=True`, other search methods, known symmetry, multiple
+lattices, unsupported refinement options) log the reason and fall back to the
+DIALS adapter, which needs a DIALS environment.
 
-The steps below specify the target for the remaining native ports.
+Known approximations: auto-reduction `action=fix` during candidate evaluation
+rejects the candidate instead of fixing parameters; the output keeps the
+input row order within each class rather than DIALS' concatenation order.
+
+Validation (`tools/indexing/check_rotation.py`, `compare_rotation.py`, release
+build, DIALS `f35ecd4b7`). A 90° synthetic P1 sweep: 17,800 of 17,813 indexed by
+both, IoU 1, hkl agreement 1, same columns, flag counts within 4 Tukey
+outliers; 1.6 s against DIALS' 9.9 s. dials_data `insulin_processed` strong
+spots (re-saved through current dxtbx): 21,753 against 21,752 indexed, IoU
+0.99995, hkl agreement 1, same basis, cell lengths within 0.015 Å; 1.6 s. HDRMX
+and multi-sweep checks are still to run (the HDRMX share was unreachable).
+
+The steps below record the design.
 
 The existing §4 plan covers independent stills. Running it
 on successive images would discard the spindle angle, split 3D spots and give

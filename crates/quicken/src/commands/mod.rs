@@ -17,6 +17,7 @@ pub mod merge_output;
 pub mod overlays_file;
 pub mod refinement;
 mod rotation;
+pub mod rotation_index;
 pub mod scale;
 pub mod scale_checkpoint;
 pub mod scale_timing;

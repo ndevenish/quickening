@@ -1,5 +1,5 @@
 //! Global index assignment (DIALS `AssignIndicesGlobal`, C++ `AssignIndices`;
-//! docs/dials-indexing.md §5), for stills (φ = 0).
+//! docs/dials-indexing.md §5), for stills (φ = 0) and rotation sweeps.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +14,18 @@ pub type Assignment = Option<(usize, [i32; 3])>;
 /// not (0, 0, 0). When several spots of one lattice get the same index, only the one
 /// closest to integer keeps it.
 pub fn assign(rlps: &[V3], crystals: &[Crystal], tolerance: f64) -> Vec<Assignment> {
+    assign_rotation(rlps, None, crystals, tolerance)
+}
+
+/// [`assign`] for a sweep: spots sharing an index only compete when their
+/// rotation angles `phi` (radians) are within 45°, so the same reflection on
+/// another turn or the other side of the sphere keeps its index.
+pub fn assign_rotation(
+    rlps: &[V3],
+    phi: Option<&[f64]>,
+    crystals: &[Crystal],
+    tolerance: f64,
+) -> Vec<Assignment> {
     let inv: Vec<_> = crystals.iter().map(Crystal::a_inv).collect();
     let mut out: Vec<Assignment> = vec![None; rlps.len()];
     let mut dist = vec![f64::INFINITY; rlps.len()];
@@ -36,11 +48,13 @@ pub fn assign(rlps: &[V3], crystals: &[Crystal], tolerance: f64) -> Vec<Assignme
         dist[i] = d;
         by_hkl.entry(h).or_default().push(i);
     }
+    let close =
+        |i: usize, j: usize| phi.is_none_or(|p| (p[i] - p[j]).abs() <= std::f64::consts::FRAC_PI_4);
     for group in by_hkl.values().filter(|g| g.len() > 1) {
         for (n, &i) in group.iter().enumerate() {
             for &j in &group[n + 1..] {
                 match (out[i], out[j]) {
-                    (Some((li, _)), Some((lj, _))) if li == lj => {
+                    (Some((li, _)), Some((lj, _))) if li == lj && close(i, j) => {
                         if dist[j] < dist[i] {
                             out[i] = None;
                         } else {
@@ -70,5 +84,13 @@ mod tests {
         ];
         let a = assign(&rlps, &[x], 0.3);
         assert_eq!(a, [Some((0, [1, 0, 0])), None, Some((0, [0, 2, 0])), None]);
+    }
+
+    #[test]
+    fn distant_rotation_angles_keep_both() {
+        let x = Crystal::new([10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]);
+        let rlps = [[0.1, 0.0, 0.0], [0.105, 0.0, 0.0], [0.102, 0.0, 0.0]];
+        let a = assign_rotation(&rlps, Some(&[0.0, 3.0, 0.5]), &[x], 0.3);
+        assert_eq!(a, [Some((0, [1, 0, 0])), Some((0, [1, 0, 0])), None]);
     }
 }

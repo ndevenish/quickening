@@ -19,8 +19,8 @@ use std::{
 };
 mod params;
 mod selection;
-use params::Options;
-use selection::Rows;
+pub(crate) use params::{Options, supported_refinement_path, unsupported_path};
+pub(crate) use selection::Rows;
 
 fn matrix(flat: [f64; 9]) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| flat[3 * i + j]))
@@ -191,9 +191,107 @@ fn selected(table: &ReflectionTable, rows: &[usize]) -> Result<ReflectionTable, 
     Ok(result)
 }
 
+/// One static fit of a connected set of experiments.
+pub(crate) struct Fitted {
+    pub observations: usize,
+    pub parameters: Vec<String>,
+    pub fit: static_fit::ResultFit,
+}
+
+impl Fitted {
+    /// The final RMSDs (mm, mm, rad).
+    pub fn rmsd(&self) -> V3 {
+        *self.fit.history.last().unwrap()
+    }
+}
+
+/// Select observations, fit the experiments `ids` jointly, write the refined
+/// models into `list` and, if `predict`, the predictions into `results`.
+pub(crate) fn fit_component(
+    list: &mut ExperimentList,
+    ids: &[usize],
+    opt: &Options,
+    rows: &Rows,
+    results: &mut [Outcome],
+    predict: bool,
+) -> Result<Fitted, String> {
+    let mut names = BTreeMap::new();
+    let models = ids
+        .iter()
+        .map(|&id| build(list, id, opt, &mut names))
+        .collect::<Result<Vec<_>, _>>()?;
+    let n = names.len();
+    if models
+        .iter()
+        .any(|m| m.axis.is_some() != models[0].axis.is_some())
+    {
+        return Err("cannot refine a mixture of stills and scans".into());
+    }
+    let mut obs = Vec::new();
+    for (k, (&id, model)) in ids.iter().zip(&models).enumerate() {
+        rows.prepare(list, id, k, model, opt, results, &mut obs)?;
+    }
+    let min = opt.int(
+        "refinement.parameterisation.auto_reduction.min_nref_per_parameter",
+        5,
+    );
+    if !opt.boolean("refinement.parameterisation.auto_reduction.ignore") {
+        let mut counts = vec![0usize; n];
+        let mut per = vec![0; models.len()];
+        for o in &obs {
+            per[o.model] += 1;
+        }
+        for (m, count) in models.iter().zip(per) {
+            for &i in m.columns.iter().flatten() {
+                counts[i] += count;
+            }
+        }
+        if let Some((name, _)) = names.iter().find(|(_, i)| counts[**i] < min) {
+            return Err(format!("too few reflections to refine {name}"));
+        }
+    }
+    let frac = opt.number("refinement.target.bin_size_fraction", 0.);
+    let mut cutoff = if opt.text("refinement.target.rmsd_cutoff") == Some("absolute") {
+        opt.triple("refinement.target.absolute_cutoffs")
+            .ok_or("absolute_cutoffs requires three values")?
+    } else {
+        let [x, y] = models[0].panel.pixel_size;
+        let width = list
+            .scan(&list.experiments[ids[0]])
+            .map_or(0., |s| s.oscillation_width().abs().to_radians());
+        scale([x, y, width], frac)
+    };
+    if models[0].axis.is_none() {
+        cutoff[2] = f64::INFINITY;
+    }
+    let fit = static_fit::fit(
+        &models,
+        &obs,
+        n,
+        opt.int("refinement.refinery.max_iterations", 100),
+        cutoff,
+    )?;
+    for (k, &id) in ids.iter().enumerate() {
+        let state = &fit.states[k];
+        apply(list, id, &models[k], state, &fit.covariance, n)?;
+        if predict {
+            rows.predict(id, k, state, list, results);
+        }
+    }
+    let mut parameters = vec![String::new(); n];
+    for (name, &i) in &names {
+        parameters[i] = name.clone();
+    }
+    Ok(Fitted {
+        observations: obs.len(),
+        parameters,
+        fit,
+    })
+}
+
 pub fn run(inputs: &[PathBuf], value: &Value, workers: Option<usize>) -> CommandResult {
     let start = Instant::now();
-    let opt = Options(value);
+    let opt = Options::new(value);
     opt.validate()?;
     let (ep, rp) = super::index::inputs_of(inputs)?;
     let mut list = dx2rs::serialize::read(ep).map_err(|e| e.to_string())?;
@@ -228,82 +326,22 @@ pub fn run(inputs: &[PathBuf], value: &Value, workers: Option<usize>) -> Command
     let fit_cycles = || -> CommandResult {
         for cycle in 0..opt.int("n_static_macrocycles", 1) {
             for ids in &components {
-                let mut names = BTreeMap::new();
-                let models = ids
-                    .iter()
-                    .map(|&id| build(&list, id, &opt, &mut names))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let n = names.len();
-                if models
-                    .iter()
-                    .any(|m| m.axis.is_some() != models[0].axis.is_some())
-                {
-                    return Err("cannot refine a mixture of stills and scans".into());
-                }
-                let mut obs = Vec::new();
-                for (k, (&id, model)) in ids.iter().zip(&models).enumerate() {
-                    rows.prepare(&list, id, k, model, &opt, &mut results, &mut obs)?;
-                }
-                let min = opt.int(
-                    "refinement.parameterisation.auto_reduction.min_nref_per_parameter",
-                    5,
-                );
-                if !opt.boolean("refinement.parameterisation.auto_reduction.ignore") {
-                    let mut counts = vec![0usize; n];
-                    let mut per = vec![0; models.len()];
-                    for o in &obs {
-                        per[o.model] += 1;
-                    }
-                    for (m, count) in models.iter().zip(per) {
-                        for &i in m.columns.iter().flatten() {
-                            counts[i] += count;
-                        }
-                    }
-                    if let Some((name, _)) = names.iter().find(|(_, i)| counts[**i] < min) {
-                        return Err(format!("too few reflections to refine {name}"));
-                    }
-                }
-                let frac = opt.number("refinement.target.bin_size_fraction", 0.);
-                let mut cutoff = if opt.text("refinement.target.rmsd_cutoff") == Some("absolute") {
-                    opt.triple("refinement.target.absolute_cutoffs")
-                        .ok_or("absolute_cutoffs requires three values")?
-                } else {
-                    let [x, y] = models[0].panel.pixel_size;
-                    let width = list
-                        .scan(&list.experiments[ids[0]])
-                        .map_or(0., |s| s.oscillation_width().abs().to_radians());
-                    scale([x, y, width], frac)
-                };
-                if models[0].axis.is_none() {
-                    cutoff[2] = f64::INFINITY;
-                }
-                let fit = static_fit::fit(
-                    &models,
-                    &obs,
-                    n,
-                    opt.int("refinement.refinery.max_iterations", 100),
-                    cutoff,
-                )?;
-                for (k, &id) in ids.iter().enumerate() {
-                    let state = &fit.states[k];
-                    apply(&mut list, id, &models[k], state, &fit.covariance, n)?;
-                    rows.predict(id, k, state, &list, &mut results);
-                }
-                let mut params = vec![""; n];
-                for (name, &i) in &names {
-                    params[i] = name;
-                }
+                let fitted = fit_component(&mut list, ids, &opt, &rows, &mut results, true)?;
                 let summary = format!(
-                    "Static cycle {} experiments {ids:?}: {} observations, {n} free parameters, {} steps, RMSDs (mm, mm, rad) {:?}\n",
+                    "Static cycle {} experiments {ids:?}: {} observations, {} free parameters, {} steps, RMSDs (mm, mm, rad) {:?}\n",
                     cycle + 1,
-                    obs.len(),
-                    fit.history.len() - 1,
-                    fit.history.last().unwrap()
+                    fitted.observations,
+                    fitted.parameters.len(),
+                    fitted.fit.history.len() - 1,
+                    fitted.rmsd()
                 );
                 tracing::info!("{}", summary.trim_end());
                 log.push_str(&summary);
-                log.push_str(&format!("Free parameters: {}\n", params.join(", ")));
-                journal.push(serde_json::json!({"experiments":ids,"rmsd":fit.history,"objective":fit.objective,"num_reflections":obs.len(),"parameters":params}));
+                log.push_str(&format!(
+                    "Free parameters: {}\n",
+                    fitted.parameters.join(", ")
+                ));
+                journal.push(serde_json::json!({"experiments":ids,"rmsd":fitted.fit.history,"objective":fitted.fit.objective,"num_reflections":fitted.observations,"parameters":fitted.parameters}));
             }
         }
         Ok(())
@@ -348,10 +386,26 @@ pub fn run(inputs: &[PathBuf], value: &Value, workers: Option<usize>) -> Command
     Ok(())
 }
 
+/// The refinement outcome of one reflection row.
 #[derive(Clone, Copy, Default)]
-struct Outcome {
-    status: u64,
-    pred: Option<Prediction>,
-    px: V3,
-    still: bool,
+pub(crate) struct Outcome {
+    pub status: u64,
+    pub pred: Option<Prediction>,
+    pub px: V3,
+    pub still: bool,
+}
+
+impl Outcome {
+    pub fn excluded() -> Self {
+        Self {
+            status: selection::EXCLUDED,
+            ..Self::default()
+        }
+    }
+    pub fn used(&self) -> bool {
+        self.status & flags::USED_IN_REFINEMENT != 0
+    }
+    pub fn outlier(&self) -> bool {
+        self.status & selection::OUTLIER != 0
+    }
 }

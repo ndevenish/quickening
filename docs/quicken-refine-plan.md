@@ -30,8 +30,9 @@ Constraints, restraints and other unsupported settings return errors.
 History JSON records each cycle's experiments, parameter names, observation
 count, objective and RMSDs. Its schema differs from DIALS history.
 
-Rotation indexing, automatic rotation refinement and explicit scan-varying
-refinement still use DIALS Python. Build these with
+Rotation indexing runs natively for the [supported inputs](indexing.md#45-rotation-indexing)
+and falls back to DIALS otherwise. Automatic rotation refinement and explicit
+scan-varying refinement still use DIALS Python. Build these with
 `cargo build --release -p quicken -p quicken-index` and keep the shared
 library beside the executable. The adapter passes user settings to DIALS.
 
@@ -292,8 +293,8 @@ refinement. The indexing callers supply their own settings.
 
 The steps below describe the full native design. R1 runs in Rust for the
 [configurations listed above](#implementation-status), including joint
-static fits. Next, connect the static solver to [rotation indexing](indexing.md#45-rotation-indexing),
-then port R2. The current DIALS adapter already supports automatic and
+static fits, and [rotation indexing](indexing.md#45-rotation-indexing) uses it for
+candidate and shell fits. Next, port R2. The current DIALS adapter already supports automatic and
 explicit scan-varying refinement.
 
 **R0 — Reference and models.** Record resolved settings, parameter names, selected

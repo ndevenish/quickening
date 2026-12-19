@@ -1,10 +1,99 @@
 use super::*;
 
-pub(super) struct Options<'a>(pub &'a Value);
+/// Resolved PHIL values with optional per-call overrides (indexing fits change
+/// a few refinement settings without copying the tree).
+pub(crate) struct Options<'a> {
+    value: &'a Value,
+    overrides: Vec<(&'static str, Value)>,
+}
 
-impl Options<'_> {
+/// Refinement paths the native solver implements, relative to the
+/// `dials.refine` scope (also valid inside `dials.index`).
+pub(crate) fn supported_refinement_path(path: &str) -> bool {
+    matches!(
+        path,
+        "refinement.mp.nproc"
+            | "refinement.parameterisation.scan_varying"
+            | "refinement.parameterisation.treat_single_image_as_still"
+            | "refinement.parameterisation.auto_reduction.min_nref_per_parameter"
+            | "refinement.parameterisation.auto_reduction.ignore"
+            | "refinement.refinery.max_iterations"
+            | "refinement.target.rmsd_cutoff"
+            | "refinement.target.absolute_cutoffs"
+            | "refinement.target.bin_size_fraction"
+            | "refinement.reflections.close_to_spindle_cutoff"
+            | "refinement.reflections.scan_margin"
+            | "refinement.reflections.random_seed"
+            | "refinement.reflections.reflections_per_degree"
+            | "refinement.reflections.minimum_sample_size"
+            | "refinement.reflections.maximum_sample_size"
+            | "refinement.reflections.weighting_strategy.override"
+            | "refinement.reflections.weighting_strategy.constants"
+            | "refinement.reflections.weighting_strategy.delpsi_constant"
+            | "refinement.reflections.outlier.algorithm"
+            | "refinement.reflections.outlier.nproc"
+            | "refinement.reflections.outlier.minimum_number_of_reflections"
+            | "refinement.reflections.outlier.separate_blocks"
+            | "refinement.reflections.outlier.block_width"
+            | "refinement.reflections.outlier.mcd.n_trials"
+            | "refinement.reflections.outlier.tukey.iqr_multiplier"
+    ) || (path.starts_with("refinement.parameterisation.")
+        && (path.ends_with(".fix")
+            || path.ends_with(".fix_list")
+            || path.ends_with(".force_static")))
+}
+
+/// The first path where `value` differs from `base` and `allowed` rejects it.
+pub(crate) fn unsupported_path(
+    value: &Value,
+    base: &Value,
+    allowed: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    fn check(
+        v: &Value,
+        base: &Value,
+        path: &str,
+        allowed: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        if v == base {
+            return None;
+        }
+        if let Value::Scope(members) = v {
+            for (k, x) in members {
+                let full = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                if let Some(p) = check(x, base.get(k).unwrap_or(&Value::None), &full, allowed) {
+                    return Some(p);
+                }
+            }
+            return None;
+        }
+        (!allowed(path)).then(|| path.to_string())
+    }
+    check(value, base, "", allowed)
+}
+
+impl<'a> Options<'a> {
+    pub fn new(value: &'a Value) -> Self {
+        Self {
+            value,
+            overrides: Vec::new(),
+        }
+    }
+    /// Replace `key` for this caller only.
+    pub fn with(mut self, key: &'static str, v: Value) -> Self {
+        self.overrides.retain(|(k, _)| *k != key);
+        self.overrides.push((key, v));
+        self
+    }
     pub fn get(&self, k: &str) -> &Value {
-        self.0.get(k).unwrap_or(&Value::None)
+        if let Some((_, v)) = self.overrides.iter().find(|(o, _)| *o == k) {
+            return v;
+        }
+        self.value.get(k).unwrap_or(&Value::None)
     }
     pub fn boolean(&self, k: &str) -> bool {
         self.get(k) == &Value::Bool(true)
@@ -21,6 +110,14 @@ impl Options<'_> {
             Value::Float(x) => *x,
             Value::Int(x) => *x as f64,
             _ => default,
+        }
+    }
+    /// A number, or `None` for Auto and None.
+    pub fn optional(&self, k: &str) -> Option<f64> {
+        match self.get(k) {
+            Value::Float(x) => Some(*x),
+            Value::Int(x) => Some(*x as f64),
+            _ => None,
         }
     }
     pub fn text(&self, k: &str) -> Option<&str> {
@@ -52,73 +149,29 @@ impl Options<'_> {
         }
     }
     pub fn validate(&self) -> Result<(), String> {
-        fn check(v: &Value, base: &Value, path: &str) -> Result<(), String> {
-            if v == base {
-                return Ok(());
-            }
-            if let Value::Scope(members) = v {
-                for (k, x) in members {
-                    let full = if path.is_empty() {
-                        k.clone()
-                    } else {
-                        format!("{path}.{k}")
-                    };
-                    check(x, base.get(k).unwrap_or(&Value::None), &full)?;
-                }
-                return Ok(());
-            }
-            let supported = matches!(
-                path,
-                "n_static_macrocycles"
-                    | "separate_independent_sets"
-                    | "output.experiments"
-                    | "output.reflections"
-                    | "output.log"
-                    | "output.history"
-                    | "output.include_unused_reflections"
-                    | "refinement.mp.nproc"
-                    | "refinement.parameterisation.scan_varying"
-                    | "refinement.parameterisation.treat_single_image_as_still"
-                    | "refinement.parameterisation.auto_reduction.min_nref_per_parameter"
-                    | "refinement.parameterisation.auto_reduction.ignore"
-                    | "refinement.refinery.max_iterations"
-                    | "refinement.target.rmsd_cutoff"
-                    | "refinement.target.absolute_cutoffs"
-                    | "refinement.target.bin_size_fraction"
-                    | "refinement.reflections.close_to_spindle_cutoff"
-                    | "refinement.reflections.scan_margin"
-                    | "refinement.reflections.random_seed"
-                    | "refinement.reflections.reflections_per_degree"
-                    | "refinement.reflections.minimum_sample_size"
-                    | "refinement.reflections.maximum_sample_size"
-                    | "refinement.reflections.weighting_strategy.override"
-                    | "refinement.reflections.weighting_strategy.constants"
-                    | "refinement.reflections.weighting_strategy.delpsi_constant"
-                    | "refinement.reflections.outlier.algorithm"
-                    | "refinement.reflections.outlier.nproc"
-                    | "refinement.reflections.outlier.minimum_number_of_reflections"
-                    | "refinement.reflections.outlier.separate_blocks"
-                    | "refinement.reflections.outlier.block_width"
-                    | "refinement.reflections.outlier.mcd.n_trials"
-                    | "refinement.reflections.outlier.tukey.iqr_multiplier"
-            ) || path.ends_with(".fix")
-                || path.ends_with(".fix_list")
-                || path.ends_with(".force_static");
-            if !supported {
-                return Err(format!(
-                    "unsupported native static refinement option {path}"
-                ));
-            }
-            Ok(())
+        let base = super::super::refinement::MASTER
+            .resolve(&[], &[])
+            .map_err(|e| e.to_string())?
+            .value;
+        let allowed = |path: &str| {
+            supported_refinement_path(path)
+                || matches!(
+                    path,
+                    "n_static_macrocycles"
+                        | "separate_independent_sets"
+                        | "output.experiments"
+                        | "output.reflections"
+                        | "output.log"
+                        | "output.history"
+                        | "output.include_unused_reflections"
+                )
+        };
+        match unsupported_path(self.value, &base, &allowed) {
+            Some(path) => Err(format!(
+                "unsupported native static refinement option {path}"
+            )),
+            None => Ok(()),
         }
-        check(
-            self.0,
-            &super::super::refinement::MASTER
-                .resolve(&[], &[])
-                .map_err(|e| e.to_string())?
-                .value,
-            "",
-        )
     }
 
     pub fn free(&self, range: std::ops::Range<usize>, prefix: &str) -> Vec<usize> {
@@ -169,7 +222,7 @@ mod tests {
     #[test]
     fn default_and_partial_freezes() {
         let defaults = MASTER.resolve(&[], &[]).unwrap();
-        let opt = Options(&defaults.value);
+        let opt = Options::new(&defaults.value);
         assert_eq!(opt.free(0..3, "Beam1"), [1]);
         assert!(opt.free(9..11, "Goniometer1").is_empty());
         assert_eq!(opt.free(3..9, "Detector1"), [3, 4, 5, 6, 7, 8]);
@@ -183,10 +236,18 @@ mod tests {
                 ],
             )
             .unwrap();
-        let opt = Options(&partial.value);
+        let opt = Options::new(&partial.value);
         opt.validate().unwrap();
         assert_eq!(opt.free(3..9, "Detector1"), [4, 5, 6]);
         assert!(opt.free(14..20, "Crystal1").is_empty());
         assert_eq!(opt.free(11..14, "Crystal1"), [11, 13]);
+        let overridden = Options::new(&partial.value).with(
+            "refinement.reflections.reflections_per_degree",
+            Value::Int(20),
+        );
+        assert_eq!(
+            overridden.int("refinement.reflections.reflections_per_degree", 0),
+            20
+        );
     }
 }
