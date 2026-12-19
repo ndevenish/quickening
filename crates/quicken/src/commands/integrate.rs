@@ -533,6 +533,50 @@ impl PanelImage for Frame<'_> {
             self.correction,
         )
     }
+
+    /// [`corrected_pixel`] over a row, with the pixel type, mask and
+    /// correction resolved once. A unit gain and zero pedestal skip the
+    /// arithmetic, which would leave every value unchanged.
+    #[inline]
+    fn row(&self, start: usize, data: &mut [f32], mask: &mut [u8]) {
+        fn run<S: Copy + Into<u32>, const PLAIN: bool>(
+            stored: &[S],
+            valid: Option<&[bool]>,
+            frame: &Frame<'_>,
+            data: &mut [f32],
+            mask: &mut [u8],
+        ) {
+            let (gain, pedestal) = frame.correction;
+            let [lo, hi] = frame.trusted;
+            for (i, ((d, m), &s)) in data.iter_mut().zip(mask.iter_mut()).zip(stored).enumerate() {
+                let raw = f64::from(frame.map.value(s.into()));
+                let ok = valid.is_none_or(|v| v[i]) && lo <= raw && raw <= hi;
+                *d = if PLAIN {
+                    raw as f32
+                } else {
+                    ((raw - pedestal) / gain) as f32
+                };
+                *m |= u8::from(ok) * quicken_integrate::shoebox::VALID;
+            }
+        }
+        let n = data.len();
+        let valid = self.mask.map(|m| &m[start..start + n]);
+        let plain = self.correction == (1., 0.);
+        match (self.buf, plain) {
+            (ImageBuf::U16(v), true) => {
+                run::<u16, true>(&v[start..start + n], valid, self, data, mask)
+            }
+            (ImageBuf::U16(v), false) => {
+                run::<u16, false>(&v[start..start + n], valid, self, data, mask)
+            }
+            (ImageBuf::U32(v), true) => {
+                run::<u32, true>(&v[start..start + n], valid, self, data, mask)
+            }
+            (ImageBuf::U32(v), false) => {
+                run::<u32, false>(&v[start..start + n], valid, self, data, mask)
+            }
+        }
+    }
 }
 
 #[inline]

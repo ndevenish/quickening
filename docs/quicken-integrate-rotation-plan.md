@@ -436,6 +436,40 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
   CPU paths come first.
 - **Measurement.** A per-stage timing table like DIALS' (read, extract, process, by pass),
   `quicken bench` entries for each kernel, and hdrbench's per-step CPU, RSS and counters.
+- **Future: f32 accumulation in the transform** (recorded 2026-12-19, not scheduled).
+  Accumulating the forward transform in f32, and clipping pixel quads in f32, would use
+  NEON's 4 f32 lanes against 2 f64. On the one-thread profiles the transform is about a
+  quarter of CPU time, so the estimated gain is 7–10% overall: per-frame accumulation
+  (8–10%) could run near 2× faster, clipping (14–18%, branchy scalar code) perhaps
+  1.3×. The profile fit stays f64, since f32 there could change iteration counts and
+  fit failures. The costs:
+  - It departs from "accumulate in f64" above.
+  - Agreement with DIALS `nproc=1` would loosen from about 1e-8σ (median prf) to
+    roughly 1e-7–1e-6σ, with maxima near 1e-4σ. That is still four orders inside §4,
+    but it loses near-exact agreement as a way to spot regressions.
+  - The transform's DIALS-order oracle would loosen from 1e-13 to about 1e-6, and the
+    clipping-fraction check from 1e-10 to about 1e-6.
+  - The staged references would be rewritten and acceptance rerun on all four datasets.
+
+  Take it only as an explicit trade once the bit-identical CPU work is exhausted.
+- **Future: a frame pipeline without per-frame joins** (recorded 2026-12-19, not
+  scheduled). The frame loop is one rayon join per frame: copy then measure the
+  completed boxes, deliver them to the sink, and open and decode the next frame. Cores
+  wait at each join, so on 9S04's frame loop they sit idle about 5% of the time on 8
+  cores, 19% on 24 and 27% on 72, and the speedup over one thread falls from 6.6× on 8
+  cores to 14.7× on 32 ([scaling record](validation.md#rotation-integration-scaling-with-core-count-2026-12-19)).
+  Two cheap overlaps both made things worse:
+  - Measuring a frame's boxes during the next frame: 32 → 47–50 s.
+  - Measuring each box on the worker that copied its last frame: 47 s.
+
+  Late measurement read cold data, and joins stole long measurement jobs. The fix is a
+  dataflow pipeline: decode, copy and measure as stages joined by bounded queues, with
+  workers taking the next ready job rather than waiting for a frame to finish. Results
+  stay in prediction order, so output stays identical across thread counts. It still
+  has to keep a completed box's pixels hot in cache and respect the memory ledger.
+  Expected gain: up to 5% on 8 cores, around 20–25% of wall time on 24–72 cores. It
+  matters mainly on large nodes, so take it when wall time on big machines matters
+  more than CPU time.
 
 ### 6.1 SIMD-friendly design
 
