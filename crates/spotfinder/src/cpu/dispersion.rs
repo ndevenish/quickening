@@ -123,10 +123,11 @@ impl<S: Sum> Moments<S> {
         }
     }
 
-    /// The root table, if it covers windows of `pixels` pixels.
+    /// The root table, if it covers windows of `pixels` pixels and the level uses it
+    /// ([`root_free`]).
     #[inline(always)]
     fn roots_for(&self, pixels: u32) -> Option<&[f64]> {
-        (ROOT_FREE && self.roots.len() == pixels as usize + 1).then_some(&self.roots[..])
+        (root_free() && self.roots.len() == pixels as usize + 1).then_some(&self.roots[..])
     }
 
     pub fn reset(&mut self, width: usize, k: usize, squares: bool) {
@@ -351,6 +352,16 @@ fn with_gain<R>(p: &Dispersion, mut f: impl FnMut(&Dispersion) -> R) -> R {
 /// (Broadwell: 16 cycles per 4 lanes, two roots a pixel); the aarch64 `fsqrt` is cheap
 /// and the root-free tests' extra work measured slower there (2026-11-27).
 const ROOT_FREE: bool = cfg!(target_arch = "x86_64");
+
+/// Whether [`nonbackground_row`] takes its roots from the table ([`ROOT_FREE`]): not at
+/// AVX-512, where the direct test vectorises whole (8-lane `vsqrtpd`, and AVX-512DQ
+/// converts the `i64` sums to `f64`): 5.7 → 3.5 µs a row on Cascade Lake (2026-12-18).
+/// `sqrt` is correctly rounded, so both give the same flags. The strong test's
+/// root-free form stays faster at AVX-512 (5.6 against 7.0 µs a row).
+#[inline(always)]
+fn root_free() -> bool {
+    ROOT_FREE && !quicken_accel::avx512()
+}
 
 quicken_accel::multiversion! {
     /// `dispersion`'s strong test on one row. (Inputs are re-sliced to one length so the

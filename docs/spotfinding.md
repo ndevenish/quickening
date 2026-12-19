@@ -256,21 +256,52 @@ Output options (PHIL, like `screen`'s `output.table`):
 - SIMD with runtime dispatch: the hot kernels are bitshuffle, LZ4 decode, the
   sliding-window box sums, the dispersion compare and mask/threshold packing.
   - First tool: `quicken_accel::multiversion!`. It compiles each kernel once for the
-    baseline target and once for x86-64-v3 (AVX2, FMA, BMI2), as real functions with the
+    baseline target, once for x86-64-v3 (AVX2, FMA, BMI2) and once for x86-64-v4
+    (AVX-512 F, BW, CD, DQ, VL), as real functions with the
     same parameters (a closure would hide that `&mut` slices don't alias, and the loops
     would not vectorise), and picks at each call from `quicken_accel::level()`. In-house
     rather than the `multiversion` crate, so that `QUICKEN_SIMD` can force every level in
-    tests. On aarch64 the baseline already has NEON. x86-64-v4 (AVX-512) is not added
-    yet: no AVX-512 machine to measure or test on. Write kernels in
+    tests. On aarch64 the baseline already has NEON. x86-64 takes AVX-512 whenever the
+    CPU has F/BW/CD/DQ/VL, with no per-generation exception (decided 2026-12-18): even
+    on Cascade Lake, which lowers its clock for 512-bit code, `screen` runs 28% faster
+    on all 28 threads than at AVX2, and scaling loses about 1%
+    ([validation §4](validation.md#4-benchmarks)). If a stage ever loses clearly there,
+    the cutoff would be that one generation (Skylake-SP to Cooper Lake: AVX-512 without
+    VBMI2), not a model table. Write kernels in
     autovectorisation-friendly form (column-sum updates, no branches in inner loops,
     fixed-width lane chunks, every slice re-sliced to the loop length so there are no
     bounds checks), and mark closures they call `#[inline(always)]`: code that is not
     inlined into the dispatched copy runs as the baseline.
   - Hand-written `std::arch` intrinsics only where autovectorisation measurably falls short.
     Bitshuffle needed it: the aarch64 unshuffle is NEON (`codecs::bitshuffle::neon`,
-    16 groups of 8 elements per step) and the x86-64 one AVX2 (`codecs::bitshuffle::avx2`,
+    16 groups of 8 elements per step) and the x86-64 ones AVX2 (`codecs::bitshuffle::avx2`,
     32 groups per step: a 16 × 16 byte transpose per 128-bit lane, then `vpmovmskb` per
-    element bit), both bit-identical to the scalar reference.
+    element bit) and AVX-512 (`codecs::bitshuffle::avx512`, 8 groups per step: each
+    8-byte bit row loaded as a mask register sets its bit in a byte plane with one
+    masked byte add, then the planes interleave into elements), all for 2-, 4- and
+    8-byte elements and bit-identical to the scalar reference. Shuffling (writing
+    reflection tables) has AVX2 and AVX-512 kernels for 1-, 2-, 4- and 8-byte elements:
+    byte planes from in-lane `pshufb` and unpacks, then `vpmovmskb`/`vpmovb2m` per bit.
+    Every hand-written AVX2 kernel has an AVX-512 counterpart: also the CBF
+    byte-offset decoder ([formats](formats.md#cbf-decode-performance)), the corrected
+    `dispersion_extended` background test (`cpu::corrected_extended`, f64 × 8 with
+    mask compares) and the two indexing kernels ([indexing](indexing.md)).
+    `fs`' row-streamed `poisson_local` (`cpu::poisson_components`) has AVX2 (f64 × 4)
+    and AVX-512 (f64 × 8) window tests for pixels with unclipped windows, in the
+    scalar test's order. They read the interleaved summed-area rows as they are
+    (16-byte entries, `u64` count so there is no padding; an explicit zero pad word
+    slowed the prefix loop 18%): in-lane unpacks split counts from sums, the values
+    are permuted to the unpacked lane order and the strong mask back. A block whose
+    pixels all fail `min_count` is skipped after one 256-bit compare, and the
+    512-bit block test is a separate function, so rows without candidates run no
+    512-bit code: run every row (even just its constant broadcasts), it held the
+    W-2275 at 3.54 instead of 3.86 GHz and slowed a near-empty frame by 5%, since
+    the per-pixel decode and prefix loop dominates there. Splitting by candidate
+    count per row or per block was tried and dropped (counting cost more than it
+    saved; per-block thresholds made no difference).
+    On one block (one core, W-2275) unshuffle takes 10.8 µs scalar, 1.5–1.65 µs AVX2
+    and 1.06 µs AVX-512; shuffle 9.8–12, 1.1–1.7 and 0.8–1.1 µs
+    (`cargo bench -p quicken-codecs --bench codecs -- shuffle/`).
   - Some algorithm choices differ by architecture, each measured where it is used and
     bit-identical (both variants compiled and tested everywhere):
     - window sums: x86-64 sums each window directly for widths 5–13 (`sum_window`,
@@ -280,10 +311,13 @@ Output options (PHIL, like `screen`'s `output.table`):
       (`strong_row_root_free`: the full window's `√(2(n−1))` as a constant, `b > σ√q` as
       `b² > σ²q` outside a 2⁻⁴⁰ margin, the few pixels left undecided by the direct
       test); `vsqrtpd` is slow there, the NEON `fsqrt` is not.
-    - `dispersion_extended`'s non-background flags: x86-64 looks `√(2(n−1))` up in a
-      per-image table (`Moments::set_roots`) instead of taking a root per pixel. (In
+    - `dispersion_extended`'s non-background flags: x86-64 at AVX2 looks `√(2(n−1))` up
+      in a per-image table (`Moments::set_roots`) instead of taking a root per pixel. (In
       `dispersion`'s strong test the lookup stops the loop vectorising, so that keeps the
-      full window's constant root.)
+      full window's constant root.) At AVX-512 the direct test vectorises whole (8-lane
+      `vsqrtpd`, and DQ converts the `i64` sums), so it takes the root per pixel: 5.7 →
+      3.5 µs a row on Cascade Lake. The strong test stays root-free there (5.6 against
+      7.0 µs a row direct).
     - ingest: x86-64 takes runs of 16 pixels that all lie inside the classifier's
       interval as their own values without testing the special values (none lies
       inside the interval); the check must be branch-free to vectorise.
@@ -301,7 +335,7 @@ Output options (PHIL, like `screen`'s `output.table`):
     which `reference::label_3d` labels directly (one image is the 2D case), so `fs`
     never builds a full-image mask. Measurements: [validation §4](validation.md#4-benchmarks).
   - `quicken -v` logs the SIMD level at startup, and `quicken bench` records it, so
-    benchmarks are reproducible. `QUICKEN_SIMD=scalar|neon|avx2` lowers the level (never
+    benchmarks are reproducible. `QUICKEN_SIMD=scalar|neon|avx2|avx512` lowers the level (never
     above what the CPU has), for testing each path against the scalar reference;
     `scalar` is the baseline build without hand-written intrinsics.
 - Every SIMD kernel has a scalar reference, and property tests require bit-identical

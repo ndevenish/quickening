@@ -1405,6 +1405,7 @@ dependencies = [
  "quicken-spotfinder",
  "rayon",
  "realfft",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",
@@ -1452,8 +1453,10 @@ name = "quicken-integrate"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "quicken-accel",
  "quicken-index",
  "quicken-reflection",
+ "rayon",
  "serde_json",
 ]
 

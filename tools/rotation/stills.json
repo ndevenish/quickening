@@ -1,0 +1,16 @@
+{
+  "cunir": {
+    "indexed.expt": "9d473835046b5956e1df93d75d86206c0d813a8e00eb7683c5f93e9d3b48b6f9",
+    "indexed.refl": "981ad523811acc3816a22c590195a46e48abc7601e29189cbbc98c8d68fb9d0f",
+    "integrated_1.expt": "69069ed11f456727ba34ce5155668c0a268b553204694428ea6b50940fbf96dd",
+    "integrated_1.refl": "e06515b13afca6671242eeb4a054978318fff7ab4750e17e104755da95500024"
+  },
+  "albion": {
+    "indexed.expt": "1052144e0a81081d4aa7fb7a35152faeadf37d33d960ef565df1efa78f5d83f3",
+    "indexed.refl": "b670cb247355f79e2e6ddda6d122a72c5e0feb4fa02eaf6ec7713114ac9eb3fa",
+    "integrated_1.expt": "5d021e404c323f500670ec13fc4b5741b28538f91ddaa5fecb22ed9e8ae9d75d",
+    "integrated_1.refl": "67bec4ba015d36d591f8c2c1773ac9820df34d9069bd8ac3e6e9432078e11c17",
+    "integrated_2.expt": "11b3a05aa9a33bfe43dc279cb70561f1545cd0e08164aa00727fd8e97579b2f8",
+    "integrated_2.refl": "55c92f22d14722b2db4066efc232d8e9ed6c739b8542ca22146a41692c6bbbe1"
+  }
+}

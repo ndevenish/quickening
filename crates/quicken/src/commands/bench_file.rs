@@ -39,6 +39,9 @@ pub struct Results {
     /// The check of the fused kernel against the staged reference (`kernels=True`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kernel_check: Option<KernelCheck>,
+    /// Rotation integration kernels on synthetic shoeboxes (`rotation.kernels=True`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<RotationKernels>,
     /// The `screen` pipeline at each thread count (`pipeline=True`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<Vec<PipelineRun>>,
@@ -67,6 +70,20 @@ pub struct Timing {
     pub mean_ms: f64,
     /// Megapixels per second at the median.
     pub mpix_per_s: f64,
+}
+
+/// Rotation kernels and their staged references, each timed over every box.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RotationKernels {
+    /// Synthetic shoeboxes per pass.
+    pub boxes: usize,
+    /// Shoebox voxels per pass.
+    pub voxels: usize,
+    /// Per pass over all boxes: `frames` is the number of passes and
+    /// `mpix_per_s` counts shoebox voxels. References end in `(reference)`.
+    pub kernels: Vec<Timing>,
+    /// Boxes on which each kernel equalled its reference, over all kernels.
+    pub check: KernelCheck,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

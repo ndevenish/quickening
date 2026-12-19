@@ -90,7 +90,7 @@ fn load_pairs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
 /// Options quicken does not implement, rejected up front (the params file
 /// already rejects anything unsupported by the PHIL resolver).
 fn validate(params: &Params) -> Result<(), String> {
-    if params.model != "KB" {
+    if params.model != "KB" && params.model != "automatic" {
         return Err(format!(
             "model={}: quicken implements the KB scaling model only",
             params.model
@@ -521,6 +521,7 @@ fn write_refl(
     fitted: &[(f64, f64)],
     (error_a, error_b): (f64, f64),
     cutoff: f64,
+    rotation_var: Option<&[f64]>,
 ) -> Result<usize, String> {
     let identifiers: BTreeMap<u64, String> = prepared
         .datasets
@@ -544,6 +545,96 @@ fn write_refl(
     }
     if flat != layout.total {
         return Err("prepared observations are not grouped by input pair".into());
+    }
+    if let Some(variance) = rotation_var {
+        for (path, range) in ranges {
+            let reader = refl::TableReader::open(path, |key| {
+                !REWRITTEN_COLUMNS.contains(&key) && key != "shoebox"
+            })
+            .map_err(|e| e.to_string())?;
+            let names: Vec<&str> = reader.names().collect();
+            let window = reader.aligned_rows(65536);
+            let mut start = range.start;
+            while start < range.end {
+                let dataset = layout.dataset_of[start];
+                let d = &prepared.datasets[dataset];
+                let mut absorbed: Vec<_> =
+                    d.combined_partials.values().flatten().copied().collect();
+                absorbed.sort_unstable();
+                // A split can straddle any chunk. Only the five additive or
+                // weighted columns need random access to absorbed rows.
+                let mut partials = ReflectionTable::new();
+                if !absorbed.is_empty() {
+                    for name in [
+                        "intensity.sum.value",
+                        "intensity.sum.variance",
+                        "intensity.prf.value",
+                        "intensity.prf.variance",
+                        "partiality",
+                    ] {
+                        if reader.has(name) {
+                            partials.insert(
+                                name,
+                                reader
+                                    .read(name, 0..reader.nrows())
+                                    .map_err(|e| e.to_string())?,
+                            )?;
+                        }
+                    }
+                }
+                let base = start;
+                let mut skip = 0;
+                while start < range.end && layout.dataset_of[start] == dataset {
+                    let first = layout.obs(prepared, start).source.row;
+                    // Windows end on multiples of the aligned length.
+                    let limit = (first / window + 1) * window;
+                    let mut rows = Vec::new();
+                    let mut ranks = Vec::new();
+                    while start < range.end && layout.dataset_of[start] == dataset {
+                        let row = layout.obs(prepared, start).source.row;
+                        if row >= limit {
+                            break;
+                        }
+                        while skip < absorbed.len() && absorbed[skip] < row {
+                            skip += 1;
+                        }
+                        ranks.push((start - base + skip) as u64);
+                        rows.push(row - first);
+                        start += 1;
+                    }
+                    let flats = start - rows.len()..start;
+                    let end = first + rows.last().unwrap() + 1;
+                    let mut part = ReflectionTable::new();
+                    for &name in &names {
+                        let column = reader.read(name, first..end).map_err(|e| e.to_string())?;
+                        part.insert(
+                            name,
+                            if column.len() == rows.len() {
+                                column
+                            } else {
+                                column.select(&rows)
+                            },
+                        )?;
+                    }
+                    sum_partials(&mut part, &partials, prepared, layout, flats.clone())?;
+                    let part = finish_part(
+                        part,
+                        prepared,
+                        layout,
+                        per_dataset_imageset,
+                        fitted,
+                        (error_a, error_b),
+                        cutoff,
+                        Some(variance),
+                        flats,
+                        ranks,
+                    )?;
+                    writer.append(&part).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+        return Ok(layout.total);
     }
     // Build a window of pairs' output rows in parallel, and append them in
     // order while the next window is built. The window bounds the decoded
@@ -624,20 +715,55 @@ fn output_part(
     drop(input);
     let experiment_rows = experiment_row_ranks(prepared, layout, flats.clone());
 
-    let n = rows.len();
+    let ranks = flats
+        .clone()
+        .map(|f| {
+            experiment_rows[&(layout.dataset_of[f], layout.obs(prepared, f).source.row)] as u64
+        })
+        .collect();
+    finish_part(
+        part,
+        prepared,
+        layout,
+        per_dataset_imageset,
+        fitted,
+        (error_a, error_b),
+        cutoff,
+        None,
+        flats,
+        ranks,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_part(
+    mut part: ReflectionTable,
+    prepared: &quicken::scaling::Prepared,
+    layout: &Layout,
+    per_dataset_imageset: &[usize],
+    fitted: &[(f64, f64)],
+    (error_a, error_b): (f64, f64),
+    cutoff: f64,
+    rotation_var: Option<&[f64]>,
+    flats: std::ops::Range<usize>,
+    original_index: Vec<u64>,
+) -> Result<ReflectionTable, String> {
+    let n = flats.len();
+    let scale_var = rotation_var.map_or_else(|| vec![0.; n], |v| v[flats.clone()].to_vec());
     let mut variances = Vec::with_capacity(n);
     let mut intensities = Vec::with_capacity(n);
     let mut id = Vec::with_capacity(n);
     let mut imageset_id = Vec::with_capacity(n);
-    let mut original_index = Vec::with_capacity(n);
+
     let mut inverse_scale = Vec::with_capacity(n);
     let mut flags_v = Vec::with_capacity(n);
+    let mut next = layout.suitable.partition_point(|&i| i < flats.start);
     for f in flats {
         let dataset = layout.dataset_of[f];
         let obs = layout.obs(prepared, f);
         let prep_excluded =
             obs.flags & (flags::USER_EXCLUDED_IN_SCALING | flags::EXCLUDED_FOR_SCALING) != 0;
-        let isf = if prep_excluded {
+        let isf = if prep_excluded || rotation_var.is_some() {
             obs.inverse_scale
         } else {
             kb_scale(obs.d, fitted[dataset])
@@ -646,34 +772,33 @@ fn output_part(
         intensities.push(obs.intensity);
         id.push(dataset as i32);
         imageset_id.push(per_dataset_imageset[dataset] as i32);
-        original_index.push(experiment_rows[&(dataset, obs.source.row)] as u64);
+
         inverse_scale.push(isf);
-        flags_v.push(scaled_flags(
-            obs.flags,
-            obs.suitable(),
-            obs.outlier,
-            isf,
-            cutoff,
-        ));
+        // DIALS marks rows SCALED before applying the automatic resolution
+        // cut. A later USER_EXCLUDED flag leaves that original bit intact.
+        let suitable = layout.suitable.get(next) == Some(&f);
+        next += usize::from(suitable);
+        let mut output_flags = scaled_flags(obs.flags, suitable, obs.outlier, isf, cutoff);
+        if rotation_var.is_some() && suitable && !obs.outlier && isf >= cutoff {
+            output_flags |= flags::SCALED;
+        }
+        flags_v.push(output_flags);
     }
     let adjusted = error_model::output_adjusted_variance(
         error_a,
         error_b,
         &variances,
         &intensities,
-        &[],
-        &[],
-        0,
+        &scale_var,
+        &inverse_scale,
+        usize::from(rotation_var.is_some()),
     );
     part.insert("flags", Column::SizeT(flags_v))?;
     part.insert("id", Column::Int(id))?;
     part.insert("imageset_id", Column::Int(imageset_id))?;
     part.insert("original_index", Column::SizeT(original_index))?;
     part.insert("inverse_scale_factor", Column::Double(inverse_scale))?;
-    part.insert(
-        "inverse_scale_factor_variance",
-        Column::Double(vec![0.0; n]),
-    )?;
+    part.insert("inverse_scale_factor_variance", Column::Double(scale_var))?;
     part.insert("intensity.scale.value", Column::Double(intensities))?;
     part.insert("intensity.scale.variance", Column::Double(adjusted))?;
     Ok(part)
@@ -695,6 +820,90 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
     pool.install(|| run_in_pool(params, inputs))
 }
 
+fn run_rotation(
+    params: &Params,
+    lists: &[ExperimentList],
+    pairs: &[(PathBuf, PathBuf)],
+    started: std::time::Instant,
+    mut tally: Tally,
+) -> CommandResult {
+    let refls: Vec<PathBuf> = pairs.iter().map(|(_, refl)| refl.clone()).collect();
+    let refls = refls.as_slice();
+    use quicken::scaling::rotation::{input, pipeline};
+    if params.model != "automatic" {
+        return Err("rotation data require automatic model selection".into());
+    }
+    if params.scaling_options.reference.is_some() {
+        return Err("reference scaling is unsupported for rotation sweeps".into());
+    }
+    if params.anomalous || !params.output.checkpoints.is_empty() {
+        return Err(
+            "rotation scaling does not support anomalous refinement or stills checkpoints".into(),
+        );
+    }
+    let auto = match params.d_min {
+        None => false,
+        Some(Auto::Auto) => true,
+        _ => return Err("rotation scaling supports d_min=auto or no cutoff".into()),
+    };
+    let (mut data, sweeps) = input::prepare(lists, refls)?;
+    let layout = Layout::new(&data);
+    tally.stage("prepare");
+    info!(
+        "Rotation scaling: {} sweeps, {} suitable observations",
+        sweeps.len(),
+        layout.suitable.len()
+    );
+    let result = pipeline::scale(
+        &mut data,
+        &sweeps,
+        &layout,
+        auto,
+        params.reflection_selection.best_unit_cell.as_deref(),
+        &mut |name| tally.stage(name),
+    )?;
+    drop(sweeps);
+    let [a, b] = result.error;
+    info!(
+        "Imid {}, error model a={a} b={b}, resolution {:?}",
+        result.imid, result.limit
+    );
+    let fitted = vec![(1., 0.); data.datasets.len()];
+    let mut out = build_expt(lists, &data, &fitted, a, b)?;
+    out.scaling_models = result.models;
+    let imagesets: Vec<_> = out
+        .experiments
+        .iter()
+        .enumerate()
+        .map(|(i, e)| e.imageset.unwrap_or(i))
+        .collect();
+    write_refl(
+        Path::new(&params.output.reflections),
+        refls,
+        &data,
+        &layout,
+        &imagesets,
+        &fitted,
+        (a, b),
+        SMALL_SCALE_CUTOFF,
+        Some(&result.variances),
+    )?;
+    let file = std::fs::File::create(&params.output.experiments).map_err(|e| e.to_string())?;
+    dx2rs::serialize::to_writer(&out, file).map_err(|e| e.to_string())?;
+    tally.stage("write-outputs");
+    write_timing(
+        &params.output.timing,
+        started,
+        &tally,
+        pairs,
+        scale_timing::Data {
+            n_input_pairs: pairs.len(),
+            n_datasets: data.datasets.len(),
+            n_observations: data.datasets.iter().map(|d| d.observations.len()).sum(),
+        },
+    )
+}
+
 fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
     let started = std::time::Instant::now();
     let timing_file = &params.output.timing;
@@ -711,6 +920,26 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         .collect::<Result<_, _>>()?;
     tally.stage("load");
     let refls: Vec<PathBuf> = pairs.iter().map(|(_, refl)| refl.clone()).collect();
+    let rotation = lists
+        .iter()
+        .flat_map(|list| {
+            list.experiments.iter().map(move |e| {
+                e.scan
+                    .and_then(|i| list.scans.get(i))
+                    .is_some_and(|s| s.oscillation_width() != 0.)
+            })
+        })
+        .filter(|&v| v)
+        .count();
+    if rotation > 0 {
+        if rotation != lists.iter().map(ExperimentList::len).sum::<usize>() {
+            return Err("cannot mix stills and rotation sweeps".into());
+        }
+        return run_rotation(params, &lists, &pairs, started, tally);
+    }
+    if params.d_min.is_some() {
+        return Err("d_min is only supported for rotation sweeps".into());
+    }
     let mut prepared = match reference {
         None => quicken::scaling::prepare(&lists, &refls)?,
         Some(_) => quicken::scaling::prepare_for_reference(&lists, &refls)?,
@@ -899,6 +1128,7 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         &fitted3,
         (af, bf),
         cutoff,
+        None,
     )
     .map_err(|e| format!("{}: {e}", out_refl_path.display()))?;
     let file = std::fs::File::create(&out_expt_path)
@@ -916,38 +1146,56 @@ fn run_in_pool(params: &Params, inputs: &[PathBuf]) -> CommandResult {
         started.elapsed()
     );
 
-    if !timing_file.is_empty() {
-        let results = TimingResults {
-            schema_id: scale_timing::SCHEMA_ID,
-            schema: scale_timing::SCHEMA_VERSION,
-            timestamp: dx2rs::serialize::history::iso8601(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs() as i64),
-            ),
-            command: "quicken",
-            source: pairs
-                .iter()
-                .map(|(e, r)| format!("{}/{}", e.display(), r.display()))
-                .collect::<Vec<_>>()
-                .join(", "),
-            machine: machine::machine(),
-            build: machine::build(),
-            simd: quicken_accel::level().name().into(),
-            data: scale_timing::Data {
-                n_input_pairs: pairs.len(),
-                n_datasets,
-                n_observations: total,
-            },
-            wall_seconds: started.elapsed().as_secs_f64(),
-            peak_rss_mb: machine::peak_rss_mb(),
-            stages: tally.stages(),
-        };
-        let text =
-            serde_json::to_string_pretty(&results).map_err(|e| format!("timing JSON: {e}"))?;
-        std::fs::write(timing_file, text + "\n").map_err(|e| format!("{timing_file}: {e}"))?;
-        info!("Scale: wrote timing report {timing_file}");
+    write_timing(
+        timing_file,
+        started,
+        &tally,
+        &pairs,
+        scale_timing::Data {
+            n_input_pairs: pairs.len(),
+            n_datasets,
+            n_observations: total,
+        },
+    )?;
+    Ok(())
+}
+
+/// Writes the `output.timing` report when it is requested.
+fn write_timing(
+    timing_file: &str,
+    started: std::time::Instant,
+    tally: &Tally,
+    pairs: &[(PathBuf, PathBuf)],
+    data: scale_timing::Data,
+) -> CommandResult {
+    if timing_file.is_empty() {
+        return Ok(());
     }
+    let results = TimingResults {
+        schema_id: scale_timing::SCHEMA_ID,
+        schema: scale_timing::SCHEMA_VERSION,
+        timestamp: dx2rs::serialize::history::iso8601(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64),
+        ),
+        command: "quicken",
+        source: pairs
+            .iter()
+            .map(|(e, r)| format!("{}/{}", e.display(), r.display()))
+            .collect::<Vec<_>>()
+            .join(", "),
+        machine: machine::machine(),
+        build: machine::build(),
+        simd: quicken_accel::level().name().into(),
+        data,
+        wall_seconds: started.elapsed().as_secs_f64(),
+        peak_rss_mb: machine::peak_rss_mb(),
+        stages: tally.stages(),
+    };
+    let text = serde_json::to_string_pretty(&results).map_err(|e| format!("timing JSON: {e}"))?;
+    std::fs::write(timing_file, text + "\n").map_err(|e| format!("{timing_file}: {e}"))?;
+    info!("Scale: wrote timing report {timing_file}");
     Ok(())
 }
 

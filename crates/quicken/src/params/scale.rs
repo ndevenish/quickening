@@ -14,6 +14,7 @@ pub const MASTER: Master = Master {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Params {
     pub model: String,
+    pub d_min: Option<Auto<f64>>,
     #[serde(rename = "KB")]
     pub kb: Kb,
     pub output: Output,
@@ -128,7 +129,7 @@ mod tests {
     fn defaults() {
         let r = MASTER.resolve(&[], &[]).unwrap();
         let p = Params::from_value(&r.value).unwrap();
-        assert_eq!(p.model, "KB");
+        assert_eq!(p.model, "automatic");
         assert!(p.kb.decay_correction);
         assert!(!p.kb.analytical_correction);
         assert_eq!(p.output.experiments, "scaled.expt");
@@ -166,6 +167,15 @@ mod tests {
         assert_eq!(p.scaling_options.outlier_rejection, "simple");
         assert_eq!(p.scaling_options.outlier_zmax, 4.0);
         assert_eq!(p.scaling_options.emax, 10.0);
+    }
+
+    #[test]
+    fn automatic_resolution() {
+        let r = MASTER.resolve(&[], &["d_min=auto".into()]).unwrap();
+        assert_eq!(
+            Params::from_value(&r.value).unwrap().d_min,
+            Some(Auto::Auto)
+        );
     }
 
     #[test]

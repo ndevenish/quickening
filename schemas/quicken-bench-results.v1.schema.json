@@ -56,6 +56,17 @@
       ],
       "description": "The check of the fused kernel against the staged reference (`kernels=True`)."
     },
+    "rotation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RotationKernels"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Rotation integration kernels on synthetic shoeboxes (`rotation.kernels=True`)."
+    },
     "pipeline": {
       "type": [
         "array",
@@ -290,6 +301,41 @@
         "frames",
         "identical"
       ]
+    },
+    "RotationKernels": {
+      "type": "object",
+      "properties": {
+        "boxes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Synthetic shoeboxes per pass."
+        },
+        "voxels": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Shoebox voxels per pass."
+        },
+        "kernels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Timing"
+          },
+          "description": "Per pass over all boxes: `frames` is the number of passes and\n`mpix_per_s` counts shoebox voxels. References end in `(reference)`."
+        },
+        "check": {
+          "$ref": "#/$defs/KernelCheck",
+          "description": "Boxes on which each kernel equalled its reference, over all kernels."
+        }
+      },
+      "required": [
+        "boxes",
+        "voxels",
+        "kernels",
+        "check"
+      ],
+      "description": "Rotation kernels and their staged references, each timed over every box."
     },
     "PipelineRun": {
       "type": "object",

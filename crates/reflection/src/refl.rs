@@ -566,6 +566,28 @@ impl TableWriter {
     }
 }
 
+/// Inspect the reference shoeboxes before allocating their pixel planes.
+pub fn rotation_input_bytes(path: &Path) -> Result<u64> {
+    let (_file, groups) = open_tables(path)?;
+    let [group] = groups.as_slice() else {
+        return Err(e(path.display(), "expected one reflection table"));
+    };
+    let boxes=group.group("shoebox").map_err(|_|e(path.display(),"missing shoebox column: rerun quicken fs output.shoeboxes=True or dials.find_spots, then preserve shoeboxes through indexing and refinement"))?;
+    let mut bytes = 0u64;
+    for name in [
+        "shoebox_data",
+        "shoebox_mask",
+        "shoebox_background",
+        "bbox",
+        "panel",
+    ] {
+        let ds = boxes.dataset(name).ctx(name)?;
+        bytes = bytes
+            .saturating_add((ds.size() as u64).saturating_mul(ds.dtype().ctx(name)?.size() as u64));
+    }
+    Ok(bytes)
+}
+
 /// Read every table of a `.refl` file (the groups of the last group under `/dials`).
 pub fn read(path: &Path) -> Result<Vec<ReflectionTable>> {
     read_columns(path, |_| true)
@@ -813,12 +835,32 @@ impl TableReader {
         self.columns.contains_key(name)
     }
 
-    /// Rows `rows` of column `name`.
     /// The names of the columns opened, in name order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.columns.keys().map(String::as_str)
     }
 
+    /// A row count of at least `target` rounded down to a whole number of every
+    /// opened column's chunks, so that consecutive ranges of it starting at a
+    /// multiple of it decode each chunk once. `target` itself if the chunk rows
+    /// have no common multiple of at most `4·target`.
+    pub fn aligned_rows(&self, target: usize) -> usize {
+        fn gcd(a: usize, b: usize) -> usize {
+            if b == 0 { a } else { gcd(b, a % b) }
+        }
+        let mut lcm = 1;
+        for c in self.columns.values() {
+            if let Some((rows, _)) = c.chunk {
+                lcm = lcm / gcd(lcm, rows) * rows;
+                if lcm > 4 * target {
+                    return target;
+                }
+            }
+        }
+        (target / lcm).max(1) * lcm
+    }
+
+    /// Rows `rows` of column `name`.
     pub fn read(&self, name: &str, rows: std::ops::Range<usize>) -> Result<Column> {
         let column = self
             .columns

@@ -510,16 +510,17 @@ hypotenuse calculation on bins within roundoff of the maximum, in channel
 order, to preserve the reported score and the first-maximum tie rule.
 
 On AVX2, the FFT grid sampler also projects each reflection onto four
-directions together and tracks their extrema in the same pass. Separate
+directions together (eight on AVX-512) and tracks their extrema in the same pass. Separate
 multiply and add instructions preserve the scalar dot product's rounding.
 Each direction then uses the same histogram and FFT code as the scalar
 path, in the original order. Direction refinement, short batches, and
 `QUICKEN_SIMD=scalar` use single-direction projections.
 
-### Real-space grid scoring on AVX2
+### Real-space grid scoring on AVX2 and AVX-512
 
 The real-space search caches its hemisphere directions. On AVX2 with FMA,
-it estimates four basis-vector scores at once using a range-reduced cosine
+it estimates four basis-vector scores at once (eight on AVX-512, lane for
+lane the same operations, so bit-identical to AVX2) using a range-reduced cosine
 polynomial. The fast path is limited to finite input whose component bounds
 keep every dot product within 3,072 turns and to at most 100,000 reflections.
 The comparison uses an error allowance of 1e-9 per reflection per score,

@@ -1,4 +1,5 @@
-//! `quicken integrate`: integrate indexed stills with the ellipsoid model, as
+//! `quicken integrate` dispatches refined rotation sweeps to the rotation backend.
+//! It integrates indexed stills with the ellipsoid model, as
 //! `dials.ssx_integrate` does for xia2.ssx (docs/integration.md, M13).
 //!
 //! Each crystal is integrated on its own; crystals on the same image share one read of
@@ -40,7 +41,7 @@ fn inputs_of(inputs: &[PathBuf]) -> Result<(&Path, &Path), String> {
 }
 
 fn integrator_params(p: &Params) -> Result<integrator::Params, String> {
-    if p.algorithm != "ellipsoid" {
+    if !matches!(p.algorithm.as_str(), "auto" | "ellipsoid") {
         return Err(format!(
             "algorithm={}: quicken implements the ellipsoid algorithm only",
             p.algorithm
@@ -160,7 +161,6 @@ fn background_model(algorithm: BackgroundAlgorithm, panel: &dx2rs::Panel) -> Bac
 pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
     let profile = std::env::var_os("QUICKEN_INTEGRATE_PROFILE").is_some();
     let started = profile.then(std::time::Instant::now);
-    let ip = integrator_params(params)?;
     let (expt_path, refl_path) = inputs_of(inputs)?;
     let list =
         dx2rs::serialize::read(expt_path).map_err(|e| format!("{}: {e}", expt_path.display()))?;
@@ -169,8 +169,9 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .iter()
         .any(|e| list.kind(e) == ExperimentKind::Rotation)
     {
-        return Err("integrate handles still sequences only".into());
+        return super::rotation::run(params, &list, refl_path, nproc);
     }
+    let ip = integrator_params(params)?;
     let tables = refl::read(refl_path).map_err(|e| e.to_string())?;
     let [table] = &tables[..] else {
         return Err(format!(
@@ -355,14 +356,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
                 };
                 let (h, w) = source.shape();
                 let map = source.value_map();
-                let frame_of = |j: &Job| Frame {
-                    buf: &buf,
-                    map,
-                    mask: mask.as_deref(),
-                    trusted: j.setup.panels[0].trusted_range,
-                    correction: j.correction,
-                    size: (w, h),
-                };
+                let frame_of = |j: &Job| Frame::new(&buf,map,mask.as_deref(),j.setup.panels[0].trusted_range,j.correction,(w,h));
                 // One radial profile per image and setup: the profile depends on the
                 // beam centre and the pixel correction, both fixed by the shared setup
                 // (beam, detector), so crystals on one image share it.
@@ -494,7 +488,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
 }
 
 /// A decoded frame, converted to dxtbx values pixel by pixel as shoeboxes need them.
-struct Frame<'a> {
+pub(super) struct Frame<'a> {
     buf: &'a ImageBuf,
     map: ValueMap,
     mask: Option<&'a [bool]>,
@@ -503,17 +497,57 @@ struct Frame<'a> {
     size: (usize, usize),
 }
 
+impl<'a> Frame<'a> {
+    pub(super) fn new(
+        buf: &'a ImageBuf,
+        map: ValueMap,
+        mask: Option<&'a [bool]>,
+        trusted: [f64; 2],
+        correction: (f64, f64),
+        size: (usize, usize),
+    ) -> Self {
+        Self {
+            buf,
+            map,
+            mask,
+            trusted,
+            correction,
+            size,
+        }
+    }
+}
+
 impl PanelImage for Frame<'_> {
     fn size(&self) -> (usize, usize) {
         self.size
     }
 
+    #[inline]
     fn pixel(&self, i: usize) -> (f32, bool) {
-        let raw = f64::from(self.map.value(self.buf.get(i)));
-        let ok = self.mask.is_none_or(|m| m[i]) && self.trusted[0] <= raw && raw <= self.trusted[1];
-        let (gain, pedestal) = self.correction;
-        (((raw - pedestal) / gain) as f32, ok)
+        corrected_pixel(
+            self.buf.get(i),
+            i,
+            self.map,
+            self.mask,
+            self.trusted,
+            self.correction,
+        )
     }
+}
+
+#[inline]
+pub(super) fn corrected_pixel(
+    stored: u32,
+    i: usize,
+    map: ValueMap,
+    mask: Option<&[bool]>,
+    trusted: [f64; 2],
+    correction: (f64, f64),
+) -> (f32, bool) {
+    let raw = f64::from(map.value(stored));
+    let ok = mask.is_none_or(|m| m[i]) && trusted[0] <= raw && raw <= trusted[1];
+    let (gain, pedestal) = correction;
+    (((raw - pedestal) / gain) as f32, ok)
 }
 
 fn read_image(

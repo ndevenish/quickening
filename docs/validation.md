@@ -675,6 +675,13 @@ quicken bench a.json b.json c.json           # compare results side by side
   `poisson_local` threshold + label, each staged reference stage (`reference=False`
   skips them), and `filter`. Each timed frame also checks that the fused kernel equals
   the reference, and stops on a difference.
+- **Rotation kernels** (`rotation.kernels`), on one thread: the rotation integrator's
+  `mask_plane`, GLM background, forward transform and profile fit, each with its staged
+  scalar reference, over `rotation.boxes` deterministic synthetic shoeboxes on a
+  9XYK-like sweep (Eiger 9M with parallax at 200 mm, 0.2° images). Each timing is one
+  pass over every box (`rotation.repeats` passes); a box whose output bits differ from
+  the reference stops the run. Results go to `rotation` in the JSON, and `compare`
+  lists them with the frame kernels.
 - **Pipeline:** the `screen` pipeline at several thread counts, as frames/s, with
   per-frame CPU time in read, decode, kernel and post.
 - **Results JSON** (default `quicken-bench-<host>-<UTC>.json`): machine (CPU model,
@@ -741,8 +748,8 @@ cargo bench -p quicken-codecs --bench codecs [-- <filter>]
 cargo bench -p quicken-spotfinder --bench kernels [-- <filter>]
 ```
 
-- `codecs`: the unshuffle of one bitshuffle block at each SIMD level (`scalar`, `neon`,
-  `avx2`), and LZ4 alone, the block index and the whole
+- `codecs`: the unshuffle and shuffle of one bitshuffle block at each SIMD level
+  (`scalar`, `neon`, `avx2`, `avx512`), the CBF byte-offset decoder, and LZ4 alone, the block index and the whole
   decode of a 4148 × 256 band, for u16 and u32.
 - `kernels`: each fused row pass on one 4148-pixel row (cache-resident, as inside the
   fused kernels): `ingest` (classifier and map), the `poisson_local` and `dispersion`
@@ -785,6 +792,32 @@ vectorised: 17 → 27 µs a row). Remaining profile (one thread, synthetic 16M u
 flat: the dispersion windows, strong test, ingest and slides at 7–11% each; the
 windows are fully vectorised (W − 1 adds a value); unshuffle 4%, LZ4 3%.
 
+AVX-512 (2026-12-18), Xeon W-2275 (Cascade Lake, 14 cores, 28 threads; AVX-512
+F/BW/CD/DQ/VL, frequency drops for 512-bit code). `quicken bench`, synthetic 16M u16,
+one thread pinned, at `QUICKEN_SIMD` scalar / `avx2` / `avx512`: decode 58.1 / 17.7 /
+17.1 ms (unshuffle 49.3 / 9.8 / 7.6), fused `poisson_local` 52.7 / 41.3 / 26.7,
+`dispersion` 148.6 / 100.7 / 60.6, `dispersion_extended` 135.0 / 87.7 / 83.6 (before
+the direct non-background roots at AVX-512, spotfinding §3.2); pipeline 9.0 / 16.3 /
+21.6 frames/s. All threads, two alternating runs each: AVX2 205 and 249 frames/s on
+14 and 28 threads, AVX-512 261 and 319, so the frequency drop does not cancel the
+gain and AVX-512 stays the default. Criterion per row (u16, `i32` Σv), AVX2 → AVX-512:
+strong test 12.8 → 5.6 µs, Σv² slide pair 2.7 → 1.7, non-background 5.7 → 5.7 (3.5
+with direct roots), windows unchanged (2.9, 1.7). `fs` (28 threads) on 9RP2 (CBF, 1800
+images) and 8BXT (Eiger, 720 images): `strong.refl` byte-identical at scalar, AVX2 and
+AVX-512; 2.69 → 2.24 s and 8.49 → 6.83 s from AVX2 to AVX-512. `index` on
+`cunir_serial_processed` with a cell (both `fft1d` and the real-space fallback):
+identical `indexed.refl` and models at all three levels.
+
+`fs` `poisson_local` kernels (2026-12-18, same W-2275; spotfinding §3.2). Criterion
+`fused/*/poisson_components` (4148 × 256 band, u16, one core pinned, alternated with
+a build of the previous commit), previous / scalar / AVX2 / AVX-512: sparse synthetic
+frame (background 0–2) 3.37 / 3.37 / 3.02 / 3.10 ms; `_bg10` (10 counts added, every
+window tested) 11.8 / 10.4 / 4.65 / 4.12 ms; u32 within a few per cent. `fs`
+(28 threads), `algorithm=poisson_local`, scalar → AVX2 → AVX-512: 9RP2 (CBF, 1800
+images) 8.0 → 6.8 → 6.8 s, 48013 spots; `thaumatin_i03_rotation` 2.7 → 2.4 → 2.5 s,
+8629 spots. Every `.refl` column identical at all three levels (the files differ
+only in HDF5 object timestamps, as two runs at one level do).
+
 ### CBF byte-offset decoding on HDRMX
 
 On a Xeon W-2275, the AVX2 decoder at `589622f` matched the scalar decoder
@@ -809,6 +842,13 @@ orders. The timings exclude header parsing, file reads and spot finding.
 | 9PBX | 11.596 | 5.805 | 2.00× |
 | 9RP2 | 1.585 | 0.507 | 3.13× |
 
+Escapes (2026-12-18): decoding the deltas before an escape from the vector
+scan, instead of through the scalar loop, takes the criterion frame with an
+escape every 31 bytes from 4.26 ms to 1.73 ms (W-2275, AVX2 and AVX-512
+alike); frames without escapes are unchanged at 1.45–1.49 ms. AVX-512 is no
+faster than AVX2 here: the loop is bound by the carry chain and the escape
+test, not the vector width.
+
 The production loop scans one 16-byte block per iteration. A separate
 experiment compared this with unrolling two or four blocks, checking for
 escapes across the wider input. Each variant wrote to the same pre-touched
@@ -816,3 +856,236 @@ buffer, rotating the order between frames and checking the pixels against
 the scalar result after every decode. Across three runs on eight datasets,
 the median change in elapsed time relative to the single block was +0.8%
 for two blocks and +1.4% for four. Neither justified a larger loop.
+
+### Rotation scaling checkpoint (2026-12-17)
+
+On the 72-core aarch64 host with the same symmetrized pairs, the release
+build through 4ef5201 plus the lookup and normal update changes in 4db2a8d
+gave these results before the grouped Wilson optimisation. Wall times
+include I/O. DIALS was measured once and Quicken twice, pinned to CPU 2
+or CPUs 0–71. Other jobs were active. PSS is the larger peak in decimal MB.
+
+| Sweep | DIALS s | Quicken 1 core s | Quicken 72 cores s | Speedup 1 core | Additional parallel speedup | PSS 1 / 72 cores MB |
+|---|---:|---:|---:|---:|---:|---:|
+| 8BXT | 101.63 | 14.52, 14.51 | 7.05, 7.53 | 7.0× | 2.0× | 898 / 1254 |
+| 9XYK | 117.34 | 19.01, 19.12 | 9.14, 9.29 | 6.2× | 2.1× | 1088 / 1532 |
+| 9S04 | 175.14 | 26.43, 26.30 | 12.32, 13.04 | 6.6× | 2.1× | 1327 / 1583 |
+
+The 10× speed goal remains open. Only 9S04 on one core met the PSS target.
+After the optimisations through f18b691 (fused Imid scoring, tabulated
+absorption sums, NEON bitshuffle for 8-byte elements, batched input reads
+and stored lookup cells), with the same harness and host:
+
+| Sweep | DIALS s | Quicken 1 core s | Quicken 72 cores s | Speedup 1 core | PSS 1 / 72 cores MB | Target MB |
+|---|---:|---:|---:|---:|---:|---:|
+| 1VQR | 48.31 | 1.70, 1.71 | 1.15, 1.25 | 28× | 219 / 346 | 113 |
+| 8BXT | 101.63 | 8.80, 8.92 | 5.02, 5.05 | 11.5× | 854 / 1292 | 812 |
+| 9XYK | 117.34 | 11.75, 12.13 | 6.68, 6.64 | 9.8× | 1088 / 1655 | 1024 |
+| 9S04 | 175.14 | 16.38, 16.90 | 8.68, 8.45 | 10.5× | 1207 / 1955 | 1329 |
+| 36GK | 292.45 | 30.06, 30.91 | 15.48, 15.11 | 9.6× | 2383 / 3086 | 2262 |
+
+The harness samples PSS on the pinned core, which costs Quicken 9–13% of
+its wall time: unsampled single-core runs took 8.0, 10.7, 14.8 and 27.3 s
+on 8BXT, 9XYK, 9S04 and 36GK. jemalloc and mimalloc were no faster than
+glibc.
+
+See [rotation parity](quicken-scale-rotation-parity.md) for input hashes,
+commands and limitations. Substitute the release binary and its scale
+subcommand for dials.scale in the benchmark command and append nproc=1
+or nproc=72, changing taskset accordingly.
+
+### Rotation scaling on x86-64 (2026-12-18)
+
+Xeon W-2275 (Cascade Lake, 14 cores, 28 threads, AVX2 and AVX-512 F/BW/CD/DQ/VL),
+release build at ecd4fb9, inputs from this host's hdrbench runs ([rotation
+parity](quicken-scale-rotation-parity.md#x86-64)). Each run is one
+`quicken scale … d_min=auto nproc=N`, pinned to CPU 2 or CPUs 0–27, wall time
+from `/usr/bin/time` including I/O, at each `QUICKEN_SIMD` level. DIALS is the
+hdrbench `dials.scale` step on the same host (one process, 97–100% of one core).
+RSS is the single-core peak resident set.
+
+| Sweep | DIALS s | scalar s | AVX2 s | AVX-512 s | AVX2 / AVX-512, 28 threads s | AVX2 speedup | RSS MB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1VQR | 36.73 | 2.72 | 2.09 | 2.08 | 0.71 / 0.71 | 17.6× | 251 |
+| 8BXT | 96.44 | 12.48 | 9.73 | 9.86 | 4.48 / 4.44 | 9.9× | 880 |
+| 9XYK | 118.32 | 16.23 | 12.59 | 12.72 | 5.80 / 5.76 | 9.4× | 1076 |
+| 9S04 | 174.10 | 23.01 | 18.34 | 18.22 | 7.90 / 8.16 | 9.5× | 1287 |
+| 36GK | 325.86 | 45.18 | 34.82 | 35.16 | 15.39 / 15.56 | 9.4× | 2406 |
+
+Every AVX2 and AVX-512 output, on one thread and on 28, was byte-identical to
+the scalar one in every HDF5 dataset, and its experiment JSON identical apart
+from the history entry. Repeat single-core runs vary by about 3% (8BXT AVX2:
+9.45–9.77 s).
+
+What changed on x86, by 8BXT single-core AVX2 time (12.78 s at 75b7a5e):
+
+- bitshuffle for 8-byte elements and shuffling had no x86 kernels, so every
+  `f64` column read and every column written ran the scalar transpose (23% of
+  the time). AVX2 and AVX-512 kernels for all element sizes
+  ([spotfinding §3.2](spotfinding.md#32-cpu-first-and-always-available)):
+  12.78 → 10.34 s (writing 4.5 → 2.3 s, preparation 1.4 → 1.0 s);
+- the per-row variance quadratic form under `multiversion!`: expansion with
+  variances 1.9 → 1.45 s;
+- for sweeps on the shared harmonic table, the harmonic block of uᵀCu from each
+  table cell's C_HH product (about 250 instead of 900 multiply-adds a row):
+  1.45 → 1.05 s. Variances change at the 1e-14 level.
+
+AVX-512 runs fewer cycles than AVX2 (8BXT: 39.4 against 40.3 G user cycles,
+70.3 against 73.5 G instructions) but at a lower clock (Cascade Lake drops
+frequency for 512-bit instructions), so it ends level or slightly slower. The
+AVX-512 bitshuffle kernels are faster in isolation (above); the auto-vectorised
+`multiversion!` copies gain nothing here. Newer cores without the frequency
+penalty should favour AVX-512.
+
+Tried and dropped: separate arrays and vectorised z-scores in the outlier
+rejection (`reject_group`); the per-group allocations cost more than the
+vector maths saved (each rejection round 0.27 → 0.37 s).
+
+Remaining single-core profile (8BXT, AVX2) is flat: outlier rejection 7%,
+the variance expansion 5%, copying in table reads and writes 6%, the group
+index sort 6%, the gathers of scaled intensities 5%, LZ4 4%, bitshuffle 3%.
+The 10× goal is not yet met on 8BXT, 9XYK, 9S04 and 36GK here (9.4–9.9×).
+
+### Rotation integration kernels on full 9XYK (2026-12-19)
+
+Full 1800-image 9XYK sweep, `quicken integrate nproc=72
+memory_limit=64GiB` (single pass) on the 72-core aarch64 host. Wall time
+and peak PSS were measured by `/proc` polling. Every row's output is
+identical to the two-pass reference except for the background fit's
+last bits ([parity](quicken-integrate-rotation-parity.md#lane-summed-background-fit-packet-9c)).
+
+| Build | Wall | Integration pass |
+|---|---:|---:|
+| 653739e (before packet 9c) | 46–48 s | — |
+| sparse transform, generic push, centroid | 44.3 s | — |
+| + 8-lane background GLM | 40.1 s | 33.4 s |
+| + centroid point buffer (70ac6b3) | 37.6 s | 31.0 s |
+
+Peak PSS was 11.5 GB. The stage changes come from `perf record`
+samples, normalised by code that didn't change (bslz4 decode,
+`mask_plane`, `FitGrid::fit`, which agree to ±2%):
+
+| Stage | Change |
+|---|---:|
+| `OpenBox::finish` (background GLM, summation, fit) | −51% |
+| `centroid` | −53% |
+| push copy into open boxes | −23% |
+| forward `transform` | −9% |
+| `mask_plane`, `FitGrid::fit`, median select | unchanged |
+
+After these changes `transform` is the largest stage at 20%,
+followed by `finish` (17%), push (8%), crossbeam/rayon overhead (~8%),
+`mask_plane` (4%) and `malloc` (4%). The zero-weight skip in `transform`
+did less than its weight counts suggested (22 of 154 weights nonzero in
+the unit test). Why is not yet measured. The likely suspects are the
+per-pixel coordinate work outside the weight loop, or wider nonzero
+ranges on real boxes. x86-64 timings (AVX2, AVX-512 via `multiversion!`) are not
+measured from this host.
+
+### Rotation integration timings against DIALS (2026-12-19)
+
+Build 874f149, full sweeps from the hdrbench baselines' `refined.expt` and
+`refined.refl`, on the 72-core aarch64 host (Neoverse-V2, one NUMA node). The
+host was otherwise quiet. Peak RSS comes from `/usr/bin/time`. quicken is one
+process, so its RSS bounds its PSS. The DIALS figures are the baseline runs'
+`dials.integrate nproc=24` steps (hdrbench `peak_pss_bytes`, PSS summed over
+the workers). Every quicken run below is byte-identical, column by column,
+to the reference output.
+
+| Dataset | DIALS nproc=24 | quicken 24 threads | on cores 0–23 | 72 threads | 1 thread |
+|---|---:|---:|---:|---:|---:|
+| 8BXT (720 × 16M) | 121.1 s, 13.4 GB | 30.3 s, 2.0 GB | 17.7 s, 2.2 GB | 16.6 s, 2.4 GB | 175.2 s, 1.8 GB |
+| 9XYK (1800 × 9M) | 206.7 s, 68.6 GB | 60.0 s, 8.6 GB | 42.4 s, 8.7 GB | 24.5 s, 9.6 GB | — |
+| 9S04 (1800 × 16M) | 463.5 s, 22.2 GB | 60.4 s, 4.7 GB | 36.6 s, 4.8 GB | 22.8 s, 5.1 GB | 475.1 s, 4.5 GB |
+
+At 24 threads quicken is 4.0×, 3.4× and 7.7× faster than DIALS. On cores 0–23
+it is 6.8×, 4.9× and 12.7× faster. Its peak memory is 16%, 13% and 22% of
+DIALS'. Plan §4's targets of ≥ 3–4× and ≤ ¼ hold on all three.
+
+**Clock rate.** The host uses the `ondemand` cpufreq governor: idle cores
+drop to 0.08–0.6 GHz, against 3.47 GHz at most. Under `perf stat` (cycles over
+task-clock):
+
+| Run (8BXT) | Average clock | CPU-s |
+|---|---:|---:|
+| DIALS nproc=24 | 3.30 GHz | 1,356 |
+| quicken 24 threads, any core | 1.75 GHz | 364 |
+| quicken 72 threads | 1.84 GHz | 500 |
+| quicken 24 threads, `taskset -c 0-23` | 2.36 GHz | 262 |
+
+DIALS' 24 workers stay busy and keep their cores at full clock. quicken's
+pool threads work in bursts between join points. The scheduler spreads them
+over all 72 cores, so a burst often starts on a cold core. In isolation, one
+frame's parallel bslz4 decode split into 24 equal parts had parts that took
+1.4 to 16 ms, though every part took 1.4–2.1 ms when run serially. With the
+process confined to 24 cores the same work used 28% fewer CPU-seconds. The
+"on cores 0–23" column shows quicken with its threads kept warm; the plain
+24-thread column is what an unconfined run gets on this host. A batch system
+that gives the job a cpuset of `nproc` cores (Slurm, cgroups) already behaves
+like the confined column. quicken does not pin threads itself.
+
+**Stage times on one thread** (cores pinned; the frame loop's own timers):
+
+| | 8BXT | 9S04 |
+|---|---:|---:|
+| Pass wall | 166.5 s | 455.5 s |
+| measure (background, sums, centroids, transform) | 23.7 s | 251.8 s |
+| profile fits (first-pass fitting) | 86.6 s (81.8 s) | 86.5 s (68.8 s) |
+| copy into open boxes | 8.1 s | 34.6 s |
+| opening boxes and decoding ahead | ~48 s | ~83 s |
+
+On 8BXT, half the single-thread time is profile fitting: 2.57 M fits against
+648 reference profiles. 9S04's narrower boxes per reflection but 1.6× the
+reflections make its measure stage the largest.
+
+**Kernels** (`quicken bench`, synthetic 4148 × 4362 frames, 2,000 boxes,
+35.5 M voxels, one thread, NEON; `target/rotation/bench/quiet-874f149.json`):
+
+| Kernel | bc99c77 | 874f149 | reference (874f149) |
+|---|---:|---:|---:|
+| `mask_plane` | 23.0 ms | 22.8 ms | 34.4 ms |
+| background | 180.2 ms | 179.5 ms | 250.6 ms |
+| transform | 208.2 ms | 144.3 ms | 150.3 ms |
+| fit | 31.6 ms | 32.2 ms | 36.8 ms |
+
+Each kernel's output is bit-identical to its reference. The transform's
+reference now takes the §6.1 shape (clip, project, spread), so it sped up
+with the kernel. The pipeline benchmark ran at 13.7, 226, 421 and 793
+frames/s on 1, 18, 36 and 72 threads. x86-64 timings are not measured from
+this host.
+
+### Rotation integration scaling with core count (2026-12-19)
+
+Build da1b1e8. Each run was confined to cores `0..n-1` with `taskset` and
+given `nproc=n`, so the cores it uses stay at full clock (see the clock-rate
+note above). That is also the behaviour under a batch system's cpuset.
+DIALS was run the same way, except the 24-worker figures, which are the
+unconfined hdrbench baselines. quicken's output was identical, column by
+column, in every run.
+
+| Cores | 8BXT DIALS | 8BXT quicken | 9XYK DIALS | 9XYK quicken | 9S04 DIALS | 9S04 quicken |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | — | 175.2 s | — | — | — | 475.1 s |
+| 8 | 220.8 s | 30.7 s (7.2×) | 442.4 s | 91.7 s (4.8×) | 701.1 s | 71.8 s (9.8×) |
+| 16 | 145.1 s | 21.2 s (6.8×) | 265.5 s | 55.7 s (4.8×) | 515.1 s | 46.4 s (11.1×) |
+| 24 | 121.1 s | 17.7 s (6.8×) | 206.7 s | 42.4 s (4.9×) | 463.5 s | 36.6 s (12.7×) |
+| 32 | — | 17.1 s | — | 35.2 s | — | 32.3 s |
+| 72 | — | 16.6 s | — | 24.5 s | — | 22.8 s |
+
+The DIALS 8-core runs on 9XYK and 9S04 shared the host with other jobs on
+cores 16–71. Those jobs were separate quicken runs and the CI build, so
+those two DIALS times may be slightly long.
+
+quicken's speedup over one thread is 5.7× on 8 cores for 8BXT and 6.6× for
+9S04, falling to 10× and 14.7× on 32 cores. `perf record -a -e cpu-clock`
+over the frame loop of 9S04 found the cores idle 5% of the time on 8 cores,
+19% on 24 and about 27% on 72. The frame loop is a rayon join per frame: copy
+then measure, delivery to the sink, and the next frame's open and decode.
+Two ways of overlapping more of it were tried and dropped, though both
+kept the output identical. Measuring a frame's completed boxes during the
+next frame took the 24-core frame loop from 32 s to 47–50 s, with or
+without a separate pool. Measuring each box on the worker that copied its
+last frame took it to 47 s. Every concurrent stage slowed down: late
+measurement read cold data, and branches waiting at a join stole long
+measurement jobs. Removing the per-frame join needs a pipeline that does
+not wait at joins. That is worth at most 5% on 8 cores.

@@ -176,8 +176,28 @@ impl<'a> Dps<'a> {
             }
         };
         #[cfg(target_arch = "x86_64")]
+        if quicken_accel::avx512() {
+            let (groups, remainder) = tail.as_chunks::<8>();
+            let mut projections = Vec::new();
+            for group in groups {
+                // SAFETY: quicken_accel checked AVX-512 support above.
+                let (lows, highs) =
+                    unsafe { simd::project_eight(self.rlps, group, &mut projections) };
+                for (lane, &direction) in group.iter().enumerate() {
+                    let peak = self.workspace.sample(
+                        projections.iter().map(|row| row[lane]),
+                        lows[lane],
+                        highs[lane],
+                        self.max_cell,
+                    );
+                    save(direction, peak);
+                }
+            }
+            tail = remainder;
+        }
+        #[cfg(target_arch = "x86_64")]
         if quicken_accel::avx2() {
-            let (groups, remainder) = directions.as_chunks::<4>();
+            let (groups, remainder) = tail.as_chunks::<4>();
             let mut projections = Vec::new();
             for group in groups {
                 // SAFETY: quicken_accel checked AVX2 support above.

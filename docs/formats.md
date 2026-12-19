@@ -453,11 +453,14 @@ file per sweep, then run
 
 ### CBF decode performance
 
-The byte-offset decoder selects AVX2 at runtime on supported x86-64 CPUs.
-It checks 16 bytes for the escape marker, scans ordinary deltas in two
-eight-element halves and adds the running total before writing consecutive
-32-bit pixels. The scalar decoder handles escapes, short tails and other
-CPUs. Set `QUICKEN_SIMD=scalar` to force the portable path.
+The byte-offset decoder selects AVX-512 or AVX2 at runtime on supported
+x86-64 CPUs. It checks 16 bytes for the escape marker, scans the deltas
+(AVX2 in two eight-element halves, AVX-512 as one sixteen-lane scan) and
+adds the running total before writing consecutive 32-bit pixels. At an
+escape, the deltas before it come from the same scan through a masked
+store, and the scalar decoder decodes only the escaped delta; it also
+handles short tails and other CPUs. Set `QUICKEN_SIMD=scalar` to force the
+portable path.
 
 Run `cargo bench -p quicken-codecs --bench codecs -- cbf` to compare
 scalar and dispatched decoding in pixels per second on synthetic frames

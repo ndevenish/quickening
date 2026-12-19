@@ -1,5 +1,7 @@
 # Integration: `quicken integrate`
 
+For refined rotation sweeps see the [rotation implementation and memory limits](quicken-integrate-rotation-plan.md).
+
 `quicken integrate` integrates indexed stills as `dials.ssx_integrate` does for xia2.ssx:
 the ellipsoid algorithm, described in [dials-integration.md](dials-integration.md). The
 top-level plan is [PLAN.md](../PLAN.md) (M13); how results are judged is
@@ -8,6 +10,8 @@ top-level plan is [PLAN.md](../PLAN.md) (M13); how results are judged is
 Status (2026-11-29): implemented, in `crates/integrate` (`quicken-integrate`) and
 `crates/quicken/src/commands/integrate.rs`. On albion its intensities are identical to
 DIALS' (§4).
+Rotation data (`dials.integrate`) is planned separately:
+[quicken-integrate-rotation-plan.md](quicken-integrate-rotation-plan.md).
 
 ---
 
