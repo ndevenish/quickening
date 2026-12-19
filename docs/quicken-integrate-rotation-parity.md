@@ -770,3 +770,33 @@ profile (657 rows), image (1,800), resolution and overall tables
 matched DIALS, apart from two overall totals that DIALS prints in
 `%g` form (`4.59958e+06`). quicken took 1 min 4 s on 72 cores at
 6.6 GB peak RSS.
+
+## Downstream checks (packet 8)
+
+hdrbench ad-hoc test (2026-12-19), replacing integrate and running
+through merge over each dataset's DIALS baseline (local build, nproc=24):
+
+```sh
+./bench test --name quicken-integrate --to merge \
+  --replace 'integrate=<quicken> integrate refined.expt refined.refl nproc={nproc}' \
+  --build local --build-setup 'source <dials>' --nproc 24 '' 1VQR 9S04 36GK
+```
+
+The empty first argument makes the test ad hoc; otherwise hdrbench reads
+the first dataset as a test name. The baselines integrate at nproc=24,
+where DIALS splits boxes at job boundaries into extra partial rows, so
+the row counts differ by those pieces (1VQR 230,224 → 229,001; 9S04
+4,281,814 → 4,266,844). The nproc=1 comparisons above are the parity
+record; this check judges the downstream statistics.
+
+| Dataset | integrate wall (24 threads) | merged IMEAN CC | cc½ | cc½ outer | completeness / I/σ |
+|---|---|---|---|---|---|
+| 1VQR | 22.4 s → 6.3 s, 8.3 → 0.66 GB† | 0.999808 | 0.980 → 0.981 | 0.282 → 0.280 | 94.8 → 94.7 % |
+| 9S04 | 463.5 s → 120.9 s, 22.2 → 7.0 GB | 0.999994 | — | 0.253 → 0.251 | I/σ 14.6 → 14.5 |
+
+Memory is hdrbench's per-step figure (DIALS PSS summed over its
+workers for 9S04; † the largest single process for 1VQR). hdrbench
+rated every downstream step "minor". 36GK did not run: its
+master file has an `NXentry` without `definition = NXmx` (DIALS reads
+it with `FormatHDF5EigerNearlyNexus`), and quicken's ingest accepts
+NXmx only.

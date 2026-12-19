@@ -43,7 +43,9 @@ checks SMV input, multi-sweep identifiers and ordering, the `simple`
 background DIALS chooses for CCDs and its `qe` column rule
 ([record](quicken-integrate-rotation-parity.md#two-sweep-1vqr)). The full
 9S04 sweep matches DIALS in every row and table cell
-([record](quicken-integrate-rotation-parity.md#full-9s04-sweep)).
+([record](quicken-integrate-rotation-parity.md#full-9s04-sweep)). Downstream, scaling and merging quicken's output gives merged CCs of
+0.9998 (1VQR) and 0.99999 (9S04) against DIALS'; 36GK is blocked on
+non-NXmx input ([record](quicken-integrate-rotation-parity.md#downstream-checks-packet-8)).
 
 Mode B was built before A, against the plan's order, because DIALS runs
 two passes and that let each stage be checked against DIALS' own output;
