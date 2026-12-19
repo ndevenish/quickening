@@ -6,7 +6,9 @@ replace that step of the standard pipeline (import → find_spots → index → 
 [integration.md](integration.md); the top-level plan is [PLAN.md](../PLAN.md) (M16).
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
-Status (2026-12-19) — partial implementation. See the
+Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
+9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, AVX-512 kernels (no test
+machine), and scaling past about 24 threads. See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
@@ -76,8 +78,9 @@ lanes, and `mask_plane` tests each row of pixel corners in a
 multiversioned loop with the same bits; both have staged scalar
 references. `quicken bench` times the four kernels against their staged
 references on synthetic 9XYK-like boxes (`rotation.kernels`) and stops
-on any differing bit. Still open for 9c: timings on a quiet machine, on
-8BXT and 9S04 and on x86-64. Sparse
+on any differing bit. Quiet-machine kernel timings and stage timings on
+8BXT and 9S04 are in [validation.md](validation.md#rotation-integration-timings-against-dials-2026-12-19);
+x86-64 timings are still open. Sparse
 bitshuffle/LZ4 frames use fused decode with block skipping. Strip mode C processes whole boxes and spools the
 results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
 tracks memory and performance against the targets below.
@@ -148,7 +151,7 @@ Eiger. Measured with `../dist` DIALS on the 72-core aarch64 host, `nproc=24`,
 |---|---|---|---|---|---|
 | 8BXT | Eiger 16M, 720 × 0.5° | 2.85 M | 2.59 M | 0.0171, 0.0494 | 2:04, 3.0 GB |
 | 9XYK | Eiger 9M, 1800 × 0.2° | 3.55 M | 3.34 M | 0.0298, 0.403 | 3:30, 4.3 GB |
-| 9S04 | Eiger 16M, 1800 × 0.2° | not yet run | | | |
+| 9S04 | Eiger 16M, 1800 × 0.2° | 4.64 M | 4.28 M | 0.0214, 0.107 | 7:44 (2026-12-19), 22.2 GB PSS over all workers |
 
 The RSS column is `/usr/bin/time`'s largest single process, not the sum over DIALS' 24
 workers. Packet 1 measures the total with hdrbench (`peak_pss_bytes`). DIALS' memory
@@ -363,7 +366,7 @@ Packet 10 checks the combined result.
 | **9a. Fused decode** | Block-streamed decode fused with mask bits, f32 widening and the shoebox copy, parallel within a frame, block skipping (§6.2). | Bit-identical to the staged path. Read time, DRAM traffic and peak PSS against the staged path on all three datasets. |
 | **9b. Memory modes** | Validate the estimate, add strip scheduling C, automatic choice from `memory_limit` (§6.3). | Bit-identical output across modes and thread counts. The §4 memory bar, floor included, with speed and peak PSS per mode. |
 | **9c. Kernels** | SIMD kernels for the transform, fit, background and mask (§6.1), bit-identical to their staged references, with `quicken bench` entries. | Report stage timings against budgets and the decode reference on all three datasets. Timings written up in `docs/validation.md`. |
-| **10. Combined acceptance** | Repeat §4 checks with all optimisations enabled on the three single sweeps and multi-sweep datasets of the hdrmx-15 set: 1VQR (ADSC SMV, 2 sweeps, small; staged decode path) and 36GK (Eiger HDF5, 2 sweeps, 8.3 M reflections). Download with `./bench download` before packet 8. Multi-sweep support itself is built into packets 2–8. | The §4 bar on all five, downstream statistics included. |
+| **10. Combined acceptance** | Repeat §4 checks with all optimisations enabled on the three single sweeps and multi-sweep datasets of the hdrmx-15 set: 1VQR (ADSC SMV, 2 sweeps, small; staged decode path) and 36GK (Eiger HDF5, 2 sweeps, 8.3 M reflections). Download with `./bench download` before packet 8. Multi-sweep support itself is built into packets 2–8. | The §4 bar on all five (36GK later ruled out of scope, §8), downstream statistics included. |
 
 ## 6. Performance
 

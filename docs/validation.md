@@ -1053,3 +1053,39 @@ reference now takes the §6.1 shape (clip, project, spread), so it sped up
 with the kernel. The pipeline benchmark ran at 13.7, 226, 421 and 793
 frames/s on 1, 18, 36 and 72 threads. x86-64 timings are not measured from
 this host.
+
+### Rotation integration scaling with core count (2026-12-19)
+
+Build da1b1e8. Each run was confined to cores `0..n-1` with `taskset` and
+given `nproc=n`, so the cores it uses stay at full clock (see the clock-rate
+note above). That is also the behaviour under a batch system's cpuset.
+DIALS was run the same way, except the 24-worker figures, which are the
+unconfined hdrbench baselines. quicken's output was identical, column by
+column, in every run.
+
+| Cores | 8BXT DIALS | 8BXT quicken | 9XYK DIALS | 9XYK quicken | 9S04 DIALS | 9S04 quicken |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | — | 175.2 s | — | — | — | 475.1 s |
+| 8 | 220.8 s | 30.7 s (7.2×) | 442.4 s | 91.7 s (4.8×) | 701.1 s | 71.8 s (9.8×) |
+| 16 | 145.1 s | 21.2 s (6.8×) | 265.5 s | 55.7 s (4.8×) | 515.1 s | 46.4 s (11.1×) |
+| 24 | 121.1 s | 17.7 s (6.8×) | 206.7 s | 42.4 s (4.9×) | 463.5 s | 36.6 s (12.7×) |
+| 32 | — | 17.1 s | — | 35.2 s | — | 32.3 s |
+| 72 | — | 16.6 s | — | 24.5 s | — | 22.8 s |
+
+The DIALS 8-core runs on 9XYK and 9S04 shared the host with other jobs on
+cores 16–71. Those jobs were separate quicken runs and the CI build, so
+those two DIALS times may be slightly long.
+
+quicken's speedup over one thread is 5.7× on 8 cores for 8BXT and 6.6× for
+9S04, falling to 10× and 14.7× on 32 cores. `perf record -a -e cpu-clock`
+over the frame loop of 9S04 found the cores idle 5% of the time on 8 cores,
+19% on 24 and about 27% on 72. The frame loop is a rayon join per frame: copy
+then measure, delivery to the sink, and the next frame's open and decode.
+Two ways of overlapping more of it were tried and dropped, though both
+kept the output identical. Measuring a frame's completed boxes during the
+next frame took the 24-core frame loop from 32 s to 47–50 s, with or
+without a separate pool. Measuring each box on the worker that copied its
+last frame took it to 47 s. Every concurrent stage slowed down: late
+measurement read cold data, and branches waiting at a join stole long
+measurement jobs. Removing the per-frame join needs a pipeline that does
+not wait at joins. That is worth at most 5% on 8 cores.
