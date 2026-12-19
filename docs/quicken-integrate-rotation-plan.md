@@ -6,7 +6,7 @@ replace that step of the standard pipeline (import → find_spots → index → 
 [integration.md](integration.md); the top-level plan is [PLAN.md](../PLAN.md) (M16).
 Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.refine`.
 
-Status (2026-12-18) — partial implementation. See the
+Status (2026-12-19) — partial implementation. See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
@@ -42,9 +42,14 @@ packet 1b was skipped and run afterwards ([parity record](quicken-integrate-rota
 Its numbers led to the mixed schedule (§6.3), which replaced the
 two-pass driver.
 
-Rotation GLM scores and forward profile accumulation now use loops that
-LLVM vectorises on AArch64. Sparse bitshuffle/LZ4 frames use fused decode
-with block skipping. Strip mode C processes whole boxes and spools the
+Packet 9c is partly done. The rotation background GLM sums Huber scores
+in 8 fixed lanes, multiversioned through `quicken_accel` with a staged
+scalar reference. The forward transform skips zero weights, keeping the
+same bits. Centroids reuse a per-thread point buffer. Full 9XYK takes
+37.6 s on 72 cores ([timings](validation.md#rotation-integration-kernels-on-full-9xyk-2026-12-19)).
+Still open for 9c: `quicken bench` entries, timings on 8BXT and 9S04
+and on x86-64, and the `mask_plane` and `FitGrid::fit` kernels. Sparse
+bitshuffle/LZ4 frames use fused decode with block skipping. Strip mode C processes whole boxes and spools the
 results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
 tracks memory and performance against the targets below.
 
