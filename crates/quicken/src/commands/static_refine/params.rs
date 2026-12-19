@@ -37,10 +37,17 @@ pub(crate) fn supported_refinement_path(path: &str) -> bool {
             | "refinement.reflections.outlier.block_width"
             | "refinement.reflections.outlier.mcd.n_trials"
             | "refinement.reflections.outlier.tukey.iqr_multiplier"
+            | "refinement.parameterisation.interval_width_degrees"
+            | "refinement.parameterisation.compose_model_per"
+            | "refinement.parameterisation.block_width"
+            | "refinement.parameterisation.set_scan_varying_errors"
+            | "refinement.parameterisation.trim_scan_to_observations"
     ) || (path.starts_with("refinement.parameterisation.")
         && (path.ends_with(".fix")
             || path.ends_with(".fix_list")
-            || path.ends_with(".force_static")))
+            || path.ends_with(".force_static")
+            || path.ends_with(".smoother.interval_width_degrees")
+            || path.ends_with(".smoother.absolute_num_intervals")))
 }
 
 /// The first path where `value` differs from `base` and `allowed` rejects it.

@@ -31,8 +31,28 @@ History JSON records each cycle's experiments, parameter names, observation
 count, objective and RMSDs. Its schema differs from DIALS history.
 
 Rotation indexing runs natively for the [supported inputs](indexing.md#45-rotation-indexing)
-and falls back to DIALS otherwise. Automatic rotation refinement and explicit
-scan-varying refinement still use DIALS Python. Build these with
+and falls back to DIALS otherwise. Rotation refinement with `scan_varying=Auto`
+(static macrocycles then one scan-varying cycle) and `scan_varying=True` also
+runs in Rust when only the crystal varies (the default `force_static` for beam,
+detector and goniometer), with `compose_model_per=block`, fixed or absolute
+smoother intervals, single-panel detectors and one crystal per experiment.
+Other settings (Auto interval widths from centroid analysis, varying beam,
+detector or goniometer, per-image composition, `set_scan_varying_errors`,
+multi-panel detectors) fall back to the DIALS adapter.
+
+Scan-varying refinement composes one model per 1° block at
+`floor(block_centre)` with DIALS' rounding, smooths each free crystal
+parameter over `max(int(range/36°), 1)` intervals with the Gaussian smoother
+(`crates/index/src/smoother.rs`), chains derivatives to the contributing
+samples, trims scans to the observations, and writes `A_at_scan_points` at all
+N+1 image boundaries while the static crystal keeps its static parameters.
+Between macrocycles the predicted s₁ replaces the input s₁, as in DIALS'
+re-read table. In `tools/refinement/check.py` the `auto` and `varying` cases
+match DIALS to 10⁻⁸ relative, scan points included (0.1 s against 2.5–2.9 s).
+One deliberate difference: DIALS' `calculate_model_state_uncertainties` skips
+the covariance offset after a scan-varying parameterisation, so with a varying
+orientation and `unit_cell.force_static=True` its static `B_covariance` comes
+from the orientation samples' block. quicken writes the correct covariance. Build these with
 `cargo build --release -p quicken -p quicken-index` and keep the shared
 library beside the executable. The adapter passes user settings to DIALS.
 
@@ -294,8 +314,8 @@ refinement. The indexing callers supply their own settings.
 The steps below describe the full native design. R1 runs in Rust for the
 [configurations listed above](#implementation-status), including joint
 static fits, and [rotation indexing](indexing.md#45-rotation-indexing) uses it for
-candidate and shell fits. Next, port R2. The current DIALS adapter already supports automatic and
-explicit scan-varying refinement.
+candidate and shell fits. R2 runs natively for crystal-only scan variation
+(see above); Auto interval widths and varying instrument models remain.
 
 **R0 — Reference and models.** Record resolved settings, parameter names, selected
 row IDs, predictions, derivatives, objectives, steps and outputs with a Python

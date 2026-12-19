@@ -437,8 +437,16 @@ fn index_sweep(
             );
             let mut l = crystal_list(&base, c);
             let mut results = vec![Outcome::excluded(); idx.len()];
-            let fitted =
-                fit_component(&mut l, &[0], &candidate_options, &rows, &mut results, false).ok()?;
+            let fitted = fit_component(
+                &mut l,
+                &[0],
+                &candidate_options,
+                &rows,
+                &mut results,
+                false,
+                false,
+            )
+            .ok()?;
             let r = fitted.rmsd();
             let xy = r[0].hypot(r[1]);
             (xy / pixel <= xy_threshold).then_some(rank::Solution {
@@ -542,7 +550,15 @@ fn index_sweep(
             spots.s1.clone(),
         );
         let mut outcome = vec![Outcome::excluded(); n];
-        let fitted = fit_component(&mut list, &[0], &shell_options, &rows, &mut outcome, true)?;
+        let fitted = fit_component(
+            &mut list,
+            &[0],
+            &shell_options,
+            &rows,
+            &mut outcome,
+            true,
+            false,
+        )?;
         let after = crystal_of(&list)?;
         let change = (before.volume() - after.volume()).abs() / before.volume();
         if check_volume && change > 0.5 {

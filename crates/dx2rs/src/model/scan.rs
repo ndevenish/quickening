@@ -67,6 +67,39 @@ impl Scan {
         self.num_images() == 1 && self.oscillation_width() == 0.0
     }
 
+    /// Change the image range as dxtbx `set_image_range` then
+    /// `set_oscillation((start, width))` do. Oscillation starts are regenerated
+    /// (dxtbx's partial fix for cctbx/dxtbx#497), but other per-image
+    /// properties such as epochs are only truncated to the new length, keeping
+    /// the first entries rather than those of the retained images. This
+    /// reproduces that open bug deliberately, to match DIALS' trimmed scans.
+    pub fn set_image_range(&mut self, image_range: [i64; 2], oscillation: [f64; 2]) {
+        self.image_range = image_range;
+        let n = self.num_images().max(1);
+        for c in self.properties.values_mut() {
+            match c {
+                Column::Int(v) => v.truncate(n),
+                Column::Float(v) => v.truncate(n),
+                Column::Bool(v) => v.truncate(n),
+                Column::Str(v) => v.truncate(n),
+                Column::Other(v) => v.truncate(n),
+            }
+        }
+        let starts = (0..n)
+            .map(|i| oscillation[0] + oscillation[1] * i as f64)
+            .collect();
+        self.properties
+            .insert("oscillation".into(), Column::Float(starts));
+        if n == 1 {
+            self.properties.insert(
+                "oscillation_width".into(),
+                Column::Float(vec![oscillation[1]]),
+            );
+        } else {
+            self.properties.remove("oscillation_width");
+        }
+    }
+
     /// A still scan for one image (1-based `image`).
     pub fn still(image: i64, epoch: f64, exposure_time: f64) -> Self {
         let mut p = BTreeMap::new();

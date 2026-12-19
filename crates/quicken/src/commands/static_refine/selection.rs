@@ -319,14 +319,18 @@ impl Rows {
         Ok(())
     }
 
+    /// Predict every assigned row of experiment `id`, each with the state
+    /// `pick` selects from its observed phi (one state for static models).
     pub(super) fn predict(
         &self,
         id: usize,
         k: usize,
-        state: &State,
+        states: &[State],
+        pick: &dyn Fn(f64) -> usize,
         list: &ExperimentList,
         results: &mut [Outcome],
     ) {
+        let state = &states[0];
         let scan = list.scan(&list.experiments[id]);
         let range = scan.filter(|_| state.axis.is_some()).and_then(|s| {
             let start = s.oscillation()?.first()?.to_radians();
@@ -338,6 +342,7 @@ impl Rows {
             {
                 continue;
             }
+            let state = &states[pick(self.mm[i][2]).min(states.len() - 1)];
             let row = &mut results[i];
             row.still = state.axis.is_none();
             let obs = self.observation(i, k, state);
@@ -369,6 +374,17 @@ impl Rows {
             };
             row.pred = Some(p);
             row.px = [x, y, z];
+        }
+    }
+
+    /// Take predicted s1 as the next macrocycle's ray, as DIALS does when it
+    /// refines the table its previous cycle wrote.
+    pub(super) fn update_s1(&mut self, results: &[Outcome]) {
+        self.s1.resize(results.len(), [0.; 3]);
+        for (s1, r) in self.s1.iter_mut().zip(results) {
+            if let Some(p) = r.pred {
+                *s1 = p.s1;
+            }
         }
     }
 

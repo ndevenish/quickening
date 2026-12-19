@@ -431,7 +431,13 @@ fn main() -> ExitCode {
                 commands::static_refine::run(&classified.inputs, params, common.nproc)
             } else {
                 commands::refinement::rotation_inputs(&classified).and_then(|scan| {
-                    if scan {
+                    let fallback = scan
+                        .then(|| commands::static_refine::unsupported(params, &classified.inputs))
+                        .flatten();
+                    if let Some(reason) = &fallback {
+                        info!("Native refinement does not support {reason}: using DIALS");
+                    }
+                    if fallback.is_some() {
                         commands::refinement::run(
                             "refine",
                             &classified,
