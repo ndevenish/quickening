@@ -6,7 +6,7 @@ Detailed design for deciding which of a few candidate unit cells a serial datase
 ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)); how the results are
 judged is [validation.md](validation.md).
 
-Status as of 2026-12-19. §2 is implemented (M10) in `quicken-index` and `screen`, except
+Status as of 2026-12-20. §2 is implemented (M10) in `quicken-index` and `screen`, except
 where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
 (M11): `quicken index` without a cell, and with a known cell and space group. §4.3 is
 implemented (M12). Rotation indexing (§4.5) runs natively for single-panel sweeps; other inputs are rejected as not implemented. §3, the rest of §4.2, and §4.4 are design only.

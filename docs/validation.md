@@ -5,7 +5,9 @@ How quicken is checked against DIALS and against usefulness metrics. The top-lev
 The [static refinement checks](quicken-refine-plan.md#native-static-benchmark-on-hdrmx)
 require exact flags, assignments and row order and allow floating-point
 roundoff in models and predictions. The same section records the five
-HDRMX runs and the 10× end-to-end target per dataset.
+HDRMX runs and the 10× end-to-end target per dataset. Native rotation indexing
+and default (`scan_varying=Auto`) refinement are checked on 15 HDRMX datasets in
+[HDRMX validation](quicken-refine-plan.md#hdrmx-validation-on-2026-12-20).
 
 ---
 

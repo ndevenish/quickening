@@ -31,7 +31,7 @@ History JSON records each cycle's experiments, parameter names, observation
 count, objective and RMSDs. Its schema differs from DIALS history.
 
 Rotation indexing runs natively for the [supported inputs](indexing.md#45-rotation-indexing)
-and falls back to DIALS otherwise. Rotation refinement with `scan_varying=Auto`
+and rejects other inputs as not implemented. Rotation refinement with `scan_varying=Auto`
 (static macrocycles then one scan-varying cycle) and `scan_varying=True` also
 runs in Rust when only the crystal varies (the default `force_static` for beam,
 detector and goniometer), with `compose_model_per=block`, fixed or absolute
