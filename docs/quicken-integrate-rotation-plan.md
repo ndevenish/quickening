@@ -9,9 +9,10 @@ Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.re
 Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
 9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, including a check that
 `lz4-sys` decodes faster than `lz4_flex` there too (PLAN.md, key dependencies),
-AVX-512 kernels (no test machine), scaling past about 24 threads, and change 5 of §6.4
-(the foreground mask, to be investigated separately). The other §6.4 speedups are done
-and accepted (8–16% less CPU). See the
+AVX-512 kernels (no test machine), scaling past about 24 threads, and the rest of
+change 5 of §6.4 (an f32/SIMD foreground mask and a cheap test for far corners, to be
+investigated separately). The other §6.4 speedups and the cancellation-free corner
+geometry are done (8–16% less CPU, then 3–10% more). See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
@@ -704,9 +705,10 @@ bit-identical cuts):
    rounding of a large sum is large in σ units for strong spots. Without compaction the
    centroid also did its f64 work for every voxel twice, not only for the points, so
    9S04 CPU rose 4.9% and 8BXT 2% on NEON. Summation stays in DIALS' serial order.
-5. **Faster foreground mask** (`corner_row`, about 7%; saving 4–5%): the parallax depth
-   correction once per box, not per corner, and corners far from the boundary decided by a
-   cheap test. **Not adopted; to be investigated separately.** Unlike the others it
+5. **Faster foreground mask** (`corner_row`, about 7% before the reformulation below;
+   saving 4–5%): the mask in f32 with SIMD, and corners far from the boundary decided by
+   a cheap test. **Not adopted; to be investigated separately.** Its first step, the
+   cancellation-free corner test, is done (below). Unlike the others it
    changes which pixels are foreground, not only rounding: a few edge pixels per box can
    switch class, moving counts and intensities by more than rounding. An investigation
    must measure how many pixels and reflections change against DIALS before it is
@@ -814,8 +816,9 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   if this causes any, refit only the failed box in DIALS' order.
 - **Relaxed agreement with DIALS** (decided 2026-12-19, §6.4). Changes 1–4 and 6 are
   adopted (4 was then dropped after its trial: slower and less accurate than assumed); the §4 tolerances stay the bar, and near-bit agreement with DIALS `nproc=1` is
-  given up. Change 5 (the foreground mask) is a recorded option, to be investigated
-  separately because it changes pixel classes.
+  given up. Change 5 (an f32/SIMD foreground mask and a far-corner pre-test) is a
+  recorded option, to be investigated separately because it can change pixel classes;
+  its cancellation-free corner test is done (2026-12-20) and changed no pixel.
 - **Strip speed is deferred** (decided 2026-12-18). Strip mode meets the
   2 GB target on full 9XYK but runs about 8× slower than two passes
   ([measurements](quicken-integrate-rotation-parity.md#row-strips-on-full-9xyk)).
