@@ -1357,3 +1357,25 @@ samples to rayon's sleep and wake (futex 33%, `sched_yield` 26%), one 88-byte
 locks when workers drop `OpenBox` planes opened on other threads (11%). The first
 is the per-frame join (rotation plan §6); opening runs alongside the frame loop,
 so batching its reads would save CPU more than wall time.
+
+### Lock-free frame reads (2026-12-20)
+
+`NexusImageSource::read_raw` reads chunks with `pread` at addresses from a
+per-source `ChunkIndex` ([ingest §1](ingest.md#1-pipeline)). Old build e77f175,
+same host; outputs compared with `h5diff` and identical in every case.
+
+| Run | Before | After |
+|---|---:|---:|
+| `find_spots`, galileo run 193, 25,600 frames, 72 threads | 68.0, 68.2 s (sys 62 s) | 36.2, 36.0 s (sys 29 s) |
+| `find_spots`, lysozyme SSX, 72 threads | 5.4 s | 1.65 s |
+| stills `integrate`, galileo, 72 confined | 7.8 s | 6.7 s |
+| stills `integrate`, galileo, 48 confined | 9.1 s | 8.9 s |
+| stills `integrate`, galileo, 24 confined | 15.5 s | 15.7 s |
+| rotation `integrate`, 8BXT, 24 confined | 15.0 s | 14.5 s |
+| `screen`, galileo, 72 threads | 43.0 s | 43.5 s |
+
+Stills integration at 72 threads: read time per image 25.5 → 1.7 ms, integration
+phase 6.0 → 5.0 s (1/72 of the one-thread time is 4.5 s); 1.8 s of serial setup
+and output remain. `screen` reads on one reader thread and did not change. The
+pixel-hash parity tests (`crates/dx2rs/tests/image_parity.rs`) skip on this host
+for want of their fixtures; run them on the development machine.

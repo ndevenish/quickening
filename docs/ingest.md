@@ -25,6 +25,14 @@ single-threaded and is the bottleneck. Instead:
 - Buffer pools mean steady-state processing does no allocation.
 - The HDF5 C library is not reentrant (the crate serialises calls through a global lock).
   So all HDF5 calls happen on the reader threads, and all CPU work happens off the lock.
+- Frame chunks are read without HDF5 (2026-12-20). At its first read, each source
+  dataset lists its chunks' file addresses once (`H5Dchunk_iter`, `ChunkIndex`), and
+  `read_raw` then reads them with positional reads of the file, so any number of
+  threads can read at once. The first read is checked against `H5Dread_chunk`; if
+  the bytes differ, or the index cannot be built, that source stays on
+  `H5Dread_chunk`. `find_spots` and `integrate` read frames from every worker, and
+  queued on the lock: galileo `find_spots` went from 68 s to 36 s on 72 threads
+  ([validation](validation.md#lock-free-frame-reads-2026-12-20)).
 - Later, `ImageSource` can also take images from a live stream (shared memory or ZeroMQ
   from the detector), using the same downstream pipeline.
 

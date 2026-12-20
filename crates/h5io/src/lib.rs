@@ -4,6 +4,7 @@
 //!
 //! The HDF5 C library is not reentrant; `hdf5-metno` serialises calls through a global
 //! lock, so all HDF5 work should happen on dedicated reader threads (docs/ingest.md §1).
+//! Chunks can be read without the lock through [`chunk::ChunkIndex`].
 
 pub mod chunk;
 

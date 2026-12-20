@@ -88,6 +88,11 @@ fn assert_frames(src: &NexusImageSource, n: usize) {
     for i in 0..n {
         assert_eq!(src.image(i).unwrap(), ImageBuf::U16(frame(i)), "frame {i}");
     }
+    let (direct, sources) = src.direct_read_sources();
+    assert_eq!(
+        direct, sources,
+        "every source reads its chunks without HDF5"
+    );
 }
 
 fn assert_rejects(path: &Path, data: &str, needle: &str) {

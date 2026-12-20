@@ -24,6 +24,12 @@ fn ierr(m: impl Into<String>) -> ImageError {
 #[derive(Debug)]
 struct Source {
     ds: hdf5::Dataset,
+    /// Where each frame's chunk is in the dataset's file, built at the first read:
+    /// chunks are then read with positional reads, outside the HDF5 library lock,
+    /// so reader threads do not queue on it (docs/validation.md, integration thread
+    /// scaling). `None` if the index could not be built or did not reproduce HDF5's
+    /// bytes; those reads go through HDF5.
+    direct: std::sync::OnceLock<Option<(std::fs::File, chunk::ChunkIndex)>>,
     /// `file//dataset`, for messages.
     label: String,
     /// Whether the dataset has the bitshuffle/LZ4 filter (else every chunk is raw pixels).
@@ -302,6 +308,19 @@ impl NexusImageSource {
         &self.data_path
     }
 
+    /// How many source datasets read their chunks directly from the file, and how many
+    /// source datasets there are. A source decides at its first read, so call this
+    /// after reading from every source (tests check no source fell back to HDF5).
+    #[doc(hidden)]
+    pub fn direct_read_sources(&self) -> (usize, usize) {
+        let direct = self
+            .sources
+            .iter()
+            .filter(|s| matches!(s.direct.get(), Some(Some(_))))
+            .count();
+        (direct, self.sources.len())
+    }
+
     fn locate(&self, index: usize) -> Result<(&Source, usize)> {
         let i = self.segments.partition_point(|s| s.start + s.len <= index);
         match self.segments.get(i) {
@@ -337,6 +356,24 @@ impl NexusImageSource {
             )));
         }
         Ok(bytes / n)
+    }
+}
+
+impl Source {
+    /// The direct-read index, built on first use (see [`Source::direct`]'s field).
+    /// The first build checks the chunk at `offset` against HDF5's own read, which
+    /// catches a file driver whose addresses are not plain file offsets.
+    fn direct(&self, offset: &[u64]) -> Option<&(std::fs::File, chunk::ChunkIndex)> {
+        self.direct
+            .get_or_init(|| {
+                let index = chunk::ChunkIndex::of(&self.ds).ok()?;
+                let file = std::fs::File::open(self.ds.filename()).ok()?;
+                let (mut direct, mut library) = (Vec::new(), Vec::new());
+                let a = index.read(&file, &self.label, offset, &mut direct).ok()?;
+                let b = chunk::read_chunk(&self.ds, offset, &mut library).ok()?;
+                (a == b && direct == library).then_some((file, index))
+            })
+            .as_ref()
     }
 }
 
@@ -441,6 +478,7 @@ fn check_source(ds: hdf5::Dataset, label: String, frame: (usize, usize)) -> Resu
         ElemType::Unsigned(_) | ElemType::Signed(_) => {}
     }
     Ok(Source {
+        direct: std::sync::OnceLock::new(),
         filtered: !filters.is_empty(),
         optional: filters.first().is_some_and(|f| f.flags & 1 != 0),
         ds,
@@ -473,8 +511,12 @@ impl ImageSource for NexusImageSource {
             )));
         }
         let (src, frame) = self.locate(index)?;
-        let mask = chunk::read_chunk(&src.ds, &[frame as u64, 0, 0], &mut out.bytes)
-            .map_err(|e| ierr(format!("{}: frame {frame}: {}", src.label, e.message)))?;
+        let offset = [frame as u64, 0, 0];
+        let mask = match src.direct(&offset) {
+            Some((file, index)) => index.read(file, &src.label, &offset, &mut out.bytes),
+            None => chunk::read_chunk(&src.ds, &offset, &mut out.bytes),
+        }
+        .map_err(|e| ierr(format!("{}: frame {frame}: {}", src.label, e.message)))?;
         if src.filtered && mask & 1 != 0 && !src.optional {
             return Err(ierr(format!(
                 "{}: frame {frame}: the mandatory filter was skipped",
