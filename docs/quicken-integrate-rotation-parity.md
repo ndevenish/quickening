@@ -989,3 +989,27 @@ slightly: a median of 7.3e-4σ, against the 0.01σ tolerance and DIALS' own 1 �
 change of 0.008σ. The `dials.merge` statistics are those of the first acceptance on
 every dataset (9S04 n_unique 312,354 instead of 312,356), so every frozen
 tolerance still holds. Timings are in `docs/validation.md`.
+
+### Corner geometry without cancellation (2026-12-20)
+
+Plan §6.4's reformulated corner geometry (6aa02d9: transform corners in f32;
+75a7f2e: the mask's corner test, still f64), checked with `compare.py` against the
+same DIALS `nproc=1` runs, from runs on 24 confined cores. Flags and summed intensities
+are unchanged on all four datasets, with no flag differences and all rows matched: the
+mask's reformulation gave byte-identical output on 8BXT, 9XYK and 9S04, so no pixel
+changed class. Only the prf columns moved:
+
+| Dataset | prf median \|ΔI\|/σ (before) | worst resolution bin | worst I/σ bin | within 1σ |
+|---|---|---|---|---|
+| 1VQR | 2.8e-7 (2.5e-7) | 6.0e-7 | 1.4e-6 | 1.000000 |
+| 8BXT | 1.2e-7 (4.9e-8) | 2.8e-7 | 1.4e-6 | 1.000000 |
+| 9XYK | 1.2e-7 (5.1e-8) | 2.1e-7 | 1.0e-6 | 1.000000 |
+| 9S04 | 1.5e-7 (6.9e-8) | 1.1e-6 | 1.7e-6 | 1.000000 |
+
+The f32 corners are within 3e-6 cells of exact, where the direct form in f32 was off
+by about 1e-4; the medians rose because the f32 corners replace f64 ones. Downstream
+scaling and merging were not rerun: at these sizes against the 0.01σ tolerance the
+first acceptance's margins hold.
+
+The x86-64 SIMD kernels from origin/main, merged and ported to the §6.4 arithmetic in
+4573f18, have not yet run their bit-identity tests on an x86 host.

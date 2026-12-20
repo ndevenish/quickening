@@ -78,8 +78,10 @@ two-pass driver.
 
 Packet 9c is partly done. The rotation background GLM sums Huber scores
 in 8 fixed lanes, multiversioned through `quicken_accel` with a staged
-scalar reference. The forward transform skips zero weights, keeping the
-same bits. Centroids reuse a per-thread point buffer. Full 9XYK takes
+scalar reference; since the relaxed agreement (§6.4, change 1) it uses
+that only when the background is not small integer counts, and otherwise
+iterates over a histogram. The forward transform skips zero weights, and
+since change 2 accumulates in f32. Centroids reuse a per-thread point buffer. Full 9XYK takes
 37.6 s on 72 cores ([timings](validation.md#rotation-integration-kernels-on-full-9xyk-2026-12-19)).
 The profile fit's ML iteration sums gathered grid points in 8 fixed
 lanes, and `mask_plane` tests each row of pixel corners in a
@@ -89,7 +91,7 @@ references on synthetic 9XYK-like boxes (`rotation.kernels`) and stops
 on any differing bit. Quiet-machine kernel timings and stage timings on
 8BXT and 9S04 are in [validation.md](validation.md#rotation-integration-timings-against-dials-2026-12-19);
 [x86-64 timings](validation.md#rotation-integration-simd-on-x86-64-2026-12-19)
-cover the four kernels and full-sweep integration. Sparse
+cover the four kernels and full-sweep integration, from a build before §6.4. Sparse
 bitshuffle/LZ4 frames use fused decode with block skipping. Strip mode C processes whole boxes and spools the
 results by prediction index. The [verification record](quicken-integrate-rotation-parity.md)
 tracks memory and performance against the targets below.
@@ -479,8 +481,8 @@ The conventions are spotfinding's ([spotfinding §3.2](spotfinding.md#32-cpu-fir
 dispatched by `quicken_accel::multiversion!`, written so the compiler can vectorise them
 (no branches in inner loops, fixed-width lane chunks, slices re-sliced to the loop
 length), and hand-written intrinsics only where measured to be needed. Every kernel has
-a staged scalar reference. The profile fit and background reductions use eight
-fixed f64 lanes, with two AVX2 vectors or one AVX-512 vector and the same final
+a staged scalar reference. The profile fit and the background's per-pixel
+reduction (its fallback from the histogram, §6.4 change 1) use eight fixed f64 lanes, with two AVX2 vectors or one AVX-512 vector and the same final
 combination tree as the reference.
 For integration that means:
 
