@@ -6,7 +6,7 @@
 //! `modeller/empirical_modeller.h`) and `algorithms/polygon/`.
 use quicken_index::{
     detector::Panel,
-    linalg::{V3, cross, dot, norm, normalize, scale, sub},
+    linalg::{V3, cross, dot, norm, normalize},
 };
 
 /// Half the profile grid width (`grid_size`).
@@ -876,36 +876,249 @@ fn pixel_corners(
     corners: &mut Vec<Point32>,
     wanted: impl Fn(usize, usize) -> bool,
 ) -> Result<(), String> {
+    let g = CornerFrame::new(spec, panel, cs, bbox)?;
     let [x0, x1, y0, y1, _, _] = bbox;
     let (width, height) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    corners.clear();
+    corners.resize((width + 1) * (height + 1), [f32::NAN; 2]);
+    for (j, row) in corners.chunks_exact_mut(width + 1).enumerate() {
+        // Compute the span from the first to the last wanted corner, which
+        // vectorises, then blank the unwanted ones inside it.
+        let Some(lo) = (0..=width).find(|&i| wanted(j, i)) else {
+            continue;
+        };
+        let hi = (lo..=width).rev().find(|&i| wanted(j, i)).unwrap_or(lo);
+        corner_row(&g, lo, j, &mut row[lo..=hi]);
+        for (i, c) in row.iter_mut().enumerate().take(hi + 1).skip(lo) {
+            if !wanted(j, i) {
+                *c = [f32::NAN; 2];
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a box's pixel corners need, relative to `c`, the point where `s1`
+/// meets the panel (plan §6.4, "reformulate the corner geometry").
+///
+/// A corner's grid coordinate is `centre + (e·b − e·s1/L)/step` with
+/// `b = unit(lab)` and `e` one of e1, e2. The direct form forms `L·b − s1`,
+/// the difference of two vectors of length 1/λ, and loses about four
+/// digits. Here `lab = c + f·Δ₀ + s·Δ₁`, with `Δ` the corner's offset from
+/// `c` in mm, so `e·lab = e·c + (e·f)Δ₀ + (e·s)Δ₁` and
+/// `|lab|² = |c|² + 2(c·f Δ₀ + c·s Δ₁) + (f·f)Δ₀² + (s·s)Δ₁² + 2(f·s)Δ₀Δ₁`. `e·c` and
+/// `e·s1/L` vanish up to rounding and stay per-box constants; every
+/// per-corner term is small or well conditioned, so f32 keeps about seven
+/// digits. Parallax moves `Δ` by `depth·(ray·f, ray·s)` with `ray` the unit
+/// vector to the uncorrected point, written the same way.
+#[derive(Clone, Copy)]
+///
+/// Notation: `c` is the lab position (mm) where `s1` meets the panel, `f` and
+/// `s` the panel's fast and slow axes, `e1` and `e2` the profile frame's axes
+/// (both perpendicular to `s1`), and `L = |s1|`. A field `x_y` is the dot
+/// product `x·y`; index `a` of a pair is 0 for `e1` and 1 for `e2`.
+struct CornerFrame {
+    /// Offset of the box's corner (0, 0) from `c` along fast and slow, mm:
+    /// `x0·pixel_fast − c_mm₀`, `y0·pixel_slow − c_mm₁`.
+    origin: [f32; 2],
+    /// Pixel size along fast and slow, mm.
+    pixel: [f32; 2],
+    /// Mean sensor depth for the parallax correction, mm (0 without).
+    depth: f32,
+    /// `c·c`: the squared distance from the sample to `c`.
+    c_c: f32,
+    /// `c·f`, `c·s`: `c` projected on the fast and slow axes.
+    c_f: f32,
+    c_s: f32,
+    /// `f·s`, `f·f`, `s·s`: the panel axes against each other (0, 1, 1 for an
+    /// orthonormal panel).
+    f_s: f32,
+    f_f: f32,
+    s_s: f32,
+    /// `e_a·c`: zero up to rounding, as `c` is parallel to `s1`.
+    e_c: [f32; 2],
+    /// `e_a·f`, `e_a·s`: the fast and slow axes projected on `e1` and `e2`.
+    e_f: [f32; 2],
+    e_s: [f32; 2],
+    /// `centre − (e_a·s1/L)/step_a`: the grid coordinate of `s1` itself,
+    /// with the rounding residue of `e_a·s1`.
+    base: [f32; 2],
+    /// `1/step_a`: grid cells per radian along `e_a`.
+    inv_step: [f32; 2],
+}
+
+impl CornerFrame {
+    fn new(spec: &Spec, panel: &Panel, cs: &Kabsch, bbox: [i32; 6]) -> Result<Self, String> {
+        let consts = CornerFrame64::new(spec, panel, cs, bbox)?;
+        let n = |v: f64| v as f32;
+        Ok(Self {
+            origin: consts.origin.map(n),
+            pixel: consts.pixel.map(n),
+            depth: n(consts.depth),
+            c_c: n(consts.c_c),
+            c_f: n(consts.c_f),
+            c_s: n(consts.c_s),
+            f_s: n(consts.f_s),
+            f_f: n(consts.f_f),
+            s_s: n(consts.s_s),
+            e_c: consts.e_c.map(n),
+            e_f: consts.e_f.map(n),
+            e_s: consts.e_s.map(n),
+            base: consts.base.map(n),
+            inv_step: consts.inv_step.map(n),
+        })
+    }
+
+    /// Corner `(i, j)` of the box on the grid. `d` is the corner's offset
+    /// from `c` in mm, moved by the parallax correction; `k` is
+    /// `depth/|lab|` at the uncorrected point; `inv` is `1/|lab|`; `e` is
+    /// `e_a·lab`.
+    #[inline(always)]
+    fn corner(&self, i: f32, j: f32) -> Point32 {
+        let mut d = [
+            self.origin[0] + i * self.pixel[0],
+            self.origin[1] + j * self.pixel[1],
+        ];
+        let norm = |d: [f32; 2]| {
+            (self.c_c
+                + 2. * (self.c_f * d[0] + self.c_s * d[1])
+                + (self.f_f * d[0] * d[0] + self.s_s * d[1] * d[1])
+                + 2. * self.f_s * d[0] * d[1])
+                .sqrt()
+        };
+        if self.depth != 0. {
+            let k = self.depth / norm(d);
+            d = [
+                d[0] - (self.c_f + self.f_f * d[0] + self.f_s * d[1]) * k,
+                d[1] - (self.c_s + self.f_s * d[0] + self.s_s * d[1]) * k,
+            ];
+        }
+        let inv = 1. / norm(d);
+        std::array::from_fn(|a| {
+            let e = self.e_c[a] + self.e_f[a] * d[0] + self.e_s[a] * d[1];
+            self.base[a] + e * inv * self.inv_step[a]
+        })
+    }
+}
+
+/// [`CornerFrame`]'s constants and the same algebra in f64, for tests; the
+/// fields mean the same.
+struct CornerFrame64 {
+    origin: [f64; 2],
+    pixel: [f64; 2],
+    depth: f64,
+    c_c: f64,
+    c_f: f64,
+    c_s: f64,
+    f_s: f64,
+    f_f: f64,
+    s_s: f64,
+    e_c: [f64; 2],
+    e_f: [f64; 2],
+    e_s: [f64; 2],
+    base: [f64; 2],
+    inv_step: [f64; 2],
+}
+
+impl CornerFrame64 {
+    fn new(spec: &Spec, panel: &Panel, cs: &Kabsch, bbox: [i32; 6]) -> Result<Self, String> {
+        let steps = spec.steps();
+        let centre = HALF as f64 + 0.5;
+        let length = norm(cs.s1);
+        let mm_c = panel
+            .ray_intersection(cs.s1)
+            .ok_or("reference ray misses detector")?;
+        let depth = panel.depth_at_pixel(panel.mm_to_px(mm_c));
+        let c = panel.mm_to_lab(mm_c);
+        let (f, s) = (panel.fast, panel.slow);
+        let e = [cs.e1, cs.e2];
+        // e1 against the e1 step, e2 against the e2 step, as before.
+        let step = [steps[2], steps[1]];
+        Ok(Self {
+            origin: [
+                f64::from(bbox[0]) * panel.pixel_size[0] - mm_c[0],
+                f64::from(bbox[2]) * panel.pixel_size[1] - mm_c[1],
+            ],
+            pixel: panel.pixel_size,
+            depth,
+            c_c: dot(c, c),
+            c_f: dot(c, f),
+            c_s: dot(c, s),
+            f_s: dot(f, s),
+            f_f: dot(f, f),
+            s_s: dot(s, s),
+            e_c: e.map(|e| dot(e, c)),
+            e_f: e.map(|e| dot(e, f)),
+            e_s: e.map(|e| dot(e, s)),
+            base: [0, 1].map(|a| centre - dot(e[a], cs.s1) / length / step[a]),
+            inv_step: step.map(|s| 1. / s),
+        })
+    }
+
+    #[cfg(test)]
+    fn corner(&self, i: f64, j: f64) -> [f64; 2] {
+        let mut d = [
+            self.origin[0] + i * self.pixel[0],
+            self.origin[1] + j * self.pixel[1],
+        ];
+        let norm = |d: [f64; 2]| {
+            (self.c_c
+                + 2. * (self.c_f * d[0] + self.c_s * d[1])
+                + (self.f_f * d[0] * d[0] + self.s_s * d[1] * d[1])
+                + 2. * self.f_s * d[0] * d[1])
+                .sqrt()
+        };
+        if self.depth != 0. {
+            let k = self.depth / norm(d);
+            d = [
+                d[0] - (self.c_f + self.f_f * d[0] + self.f_s * d[1]) * k,
+                d[1] - (self.c_s + self.f_s * d[0] + self.s_s * d[1]) * k,
+            ];
+        }
+        let inv = 1. / norm(d);
+        std::array::from_fn(|a| {
+            let e = self.e_c[a] + self.e_f[a] * d[0] + self.e_s[a] * d[1];
+            self.base[a] + e * inv * self.inv_step[a]
+        })
+    }
+}
+
+quicken_accel::multiversion! {
+    /// Row `j` of a box's corners ([`corner_row_reference`] is its staged
+    /// reference): independent corners, so it vectorises across the row.
+    fn corner_row(g: &CornerFrame, first: usize, j: usize, row: &mut [Point32]) {
+        let jf = j as f32;
+        for (i, c) in row.iter_mut().enumerate() {
+            *c = g.corner((first + i) as f32, jf);
+        }
+    }
+}
+
+/// The staged scalar reference for [`corner_row`].
+#[cfg(test)]
+fn corner_row_reference(g: &CornerFrame, first: usize, j: usize, row: &mut [Point32]) {
+    for (i, c) in row.iter_mut().enumerate() {
+        *c = g.corner((first + i) as f32, j as f32);
+    }
+}
+
+/// The direct corner formula this module used before the reformulation,
+/// in f64: the oracle for [`CornerFrame`].
+#[cfg(test)]
+fn corner_direct(spec: &Spec, panel: &Panel, cs: &Kabsch, px: [f64; 2]) -> [f64; 2] {
+    use quicken_index::linalg::{scale, sub};
     let steps = spec.steps();
     let centre = HALF as f64 + 0.5;
     let length = norm(cs.s1);
     let (e1, e2) = (scale(cs.e1, 1. / length), scale(cs.e2, 1. / length));
-    let centroid = panel.mm_to_px(
-        panel
-            .ray_intersection(cs.s1)
-            .ok_or("reference ray misses detector")?,
-    );
+    let centroid = panel.mm_to_px(panel.ray_intersection(cs.s1).unwrap());
     let depth_mm = panel.depth_at_pixel(centroid);
-    corners.clear();
-    corners.extend(
-        (0..=height)
-            .flat_map(|j| (0..=width).map(move |i| (i, j)))
-            .map(|(i, j)| {
-                if !wanted(j, i) {
-                    return [f32::NAN; 2];
-                }
-                let px = [(x0 + i as i32) as f64, (y0 + j as i32) as f64];
-                let lab = panel.mm_to_lab(panel.px_to_mm_at_depth(px, depth_mm));
-                let ds = sub(scale(normalize(lab), length), cs.s1);
-                [
-                    (centre + dot(e1, ds) / steps[2]) as f32,
-                    (centre + dot(e2, ds) / steps[1]) as f32,
-                ]
-            }),
-    );
-    Ok(())
+    let lab = panel.mm_to_lab(panel.px_to_mm_at_depth(px, depth_mm));
+    let ds = sub(scale(normalize(lab), length), cs.s1);
+    [
+        centre + dot(e1, ds) / steps[2],
+        centre + dot(e2, ds) / steps[1],
+    ]
 }
 
 /// DIALS' own summation order, pixel by pixel straight into the grid: the
@@ -1529,6 +1742,7 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quicken_index::linalg::scale;
 
     #[test]
     fn parallel_profile_adds_match_sequential_adds() {
@@ -1683,6 +1897,68 @@ mod tests {
         assert_eq!(bits32(&grid.counts), bits32(&fit.counts));
         assert_eq!(bits32(&grid.background), bits32(&fit.background));
         assert_eq!(grid.frames, fit.frames);
+    }
+
+    #[test]
+    fn corners_match_the_direct_formula() {
+        for parallax in [None, Some((3.9, 0.45))] {
+            let panel = Panel::new(
+                [-160.3, 170.1, -210.7],
+                [0.9999, 0.0141, 0.],
+                [0.0141, -0.9999, 0.0017],
+                [0.075; 2],
+                [4148, 4362],
+                parallax,
+            )
+            .unwrap();
+            let s0 = [0., 0., -1.0332];
+            for (sigma_b, ray) in [
+                (0.0005, [0.21, 0.13, -0.97]),
+                (0.002, [-0.33, 0.41, -0.85]),
+                (0.0003, [0.05, -0.62, -0.78]),
+            ] {
+                let spec = Spec {
+                    sigma_b,
+                    sigma_m: 0.003,
+                    n_sigma: 4.5,
+                    first_frame: 0,
+                    first_angle: 0.,
+                    oscillation: 0.002,
+                };
+                let s1 = scale(normalize(ray), 1.0332);
+                let cs = Kabsch::new([1., 0., 0.], s0, s1, 0.3);
+                let px = panel.mm_to_px(panel.ray_intersection(s1).unwrap());
+                let (x0, y0) = (px[0].floor() as i32 - 9, px[1].floor() as i32 - 7);
+                let bbox = [x0, x0 + 19, y0, y0 + 15, 0, 3];
+                let g64 = CornerFrame64::new(&spec, &panel, &cs, bbox).unwrap();
+                let g = CornerFrame::new(&spec, &panel, &cs, bbox).unwrap();
+                let (mut worst64, mut worst32) = (0f64, 0f64);
+                for j in 0..=15 {
+                    let mut row = vec![[0f32; 2]; 20];
+                    let mut reference = row.clone();
+                    corner_row(&g, 0, j, &mut row);
+                    corner_row_reference(&g, 0, j, &mut reference);
+                    for i in 0..=19 {
+                        assert_eq!(row[i].map(f32::to_bits), reference[i].map(f32::to_bits));
+                        let direct = corner_direct(
+                            &spec,
+                            &panel,
+                            &cs,
+                            [f64::from(x0) + i as f64, f64::from(y0) + j as f64],
+                        );
+                        let ours = g64.corner(i as f64, j as f64);
+                        for a in 0..2 {
+                            worst64 = worst64.max((ours[a] - direct[a]).abs());
+                            worst32 = worst32.max((f64::from(row[i][a]) - ours[a]).abs());
+                        }
+                    }
+                }
+                // The same corners as the direct form, whose own rounding is
+                // about 1e-12 cells; f32 keeps them to a few 1e-6 cells.
+                assert!(worst64 < 1e-11, "{worst64} cells");
+                assert!(worst32 < 1e-5, "{worst32} cells");
+            }
+        }
     }
 
     #[test]
