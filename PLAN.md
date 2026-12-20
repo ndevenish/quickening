@@ -484,16 +484,29 @@ Open:
 - **Possible: dxtbx format fallback.** Read formats dx2rs does not understand through
   dxtbx's format registry, much slower than native but covering the inputs dxtbx reads
   (non-NXmx HDF5 such as the Eiger masters above, TIFF, stills or multi-panel CBF headers
-  outside the numbered layouts, beamline-specific classes). Import: when no native format
-  understands the input, run `dials.python` with `ExperimentListFactory` and read back
-  its `.expt` (small). Pixels: a `Source::Dxtbx` variant beside `Nexus` and `Files` in
-  `crates/dx2rs/src/image/source.rs`, implementing `ImageSource` through a pool of
-  external `dials.python` worker processes that return `get_raw_data(i)` via shared
-  memory (about a week). Use external processes, not embedded Python (pyo3): dxtbx
-  decoding mostly holds the GIL, an embedded libpython ties the binary to one Python
-  build, and a format-class crash would take quicken down. Masks and trusted ranges must
-  come from dxtbx too (`imageset.get_mask`, static masks). Multi-panel detectors would
-  import but may not process end to end. Make it opt-in or loudly logged
-  (e.g. `format.fallback=dxtbx`) so a slow path never slips into benchmarks unnoticed.
+  outside the numbered layouts, beamline-specific classes). Pixels would come through a
+  `Source::Dxtbx` variant beside `Nexus` and `Files` in `crates/dx2rs/src/image/source.rs`,
+  implementing `ImageSource` with `get_raw_data(i)`; masks and trusted ranges come from
+  dxtbx too (`imageset.get_mask`, static masks). Options, roughly in order of effort:
+  - *External `dials.python` workers*: import by running `ExperimentListFactory` and
+    reading back its `.expt` (small); pixels from a pool of worker processes through
+    shared memory (about a week). Needs a DIALS installation.
+  - *Embedded interpreter (pyo3)*: models and frames read in process with no copies or
+    protocol. dxtbx decoding mostly holds the GIL (h5py releases it during reads, cbflib
+    does not), and boost.python extensions rule out per-interpreter GILs, so decoding
+    would be close to serial; a format-class crash takes quicken down.
+  - *Embedded, run as quicken's own workers*: quicken re-executes itself
+    (`quicken __dxtbx-worker`) with the embedded interpreter, for process-level
+    parallelism and crash isolation from one binary; shared memory between quicken
+    processes for frames; imports can stay in process.
+  - *Bundled dxtbx*: a statically linked interpreter (e.g. python-build-standalone) with
+    dxtbx's pure-Python modules zipped in the binary (`zipimport`) and its compiled
+    extensions (dxtbx, boost.python, cctbx scitbx/flex, cbflib, HDF5/h5py, hdf5plugin,
+    numpy) unpacked to a cache on first use, as PyInstaller does: no DIALS needed, but
+    hundreds of MB and per-platform builds for each dxtbx update. A middle way loads
+    dxtbx from an installed DIALS/conda environment when found, bundling as a build option.
+  Multi-panel detectors would import but may not process end to end. Make the fallback
+  opt-in or loudly logged (e.g. `format.fallback=dxtbx`) so a slow path never slips into
+  benchmarks unnoticed.
 
 New questions go here as they come up.
