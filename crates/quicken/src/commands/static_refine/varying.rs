@@ -21,10 +21,22 @@ pub(super) struct Blocks {
 }
 
 /// dxtbx `get_oscillation_range(deg=False)`.
-fn range_rad(scan: &dx2rs::Scan) -> Option<(f64, f64)> {
-    let a = *scan.oscillation()?.first()?;
-    let b = a + scan.num_images() as f64 * scan.oscillation_width();
-    Some((a.to_radians(), b.to_radians()))
+/// dxtbx's oscillation `(start, width)` in radians: it stores the per-image
+/// angles converted to radians and takes the width as their first difference.
+pub(super) fn oscillation_rad(scan: &dx2rs::Scan) -> Option<(f64, f64)> {
+    let osc = scan.oscillation()?;
+    let start = osc.first()?.to_radians();
+    let width = match osc.get(1) {
+        Some(next) if scan.num_images() > 1 => next.to_radians() - start,
+        _ => scan.oscillation_width().to_radians(),
+    };
+    Some((start, width))
+}
+
+/// `scan.get_oscillation_range(deg=False)`.
+pub(super) fn range_rad(scan: &dx2rs::Scan) -> Option<(f64, f64)> {
+    let (start, width) = oscillation_rad(scan)?;
+    Some((start, start + scan.num_images() as f64 * width))
 }
 
 impl Blocks {
@@ -37,12 +49,12 @@ impl Blocks {
         let count = ((stop - start).abs() / width) as usize + 1;
         let step = width + 1e-11;
         let half = width * (0.5 - 1e-11);
-        let osc = scan.oscillation().unwrap()[0];
-        let osc_width = scan.oscillation_width();
+        let (osc, osc_width) = oscillation_rad(scan).ok_or("missing oscillation")?;
         let array_start = (scan.image_range[0] - 1) as f64;
+        // get_array_index_from_angle(angle, deg=False)
         let frames = (0..count)
             .map(|n| {
-                let angle = (start + n as f64 * step + half).to_degrees();
+                let angle = start + n as f64 * step + half;
                 (array_start + (angle - osc) / osc_width).floor()
             })
             .collect();
@@ -108,7 +120,9 @@ fn intervals(opt: &Options, scope: &str, scan: &dx2rs::Scan) -> Result<usize, St
                 .unwrap_or(36.),
         },
     };
-    let span = (scan.num_images() as f64 * scan.oscillation_width()).abs();
+    // get_oscillation_range(deg=True): the radian range converted back.
+    let (start, stop) = range_rad(scan).ok_or("missing oscillation")?;
+    let span = (stop.to_degrees() - start.to_degrees()).abs();
     Ok(((span / width) as usize).max(1))
 }
 

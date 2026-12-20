@@ -12,9 +12,14 @@ pub struct Rows {
     s1: Vec<V3>,
 }
 
-fn block_count(angles: &[f64], opt: &Options) -> (usize, f64, f64) {
-    let low = angles.iter().copied().fold(f64::INFINITY, f64::min);
-    let span = angles.iter().copied().fold(f64::NEG_INFINITY, f64::max) - low;
+/// DIALS' `CentroidOutlier` phi blocks over observed angles in radians:
+/// `(count, low, width)` with `width` in radians.
+fn block_count(radians: &[f64], opt: &Options) -> (usize, f64, f64) {
+    let low = radians.iter().copied().fold(f64::INFINITY, f64::min);
+    let range = radians.iter().copied().fold(f64::NEG_INFINITY, f64::max) - low;
+    let angles: Vec<f64> = radians.iter().map(|a| a.to_degrees()).collect();
+    let low_deg = angles.iter().copied().fold(f64::INFINITY, f64::min);
+    let span = angles.iter().copied().fold(f64::NEG_INFINITY, f64::max) - low_deg;
     let key = "refinement.reflections.outlier.block_width";
     if span <= 0.
         || !opt.boolean("refinement.reflections.outlier.separate_blocks")
@@ -28,8 +33,8 @@ fn block_count(angles: &[f64], opt: &Options) -> (usize, f64, f64) {
         loop {
             let n = ((span / goal).floor() as usize).clamp(1, angles.len());
             let mut counts = vec![0; n];
-            for theta in angles {
-                counts[(((theta - low) * n as f64 / span) as usize).min(n - 1)] += 1;
+            for theta in &angles {
+                counts[(((theta - low_deg) * n as f64 / span) as usize).min(n - 1)] += 1;
             }
             let min = *counts.iter().min().unwrap();
             if n == 1 || min >= 50 {
@@ -39,8 +44,23 @@ fn block_count(angles: &[f64], opt: &Options) -> (usize, f64, f64) {
             goal *= if min < 5 { 2. } else { 50. / min as f64 };
         }
     }
-    let n = ((span / width).round_ties_even() as usize).clamp(1, angles.len());
-    (n, low, span / n as f64)
+    // math.degrees(phi_range / bw), rounded half to even as Python's round.
+    let n = ((range / width * 180. / std::f64::consts::PI).round_ties_even() as usize)
+        .clamp(1, angles.len());
+    (n, low, range / n as f64)
+}
+
+/// The block DIALS selects for `phi`: `low + i*width <= phi < low + (i+1)*width`
+/// for all but the last block, which takes the rest.
+fn block_of(phi: f64, count: usize, low: f64, width: f64) -> usize {
+    let mut i = (((phi - low) / width) as usize).min(count - 1);
+    while i > 0 && phi < low + i as f64 * width {
+        i -= 1;
+    }
+    while i + 1 < count && phi >= low + (i + 1) as f64 * width {
+        i += 1;
+    }
+    i
 }
 
 impl Rows {
@@ -178,12 +198,7 @@ impl Rows {
             .number("refinement.reflections.scan_margin", 0.)
             .to_radians();
         let (start, end) = if let Some(s) = scan {
-            let a = s
-                .oscillation()
-                .and_then(|v| v.first())
-                .ok_or("missing oscillation")?
-                .to_radians();
-            let b = a + s.oscillation_width().to_radians() * s.num_images() as f64;
+            let (a, b) = super::varying::range_rad(s).ok_or("missing oscillation")?;
             (a.min(b), a.max(b))
         } else {
             (0., 0.)
@@ -239,8 +254,10 @@ impl Rows {
             {
                 return Err(format!("invalid centroid or variance on row {i}"));
             }
+            // DIALS' manager drops a selected row whose prediction fails
+            // without flagging it excluded.
+            results[i].status = 0;
             if let Some(p) = state.predict(&o, &mut []) {
-                results[i].status = 0;
                 candidates.push((i, o, sub(p.value, o.mm)));
             }
         }
@@ -249,12 +266,12 @@ impl Rows {
         }
         let angles = candidates
             .iter()
-            .map(|(_, o, _)| o.mm[2].to_degrees())
+            .map(|(_, o, _)| o.mm[2])
             .collect::<Vec<_>>();
         let (count, low, width) = block_count(&angles, opt);
         let mut groups = vec![Vec::new(); count];
-        for (j, a) in angles.iter().enumerate() {
-            groups[(((a - low) / width) as usize).min(count - 1)].push(j);
+        for (j, &a) in angles.iter().enumerate() {
+            groups[block_of(a, count, low, width)].push(j);
         }
         let algorithm = match opt.text("refinement.reflections.outlier.algorithm") {
             Some("auto") | None => {
@@ -346,8 +363,7 @@ impl Rows {
         let state = &states[0];
         let scan = list.scan(&list.experiments[id]);
         let range = scan.filter(|_| state.axis.is_some()).and_then(|s| {
-            let start = s.oscillation()?.first()?.to_radians();
-            let end = start + s.oscillation_width().to_radians() * s.num_images() as f64;
+            let (start, end) = super::varying::range_rad(s)?;
             Some(start.min(end)..=start.max(end))
         });
         for &i in &self.by_id[id] {
@@ -378,10 +394,12 @@ impl Rows {
             } else {
                 continue;
             };
-            let z = if let Some(s) = scan.filter(|_| !row.still) {
-                (s.image_range[0] - 1) as f64
-                    + (p.value[2].to_degrees() - s.oscillation().unwrap()[0])
-                        / s.oscillation_width()
+            // get_array_index_from_angle(phi, deg=False)
+            let z = if let Some((s, (a, w))) = scan
+                .filter(|_| !row.still)
+                .and_then(|s| Some((s, super::varying::oscillation_rad(s)?)))
+            {
+                (s.image_range[0] - 1) as f64 + (p.value[2] - a) / w
             } else {
                 0.
             };
@@ -465,5 +483,30 @@ impl Rows {
             t.insert("delpsical.rad", Column::Double(psi))?;
         }
         Ok(keep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::block_of;
+
+    #[test]
+    fn blocks_use_dials_comparisons() {
+        let (low, width) = (0.1, 0.3);
+        // Exactly on a boundary belongs to the upper block, one ulp below to the lower.
+        let edge = low + width;
+        assert_eq!(block_of(edge, 4, low, width), 1);
+        assert_eq!(
+            block_of(f64::from_bits(edge.to_bits() - 1), 4, low, width),
+            0
+        );
+        assert_eq!(block_of(low, 4, low, width), 0);
+        assert_eq!(block_of(low + 10. * width, 4, low, width), 3);
+        for k in 0..1000 {
+            let phi = low + 1.2 * k as f64 / 999.;
+            let i = block_of(phi, 4, low, width);
+            assert!(i == 3 || phi < low + (i + 1) as f64 * width);
+            assert!(i == 0 || phi >= low + i as f64 * width);
+        }
     }
 }

@@ -387,7 +387,8 @@ pub(crate) fn fit_component(
         let [x, y] = models[0].panel.pixel_size;
         let width = list
             .scan(&list.experiments[ids[0]])
-            .map_or(0., |s| s.oscillation_width().abs().to_radians());
+            .and_then(varying::oscillation_rad)
+            .map_or(0., |(_, w)| w.abs());
         scale([x, y, width], frac)
     };
     if models[0].axis.is_none() {
