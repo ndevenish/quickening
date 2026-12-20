@@ -144,11 +144,11 @@ The ratio divides DIALS wall seconds by quicken wall seconds.
 
 | Dataset | Used reflections | DIALS s | quicken s | Speedup | DIALS peak KiB | quicken peak KiB |
 |---|---:|---:|---:|---:|---:|---:|
-| 1VQR | 40,719 | 5.22 | 0.51 | 10.2× | 383816 | 120768 |
-| 8BXT | 175,102 | 13.82 | 0.96 | 14.4× | 1157764 | 220972 |
-| 9XYK | 43,325 | 4.99 | 0.48 | 10.4× | 462532 | 143372 |
-| 36GK | 569,770 | 58.88 | 6.03 | 9.8× | 3747996 | 2164984 |
-| 9S04 | 789,825 | 77.05 | 6.77 | 11.4× | 5151692 | 1926160 |
+| 1VQR | 40,719 | 5.22 | 1.6 | 0.51 | 10.2× | 0.4 |
+| 8BXT | 175,102 | 13.82 | 3.2 | 0.96 | 14.4× | 1.1 |
+| 9XYK | 43,325 | 4.99 | 1.7 | 0.48 | 10.4× | 0.4 |
+| 36GK | 569,770 | 58.88 | 8.2 | 6.03 | 9.8× | 5.1 |
+| 9S04 | 789,825 | 77.05 | 7.3 | 6.77 | 11.4× | 5.6 |
 
 Four of five datasets met the 10× target in this run. On 36GK, the
 58.88 s reference gives a budget of 5.888 s, about 0.14 s below the
@@ -189,28 +189,35 @@ final cycle's state; `tools/refinement/compare_hdrmx.py` allows exactly this.
 
 Wall seconds, quicken on 8 cores (`taskset -c 0-7`) against the archived
 DIALS run on the same host (14 CPUs allowed; `dials.index` effectively
-single-threaded), file I/O included, before any performance work:
+single-threaded), file I/O included. "Before" is `6d97659`, before any
+performance work; "now" is `0d6415f`, with the same parity results:
 
-| Dataset | DIALS index | quicken index | DIALS refine | quicken refine |
-|---|---:|---:|---:|---:|
-| 1VQR | 19.2 | 1.9 | 20.2 | 0.5 |
-| 8BXT | 67.6 | 5.7 | 92.7 | 1.8 |
-| 9XYK | 34.8 | 2.5 | 30.1 | 0.7 |
-| 36GK | 165.4 | 14.9 | 362.8 | 10.4 |
-| 9S04 | 97.9 | 14.5 | 498.9 | 11.6 |
-| 6DKM | 12.3 | 0.8 | 8.2 | 0.2 |
-| 9RP2 | 17.6 | 1.3 | 11.3 | 0.2 |
-| 7PD5 | 31.9 | 3.2 | 28.4 | 1.1 |
-| 5SP6 | 33.5 | 3.7 | 61.2 | 2.2 |
-| 9CN2 | 85.3 | 7.4 | 186.5 | 3.4 |
-| 5K7M | 121.4 | 14.6 | 332.3 | 7.0 |
-| 9PBX | 79.6 | 7.2 | 81.6 | 3.7 |
-| 9HG3 | 57.0 | 5.4 | 73.9 | 2.3 |
-| 3OUT | 157.0 | 18.3 | 540.1 | 13.7 |
-| 6NKQ | 327.1 | 26.2 | 204.9 | 11.8 |
-| Total | 1,308 | 127 (10×) | 2,533 | 70 (36×) |
+| Dataset | DIALS index | quicken index before | now | DIALS refine | quicken refine before | now |
+|---|---:|---:|---:|---:|---:|---:|
+| 1VQR | 19.2 | 1.9 | 1.6 | 20.2 | 0.5 | 0.4 |
+| 8BXT | 67.6 | 5.7 | 3.2 | 92.7 | 1.8 | 1.1 |
+| 9XYK | 34.8 | 2.5 | 1.7 | 30.1 | 0.7 | 0.4 |
+| 36GK | 165.4 | 14.9 | 8.2 | 362.8 | 10.4 | 5.1 |
+| 9S04 | 97.9 | 14.5 | 7.3 | 498.9 | 11.6 | 5.6 |
+| 6DKM | 12.3 | 0.8 | 0.7 | 8.2 | 0.2 | 0.1 |
+| 9RP2 | 17.6 | 1.3 | 1.0 | 11.3 | 0.2 | 0.2 |
+| 7PD5 | 31.9 | 3.2 | 1.8 | 28.4 | 1.1 | 0.6 |
+| 5SP6 | 33.5 | 3.7 | 2.2 | 61.2 | 2.2 | 1.1 |
+| 9CN2 | 85.3 | 7.4 | 4.1 | 186.5 | 3.4 | 1.9 |
+| 5K7M | 121.4 | 14.6 | 7.1 | 332.3 | 7.0 | 3.6 |
+| 9PBX | 79.6 | 7.2 | 3.8 | 81.6 | 3.7 | 1.5 |
+| 9HG3 | 57.0 | 5.4 | 3.0 | 73.9 | 2.3 | 1.1 |
+| 3OUT | 157.0 | 18.3 | 9.8 | 540.1 | 13.7 | 7.7 |
+| 6NKQ | 327.1 | 26.2 | 15.2 | 204.9 | 11.8 | 5.4 |
+| Total | 1,308 | 127 (10×) | 70.8 (18×) | 2,533 | 70 (36×) | 35.9 (70×) |
 
-Peak RSS was 2–5× lower than DIALS' throughout.
+Peak RSS was 2–5× lower than DIALS' throughout. The performance work
+regrouped refinement's normal equations into compact per-state blocks with
+AVX2/AVX-512 row updates, computed each smoother parameter's derivative once
+per prediction, decoded table chunks in parallel and copied columns as byte
+runs, and removed per-hkl allocations and runtime divisions from indexing.
+Refinement sums are regrouped, so results may move by an ulp; the parity
+results above are unchanged.
 
 ## 1. Contract
 
