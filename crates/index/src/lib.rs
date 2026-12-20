@@ -14,6 +14,7 @@ pub mod fft1d;
 pub mod fft3d;
 pub mod geometry;
 pub mod known;
+pub mod lattice;
 pub mod lbfgs;
 pub mod linalg;
 pub mod max_cell;

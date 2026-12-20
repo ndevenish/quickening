@@ -1,0 +1,29 @@
+nproc = Auto
+  .type = int(value_min=1)
+  .help = "Worker threads for symmetry analysis and reflection I/O."
+seed = 230
+  .type = int(value_min=0)
+  .help = "Seed for reproducible half-set splits."
+d_min = Auto
+  .type = float(value_min=0)
+  .help = "High-resolution limit for analysis only, in Angstrom."
+partiality_threshold = 0.4
+  .type = float(value_min=0, value_max=1)
+  .help = "Minimum combined partiality for analysis."
+systematic_absences {
+  check = True
+    .type = bool
+    .help = "Test screw axes after choosing the Laue group."
+}
+output {
+  experiments = symmetrized.expt
+    .type = str
+  reflections = symmetrized.refl
+    .type = str
+  json = dials.symmetry.json
+    .type = str
+  html = dials.symmetry.html
+    .type = str
+  log = dials.symmetry.log
+    .type = str
+}

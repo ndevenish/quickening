@@ -49,6 +49,15 @@ enum Command {
     /// Scale stills or symmetrized rotation sweeps.
     #[command(name = "scale")]
     Scale(CommonArgs),
+    /// Determine Laue and space groups for integrated rotation sweeps.
+    #[command(disable_help_flag = true)]
+    Symmetry {
+        #[command(flatten)]
+        common: CommonArgs,
+        /// Colour the symmetry report on stdout.
+        #[arg(long, alias = "colour", value_enum, default_value = "auto")]
+        color: clap::ColorChoice,
+    },
     /// Merge scaled intensities (as dials.merge).
     #[command(name = "merge")]
     Merge(CommonArgs),
@@ -90,6 +99,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "scale",
         aliases: &["ssx_scale"],
+    },
+    CommandName {
+        name: "symmetry",
+        aliases: &[],
     },
     CommandName {
         name: "merge",
@@ -148,6 +161,7 @@ impl Command {
             | Command::Integrate(c)
             | Command::Bench(c)
             | Command::Scale(c)
+            | Command::Symmetry { common: c, .. }
             | Command::Merge(c)
             | Command::Sim(c) => c,
         }
@@ -165,6 +179,7 @@ impl Command {
             "integrate" => Some(params::integrate::MASTER),
             "bench" => Some(params::bench::MASTER),
             "scale" => Some(params::scale::MASTER),
+            "symmetry" => Some(params::symmetry::MASTER),
             "merge" => Some(params::merge::MASTER),
             "sim" => Some(params::sim::MASTER),
             _ => None,
@@ -180,6 +195,7 @@ impl Command {
             Command::Integrate(_) => "integrate",
             Command::Bench(_) => "bench",
             Command::Scale(_) => "scale",
+            Command::Symmetry { .. } => "symmetry",
             Command::Merge(_) => "merge",
             Command::Sim(_) => "sim",
         }
@@ -451,6 +467,11 @@ fn main() -> ExitCode {
         Command::Scale(_) => params::scale::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::scale::run(&p, &classified.inputs, common.nproc)),
+        Command::Symmetry { color, .. } => {
+            params::symmetry::Params::from_value(value.expect("master"))
+                .map_err(|e| e.to_string())
+                .and_then(|p| commands::symmetry::run(&p, &classified.inputs, common.nproc, *color))
+        }
         Command::Merge(_) => params::merge::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::merge::run(&p, &classified.inputs, common.nproc)),
@@ -475,6 +496,21 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symmetry_report_colour_options() {
+        for (flag, expected) in [
+            (None, clap::ColorChoice::Auto),
+            (Some("--color=always"), clap::ColorChoice::Always),
+            (Some("--colour=never"), clap::ColorChoice::Never),
+        ] {
+            let args = ["quicken", "symmetry"].into_iter().chain(flag);
+            let Command::Symmetry { color, .. } = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected symmetry command");
+            };
+            assert_eq!(color, expected);
+        }
+    }
 
     #[test]
     fn clap_definition_is_valid() {

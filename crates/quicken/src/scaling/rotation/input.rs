@@ -133,6 +133,23 @@ pub fn prepare(
     lists: &[ExperimentList],
     paths: &[PathBuf],
 ) -> Result<(Prepared, Vec<Sweep>), String> {
+    prepare_impl(lists, paths, true)
+}
+
+/// Symmetry needs the same partial combination and corrections, but no
+/// spherical harmonic lookup tables or automatic scaling model.
+pub fn prepare_symmetry(
+    lists: &[ExperimentList],
+    paths: &[PathBuf],
+) -> Result<(Prepared, Vec<Sweep>), String> {
+    prepare_impl(lists, paths, false)
+}
+
+fn prepare_impl(
+    lists: &[ExperimentList],
+    paths: &[PathBuf],
+    scaling: bool,
+) -> Result<(Prepared, Vec<Sweep>), String> {
     use rayon::prelude::*;
     let mut prepared = Prepared {
         files: paths.len(),
@@ -394,9 +411,12 @@ pub fn prepare(
                     && partiality > 0.25
                     && intensity / variance.sqrt() > 2.;
             }
-            e.sweep.model = Model::automatic(e.width, e.images, e.min_cos.clamp(-1., 1.).acos())
-                .ok_or("expected rotation data")?;
-            e.sweep.tabulate();
+            if scaling {
+                e.sweep.model =
+                    Model::automatic(e.width, e.images, e.min_cos.clamp(-1., 1.).acos())
+                        .ok_or("expected rotation data")?;
+                e.sweep.tabulate();
+            }
             prepared.datasets.push(e.dataset);
             sweeps.push(e.sweep);
         }

@@ -20,8 +20,8 @@ quicken scale symmetrized.expt symmetrized.refl d_min=auto [nproc=N] [PHIL]
 ```
 
 - **Input:** `dials.symmetry`'s `symmetrized.expt` and `symmetrized.refl`: integrated
-  rotation sweeps, reindexed into the chosen Laue group. The symmetry step stays in DIALS
-  (§8).
+  rotation sweeps, reindexed into the chosen Laue group. The native replacement
+  is described in [M18](quicken-symmetry-plan.md).
 - **Output:** `scaled.expt` with the automatically selected model per sweep, and `scaled.refl`
   with `inverse_scale_factor`, `inverse_scale_factor_variance`,
   `intensity.scale.{value, variance}`, `original_index` and DIALS' flags. `dials.merge`,
@@ -335,7 +335,7 @@ and the stills outputs must stay byte-identical, apart from the `.expt` history 
 
 ## 8. Confirmed decisions
 
-- Keep symmetry and absence testing in DIALS. Start with the 9XYK merge discrepancy.
+- Use DIALS as the symmetry reference for M17. Start with the 9XYK merge discrepancy.
 - Follow automatic model selection for short sweeps and design joint refinement
   from the outset.
 - Prioritise performance over exact DIALS arithmetic. Aim for identical seeded
