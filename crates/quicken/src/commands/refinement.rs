@@ -1,6 +1,5 @@
 //! Refinement with DIALS model parameterisations, predictions and reflection handling.
 use crate::{cli::args::Classified, params::Master};
-use std::process::Command;
 
 pub const MASTER: Master = Master {
     dials_program: "dials.refine",
@@ -42,59 +41,6 @@ pub fn rotation_inputs(args: &Classified) -> Result<bool, String> {
         }
     }
     Ok(rotation.unwrap_or(false))
-}
-
-pub fn run(
-    command: &str,
-    args: &Classified,
-    workers: Option<usize>,
-    verbosity: u8,
-) -> super::CommandResult {
-    if !["expt", "refl"].iter().all(|ext| {
-        args.inputs
-            .iter()
-            .any(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)))
-    }) {
-        return Err(format!("{command} requires .expt and .refl files"));
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let library = exe.with_file_name(format!(
-        "{}quicken_index{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    let mut cmd = Command::new("python");
-    cmd.arg("-c")
-        .arg(include_str!("refinement.py")).arg(command)
-        .arg(if library.is_file() {
-            tracing::info!("Refinement equations: quicken-index ({})",quicken_accel::level().name());
-            library.into_os_string()
-        } else {
-            tracing::info!("Refinement equations: DIALS (build quicken-index alongside quicken for native SIMD)");
-            Default::default()
-        })
-        .args(&args.inputs)
-        .args(&args.phil_files)
-        .args(&args.assignments);
-    if let Some(n) = workers {
-        if command == "index" {
-            cmd.arg(format!("indexing.nproc={n}"));
-        } else {
-            cmd.arg(format!("refinement.mp.nproc={n}"));
-            cmd.arg(format!("refinement.reflections.outlier.nproc={n}"));
-        }
-    }
-    for _ in 0..verbosity {
-        cmd.arg("-v");
-    }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("{command} requires Python in the DIALS environment: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{command} failed ({status})"))
-    }
 }
 
 #[cfg(test)]

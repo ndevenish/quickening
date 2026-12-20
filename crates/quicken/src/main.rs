@@ -8,7 +8,7 @@ mod schemas;
 use std::process::ExitCode;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use tracing::{debug, error, info};
+use tracing::{debug, error};
 
 use cli::CommandName;
 
@@ -408,15 +408,9 @@ fn main() -> ExitCode {
             let params = value.expect("master");
             match commands::rotation_index::unsupported(params, &classified.inputs) {
                 None => commands::rotation_index::run(params, &classified.inputs, common.nproc),
-                Some(reason) => {
-                    info!("Native rotation indexing does not support {reason}: using DIALS");
-                    commands::refinement::run(
-                        cli.command.name(),
-                        &classified,
-                        common.nproc,
-                        common.verbose,
-                    )
-                }
+                Some(reason) => Err(format!(
+                    "Not implemented: native rotation indexing does not support {reason}"
+                )),
             }
         }
         Command::Refine(_) => {
@@ -431,21 +425,16 @@ fn main() -> ExitCode {
                 commands::static_refine::run(&classified.inputs, params, common.nproc)
             } else {
                 commands::refinement::rotation_inputs(&classified).and_then(|scan| {
-                    let fallback = scan
+                    match scan
                         .then(|| commands::static_refine::unsupported(params, &classified.inputs))
-                        .flatten();
-                    if let Some(reason) = &fallback {
-                        info!("Native refinement does not support {reason}: using DIALS");
-                    }
-                    if fallback.is_some() {
-                        commands::refinement::run(
-                            "refine",
-                            &classified,
-                            common.nproc,
-                            common.verbose,
-                        )
-                    } else {
-                        commands::static_refine::run(&classified.inputs, params, common.nproc)
+                        .flatten()
+                    {
+                        Some(reason) => Err(format!(
+                            "Not implemented: native refinement does not support {reason}"
+                        )),
+                        None => {
+                            commands::static_refine::run(&classified.inputs, params, common.nproc)
+                        }
                     }
                 })
             }

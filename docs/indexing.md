@@ -9,7 +9,7 @@ judged is [validation.md](validation.md).
 Status as of 2026-12-19. §2 is implemented (M10) in `quicken-index` and `screen`, except
 where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
 (M11): `quicken index` without a cell, and with a known cell and space group. §4.3 is
-implemented (M12). Rotation indexing (§4.5) runs natively for single-panel sweeps, with a DIALS fallback. §3, the rest of §4.2, and §4.4 are design only.
+implemented (M12). Rotation indexing (§4.5) runs natively for single-panel sweeps; other inputs are rejected as not implemented. §3, the rest of §4.2, and §4.4 are design only.
 
 ---
 
@@ -557,8 +557,9 @@ ranking, and five refine_shells macro-cycles through the
 index independently (`joint_indexing=False`; Auto with several sweeps errors as
 DIALS does). Inputs or options outside this set (multi-panel detectors, input
 crystals, `joint_indexing=True`, other search methods, known symmetry, multiple
-lattices, unsupported refinement options) log the reason and fall back to the
-DIALS adapter, which needs a DIALS environment.
+lattices (`max_lattices` > 1), unsupported refinement options) are rejected
+with a "Not implemented" error naming the reason; quicken never hands indexing
+to DIALS.
 
 Known approximations: auto-reduction `action=fix` during candidate evaluation
 rejects the candidate instead of fixing parameters; the output keeps the

@@ -38,7 +38,8 @@ detector and goniometer), with `compose_model_per=block`, fixed or absolute
 smoother intervals, single-panel detectors and one crystal per experiment.
 Other settings (Auto interval widths from centroid analysis, varying beam,
 detector or goniometer, per-image composition, `set_scan_varying_errors`,
-multi-panel detectors) fall back to the DIALS adapter.
+multi-panel detectors) are rejected with a "Not implemented" error naming the
+setting; quicken never hands refinement to DIALS.
 
 Scan-varying refinement composes one model per 1° block at
 `floor(block_centre)` with DIALS' rounding, smooths each free crystal
@@ -56,20 +57,13 @@ against DIALS' 9.45 s.
 One deliberate difference: DIALS' `calculate_model_state_uncertainties` skips
 the covariance offset after a scan-varying parameterisation, so with a varying
 orientation and `unit_cell.force_static=True` its static `B_covariance` comes
-from the orientation samples' block. quicken writes the correct covariance. Build these with
-`cargo build --release -p quicken -p quicken-index` and keep the shared
-library beside the executable. The adapter passes user settings to DIALS.
+from the orientation samples' block. quicken writes the correct covariance.
 
-In the Python adapter, LevMar blocks up to eight million Jacobian entries use the Rust packed
-normal equations with runtime SIMD dispatch. The limit bounds the extra flex
-to NumPy Jacobian copy to 64 MB. Pack sparse blocks only through 128 parameters,
-using the sparse solver’s multiplication order for the weighted residual.
-Larger blocks, dense blocks over 512 parameters and installations
-without the shared library use DIALS accumulation. Run
+The Python adapter that ran `dials.refine` with Rust normal equations has been
+removed (2026-12-20). Run
 `python tools/refinement/check.py target/release/quicken` for synthetic parity.
 The static comparisons run quicken with an empty executable search path.
-Use one combined reflection table for refinement, as required by the current
-DIALS backend. The multi-pair input handling in §1 remains a design goal.
+Use one combined reflection table for refinement. The multi-pair input handling in §1 remains a design goal.
 
 ### Reference checks
 

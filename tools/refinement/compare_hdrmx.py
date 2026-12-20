@@ -16,6 +16,7 @@ import numpy as np
 PREDICTION_COLUMNS = {"s1", "xyzcal.mm", "xyzcal.px", "delpsical.rad"}
 EXCLUDED = np.uint64(1 << 25)
 USED = np.uint64(1 << 3)
+OUTLIER = np.uint64(1 << 17)
 
 
 def same_model(a, b, static):
@@ -108,9 +109,11 @@ def compare(reference, candidate, stage, static=False):
                     continue
                 if key == "flags" and stage == "refined":
                     # DIALS keeps excluded_for_refinement from earlier
-                    # macrocycles even on rows a later cycle uses (fix drafted
-                    # upstream). quicken writes each row's final-cycle state.
-                    stale = (u & EXCLUDED != 0) & (u & USED != 0) & (v & EXCLUDED == 0)
+                    # macrocycles even on rows the final cycle used or rejected
+                    # as outliers (fix drafted upstream). quicken writes each
+                    # row's final-cycle state.
+                    final = (v & (USED | OUTLIER)) != 0
+                    stale = (u & EXCLUDED != 0) & (v & EXCLUDED == 0) & final
                     u = np.where(stale, u & ~EXCLUDED, u)
                 unequal = u != v
                 if u.dtype.kind == "f":
