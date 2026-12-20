@@ -130,6 +130,25 @@ struct Segment<'a> {
     mask: &'a mut [u8],
 }
 
+/// A worker's block decode buffer and scratch, kept across frames.
+struct BlockBuffers {
+    ty: PixelType,
+    block_elems: usize,
+    buf: ImageBuf,
+    scratch: Vec<u8>,
+}
+
+thread_local! {
+    static BLOCK_BUFFERS: std::cell::RefCell<Option<BlockBuffers>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Route each open box's rows to the blocks that hold them and decode only
+/// those blocks. Workers borrow the per-block segment lists, which are
+/// allocated and freed on the calling thread: a worker freeing memory from
+/// another thread's allocator arena waits on that arena's lock, and at 43
+/// workers that was most of the strip pass's system time
+/// (docs/validation.md). Each worker keeps its decode buffers across frames.
 fn scatter<T>(
     raw: &RawChunk,
     index: &BlockIndex,
@@ -165,18 +184,25 @@ fn scatter<T>(
             }
         })?;
     }
-    bins.into_par_iter()
+    bins.par_iter_mut()
         .enumerate()
         .filter(|(_, rows)| !rows.is_empty())
-        .map_init(
-            || {
-                (
-                    ImageBuf::new(ty, index.block_elems),
-                    vec![0; index.scratch_len()],
-                )
-            },
-            |(buf, scratch), (block, rows)| {
-                let elems = &index.blocks.get(block).unwrap_or(&index.leftover).elems;
+        .map(|(block, rows)| {
+            let elems = &index.blocks.get(block).unwrap_or(&index.leftover).elems;
+            BLOCK_BUFFERS.with_borrow_mut(|slot| {
+                let fits = slot
+                    .as_ref()
+                    .is_some_and(|b| b.ty == ty && b.block_elems == index.block_elems);
+                let BlockBuffers { buf, scratch, .. } = if fits {
+                    slot.as_mut().expect("checked above")
+                } else {
+                    slot.insert(BlockBuffers {
+                        ty,
+                        block_elems: index.block_elems,
+                        buf: ImageBuf::new(ty, index.block_elems),
+                        scratch: vec![0; index.scratch_len()],
+                    })
+                };
                 bslz4::decode_blocks(
                     &raw.bytes,
                     index,
@@ -185,8 +211,8 @@ fn scatter<T>(
                     scratch,
                 )
                 .map_err(|e| e.to_string())?;
-                for row in rows {
-                    for (j, (d, m)) in row.data.iter_mut().zip(row.mask).enumerate() {
+                for row in rows.iter_mut() {
+                    for (j, (d, m)) in row.data.iter_mut().zip(row.mask.iter_mut()).enumerate() {
                         let i = row.start + j;
                         let (value, valid) = correct(buf.get(i - elems.start), i);
                         *d = value;
@@ -194,8 +220,8 @@ fn scatter<T>(
                     }
                 }
                 Ok(1usize)
-            },
-        )
+            })
+        })
         .sum()
 }
 

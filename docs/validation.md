@@ -1306,3 +1306,24 @@ arena's lock, about 130 s of system time. `map_init` also allocates a decode
 buffer and scratch for every rayon split of every frame. In user time, rayon's
 idle loop (`crossbeam_epoch` pinning, `wait_until_cold`, `try_advance`) takes
 about 19% of samples: the per-frame join of rotation plan §6.
+
+**Fix (2026-12-20).** `scatter` now drains the per-block lists with `par_iter_mut`,
+so workers borrow them and the calling thread frees them, and each worker keeps
+its block decode buffer and scratch in a thread-local across frames. Collecting
+all segments into one vector sorted by block was tried first: system time fell as
+much, but the serial sort on the calling thread made the 24-core reference pass
+5 s slower. Output is identical (`h5diff` on `integrated.refl`, `integrated.expt`
+apart from its history). 9S04, `memory_limit=2GiB`, two runs each:
+
+| Threads | Wall before → after | System s before → after | Reference pass frames |
+|---|---:|---:|---:|
+| 24 (cores 0–23) | 52.5, 52.8 → 51.7, 52.5 s | 87, 91 → 43, 44 | 11.8 → 11.0 s |
+| 72 | 88.2, 89.5 → 84.0, 83.8 s | 306, 303 → 135, 134 | 29.1 → 24.5 s |
+
+The strip pass itself (45.5 s at 72 threads) did not change; the remaining
+system time and its failure to scale past about 24 threads are still open. With
+the default memory limit neither 9S04 nor 9XYK sends any frame through
+`scatter` (no "decoded N of M blocks" lines at `-v`), and 9XYK single-pass times
+at 72 threads were unchanged (22.1, 22.3 → 21.8, 22.1 s). 9S04 single pass at 72
+threads measured 20.2, 20.0, 19.7 → 21.1, 20.6, 20.5 s; that code does not run
+there, so the difference comes from the build, not from `scatter`.
