@@ -1,8 +1,6 @@
 //! Global index assignment (DIALS `AssignIndicesGlobal`, C++ `AssignIndices`;
 //! docs/dials-indexing.md §5), for stills (φ = 0) and rotation sweeps.
 
-use std::collections::BTreeMap;
-
 use crate::crystal::Crystal;
 use crate::linalg::{V3, mat_vec, norm_sq, sub};
 
@@ -29,7 +27,10 @@ pub fn assign_rotation(
     let inv: Vec<_> = crystals.iter().map(Crystal::a_inv).collect();
     let mut out: Vec<Assignment> = vec![None; rlps.len()];
     let mut dist = vec![f64::INFINITY; rlps.len()];
-    let mut by_hkl: BTreeMap<[i32; 3], Vec<usize>> = BTreeMap::new();
+    // (hkl, row) pairs, sorted below so each hkl's rows are consecutive in
+    // row order: the groups a map of row lists would give, without a list
+    // allocation per hkl.
+    let mut by_hkl: Vec<([i32; 3], usize)> = Vec::new();
     for (i, rlp) in rlps.iter().enumerate() {
         let mut best: Option<(usize, [i32; 3], f64)> = None;
         for (l, m) in inv.iter().enumerate() {
@@ -46,17 +47,20 @@ pub fn assign_rotation(
         }
         out[i] = Some((l, h));
         dist[i] = d;
-        by_hkl.entry(h).or_default().push(i);
+        by_hkl.push((h, i));
     }
+    by_hkl.sort_unstable();
     let close =
         |i: usize, j: usize| phi.is_none_or(|p| (p[i] - p[j]).abs() <= std::f64::consts::FRAC_PI_4);
-    for group in by_hkl.values().filter(|g| g.len() > 1) {
-        for (n, &i) in group.iter().enumerate() {
-            for &j in &group[n + 1..] {
+    for group in by_hkl.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
+        for (n, &(_, i)) in group.iter().enumerate() {
+            for &(_, j) in &group[n + 1..] {
                 match (out[i], out[j]) {
                     (Some((li, _)), Some((lj, _))) if li == lj && close(i, j) => {
                         if dist[j] < dist[i] {
                             out[i] = None;
+                            // Every later pair with i would skip it.
+                            break;
                         } else {
                             out[j] = None;
                         }

@@ -95,12 +95,29 @@ pub fn detect(hkls: &[I3], threshold: f64) -> Option<&'static Test> {
     if hkls.is_empty() {
         return None;
     }
+    let len = hkls.len();
+    let passes = |n: usize| n as f64 / len as f64 > threshold;
+    // The fewest divisible indices that pass, if any count does.
+    let need = (0..=len).rev().take_while(|&n| passes(n)).last()?;
     tests().iter().find(|t| {
-        let n = hkls
-            .iter()
-            .filter(|h| dot(t.vec, **h) % t.modulus == 0)
-            .count();
-        n as f64 / hkls.len() as f64 > threshold
+        // Moduli are small constants; matching them lets each `%` compile
+        // to multiplications. Stop once too many indices fail to pass.
+        let divisible = |d: i32| match t.modulus {
+            2 => d % 2 == 0,
+            3 => d % 3 == 0,
+            5 => d % 5 == 0,
+            m => d % m == 0,
+        };
+        let mut misses = 0;
+        for h in hkls {
+            if !divisible(dot(t.vec, *h)) {
+                misses += 1;
+                if len - misses < need {
+                    return false;
+                }
+            }
+        }
+        true
     })
 }
 
