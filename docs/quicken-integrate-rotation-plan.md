@@ -11,8 +11,8 @@ Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9X
 runs, from a build before the §6.4 changes, are recorded in
 [validation](validation.md#rotation-integration-simd-on-x86-64-2026-12-19). Open:
 x86-64 timings of the current arithmetic, single-thread full sweeps there, a check that
-`lz4-sys` decodes faster than `lz4_flex` there too (PLAN.md, key dependencies), scaling
-past about 24 threads, and the rest of change 5 of §6.4 (an f32/SIMD foreground mask and
+`lz4-sys` decodes faster than `lz4_flex` there too (PLAN.md, key dependencies), the
+per-frame join on unconfined many-core runs (§6), and the rest of change 5 of §6.4 (an f32/SIMD foreground mask and
 a cheap test for far corners, to be investigated separately). The other §6.4 speedups
 and the cancellation-free corner geometry are done (8–16% less CPU, then 3–10% more).
 See the
@@ -49,8 +49,10 @@ measured on aarch64 only
 With a 2 GiB limit, 9S04 and 9XYK integrate in row strips at 1.27 and 1.55–1.82 GB
 peak on 24 and 72 threads, using the calibrated input reserve
 ([record](quicken-integrate-rotation-parity.md#input-reserve-calibration-2026-12-19)).
-Still open: single-thread full-sweep timings on x86-64 and strip-pass scaling past
-24 threads.
+Confined to their cores, strips keep scaling past 24 threads (9S04 at 2 GiB: 52 s
+on 24 cores, 49 s on 43); unconfined runs on this host lose about 40% to cold cores
+([record](validation.md#strip-pass-scaling-confined-and-unconfined-2026-12-20)).
+Still open: single-thread full-sweep timings on x86-64.
 
 Static sweeps go through the same predictor with their models repeated
 at every image boundary (§8). An interim DIALS backend for them, added

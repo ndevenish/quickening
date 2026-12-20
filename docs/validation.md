@@ -1320,10 +1320,40 @@ apart from its history). 9S04, `memory_limit=2GiB`, two runs each:
 | 24 (cores 0–23) | 52.5, 52.8 → 51.7, 52.5 s | 87, 91 → 43, 44 | 11.8 → 11.0 s |
 | 72 | 88.2, 89.5 → 84.0, 83.8 s | 306, 303 → 135, 134 | 29.1 → 24.5 s |
 
-The strip pass itself (45.5 s at 72 threads) did not change; the remaining
-system time and its failure to scale past about 24 threads are still open. With
+The strip pass itself (45.5 s at 72 threads) did not change; the next record
+traces the remaining system time. With
 the default memory limit neither 9S04 nor 9XYK sends any frame through
 `scatter` (no "decoded N of M blocks" lines at `-v`), and 9XYK single-pass times
 at 72 threads were unchanged (22.1, 22.3 → 21.8, 22.1 s). 9S04 single pass at 72
 threads measured 20.2, 20.0, 19.7 → 21.1, 20.6, 20.5 s; that code does not run
 there, so the difference comes from the build, not from `scatter`.
+
+### Strip pass scaling, confined and unconfined (2026-12-20)
+
+Build e93d361, 9S04 at `memory_limit=2GiB` (reference pass and one row strip),
+one run each. `nproc=72` fits 43 workers under this limit. "Confined" is
+`taskset -c 0-(n−1)`.
+
+| Workers | Wall | CPU s (user + sys) | Reference pass frames (copy) | Strip frames (measure, emit) |
+|---|---:|---:|---:|---:|
+| 12 confined | 67.5 s | 544 + 28 | 12.9 s (6.9) | 45.6 s (30.4, 5.5) |
+| 24 confined | 51.7 s | 673 + 43 | 11.0 s (6.3) | 31.4 s (18.6, 5.7) |
+| 43 confined | 48.6 s | 913 + 78 | 13.9 s (8.6) | 25.0 s (12.7, 5.6) |
+| 24 unconfined | 94.5 s | 963 + 85 | 24.8 s (16.0) | 54.5 s (30.5, 11.5) |
+| 43 unconfined | 82.9 s | 1310 + 134 | 24.1 s (15.7) | 45.6 s (23.4, 10.2) |
+
+Confined, the strip keeps scaling past 24 workers (31.4 → 25.0 s); the earlier
+"does not scale past about 24 threads" came from unconfined runs. Unconfined, the
+same work takes 1.7–1.8× the wall time and 45% more CPU: even the serial emit
+step doubles, which is clock rate, not contention. This is the `ondemand`
+cold-core effect recorded for the single pass
+([timings](#rotation-integration-timings-against-dials-2026-12-19)), larger here
+because the strip's per-frame work is smaller. A batch system that gives the job a
+cpuset behaves like the confined rows; quicken still does not pin threads.
+
+A `perf` profile of the 43-worker unconfined run attributes the remaining kernel
+samples to rayon's sleep and wake (futex 33%, `sched_yield` 26%), one 88-byte
+`pread` per ray when boxes open (`stream_sweep`'s `open`, 18%), and glibc arena
+locks when workers drop `OpenBox` planes opened on other threads (11%). The first
+is the per-frame join (rotation plan §6); opening runs alongside the frame loop,
+so batching its reads would save CPU more than wall time.
