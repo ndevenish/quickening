@@ -689,8 +689,9 @@ bit-identical cuts):
      coordinate comes from `ds = s1_pixel − s1`, the small difference of two vectors of
      length 1/λ, so f32 keeps only 4–5 significant digits of it and moves corners by
      about 1e-4 of a cell, far more error than the other changes, for about 1% of CPU.
-     **To do, with change 5:** the cancellation is in the formulation, not the problem.
-     See the reformulation under change 5, which would make f32 corners accurate.
+     **Done after the reformulation below (2026-12-20):** the f32 corners are within
+     3e-6 cells of the f64 ones; prf median against DIALS moved from 6.9e-8 to 1.5e-7σ
+     on 9S04. CPU is unchanged on NEON; kept for AVX2 and AVX-512.
    - Not adopted: clipping several pixels at once in SIMD. The clipping is branchy and
      its polygons vary in size; the gain is uncertain.
 3. **Reciprocals in place of divisions** in the profile fit (one division per grid point per
@@ -711,7 +712,7 @@ bit-identical cuts):
    must measure how many pixels and reflections change against DIALS before it is
    decided.
 
-   **To do: reformulate the corner geometry without cancellation** (recorded
+   **Done: corner geometry without cancellation** (recorded and implemented
    2026-12-20), for this investigation and 2b together. The mask (`b·radius − s1`) and
    the transform's corners (`ds = s1_pixel − s1`) both subtract two vectors of length
    1/λ to get one about σ_b/λ long, losing about four digits; that is what makes f32
@@ -726,10 +727,12 @@ bit-identical cuts):
    - The parallax correction needs the difference of two unit rays. Rewrite it the same
      way, with `|c + d| − |c| = (2c·d + d·d)/(|c + d| + |c|)`.
 
-   f32 corners would then be accurate to about 1e-7 relative, so the mask and corners
-   can be vectorised in f32 (8 and 16 lanes on AVX2 and AVX-512). f64 corners would also
-   gain about four digits. Pixels exactly on the mask boundary can still flip class,
-   which the investigation must measure.
+   Outcome: the transform's corners now use this in f32 (2b), and the mask's corner test
+   uses it in f64. The f64 mask gives byte-identical output on 9S04, 8BXT and 9XYK, so
+   no pixel changed class there, and it is cheaper than the direct form: CPU fell 10.5%
+   on 8BXT, 3.8% on 9S04 and 2.6% on 9XYK. What remains of change 5 to investigate is the
+   mask in f32 with SIMD and the cheap pre-test for far corners; pixels near the
+   boundary can flip class there, which the investigation must measure.
 6. **Fused multiply-add in the references.** Kernels and staged references may use FMA
    where the reference fixes its placement, so NEON and AVX2 still agree bit for bit. A
    few percent, spread across kernels.
