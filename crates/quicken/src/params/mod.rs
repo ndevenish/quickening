@@ -13,6 +13,7 @@ pub mod merge;
 pub mod scale;
 pub mod screen;
 pub mod sim;
+pub mod symmetry;
 
 use std::path::PathBuf;
 

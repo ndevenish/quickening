@@ -25,6 +25,7 @@ pub mod screen;
 pub mod sim;
 pub mod static_refine;
 pub mod suggest;
+pub mod symmetry;
 
 use std::path::{Path, PathBuf};
 

@@ -3,7 +3,7 @@
 Replace the DIALS call between [integration](quicken-integrate-rotation-parity.md)
 and [scaling](quicken-scale-rotation-plan.md). The first release targets the
 default macromolecular rotation workflow, including joint analysis of multiple
-sweeps. This is a plan. No native parity results are claimed yet.
+sweeps. The initial native command accepts P1 inputs. See the [results and remaining work](quicken-symmetry-parity.md).
 
 ```sh
 quicken symmetry integrated.expt integrated.refl nproc=4

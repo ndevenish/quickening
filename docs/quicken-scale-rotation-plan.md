@@ -21,7 +21,7 @@ quicken scale symmetrized.expt symmetrized.refl d_min=auto [nproc=N] [PHIL]
 
 - **Input:** `dials.symmetry`'s `symmetrized.expt` and `symmetrized.refl`: integrated
   rotation sweeps, reindexed into the chosen Laue group. The native replacement
-  is planned in [M18](quicken-symmetry-plan.md).
+  is described in [M18](quicken-symmetry-plan.md).
 - **Output:** `scaled.expt` with the automatically selected model per sweep, and `scaled.refl`
   with `inverse_scale_factor`, `inverse_scale_factor_variance`,
   `intensity.scale.{value, variance}`, `original_index` and DIALS' flags. `dials.merge`,

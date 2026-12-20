@@ -10,7 +10,7 @@ quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and
 its commands take DIALS' PHIL parameters. You can mix quicken and DIALS programs in one
 workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`,
 `quicken fs …`). One binary holds every subcommand: `import`, `find_spots`, `screen`,
-`index`, `refine`, `integrate`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
+`index`, `refine`, `integrate`, `symmetry`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
 PDB or MTZ, [docs/sim.md](docs/sim.md)).
 
 **Input support.** NXmx is the primary high-throughput format. For rotation
@@ -44,7 +44,16 @@ DIALS. See [rotation indexing](docs/indexing.md#45-rotation-indexing) and the
 quicken index imported.expt strong.refl
 quicken refine indexed.expt indexed.refl
 quicken integrate refined.expt refined.refl
+quicken symmetry integrated.expt integrated.refl
+quicken scale symmetrized.expt symmetrized.refl d_min=auto
+quicken merge scaled.expt scaled.refl
 ```
+
+**Rotation symmetry** accepts unscaled P1 rotation experiments and
+integrated reflections, including multiple sweeps. It scores Laue groups,
+tests screw axes and reindexes the experiments and full reflection table.
+The [symmetry comparisons](docs/quicken-symmetry-parity.md) cover five
+datasets and describe the limits of the native setting search and scores.
 
 Refinement defaults to static for stills and static followed by scan-varying
 for sweeps. Pass `scan_varying=False` for static only, or `scan_varying=True`
