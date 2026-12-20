@@ -9,7 +9,9 @@ Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.re
 Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
 9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, including a check that
 `lz4-sys` decodes faster than `lz4_flex` there too (PLAN.md, key dependencies),
-AVX-512 kernels (no test machine), and scaling past about 24 threads. See the
+AVX-512 kernels (no test machine), scaling past about 24 threads, and change 5 of §6.4
+(the foreground mask, to be investigated separately). The other §6.4 speedups are done
+and accepted (8–16% less CPU). See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh
@@ -428,30 +430,16 @@ decode each frame once, and spend the rest on the per-reflection arithmetic, in 
 - **Kernels.** Hot loops: the forward transform (`map_frames`, `beam_vector_map` with
   sub-pixel division), the ML profile fit over the 11³ grid, the GLM's IRLS loop, and the
   mask. Each starts as a staged scalar reference, and its NEON and AVX2 versions are
-  bit-identical to it (CLAUDE.md). AVX-512 is pending a machine to test on. Store pixels and profiles as f32 and accumulate in
-  f64, wherever §4 still holds.
+  bit-identical to it (CLAUDE.md). AVX-512 is pending a machine to test on. Store pixels and profiles as f32. The
+  transform accumulates in f32 and other kernels may reorder sums, use reciprocals or
+  fuse multiply-adds, within the relaxed agreement of §6.4 (decided 2026-12-19).
 - **SIMD-friendly by construction** (below): data layouts and algorithm shapes are chosen
   so the hot loops vectorise, from packet 5 on, not retrofitted in packet 9.
 - **GPU later.** The transform and fit are the candidates for M8's backend trait. The
   CPU paths come first.
 - **Measurement.** A per-stage timing table like DIALS' (read, extract, process, by pass),
   `quicken bench` entries for each kernel, and hdrbench's per-step CPU, RSS and counters.
-- **Future: f32 accumulation in the transform** (recorded 2026-12-19, not scheduled).
-  Accumulating the forward transform in f32, and clipping pixel quads in f32, would use
-  NEON's 4 f32 lanes against 2 f64. On the one-thread profiles the transform is about a
-  quarter of CPU time, so the estimated gain is 7–10% overall: per-frame accumulation
-  (8–10%) could run near 2× faster, clipping (14–18%, branchy scalar code) perhaps
-  1.3×. The profile fit stays f64, since f32 there could change iteration counts and
-  fit failures. The costs:
-  - It departs from "accumulate in f64" above.
-  - Agreement with DIALS `nproc=1` would loosen from about 1e-8σ (median prf) to
-    roughly 1e-7–1e-6σ, with maxima near 1e-4σ. That is still four orders inside §4,
-    but it loses near-exact agreement as a way to spot regressions.
-  - The transform's DIALS-order oracle would loosen from 1e-13 to about 1e-6, and the
-    clipping-fraction check from 1e-10 to about 1e-6.
-  - The staged references would be rewritten and acceptance rerun on all four datasets.
-
-  Take it only as an explicit trade once the bit-identical CPU work is exhausted.
+- **Relaxed agreement with DIALS** (decided 2026-12-19): see §6.4.
 - **Future: a frame pipeline without per-frame joins** (recorded 2026-12-19, not
   scheduled). The frame loop is one rayon join per frame: copy then measure the
   completed boxes, deliver them to the sink, and open and decode the next frame. Cores
@@ -660,6 +648,74 @@ layout. Only requested blocks undergo LZ4 decompression, so corruption
 inside unused payloads can go undetected. The frame reserve still covers
 the staged path.
 
+### 6.4 Relaxed agreement with DIALS
+
+Decided 2026-12-19. After the bit-identical CPU work, quicken trades its near-exact
+agreement with DIALS `nproc=1` (prf median about 1e-8σ; summed intensities identical) for
+speed. Differences from DIALS may grow to roughly 1e-6σ in median, with maxima near 1e-4σ,
+still orders of magnitude inside the §4 frozen tolerances, which remain the bar. What does
+not change:
+
+- Every SIMD or optimised kernel is still bit-identical to its staged scalar reference
+  (CLAUDE.md). The references are rewritten with the kernels.
+- Output stays byte-identical across thread counts and memory modes.
+- Each change is re-accepted against DIALS `nproc=1` with `tools/rotation/acceptance.sh` on
+  1VQR, 8BXT, 9XYK and 9S04, and the record goes in the
+  [parity record](quicken-integrate-rotation-parity.md).
+
+What is lost is near-exact agreement as a regression detector: small bugs can hide below
+about 1e-6σ. Unit tests that use DIALS' order as an oracle loosen to match (the transform's
+from 1e-13, the clipping fractions' from 1e-10, to about 1e-6).
+
+The changes, with estimated CPU savings on 9S04 (shares from the 24-core profile after the
+bit-identical cuts):
+
+1. **GLM background over a histogram.** Background pixels are small non-negative integer
+   counts, so each IRLS iteration sums ψ over the distinct values, weighted by their
+   counts, instead of over every pixel. The fit and its steps are about 9% of CPU; saving
+   6–7%. Pixels that are not small integers keep the per-pixel lanes.
+2. **f32 transform accumulation.** The forward transform (per-frame accumulation 8–10%, row
+   clipping 14–18%) accumulates and clips in f32, using 4-lane f32 vectors. Saving
+   7–10%. The profile fit stays in f64: f32 there could change iteration counts and fit
+   failures.
+   Follow-ups that f32 enables, adopted 2026-12-19. AVX2 (8 f32 lanes) and AVX-512 (16)
+   are major targets, so a change is kept when it should pay there, even if the 4-lane
+   NEON host gains little; x86 gains are unmeasured until the x86 timings.
+   - **2a. Frame-innermost accumulation.** The per-frame planes are stored with each
+     cell's frames contiguous, so adding a pixel's value to a cell vectorises across
+     frames. Each cell's sum still adds pixels in raster order, so the kernel stays
+     bit-identical to its staged reference.
+   - **2b. Pixel corners in f32.** Not adopted (2026-12-19): a corner's grid
+     coordinate comes from `ds = s1_pixel − s1`, the small difference of two vectors of
+     length 1/λ, so f32 keeps only 4–5 significant digits of it and moves corners by
+     about 1e-4 of a cell, far more error than the other changes, for about 1% of CPU.
+   - Not adopted: clipping several pixels at once in SIMD. The clipping is branchy and
+     its polygons vary in size; the gain is uncertain.
+3. **Reciprocals in place of divisions** in the profile fit (one division per grid point per
+   iteration) and in profile accumulation. The fit is about 12% of CPU; saving 3–5%. The
+   convergence test can flip a rare marginal fit, so the acceptance run checks flags.
+4. **Vectorised sums in summation and the centroid**, in fixed lanes in place of DIALS'
+   serial f32 order. **Tried and dropped (2026-12-19).** Lane-summed f32 moved summed
+   intensities from exact agreement with DIALS `nproc=1` to a median of 4.1e-5σ on 9S04
+   (worst bin 7.3e-5σ), well beyond the about 1e-6σ this decision assumed, because f32
+   rounding of a large sum is large in σ units for strong spots. Without compaction the
+   centroid also did its f64 work for every voxel twice, not only for the points, so
+   9S04 CPU rose 4.9% and 8BXT 2% on NEON. Summation stays in DIALS' serial order.
+5. **Faster foreground mask** (`corner_row`, about 7%; saving 4–5%): the parallax depth
+   correction once per box, not per corner, and corners far from the boundary decided by a
+   cheap test. **Not adopted; to be investigated separately.** Unlike the others it
+   changes which pixels are foreground, not only rounding: a few edge pixels per box can
+   switch class, moving counts and intensities by more than rounding. An investigation
+   must measure how many pixels and reflections change against DIALS before it is
+   decided.
+6. **Fused multiply-add in the references.** Kernels and staged references may use FMA
+   where the reference fixes its placement, so NEON and AVX2 still agree bit for bit. A
+   few percent, spread across kernels.
+
+Together 1–4 and 6 were estimated at 20–25% of CPU on 9S04; measured results are in the
+[parity record](quicken-integrate-rotation-parity.md). A later GPU backend (M8)
+benefits too: f32 references with FMA are much easier for a GPU to match exactly.
+
 ## 7. The stills path stays unchanged
 
 Rotation integration is new code beside the stills integrator. It is selected by the
@@ -731,6 +787,10 @@ Confirmed 2026-12-17, with the §4 targets and multiple sweeps (§1):
   [record](quicken-integrate-rotation-parity.md#summary-tables)). The
   speed is worth it. Watch flag differences in the full-sweep comparisons;
   if this causes any, refit only the failed box in DIALS' order.
+- **Relaxed agreement with DIALS** (decided 2026-12-19, §6.4). Changes 1–4 and 6 are
+  adopted (4 was then dropped after its trial: slower and less accurate than assumed); the §4 tolerances stay the bar, and near-bit agreement with DIALS `nproc=1` is
+  given up. Change 5 (the foreground mask) is a recorded option, to be investigated
+  separately because it changes pixel classes.
 - **Strip speed is deferred** (decided 2026-12-18). Strip mode meets the
   2 GB target on full 9XYK but runs about 8× slower than two passes
   ([measurements](quicken-integrate-rotation-parity.md#row-strips-on-full-9xyk)).

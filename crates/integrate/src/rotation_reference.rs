@@ -199,7 +199,11 @@ impl Kabsch {
     }
 }
 
+#[cfg(test)]
 type Point = [f64; 2];
+/// A pixel corner on the e1/e2 grid as the transform clips it (plan §6.4,
+/// change 2).
+type Point32 = [f32; 2];
 
 #[cfg(test)]
 fn area(poly: &[Point]) -> f64 {
@@ -217,7 +221,7 @@ fn area(poly: &[Point]) -> f64 {
 
 /// Signed area about the first vertex, which keeps small polygons far from
 /// the grid origin accurate.
-fn local_area(poly: &[Point]) -> f64 {
+fn local_area(poly: &[Point32]) -> f32 {
     let Some(&[ox, oy]) = poly.first() else {
         return 0.;
     };
@@ -289,7 +293,7 @@ fn cell_overlap(quad: &[Point; 4], i: f64, j: f64) -> f64 {
 /// four axis-aligned half-planes.
 #[derive(Clone, Copy)]
 struct Poly {
-    v: [Point; 8],
+    v: [Point32; 8],
     n: usize,
 }
 
@@ -297,9 +301,9 @@ impl Poly {
     /// The part with `p[axis] > at` (`keep_above`) or `p[axis] < at`.
     /// Crossing points lie exactly on the line.
     #[inline]
-    fn clip(&self, axis: usize, at: f64, keep_above: bool) -> Self {
+    fn clip(&self, axis: usize, at: f32, keep_above: bool) -> Self {
         let other = 1 - axis;
-        let inside = |p: Point| {
+        let inside = |p: Point32| {
             if keep_above {
                 p[axis] > at
             } else {
@@ -335,10 +339,10 @@ impl Poly {
         out
     }
 
-    fn range(&self, axis: usize) -> (f64, f64) {
+    fn range(&self, axis: usize) -> (f32, f32) {
         self.v[..self.n]
             .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
                 (lo.min(p[axis]), hi.max(p[axis]))
             })
     }
@@ -349,15 +353,15 @@ impl Poly {
 /// DIALS' row-major cell order. DIALS clips the quad by all four edges of
 /// every cell in its bounding box. This clips it once to each row of
 /// cells, then each row piece to the cells it spans, with crossing points
-/// placed exactly on the cell lines. The areas agree with DIALS' to
-/// rounding (§4 allows the order).
-fn quad_to_grid(mut quad: [Point; 4], out: &mut Vec<(usize, f64)>) -> Result<(), String> {
+/// placed exactly on the cell lines. It clips in f32 (plan §6.4): the
+/// fractions agree with DIALS' to about 1e-5.
+fn quad_to_grid(mut quad: [Point32; 4], out: &mut Vec<(usize, f32)>) -> Result<(), String> {
     out.clear();
-    let fold = |f: fn(f64, f64) -> f64, k: usize| quad.iter().map(|p| p[k]).reduce(f).unwrap();
-    let y0 = (fold(f64::min, 1).floor() as i32).max(0);
-    let y1 = (fold(f64::max, 1).ceil() as i32).min(GRID as i32);
-    let x_lo = fold(f64::min, 0);
-    let x_hi = fold(f64::max, 0);
+    let fold = |f: fn(f32, f32) -> f32, k: usize| quad.iter().map(|p| p[k]).reduce(f).unwrap();
+    let y0 = (fold(f32::min, 1).floor() as i32).max(0);
+    let y1 = (fold(f32::max, 1).ceil() as i32).min(GRID as i32);
+    let x_lo = fold(f32::min, 0);
+    let x_hi = fold(f32::max, 0);
     if (x_lo.floor() as i32).max(0) >= (x_hi.ceil() as i32).min(GRID as i32) || y0 >= y1 {
         return Ok(());
     }
@@ -377,8 +381,8 @@ fn quad_to_grid(mut quad: [Point; 4], out: &mut Vec<(usize, f64)>) -> Result<(),
     whole.v[..4].copy_from_slice(&quad);
     for jj in y0..y1 {
         let row = whole
-            .clip(1, jj as f64, true)
-            .clip(1, (jj + 1) as f64, false);
+            .clip(1, jj as f32, true)
+            .clip(1, (jj + 1) as f32, false);
         if row.n == 0 {
             continue;
         }
@@ -386,7 +390,7 @@ fn quad_to_grid(mut quad: [Point; 4], out: &mut Vec<(usize, f64)>) -> Result<(),
         let x0 = (lo.floor() as i32).max(0);
         let x1 = (hi.ceil() as i32).min(GRID as i32);
         for ii in x0..x1 {
-            let cell = row.clip(0, ii as f64, true).clip(0, (ii + 1) as f64, false);
+            let cell = row.clip(0, ii as f32, true).clip(0, (ii + 1) as f32, false);
             let overlap = local_area(&cell.v[..cell.n]);
             if overlap > 0. {
                 out.push((ii as usize + jj as usize * GRID, overlap / target));
@@ -477,16 +481,22 @@ const PLANE: usize = GRID * GRID;
 #[derive(Default)]
 struct TransformScratch {
     zfraction: Vec<f64>,
-    corners: Vec<Point>,
+    /// `zfraction` as the f32 weights the spread uses.
+    weights: Vec<f32>,
+    corners: Vec<Point32>,
     lanes: Vec<std::ops::Range<usize>>,
-    matches: Vec<(usize, f64)>,
+    matches: Vec<(usize, f32)>,
     /// Per frame, the e1/e2 plane of the spot, of the background and of
     /// the modelled spot (`data − background`).
-    spot: Vec<f64>,
-    background: Vec<f64>,
-    model: Vec<f64>,
+    spot: Vec<f32>,
+    background: Vec<f32>,
+    model: Vec<f32>,
     /// Pixel columns with valid foreground in a used frame.
     needed: Vec<bool>,
+    /// The per-frame planes cell-major (`[cell][frame]`) while pixels are
+    /// added, and one pixel's per-frame values, per channel.
+    cells: [Vec<f32>; 3],
+    values: [Vec<f32>; 3],
 }
 
 thread_local! {
@@ -537,25 +547,30 @@ fn transform_with<const DENSE: bool>(
             cs,
             pixels.bbox,
             n,
-            |p| d[p],
-            Some(|p| b[p]),
-            None::<fn(usize) -> f64>,
+            |p| d[p] as f32,
+            Some(|p| b[p] as f32),
+            None::<fn(usize) -> f32>,
             |p| m[p],
         )
-        .map(|g| (g.spot, g.background)),
+        .map(|g| (widen(&g.spot), g.background.as_deref().map(widen))),
         None => transform_core::<DENSE>(
             spec,
             panel,
             cs,
             pixels.bbox,
             n,
-            |p| d[p],
-            None::<fn(usize) -> f64>,
-            None::<fn(usize) -> f64>,
+            |p| d[p] as f32,
+            None::<fn(usize) -> f32>,
+            None::<fn(usize) -> f32>,
             |p| m[p],
         )
-        .map(|g| (g.spot, g.background)),
+        .map(|g| (widen(&g.spot), g.background.as_deref().map(widen))),
     }
+}
+
+/// An f32 grid as the f64 the profile sums use.
+fn widen(grid: &[f32]) -> Vec<f64> {
+    grid.iter().map(|&v| f64::from(v)).collect()
 }
 
 /// The valid foreground of a mask code.
@@ -574,7 +589,7 @@ fn transform_shoebox(
     cs: &Kabsch,
     sb: &quicken_reflection::table::Shoebox,
     subtract: bool,
-) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
+) -> Result<(Vec<f32>, Option<Vec<f32>>), String> {
     let (d, b, m) = (&sb.data, &sb.background, &sb.mask);
     let n = d.len();
     if m.len() != n || b.len() != n {
@@ -582,31 +597,28 @@ fn transform_shoebox(
     }
     let fg = |p: usize| foreground(m[p]);
     if subtract {
-        let value = |p: usize| f64::from(d[p]) - f64::from(b[p]);
         transform_core::<false>(
             spec,
             panel,
             cs,
             sb.bbox,
             n,
-            value,
-            None::<fn(usize) -> f64>,
-            None::<fn(usize) -> f64>,
+            |p| d[p] - b[p],
+            None::<fn(usize) -> f32>,
+            None::<fn(usize) -> f32>,
             fg,
         )
         .map(|g| (g.spot, g.background))
     } else {
-        let value = |p: usize| f64::from(d[p]);
-        let background = |p: usize| f64::from(b[p]);
         transform_core::<false>(
             spec,
             panel,
             cs,
             sb.bbox,
             n,
-            value,
-            Some(background),
-            None::<fn(usize) -> f64>,
+            |p| d[p],
+            Some(|p| b[p]),
+            None::<fn(usize) -> f32>,
             fg,
         )
         .map(|g| (g.spot, g.background))
@@ -634,14 +646,17 @@ pub fn transform_for_reference(
         cs,
         sb.bbox,
         n,
-        |p| f64::from(d[p]),
-        Some(|p| f64::from(b[p])),
-        Some(|p| f64::from(d[p]) - f64::from(b[p])),
+        |p| d[p],
+        Some(|p| b[p]),
+        Some(|p| d[p] - b[p]),
         |p| foreground(m[p]),
     )?;
     let model = g.model.expect("model channel requested");
     let background = g.background.expect("background channel requested");
-    Ok((model, FitGrid::from_grids(sb.bbox, g.spot, background)))
+    Ok((
+        widen(&model),
+        FitGrid::from_grids(sb.bbox, g.spot, background),
+    ))
 }
 
 /// DIALS `TransformForward` in the shape of plan §6.1. Clip each pixel's
@@ -658,9 +673,9 @@ fn transform_core<const DENSE: bool>(
     cs: &Kabsch,
     bbox: [i32; 6],
     len: usize,
-    value: impl Fn(usize) -> f64,
-    background_value: Option<impl Fn(usize) -> f64>,
-    model_value: Option<impl Fn(usize) -> f64>,
+    value: impl Fn(usize) -> f32,
+    background_value: Option<impl Fn(usize) -> f32>,
+    model_value: Option<impl Fn(usize) -> f32>,
     mask: impl Fn(usize) -> bool,
 ) -> Result<Grids, String> {
     let [x0, x1, y0, y1, z0, z1] = bbox;
@@ -671,6 +686,7 @@ fn transform_core<const DENSE: bool>(
     TRANSFORM.with_borrow_mut(|scratch| {
         let TransformScratch {
             zfraction,
+            weights: weights32,
             corners,
             lanes,
             matches,
@@ -678,10 +694,14 @@ fn transform_core<const DENSE: bool>(
             background,
             model,
             needed,
+            cells,
+            values,
         } = scratch;
         spec.map_frames_into([z0, z1], cs.phi, cs.zeta, zfraction)?;
         let [w, h] = panel.image_size.map(|n| n as i32);
-        let (weights, remainder) = zfraction.as_chunks::<GRID>();
+        weights32.clear();
+        weights32.extend(zfraction.iter().map(|&w| w as f32));
+        let (weights, remainder) = weights32.as_chunks::<GRID>();
         debug_assert!(remainder.is_empty() && weights.len() == depth);
         lanes.clear();
         lanes.extend(weights.iter().map(|w| {
@@ -725,6 +745,18 @@ fn transform_core<const DENSE: bool>(
                 || (j > 0 && pixel(j - 1, i))
                 || (i > 0 && j > 0 && pixel(j - 1, i - 1))
         })?;
+        // Only the run of frames with nonzero e3 weight adds to the grids.
+        let first = (0..depth).find(|&k| used(k)).unwrap_or(depth);
+        let last = (0..depth).rev().find(|&k| used(k)).map_or(first, |k| k + 1);
+        let run = last - first;
+        // Channels: spot, then background and model where asked for.
+        let channels = 1 + usize::from(with_background) + usize::from(with_model);
+        for (c, v) in cells.iter_mut().zip(values.iter_mut()).take(channels) {
+            c.clear();
+            c.resize(run * PLANE, 0.);
+            v.clear();
+            v.resize(run, 0.);
+        }
         for j in 0..height {
             for i in 0..width {
                 let column = j * width + i;
@@ -736,47 +768,47 @@ fn transform_core<const DENSE: bool>(
                     [c(j, i), c(j, i + 1), c(j + 1, i + 1), c(j + 1, i)],
                     matches,
                 )?;
-                for k in 0..depth {
+                // The pixel's value in each frame; frames that add nothing
+                // carry +0, which leaves every sum unchanged.
+                let [vs, vb, vm] = values;
+                for (r, k) in (first..last).enumerate() {
                     let p = k * plane + column;
-                    if !used(k) || !mask(p) {
-                        continue;
-                    }
-                    let y = &mut spot[k * PLANE..(k + 1) * PLANE];
-                    let v = value(p);
-                    for &(cell, fraction) in matches.iter() {
-                        y[cell] += v * fraction;
-                    }
+                    let ok = used(k) && mask(p);
+                    vs[r] = if ok { value(p) } else { 0. };
                     if let Some(b) = &background_value {
-                        let y = &mut background[k * PLANE..(k + 1) * PLANE];
-                        let v = b(p);
-                        for &(cell, fraction) in matches.iter() {
-                            y[cell] += v * fraction;
-                        }
+                        vb[r] = if ok { b(p) } else { 0. };
                     }
                     if let Some(f) = &model_value {
-                        let y = &mut model[k * PLANE..(k + 1) * PLANE];
-                        let v = f(p);
-                        for &(cell, fraction) in matches.iter() {
-                            y[cell] += v * fraction;
-                        }
+                        vm[r] = if ok { f(p) } else { 0. };
                     }
+                }
+                let [cs_, cb, cm] = &mut *cells;
+                add_pixel(cs_, vs, matches);
+                if with_background {
+                    add_pixel(cb, vb, matches);
+                }
+                if with_model {
+                    add_pixel(cm, vm, matches);
                 }
             }
         }
-        let spread = |frames: &[f64]| {
-            let mut grid = vec![0.; POINTS];
-            for (k, (zf, run)) in weights.iter().zip(lanes.iter()).enumerate() {
-                let y = &frames[k * PLANE..(k + 1) * PLANE];
-                for kk in run.clone() {
-                    let weight = zf[kk];
-                    let out = &mut grid[kk * PLANE..(kk + 1) * PLANE];
-                    for (o, &v) in out.iter_mut().zip(y) {
-                        *o += weight * v;
-                    }
+        // Back to frame-major planes for the spread over e3.
+        let [cs_, cb, cm] = &*cells;
+        let transpose = |from: &[f32], to: &mut Vec<f32>| {
+            for (cell, frames) in from.chunks_exact(run.max(1)).enumerate() {
+                for (r, &v) in frames.iter().enumerate() {
+                    to[(first + r) * PLANE + cell] = v;
                 }
             }
-            grid
         };
+        transpose(cs_, spot);
+        if with_background {
+            transpose(cb, background);
+        }
+        if with_model {
+            transpose(cm, model);
+        }
+        let spread = |frames: &[f32]| spread_frames(weights, lanes, frames);
         Ok(Grids {
             spot: spread(spot),
             background: with_background.then(|| spread(background)),
@@ -785,12 +817,52 @@ fn transform_core<const DENSE: bool>(
     })
 }
 
+quicken_accel::multiversion! {
+    /// Add one pixel's per-frame `values` to the cell-major planes of the
+    /// cells it overlaps, `cells[cell][k] += fraction · values[k]` with fused
+    /// multiply-adds (plan §6.4, changes 2a and 6). Frames are contiguous, so
+    /// this vectorises across frames; each cell's sums still take pixels in
+    /// raster order.
+    fn add_pixel(cells: &mut [f32], values: &[f32], matches: &[(usize, f32)]) {
+        let depth = values.len();
+        for &(cell, fraction) in matches {
+            let row = &mut cells[cell * depth..(cell + 1) * depth];
+            for (o, &v) in row.iter_mut().zip(values) {
+                *o = fraction.mul_add(v, *o);
+            }
+        }
+    }
+
+    /// Spread the per-frame planes over e3:
+    /// `grid[e3][cell] = Σ_k zfraction[k][e3] · Y[k][cell]` in frame order,
+    /// with fused multiply-adds (plan §6.4, change 6), over each frame's
+    /// run of nonzero e3 lanes.
+    fn spread_frames(
+        weights: &[[f32; GRID]],
+        lanes: &[std::ops::Range<usize>],
+        frames: &[f32],
+    ) -> Vec<f32> {
+        let mut grid = vec![0f32; POINTS];
+        for (k, (zf, run)) in weights.iter().zip(lanes.iter()).enumerate() {
+            let y = &frames[k * PLANE..(k + 1) * PLANE];
+            for kk in run.clone() {
+                let weight = zf[kk];
+                let out = &mut grid[kk * PLANE..(kk + 1) * PLANE];
+                for (o, &v) in out.iter_mut().zip(y) {
+                    *o = weight.mul_add(v, *o);
+                }
+            }
+        }
+        grid
+    }
+}
+
 /// The grids of one [`transform_core`] pass: the spot, and the background
 /// and model channels where asked for.
 struct Grids {
-    spot: Vec<f64>,
-    background: Option<Vec<f64>>,
-    model: Option<Vec<f64>>,
+    spot: Vec<f32>,
+    background: Option<Vec<f32>>,
+    model: Option<Vec<f32>>,
 }
 
 /// The e1/e2 grid coordinates of the pixel corners in `bbox`, row-major
@@ -801,7 +873,7 @@ fn pixel_corners(
     panel: &Panel,
     cs: &Kabsch,
     bbox: [i32; 6],
-    corners: &mut Vec<Point>,
+    corners: &mut Vec<Point32>,
     wanted: impl Fn(usize, usize) -> bool,
 ) -> Result<(), String> {
     let [x0, x1, y0, y1, _, _] = bbox;
@@ -822,14 +894,14 @@ fn pixel_corners(
             .flat_map(|j| (0..=width).map(move |i| (i, j)))
             .map(|(i, j)| {
                 if !wanted(j, i) {
-                    return [f64::NAN; 2];
+                    return [f32::NAN; 2];
                 }
                 let px = [(x0 + i as i32) as f64, (y0 + j as i32) as f64];
                 let lab = panel.mm_to_lab(panel.px_to_mm_at_depth(px, depth_mm));
                 let ds = sub(scale(normalize(lab), length), cs.s1);
                 [
-                    centre + dot(e1, ds) / steps[2],
-                    centre + dot(e2, ds) / steps[1],
+                    (centre + dot(e1, ds) / steps[2]) as f32,
+                    (centre + dot(e2, ds) / steps[1]) as f32,
                 ]
             }),
     );
@@ -864,7 +936,7 @@ fn transform_dials_order(
             if !(0..w).contains(&(x0 + i as i32)) {
                 continue;
             }
-            let c = |jj: usize, ii: usize| corners[jj * (width + 1) + ii];
+            let c = |jj: usize, ii: usize| corners[jj * (width + 1) + ii].map(f64::from);
             quad_to_grid_dials(
                 [c(j, i), c(j, i + 1), c(j + 1, i + 1), c(j + 1, i)],
                 &mut matches,
@@ -900,7 +972,7 @@ pub fn reference_profile(
     if !reference_eligible(panel, partiality, m) {
         return Ok(None);
     }
-    transform_shoebox(spec, panel, cs, &m.pixels, true).map(|(profile, _)| Some(profile))
+    transform_shoebox(spec, panel, cs, &m.pixels, true).map(|(profile, _)| Some(widen(&profile)))
 }
 
 /// Whether [`reference_profile`] models a measured reference spot.
@@ -978,11 +1050,22 @@ thread_local! {
     };
 }
 
-/// One point's terms of `Σ (d − b)·p/v` and `Σ p²/v`, `v = 1e-10 + |b| + |I₀p|`.
+/// One point's `q = p/v`, `v = 1e-10 + |b| + |I₀p|`, for its terms
+/// `(d − b)·q` and `p·q` of `Σ (d − b)·p/v` and `Σ p²/v`; and whether `v`
+/// is not positive. One division for both terms (plan §6.4, change 3);
+/// DIALS divides each.
 #[inline(always)]
-fn ml_terms(signal: f64, p: f64, floor: f64, i0: f64) -> (f64, f64, bool) {
+fn ml_terms(p: f64, floor: f64, i0: f64) -> (f64, bool) {
     let v = floor + (i0 * p).abs();
-    (signal * p / v, p * p / v, v.is_nan() || v <= 0.)
+    (p / v, v.is_nan() || v <= 0.)
+}
+
+/// Add one point's terms `signal·q` and `p·q` to its lanes with fused
+/// multiply-adds (plan §6.4, change 6).
+#[inline(always)]
+fn ml_add(l1: &mut f64, l2: &mut f64, signal: f64, q: f64, p: f64) {
+    *l1 = signal.mul_add(q, *l1);
+    *l2 = p.mul_add(q, *l2);
 }
 
 #[inline(always)]
@@ -1002,17 +1085,15 @@ quicken_accel::multiversion! {
         let (f, _) = a.floor.as_chunks::<LANES>();
         for ((s, p), f) in s.iter().zip(p).zip(f) {
             for k in 0..LANES {
-                let (t1, t2, b) = ml_terms(s[k], p[k], f[k], i0);
-                l1[k] += t1;
-                l2[k] += t2;
+                let (q, b) = ml_terms(p[k], f[k], i0);
+                ml_add(&mut l1[k], &mut l2[k], s[k], q, p[k]);
                 bad |= b;
             }
         }
         let done = a.signal.len() / LANES * LANES;
         for i in done..a.signal.len() {
-            let (t1, t2, b) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
-            l1[i - done] += t1;
-            l2[i - done] += t2;
+            let (q, b) = ml_terms(a.profile[i], a.floor[i], i0);
+            ml_add(&mut l1[i - done], &mut l2[i - done], a.signal[i], q, a.profile[i]);
             bad |= b;
         }
         (!bad).then(|| (combine(l1), combine(l2)))
@@ -1023,12 +1104,12 @@ quicken_accel::multiversion! {
 fn ml_step_reference(a: &Active, i0: f64) -> Option<(f64, f64)> {
     let (mut l1, mut l2) = ([0.0; LANES], [0.0; LANES]);
     for i in 0..a.signal.len() {
-        let (t1, t2, bad) = ml_terms(a.signal[i], a.profile[i], a.floor[i], i0);
+        let (q, bad) = ml_terms(a.profile[i], a.floor[i], i0);
         if bad {
             return None;
         }
-        l1[i % LANES] += t1;
-        l2[i % LANES] += t2;
+        let (l1, l2) = (&mut l1[i % LANES], &mut l2[i % LANES]);
+        ml_add(l1, l2, a.signal[i], q, a.profile[i]);
     }
     Some((combine(l1), combine(l2)))
 }
@@ -1177,12 +1258,11 @@ impl FitGrid {
         Some(Self::from_grids(sb.bbox, c, b?))
     }
 
-    fn from_grids(bbox: [i32; 6], counts: Vec<f64>, background: Vec<f64>) -> Self {
-        let narrow = |v: Vec<f64>| v.into_iter().map(|x| x as f32).collect();
+    fn from_grids(bbox: [i32; 6], counts: Vec<f32>, background: Vec<f32>) -> Self {
         Self {
             frames: [bbox[4], bbox[5]],
-            counts: narrow(counts),
-            background: narrow(background),
+            counts,
+            background,
         }
     }
 
@@ -1365,8 +1445,9 @@ impl Profiles {
         }
         for &(index, weight) in targets {
             let data = self.data[index].get_or_insert_with(|| vec![0.; POINTS]);
+            let factor = weight / total;
             for (d, &p) in data.iter_mut().zip(profile) {
-                *d += weight * p / total;
+                *d += factor * p;
             }
             self.count[index] += 1;
         }
@@ -1405,10 +1486,11 @@ impl Profiles {
         }
         work.into_par_iter().for_each(|(start, plane, list)| {
             for &(i, weight) in list {
-                let total = totals[i];
+                // One division per spot, not per point (plan §6.4, change 3).
+                let factor = weight / totals[i];
                 let profile = &spots[i].1[start..start + PLANE];
                 for (d, &p) in plane.iter_mut().zip(profile) {
-                    *d += weight * p / total;
+                    *d += factor * p;
                 }
             }
         });
@@ -1544,7 +1626,8 @@ mod tests {
             for (x, y) in a.iter().chain(&ab).zip(b.iter().chain(&bb)) {
                 assert_eq!(x.to_bits(), y.to_bits());
             }
-            // DIALS' per-pixel order gives the same sums up to rounding.
+            // DIALS' per-pixel order in f64 gives the same sums up to f32
+            // rounding (plan §6.4, change 2).
             let (c, cb) = transform_dials_order(&spec, &panel, &cs, pixels).unwrap();
             for (ours, dials) in [(&a, &c), (&ab, &cb.unwrap())] {
                 let largest = dials.iter().fold(0f64, |m, v| m.max(v.abs()));
@@ -1552,7 +1635,7 @@ mod tests {
                     .iter()
                     .zip(dials.iter())
                     .fold(0f64, |m, (x, y)| m.max((x - y).abs()));
-                assert!(worst <= 1e-13 * largest, "{worst} against {largest}");
+                assert!(worst <= 2e-6 * largest, "{worst} against {largest}");
             }
         }
     }
@@ -1596,7 +1679,7 @@ mod tests {
         assert!(model.iter().any(|&v| v != 0.));
         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         let bits32 = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&model), bits(&alone));
+        assert_eq!(bits(&model), bits(&widen(&alone)));
         assert_eq!(bits32(&grid.counts), bits32(&fit.counts));
         assert_eq!(bits32(&grid.background), bits32(&fit.background));
         assert_eq!(grid.frames, fit.frames);
@@ -1605,7 +1688,7 @@ mod tests {
     #[test]
     fn row_clipping_matches_dials_cell_clipping() {
         // Pixels of many sizes, shears and rotations, some off the grid.
-        let (mut ours, mut dials) = (Vec::new(), Vec::new());
+        let (mut ours, mut ours32, mut dials) = (Vec::new(), Vec::new(), Vec::new());
         let mut seed = 12345u64;
         let mut next = || {
             seed = seed
@@ -1632,11 +1715,16 @@ mod tests {
             if area(&quad).abs() < 1e-6 {
                 continue;
             }
-            quad_to_grid(quad, &mut ours).unwrap();
-            quad_to_grid_dials(quad, &mut dials).unwrap();
+            // Both clip the same f32 corners; ours clips in f32.
+            let quad32 = quad.map(|p| p.map(|v| v as f32));
+            quad_to_grid(quad32, &mut ours32).unwrap();
+            ours.clear();
+            ours.extend(ours32.iter().map(|&(c, f)| (c, f64::from(f))));
+            quad_to_grid_dials(quad32.map(|p| p.map(f64::from)), &mut dials).unwrap();
             let total = |m: &[(usize, f64)]| m.iter().map(|x| x.1).sum::<f64>();
+            let close = 2e-5;
             assert!(
-                (total(&ours) - total(&dials)).abs() < 1e-10,
+                (total(&ours) - total(&dials)).abs() < close,
                 "{quad:?}: {ours:?} vs {dials:?}"
             );
             // Cells DIALS finds with a non-negligible share appear in the
@@ -1647,13 +1735,13 @@ mod tests {
                 match found {
                     Some(k) => {
                         assert!(
-                            (ours[j + k].1 - f).abs() < 1e-10,
+                            (ours[j + k].1 - f).abs() < close,
                             "{cell}: {} vs {f}",
                             ours[j + k].1
                         );
                         j += k + 1;
                     }
-                    None => assert!(f < 1e-10, "cell {cell} with {f} missing"),
+                    None => assert!(f < close, "cell {cell} with {f} missing"),
                 }
             }
             for &(_, f) in &ours {

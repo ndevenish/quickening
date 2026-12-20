@@ -1121,3 +1121,22 @@ measured. `cargo bench -p quicken-codecs -- lz4_only` compares `lz4_only` (C) wi
 `lz4_only_flex` on synthetic chunks; run it there before relying on the choice. On
 this host it gives 13.5 against 3.51 GiB/s for u16 (3.8×) and 16.8 against 3.68 GiB/s
 for u32 (4.6×).
+
+### Rotation integration with relaxed agreement (2026-12-20)
+
+Rotation plan §6.4 changes 1, 2, 2a, 3 and 6 (build 438ea61) against `main` at
+d7a7ebf, on 24 confined cores, mean of two runs each:
+
+| Dataset | CPU | Wall |
+|---|---:|---:|
+| 8BXT | 226.3 → 208.2 s (−8%) | 16.9 → 16.8 s |
+| 9XYK | 727.9 → 608.6 s (−16%) | 39.8 → 35.0 s (−12%) |
+| 9S04 | 546.7 → 497.2 s (−9%) | 34.0 → 32.4 s (−5%) |
+
+One change at a time on 9S04: the histogram GLM background −3.7% CPU (−11% on 9XYK,
+whose backgrounds are larger), f32 transform −3.3%, one division per fit term −0.9%,
+fused multiply-adds about −2.3%; frame-innermost accumulation was neutral on 9S04 and
+−2.3% on 8BXT, whose boxes span more frames. Wall time falls less than CPU because the
+frame loop's per-frame joins leave cores idle (the core-count scaling section above).
+All five widen with SIMD width, so AVX2 and AVX-512 should gain more; x86 is not yet
+measured. Agreement with DIALS is in the parity record.
