@@ -296,11 +296,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     init_tracing(common.verbose);
-    tracing::debug!(
-        "SIMD level: {} (detected {})",
-        quicken_accel::level().name(),
-        quicken_accel::detected().name()
-    );
+    if !matches!(cli.command, Command::Integrate(_)) {
+        tracing::debug!(
+            "SIMD level: {} (detected {})",
+            quicken_accel::level().name(),
+            quicken_accel::detected().name()
+        );
+    }
     if let Some(name) = &common.show_schema {
         return match schemas::find(cli.command.name(), name) {
             Ok(s) => {

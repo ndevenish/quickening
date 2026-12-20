@@ -982,6 +982,94 @@ per-pixel coordinate work outside the weight loop, or wider nonzero
 ranges on real boxes. x86-64 timings (AVX2, AVX-512 via `multiversion!`) are not
 measured from this host.
 
+### Rotation integration SIMD on x86-64 (2026-12-19)
+
+These timings predate the relaxed-agreement changes and the corner reformulation
+(rotation plan §6.4): f32 transform, fused multiply-adds, the histogram GLM and the
+reformulated mask. They are to be remeasured with the current arithmetic.
+
+Build `ae410ea`, Rust 1.100.1, release with LTO disabled, on a Xeon
+W-2275 (14 physical cores). The kernel benchmark used one pinned core
+and 10,000 deterministic 9XYK-like shoeboxes (177,812,910 voxels).
+Times are median milliseconds per pass over nine passes in
+`quicken bench kernels=false pipeline=false rotation.boxes=10000 rotation.repeats=9`.
+Each of the 40,000 kernel/box comparisons in each mode matched its
+staged reference bit for bit.
+
+| Kernel | Scalar | AVX2 | AVX-512 |
+|---|---:|---:|---:|
+| Mask plane | 107.52 | 92.19 | 95.31 |
+| Background GLM | 1,044.02 | 1,070.01 | 1,059.63 |
+| Forward transform | 1,378.52 | 1,373.95 | 1,449.46 |
+| Profile fit | 189.82 | 189.87 | 190.66 |
+
+The full hdrmx runs used each dataset's archived refined inputs and
+`quicken integrate nproc=12 memory_limit=24GiB`, pinned to physical
+cores 0–13. The detector files were read into the filesystem cache
+before the three runs for each dataset. The table gives one
+`/usr/bin/time` wall measurement per mode, including decoding and
+output. `QUICKEN_SIMD` also controls the decoder, so the wall times
+measure the entire integration command. Each run used single-pass
+integration.
+
+| Dataset | Scalar (s) | AVX2 (s) | AVX-512 (s) | Integrated rows |
+|---|---:|---:|---:|---:|
+| 1VQR | 3.36 | 3.20 | 3.45 | 229,001 |
+| 8BXT | 31.79 | 25.86 | 27.86 | 2,585,086 |
+| 9XYK | 105.24 | 98.88 | 105.68 | 3,286,824 |
+| 9S04 | 88.97 | 77.75 | 83.07 | 4,266,844 |
+
+Every reflection column, in output order, was bit-identical to scalar
+at both SIMD levels. The experiment models were identical after removing
+run history. AVX2 took 5–19% less wall time than scalar across these
+four runs. The mask was the only isolated kernel with a clear speedup
+at both SIMD levels in the single-core benchmark.
+
+The direct reflection comparison against the archived DIALS
+`nproc=24` outputs passed on 8BXT. It exceeded the frozen tolerances
+on 1VQR, 9XYK and 9S04. The counts of unmatched DIALS rows on these
+three datasets (587, 26,665 and 8,569) equal the counts of extra rows
+with repeated DIALS `partial_id` values. Every quicken row had a DIALS
+match. The [acceptance study](quicken-integrate-rotation-parity.md#acceptance-against-dials-nproc1)
+used DIALS `nproc=1` outputs.
+
+#### 9XYK with the decoder held at AVX2
+
+On the same host, repeat the full 9XYK sweep three times per mode in
+alternating AVX2 and AVX-512 order with the same 12-worker affinity and
+24 GiB limit. The benchmark build caps only bitshuffle unshuffle
+dispatch by using `quicken_accel::level().min(Level::Avx2)` in
+`unshuffle_with`. Both modes use the same AVX2 decoder. The source
+change was temporary and the integration kernels use ordinary dispatch.
+
+`perf stat` collects process-wide user-space cycles, reference cycles,
+instructions and task clock. Effective clock is aggregate cycles per
+task-second, weighted by CPU time over the worker threads.
+
+| Integration SIMD | Wall runs (s) | Median clock (GHz) | Median user cycles (trillion) | Median instructions (trillion) |
+|---|---|---:|---:|---:|
+| AVX2 | 99.45, 99.21, 99.16 | 3.655 | 4.124 | 8.695 |
+| AVX-512 | 106.09, 106.08, 106.04 | 3.360 | 4.068 | 8.514 |
+
+AVX-512 used 1.4% fewer cycles and retired 2.1% fewer instructions.
+Its effective clock was 8.1% lower and its median wall time was 6.9%
+longer. Cycles per reference cycle fell from 1.120 to 1.029, confirming
+the frequency difference independently of task clock. All six runs
+matched the scalar result bit for bit across 3,286,824 rows and all
+32 reflection columns, with identical experiment models after excluding
+run history.
+
+A separate AVX2 run sampled user-space cycles with
+`perf record -e cycles:u -F 49 --call-graph dwarf,8192` (about 55,000
+samples). In the transform, roughly 5.0% of total samples were
+attributed to deciding which pixel columns contribute, and 5.7% fell
+directly in quad-to-grid overlap and polygon clipping. The inlined
+pixel-corner computation accounted for about 2.1%, with a further 0.8%
+sampled in the separate depth correction helper. The vectorized
+frame-spread routine had 0.3% self and 1.0% inclusive. Pixel selection
+and clipping offer more room for savings than batching corner
+coordinates or widening the spread.
+
 ### Rotation integration timings against DIALS (2026-12-19)
 
 Build 874f149, full sweeps from the hdrbench baselines' `refined.expt` and

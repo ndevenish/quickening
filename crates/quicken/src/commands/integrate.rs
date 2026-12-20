@@ -169,8 +169,15 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .iter()
         .any(|e| list.kind(e) == ExperimentKind::Rotation)
     {
+        let simd = quicken_accel::init_rotation_level();
+        tracing::info!("Rotation integration SIMD: {}", simd.name());
         return super::rotation::run(params, &list, refl_path, nproc);
     }
+    tracing::debug!(
+        "SIMD level: {} (detected {})",
+        quicken_accel::level().name(),
+        quicken_accel::detected().name()
+    );
     let ip = integrator_params(params)?;
     let tables = refl::read(refl_path).map_err(|e| e.to_string())?;
     let [table] = &tables[..] else {
