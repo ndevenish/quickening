@@ -219,6 +219,24 @@ runs, and removed per-hkl allocations and runtime divisions from indexing.
 Refinement sums are regrouped, so results may move by an ulp; the parity
 results above are unchanged.
 
+#### Remaining performance work
+
+Profiled on 9S04 (8 cores, after `0d6415f`):
+
+- **Serial stages.** Refinement uses about half of its 8 cores (25 CPU s in
+  5.7 s wall). Reading and writing the table and parts of selection run on
+  one thread; shoeboxes, about 540 MB decoded, are decoded and re-encoded
+  only to be passed through. Copying their compressed chunks unchanged, or
+  overlapping output with the last cycle, would remove most of it.
+- **Prediction**, about 35% of refinement CPU: scalar `sin`/`cos`/`hypot`
+  per reflection and a 3×3 chain per derivative. Folding `d_inv · rot` once
+  per reflection and batching reflections for SIMD remain.
+- **Normal equations**, about 30%: one observation's three rows per pass
+  over the block. Buffering more observations per pass and fused
+  multiply-adds (with the scalar reference changed to match) remain.
+- **Indexing**: `memmove` and `malloc`/`free` from per-candidate vectors,
+  prediction in `refine_shells`, k-d tree search and sorting.
+
 ## 1. Contract
 
 ```sh

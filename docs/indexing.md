@@ -632,6 +632,8 @@ buffers and bound concurrent grids by memory. Parallelise candidate fits in
 batches, consuming results in generator order so stopping and ranking are stable.
 Compare scalar, SIMD and fixed-core throughput and peak RSS on the same strong
 tables as DIALS. Use the refinement plan's proposed speed and memory targets.
+Measured hot spots still open are listed in the refinement plan's
+[remaining performance work](quicken-refine-plan.md#remaining-performance-work).
 
 **Acceptance.** Start with simulated truth and thaumatin_i03_rotation, then the
 single and multi-sweep sets in refinement §4. Freeze strong inputs and compare
