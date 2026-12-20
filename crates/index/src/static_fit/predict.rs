@@ -85,7 +85,30 @@ impl Still {
 }
 
 impl State {
+    /// Predict `obs`; a non-empty `jac` (3 rows of `n`) receives the centroid
+    /// derivatives in parameter columns.
     pub fn predict(&self, obs: &Observation, jac: &mut [f64]) -> Option<Prediction> {
+        self.predict_into(obs, jac, false)
+    }
+
+    /// Free parameter columns in the order [`State::predict_compact`] writes them.
+    pub(super) fn columns(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.derivatives.iter().map(|(k, _)| *k)
+    }
+
+    /// As [`State::predict`], but column `c` of `jac` (3 rows of at least
+    /// `self.columns().len()`) holds this state's `c`th derivative; entries
+    /// past the derivatives are left untouched.
+    pub(super) fn predict_compact(&self, obs: &Observation, jac: &mut [f64]) -> Option<Prediction> {
+        self.predict_into(obs, jac, true)
+    }
+
+    fn predict_into(
+        &self,
+        obs: &Observation,
+        jac: &mut [f64],
+        compact: bool,
+    ) -> Option<Prediction> {
         let h = obs.hkl.map(f64::from);
         let q = mat_vec(&self.fa, h);
         let mut rot = IDENTITY;
@@ -122,7 +145,10 @@ impl State {
             if still.is_none() && denom.abs() < 1e-14 {
                 return None;
             }
-            for (idx, d) in &self.derivatives {
+            // Smoother samples share a base derivative: compute it once and
+            // scale it for each sample.
+            let mut c = 0;
+            for (d, count) in &self.bases {
                 let mut db = [0.; 3];
                 let mut dq = [0.; 3];
                 let mut panel = [0.; 3];
@@ -142,9 +168,19 @@ impl State {
                     (add(d, scale(tangent, da)), da)
                 };
                 let dv = mat_vec(&self.d_inv, sub(dr, panel));
-                jac[*idx] = (dv[0] - xy[0] * dv[2]) / v[2];
-                jac[n + idx] = (dv[1] - xy[1] * dv[2]) / v[2];
-                jac[2 * n + idx] = da;
+                let value = [
+                    (dv[0] - xy[0] * dv[2]) / v[2],
+                    (dv[1] - xy[1] * dv[2]) / v[2],
+                    da,
+                ];
+                for _ in 0..*count {
+                    let idx = if compact { c } else { self.derivatives[c].0 };
+                    let w = self.scales[c];
+                    jac[idx] = w * value[0];
+                    jac[n + idx] = w * value[1];
+                    jac[2 * n + idx] = w * value[2];
+                    c += 1;
+                }
             }
         }
         Some(Prediction {

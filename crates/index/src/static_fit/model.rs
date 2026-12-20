@@ -70,6 +70,11 @@ pub struct State {
     pub(super) fa: M3,
     pub(super) d_inv: M3,
     pub(super) derivatives: Vec<(usize, Derivative)>,
+    /// Distinct derivatives before smoother weighting, each with the number
+    /// of consecutive `derivatives` entries it covers; entry `c` is
+    /// `scales[c]` times its base.
+    pub(super) bases: Vec<(Derivative, usize)>,
+    pub(super) scales: Vec<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,13 +139,19 @@ impl Model {
             combination[*slot] = weights;
         }
         let mut derivatives = Vec::new();
+        let mut bases = Vec::new();
+        let mut scales = Vec::new();
         let mut push = |i: usize, d: Derivative| {
             if !combination[i].is_empty() {
                 for &(k, w) in combination[i] {
                     derivatives.push((k, d.scaled(w)));
+                    scales.push(w);
                 }
+                bases.push((d, combination[i].len()));
             } else if let Some(k) = self.columns[i] {
-                derivatives.push((k, d))
+                derivatives.push((k, d.clone()));
+                scales.push(1.);
+                bases.push((d, 1));
             }
         };
         let s = normalize(self.beam);
@@ -261,6 +272,8 @@ impl Model {
             fa,
             d_inv,
             derivatives,
+            bases,
+            scales,
         })
     }
 }

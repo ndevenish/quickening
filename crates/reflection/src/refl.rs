@@ -137,12 +137,12 @@ fn encode_table(group: &Group, table: &ReflectionTable) -> Result<()> {
         .ctx(&h)?;
     for (name, column) in table.columns() {
         match column {
-            Column::Int(v) => write_column::<i32, 1>(group, name, v.iter().map(|&x| [x]))?,
-            Column::SizeT(v) => write_column::<u64, 1>(group, name, v.iter().map(|&x| [x]))?,
-            Column::Double(v) => write_column::<f64, 1>(group, name, v.iter().map(|&x| [x]))?,
-            Column::Vec3Double(v) => write_column::<f64, 3>(group, name, v.iter().copied())?,
-            Column::Int6(v) => write_column::<i32, 6>(group, name, v.iter().copied())?,
-            Column::MillerIndex(v) => write_column::<i32, 3>(group, name, v.iter().copied())?,
+            Column::Int(v) => write_flat::<i32, 1>(group, name, v)?,
+            Column::SizeT(v) => write_flat::<u64, 1>(group, name, v)?,
+            Column::Double(v) => write_flat::<f64, 1>(group, name, v)?,
+            Column::Vec3Double(v) => write_flat::<f64, 3>(group, name, v.as_flattened())?,
+            Column::Int6(v) => write_flat::<i32, 6>(group, name, v.as_flattened())?,
+            Column::MillerIndex(v) => write_flat::<i32, 3>(group, name, v.as_flattened())?,
             Column::Bool(v) => write_column::<bool, 1>(group, name, v.iter().map(|&x| [x]))?,
             Column::Shoebox(v) => write_shoeboxes(group, name, v)?,
         }
@@ -156,12 +156,28 @@ trait Scalar: H5Type + Copy + Default {
     fn put(self, out: &mut Vec<u8>);
 }
 
+/// A [`Scalar`] whose in-memory bytes are its little-endian bytes.
+trait Plain: Scalar {
+    fn le_bytes(values: &[Self]) -> &[u8];
+}
+
+// Plain reinterprets memory as little-endian bytes.
+const _: () = assert!(cfg!(target_endian = "little"));
+
 macro_rules! scalar {
     ($($t:ty),*) => {$(
         impl Scalar for $t {
             const SIZE: usize = size_of::<$t>();
             fn put(self, out: &mut Vec<u8>) {
                 out.extend_from_slice(&self.to_le_bytes());
+            }
+        }
+        impl Plain for $t {
+            fn le_bytes(values: &[Self]) -> &[u8] {
+                // SAFETY: a primitive number has no padding and every byte is
+                // initialised; on a little-endian target its bytes are its
+                // little-endian encoding. u8 has alignment 1.
+                unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
             }
         }
     )*};
@@ -183,12 +199,13 @@ fn write_shoeboxes(group: &Group, name: &str, v: &[Shoebox]) -> Result<()> {
         out
     };
     let data = flat(|s| &s.data);
-    write_column::<f32, 1>(&g, "shoebox_data", data.iter().map(|&x| [x]))?;
+    write_flat::<f32, 1>(&g, "shoebox_data", &data)?;
     let bg = flat(|s| &s.background);
-    write_column::<f32, 1>(&g, "shoebox_background", bg.iter().map(|&x| [x]))?;
+    write_flat::<f32, 1>(&g, "shoebox_background", &bg)?;
     let mask: Vec<u8> = v.iter().flat_map(|s| s.mask.iter().copied()).collect();
-    write_column::<u8, 1>(&g, "shoebox_mask", mask.iter().map(|&x| [x]))?;
-    write_column::<i32, 6>(&g, "bbox", v.iter().map(|s| s.bbox))?;
+    write_flat::<u8, 1>(&g, "shoebox_mask", &mask)?;
+    let bbox: Vec<[i32; 6]> = v.iter().map(|s| s.bbox).collect();
+    write_flat::<i32, 6>(&g, "bbox", bbox.as_flattened())?;
     write_column::<u64, 1>(&g, "panel", v.iter().map(|s| [s.panel]))
 }
 
@@ -252,6 +269,16 @@ fn write_column<T: Scalar, const W: usize>(
 ) -> Result<()> {
     let mut sink = ColumnSink::create::<T, W>(group, name, rows.len())?;
     sink.push(rows)?;
+    sink.write_pending()?;
+    sink.finish()
+}
+
+/// [`write_column`] from `W` scalars per row, stored flat, copying whole runs of
+/// bytes instead of one element at a time.
+fn write_flat<T: Plain, const W: usize>(group: &Group, name: &str, values: &[T]) -> Result<()> {
+    debug_assert_eq!(values.len() % W, 0);
+    let mut sink = ColumnSink::create::<T, W>(group, name, values.len() / W)?;
+    sink.push_flat::<T, W>(values)?;
     sink.write_pending()?;
     sink.finish()
 }
@@ -339,6 +366,37 @@ impl ColumnSink {
                 x.put(&mut self.buf);
             }
             self.rows += 1;
+            if self.rows - self.start == self.chunk_rows {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`ColumnSink::push`] for rows stored flat, `W` scalars each.
+    fn push_flat<T: Plain, const W: usize>(&mut self, values: &[T]) -> Result<()> {
+        debug_assert_eq!((W, T::SIZE), (self.width, self.elem_size));
+        let mut rest = values;
+        while !rest.is_empty() {
+            if self.rows == self.n {
+                return Err(e(
+                    &self.h,
+                    format!("more than the {} rows declared", self.n),
+                ));
+            }
+            let take = (self.chunk_rows - (self.rows - self.start))
+                .min(rest.len() / W)
+                .min(self.n - self.rows);
+            if take == 0 {
+                return Err(e(
+                    &self.h,
+                    format!("{} values are not whole rows of {W}", values.len()),
+                ));
+            }
+            let (head, tail) = rest.split_at(take * W);
+            self.buf.extend_from_slice(T::le_bytes(head));
+            rest = tail;
+            self.rows += take;
             if self.rows - self.start == self.chunk_rows {
                 self.flush()?;
             }
@@ -688,8 +746,6 @@ fn read_bytes(ds: &Dataset, elem: usize) -> Result<Vec<u8>> {
     let cdims = chunk_dims(ds).ctx(&h)?;
     let cn: usize = cdims.iter().product();
     let mut out = vec![0u8; total * elem];
-    let mut raw = Vec::new();
-    let mut dec = vec![0u8; cn * elem];
     // Iterate over chunk origins (1-D or 2-D).
     let (rows, cols) = match shape.len() {
         1 => (shape[0], 1),
@@ -706,25 +762,51 @@ fn read_bytes(ds: &Dataset, elem: usize) -> Result<Vec<u8>> {
     } else {
         (cdims[0], cdims[1])
     };
-    for r0 in (0..rows).step_by(crows) {
-        for c0 in (0..cols).step_by(ccols) {
-            let offset: Vec<u64> = if shape.len() == 1 {
-                vec![r0 as u64]
-            } else {
-                vec![r0 as u64, c0 as u64]
-            };
-            let mask = read_chunk(ds, &offset, &mut raw).ctx(&h)?;
-            let chunk: &[u8] = if mask & 1 != 0 {
-                &raw
-            } else {
+    // Read a batch of chunks through HDF5 (serialised by its lock), then
+    // decompress the batch in parallel and copy it into place.
+    use rayon::prelude::*;
+    let origins: Vec<(usize, usize)> = (0..rows)
+        .step_by(crows)
+        .flat_map(|r0| (0..cols).step_by(ccols).map(move |c0| (r0, c0)))
+        .collect();
+    for batch in origins.chunks(64) {
+        let raw = batch
+            .iter()
+            .map(|&(r0, c0)| {
+                let offset: Vec<u64> = if shape.len() == 1 {
+                    vec![r0 as u64]
+                } else {
+                    vec![r0 as u64, c0 as u64]
+                };
+                let mut raw = Vec::new();
+                let mask = read_chunk(ds, &offset, &mut raw).ctx(&h)?;
+                Ok((mask, raw))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let decoded = raw
+            .into_par_iter()
+            .map(|(mask, raw)| {
+                if mask & 1 != 0 {
+                    return Ok(raw);
+                }
+                let mut dec = vec![0u8; cn * elem];
                 bslz4::decode(&raw, elem, &mut dec).ctx(&h)?;
-                &dec
-            };
-            for r in 0..crows.min(rows - r0) {
-                let n = ccols.min(cols - c0);
-                let src = &chunk[r * ccols * elem..(r * ccols + n) * elem];
-                let dst = ((r0 + r) * cols + c0) * elem;
-                out[dst..dst + n * elem].copy_from_slice(src);
+                Ok(dec)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (&(r0, c0), chunk) in batch.iter().zip(&decoded) {
+            let nr = crows.min(rows - r0);
+            let n = ccols.min(cols - c0);
+            if n == cols {
+                // The chunk spans whole rows, so it is one contiguous block.
+                let dst = r0 * cols * elem;
+                out[dst..dst + nr * n * elem].copy_from_slice(&chunk[..nr * n * elem]);
+                continue;
+            }
+            let src = chunk[..nr * ccols * elem].chunks_exact(ccols * elem);
+            let dst = out[(r0 * cols + c0) * elem..].chunks_mut(cols * elem);
+            for (src, dst) in src.zip(dst) {
+                dst[..n * elem].copy_from_slice(&src[..n * elem]);
             }
         }
     }

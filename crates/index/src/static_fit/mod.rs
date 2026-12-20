@@ -95,37 +95,76 @@ fn solve(l: &[f64], mut b: Vec<f64>) -> Vec<f64> {
     b
 }
 
+/// One chunk's equations. Observations run grouped by state, each state
+/// accumulating only its own columns in a small square block that is then
+/// added into the full equations. Scan-varying states touch a few smoother
+/// samples each, so this skips the zero columns of the full Jacobian.
+fn evaluate_chunk(states: &[State], chunk: &[Observation], n: usize) -> Option<Equations> {
+    use crate::equations::{LANES, accumulate};
+    let mut eq = Equations::new(n);
+    // Stable, so the order is fixed by the chunk, not by scheduling; it is
+    // the same with and without derivatives, so objectives compare exactly.
+    let mut order: Vec<usize> = (0..chunk.len()).collect();
+    if states.len() > 1 {
+        order.sort_by_key(|&i| chunk[i].model);
+    }
+    let (mut jac, mut matrix, mut rhs) = (Vec::new(), Vec::new(), Vec::new());
+    for run in order.chunk_by(|&a, &b| chunk[a].model == chunk[b].model) {
+        let state = &states[chunk[run[0]].model];
+        let k = if n > 0 { state.columns().len() } else { 0 };
+        let stride = k.div_ceil(LANES) * LANES;
+        // Padding columns past k are never written and stay zero.
+        jac.clear();
+        jac.resize(3 * stride, 0.);
+        matrix.clear();
+        matrix.resize(k * stride, 0.);
+        rhs.clear();
+        rhs.resize(k, 0.);
+        for &i in run {
+            let o = &chunk[i];
+            let p = state.predict_compact(o, &mut jac)?;
+            let r = sub(p.value, o.mm);
+            let sq = r.map(|x| x * x);
+            eq.sq = add(eq.sq, sq);
+            eq.objective += 0.5 * dot(sq, o.weights);
+            if k > 0 {
+                accumulate(k, stride, &jac, &r, &o.weights, &mut matrix, &mut rhs);
+            }
+        }
+        if k > 0 {
+            scatter(state, &matrix, stride, &rhs, n, &mut eq);
+        }
+    }
+    eq.objective.is_finite().then_some(eq)
+}
+
+/// Add a state's block (its columns in derivative order) to `eq`.
+fn scatter(
+    state: &State,
+    matrix: &[f64],
+    stride: usize,
+    rhs: &[f64],
+    n: usize,
+    eq: &mut Equations,
+) {
+    let start = |i: usize| i * n - i * i.saturating_sub(1) / 2;
+    let columns: Vec<usize> = state.columns().collect();
+    for (a, &ca) in columns.iter().enumerate() {
+        eq.rhs[ca] += rhs[a];
+        for (b, &cb) in columns.iter().enumerate().skip(a) {
+            let (i, j) = if ca <= cb { (ca, cb) } else { (cb, ca) };
+            eq.matrix[start(i) + j - i] += matrix[a * stride + b];
+        }
+    }
+}
+
 fn evaluate(states: &[State], obs: &[Observation], n: usize) -> Option<Equations> {
     // Fixed partition and merge order make results independent of scheduling.
     let mut total = Equations::new(n);
     for batch in obs.chunks(4096 * 32) {
         let partial: Vec<_> = batch
             .par_chunks(4096)
-            .map(|chunk| {
-                let mut eq = Equations::new(n);
-                let mut jac = vec![0.; 3 * n];
-                for o in chunk {
-                    if states.len() > 1 {
-                        jac.fill(0.);
-                    }
-                    let p = states[o.model].predict(o, &mut jac)?;
-                    let r = sub(p.value, o.mm);
-                    let sq = r.map(|x| x * x);
-                    eq.sq = add(eq.sq, sq);
-                    eq.objective += 0.5 * dot(sq, o.weights);
-                    if n > 0 {
-                        crate::equations::update(
-                            false,
-                            &jac,
-                            &r,
-                            &o.weights,
-                            &mut eq.matrix,
-                            &mut eq.rhs,
-                        );
-                    }
-                }
-                eq.objective.is_finite().then_some(eq)
-            })
+            .map(|chunk| evaluate_chunk(states, chunk, n))
             .collect();
         for eq in partial {
             total.add(eq?);
