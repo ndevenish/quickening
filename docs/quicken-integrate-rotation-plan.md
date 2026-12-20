@@ -9,8 +9,9 @@ Rotation indexing is deferred (PLAN decision 33): the input comes from `dials.re
 Status (2026-12-19) — implemented and accepted against DIALS on 1VQR, 8BXT, 9XYK and
 9S04 (§4 bar, frozen tolerances). Open: x86-64 timings, including a check that
 `lz4-sys` decodes faster than `lz4_flex` there too (PLAN.md, key dependencies),
-AVX-512 kernels (no test machine), scaling past about 24 threads, and the relaxed-
-agreement speedups of §6.4 (in progress; change 5 to be investigated separately). See the
+AVX-512 kernels (no test machine), scaling past about 24 threads, and change 5 of §6.4
+(the foreground mask, to be investigated separately). The other §6.4 speedups are done
+and accepted (8–16% less CPU). See the
 [verification record](quicken-integrate-rotation-parity.md). Run for example
 
 ```sh

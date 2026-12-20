@@ -950,3 +950,42 @@ flags and geometry columns are unchanged. prf moves as follows:
 All of these are within the frozen tolerances by five or more orders of
 magnitude. Output is still byte-identical across thread counts (9S04 at 24
 and 72 threads).
+
+## Relaxed agreement: acceptance (2026-12-20)
+
+Plan §6.4 changes 1, 2, 2a, 3 and 6 (histogram GLM background, f32 transform
+accumulation and clipping, frame-innermost accumulation, one division per fit term,
+fused multiply-adds), built from 438ea61. Change 4 was dropped after its trial and 2b
+and 5 were not adopted (§6.4). The hdrbench `quicken-integrate` test was rerun
+through merge on each dataset and compared with the existing
+`dials-integrate-nproc1` runs of the first acceptance, whose inputs are unchanged.
+
+Reflection level (`tools/rotation/compare.py`, same windows as before). All rows
+match both ways, with no flag differences. Summed intensities and
+`background.mean` are identical to DIALS on every dataset; on 9XYK the background
+means now match exactly, where they differed by up to 7.5e-9 before (change 1).
+Geometry columns are unchanged.
+
+| Dataset | prf median \|ΔI\|/σ (before §6.4) | worst resolution bin | worst I/σ bin | within 1σ |
+|---|---|---|---|---|
+| 1VQR | 2.5e-7 (7.1e-8) | 5.0e-7 | 1.2e-6 | 1.000000 |
+| 8BXT | 4.9e-8 | 1.6e-7 | 1.2e-6 | 1.000000 |
+| 9XYK | 5.1e-8 | 9.0e-8 | 8.2e-7 | 1.000000 |
+| 9S04 | 6.9e-8 (1.4e-8) | 9.2e-7 | 1.5e-6 | 1.000000 |
+
+The largest prf difference is 6e-5σ (9S04), against the about 1e-4σ the decision
+allowed for. Downstream (`compare_dials.py`), merged IMEAN against DIALS `nproc=1`:
+
+| Dataset | CC | median, max \|ΔI\|/σ | unique |
+|---|---|---|---|
+| 1VQR | 1.000000 | 1.1e-6, 1.2e-4 | 63,841 → 63,842 |
+| 8BXT | 1.000000 | 4.0e-8, 1.6e-5 | 103,443 → 103,453 |
+| 9XYK | 1.000000 | 5.3e-8, 3.9e-5 | 172,757 → 172,755 |
+| 9S04 | 1.000000 | 7.3e-4, 9.3 | 312,358 → 312,354 |
+
+On 9S04 the scaler's outlier rejection now flips 7 reflections (34 scaling flag
+differences, 15 before), which moves the scale model and so every merged intensity
+slightly: a median of 7.3e-4σ, against the 0.01σ tolerance and DIALS' own 1 → 24
+change of 0.008σ. The `dials.merge` statistics are those of the first acceptance on
+every dataset (9S04 n_unique 312,354 instead of 312,356), so every frozen
+tolerance still holds. Timings are in `docs/validation.md`.
