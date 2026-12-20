@@ -485,11 +485,13 @@ pub fn run(inputs: &[PathBuf], value: &Value, workers: Option<usize>) -> Command
         .num_threads(threads)
         .build()
         .map_err(|e| e.to_string())?;
-    let mut tables = pool.install(|| refl::read(rp)).map_err(|e| e.to_string())?;
-    if tables.len() != 1 {
-        return Err("expected one reflection table".into());
-    }
-    let mut table = tables.remove(0);
+    // Shoeboxes are only passed through: leave them in the input file and
+    // copy them to the output as stored.
+    let (mut table, deferred) = pool
+        .install(|| refl::read_deferring(rp, |name| name == "shoebox"))
+        .map_err(|e| e.to_string())?;
+    // Output row i is input row source[i]; all rows in order when None.
+    let mut source: Option<Vec<usize>> = None;
     let read_time = start.elapsed();
     let mut log = String::new();
     let mut journal = Vec::new();
@@ -531,7 +533,7 @@ pub fn run(inputs: &[PathBuf], value: &Value, workers: Option<usize>) -> Command
             }
             if scan_varying && opt.boolean("refinement.parameterisation.trim_scan_to_observations")
             {
-                varying::trim_scans(&mut list, &table, &rows)?;
+                varying::trim_scans(&mut list, &table, deferred.contains("shoebox"), &rows)?;
             }
             for ids in &components {
                 let fitted = fit_component(
@@ -573,6 +575,7 @@ pub fn run(inputs: &[PathBuf], value: &Value, workers: Option<usize>) -> Command
     drop(results);
     if !opt.boolean("output.include_unused_reflections") {
         table = selected(&table, &keep)?;
+        source = Some(keep);
     } else if components.len() > 1 {
         // DIALS rejoins independent sets without unassigned rows.
         let assigned = components
@@ -581,14 +584,17 @@ pub fn run(inputs: &[PathBuf], value: &Value, workers: Option<usize>) -> Command
             .flat_map(|&id| rows.by_id[id].iter().copied())
             .collect::<Vec<_>>();
         table = selected(&table, &assigned)?;
+        source = Some(assigned);
     }
     if let Some(path) = opt.text("output.experiments") {
         dx2rs::serialize::write(&mut list, Path::new(path), "quicken.refine", crate::VERSION)
             .map_err(|e| e.to_string())?;
     }
     if let Some(path) = opt.text("output.reflections") {
-        pool.install(|| refl::write(Path::new(path), &[table]))
-            .map_err(|e| e.to_string())?;
+        pool.install(|| {
+            refl::write_with_deferred(Path::new(path), table, &deferred, source.as_deref())
+        })
+        .map_err(|e| e.to_string())?;
     }
     if let Some(path) = opt.text("output.history") {
         std::fs::write(path, serde_json::to_vec_pretty(&journal).unwrap())

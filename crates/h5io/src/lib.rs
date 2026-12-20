@@ -252,3 +252,29 @@ pub fn external_links(file: &File) -> Vec<(String, String, String)> {
     walk(&file.root(), &mut out, 0);
     out
 }
+
+/// Copy the object `name` of `src` (a dataset or a whole group) to `name` in
+/// `dst`, which may be in another file. Chunked datasets are copied as stored:
+/// their compressed chunks are not decoded or re-encoded.
+pub fn copy_object(src: &Group, name: &str, dst: &Group) -> Result<()> {
+    use hdf5_sys::h5o::H5Ocopy;
+    use hdf5_sys::h5p::H5P_DEFAULT;
+    let at = format!("{}/{name}", src.name());
+    let c = std::ffi::CString::new(name).map_err(|e| err(&at, e))?;
+    let r = hdf5::sync::sync(|| unsafe {
+        // SAFETY: both ids are open groups held by the borrows; `c` is a
+        // NUL-terminated name that outlives the call.
+        H5Ocopy(
+            src.id(),
+            c.as_ptr(),
+            dst.id(),
+            c.as_ptr(),
+            H5P_DEFAULT,
+            H5P_DEFAULT,
+        )
+    });
+    if r < 0 {
+        return Err(err(at, format!("copy to {} failed", dst.name())));
+    }
+    Ok(())
+}

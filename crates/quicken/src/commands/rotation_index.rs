@@ -613,11 +613,11 @@ pub fn run(value: &Value, inputs: &[PathBuf], workers: Option<usize>) -> Command
         .num_threads(threads)
         .build()
         .map_err(|e| e.to_string())?;
-    let mut tables = pool.install(|| refl::read(rp)).map_err(|e| e.to_string())?;
-    if tables.len() != 1 {
-        return Err("expected one reflection table".into());
-    }
-    let table = tables.remove(0);
+    // Shoeboxes are only carried to the output, so they are decoded there,
+    // once, for the output order.
+    let (table, deferred) = pool
+        .install(|| refl::read_deferring(rp, |name| name == "shoebox"))
+        .map_err(|e| e.to_string())?;
     let (Column::Int(ids), Column::Vec3Double(px), Column::Vec3Double(px_var)) = (
         col(&table, "id")?,
         col(&table, "xyzobs.px.value")?,
@@ -798,7 +798,7 @@ pub fn run(value: &Value, inputs: &[PathBuf], workers: Option<usize>) -> Command
         info!("Saved indexed experiments to {path}");
     }
     if let Some(path) = opt.text("output.reflections") {
-        pool.install(|| refl::write(Path::new(path), &[t]))
+        pool.install(|| refl::write_with_deferred(Path::new(path), t, &deferred, Some(&order)))
             .map_err(|e| e.to_string())?;
         info!("Saved indexed reflections to {path}");
     }

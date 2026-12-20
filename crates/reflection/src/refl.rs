@@ -652,6 +652,108 @@ pub fn read(path: &Path) -> Result<Vec<ReflectionTable>> {
 }
 
 /// As [`read`], decoding only the columns whose names `wanted` accepts.
+/// Members of a one-table file's table left unread by [`read_deferring`], to
+/// be written back by [`write_with_deferred`].
+#[derive(Clone, Debug)]
+pub struct Deferred {
+    path: std::path::PathBuf,
+    group: String,
+    nrows: usize,
+    names: Vec<String>,
+}
+
+impl Deferred {
+    /// Whether the member `name` (a column or shoebox group) was deferred.
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.iter().any(|n| n == name)
+    }
+}
+
+/// Read a one-table file without the members `defer` selects (such as the
+/// `shoebox` group), which stay in the file to be written back later.
+pub fn read_deferring(
+    path: &Path,
+    defer: impl Fn(&str) -> bool,
+) -> Result<(ReflectionTable, Deferred)> {
+    let h = path.display().to_string();
+    let (_file, groups) = open_tables(path)?;
+    let [group] = groups.as_slice() else {
+        return Err(e(
+            &h,
+            format!("expected one reflection table, found {}", groups.len()),
+        ));
+    };
+    let names: Vec<String> = group
+        .member_names()
+        .ctx(&h)?
+        .into_iter()
+        .filter(|n| defer(n))
+        .collect();
+    let table = decode_table(group, &|n: &str| !defer(n))?;
+    if !names.is_empty() && table.columns().next().is_none() {
+        return Err(e(&h, "no columns left after deferring"));
+    }
+    let nrows = table.nrows();
+    Ok((
+        table,
+        Deferred {
+            path: path.to_path_buf(),
+            group: group.name(),
+            nrows,
+            names,
+        },
+    ))
+}
+
+/// Write `table` with the deferred members for its rows: output row `i` is
+/// source row `rows[i]`, or row `i` when `rows` is `None`. When the output
+/// rows are all source rows in order the members are copied as stored,
+/// without decoding; otherwise they are decoded and their rows selected.
+pub fn write_with_deferred(
+    path: &Path,
+    mut table: ReflectionTable,
+    deferred: &Deferred,
+    rows: Option<&[usize]>,
+) -> Result<()> {
+    let h = deferred.path.display().to_string();
+    let identity = match rows {
+        None => true,
+        Some(r) => r.len() == deferred.nrows && r.iter().enumerate().all(|(i, &j)| i == j),
+    };
+    if table.nrows() != rows.map_or(deferred.nrows, <[usize]>::len) {
+        return Err(e(&h, "the output rows do not match the deferred columns"));
+    }
+    let file = hdf5::File::open(&deferred.path).ctx(&h)?;
+    let src = file.group(&deferred.group).ctx(&h)?;
+    if !identity {
+        let rows = rows.unwrap_or_default();
+        for name in &deferred.names {
+            let column = match src.dataset(name) {
+                Ok(ds) => decode_column(&ds)
+                    .map_err(|err| e(format!("{}/{name}", deferred.group), err))?,
+                Err(_) => read_shoeboxes(&src.group(name).ctx(&h)?)?,
+            };
+            if column.len() != deferred.nrows {
+                return Err(e(
+                    &h,
+                    format!("{name} has {} rows, not {}", column.len(), deferred.nrows),
+                ));
+            }
+            table.insert(name, column.select(rows)).ctx(&h)?;
+        }
+        return write(path, &[table]);
+    }
+    write(path, &[table])?;
+    let out = hdf5::File::open_rw(path).ctx(&path.display().to_string())?;
+    let dst = out
+        .group("dials/processing/group_0")
+        .ctx(&path.display().to_string())?;
+    for name in &deferred.names {
+        quicken_h5io::copy_object(&src, name, &dst).map_err(|err| e(&h, err))?;
+    }
+    out.close().ctx(&path.display().to_string())
+}
+
 pub fn read_columns(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Vec<ReflectionTable>> {
     let (_file, groups) = open_tables(path)?;
     groups.iter().map(|g| decode_table(g, &wanted)).collect()
@@ -1336,6 +1438,40 @@ mod tests {
         let path = tmp("ranges-two.refl");
         write(&path, &[table(2), table(2)]).unwrap();
         assert!(TableReader::open(&path, |_| true).is_err());
+    }
+
+    #[test]
+    fn deferred_shoeboxes_are_copied_or_selected() {
+        for n in [1, 7, 300_001] {
+            let src = tmp(&format!("deferred{n}.refl"));
+            let t = table(n);
+            write(&src, std::slice::from_ref(&t)).unwrap();
+            let (read_back, deferred) = read_deferring(&src, |c| c == "shoebox").unwrap();
+            assert!(deferred.contains("shoebox") && read_back.get("shoebox").is_none());
+
+            // All rows in order: the group is copied as stored.
+            let out = tmp(&format!("deferred{n}-copy.refl"));
+            write_with_deferred(&out, read_back.clone(), &deferred, None).unwrap();
+            assert_eq!(read(&out).unwrap(), vec![t.clone()]);
+            let all: Vec<usize> = (0..n).collect();
+            write_with_deferred(&out, read_back.clone(), &deferred, Some(&all)).unwrap();
+            assert_eq!(read(&out).unwrap(), vec![t.clone()]);
+
+            // Reordered and dropped rows: the shoeboxes follow their rows.
+            let rows: Vec<usize> = (0..n).rev().step_by(2).collect();
+            let mut picked = ReflectionTable::new();
+            picked.identifiers = read_back.identifiers.clone();
+            for (name, c) in read_back.columns() {
+                picked.insert(name, c.select(&rows)).unwrap();
+            }
+            write_with_deferred(&out, picked, &deferred, Some(&rows)).unwrap();
+            let mut expected = ReflectionTable::new();
+            expected.identifiers = t.identifiers.clone();
+            for (name, c) in t.columns() {
+                expected.insert(name, c.select(&rows)).unwrap();
+            }
+            assert_eq!(read(&out).unwrap(), vec![expected]);
+        }
     }
 
     #[test]

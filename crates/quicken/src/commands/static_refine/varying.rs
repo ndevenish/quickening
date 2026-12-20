@@ -195,13 +195,14 @@ pub(crate) fn unsupported(opt: &Options, list: &ExperimentList) -> Option<String
 pub(super) fn trim_scans(
     list: &mut ExperimentList,
     table: &ReflectionTable,
+    shoeboxes: bool,
     rows: &Rows,
 ) -> Result<(), String> {
     let Some(Column::Vec3Double(px)) = table.get("xyzobs.px.value") else {
         return Err("missing xyzobs.px.value".into());
     };
-    let bbox = match (table.get("shoebox"), table.get("bbox")) {
-        (Some(_), Some(Column::Int6(b))) if b.iter().any(|b| b[4] != 0) => Some(b),
+    let bbox = match (shoeboxes, table.get("bbox")) {
+        (true, Some(Column::Int6(b))) if b.iter().any(|b| b[4] != 0) => Some(b),
         _ => None,
     };
     for id in 0..list.len() {

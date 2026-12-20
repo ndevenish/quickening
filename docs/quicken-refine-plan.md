@@ -223,11 +223,17 @@ results above are unchanged.
 
 Profiled on 9S04 (8 cores, after `0d6415f`):
 
-- **Serial stages.** Refinement uses about half of its 8 cores (25 CPU s in
-  5.7 s wall). Reading and writing the table and parts of selection run on
-  one thread; shoeboxes, about 540 MB decoded, are decoded and re-encoded
-  only to be passed through. Copying their compressed chunks unchanged, or
-  overlapping output with the last cycle, would remove most of it.
+- **Serial stages.** Refinement uses about half of its 8 cores. Parts of
+  selection and the non-shoebox columns' I/O run on one thread; overlapping
+  output with the last cycle remains. Indexing still decodes and re-encodes
+  shoeboxes once, at output, to put them in its output order.
+- **Done: shoebox pass-through.** Refinement and indexing read tables without
+  the `shoebox` group (`refl::read_deferring`). Refinement, whose output rows
+  are its input rows in order, copies the group to the output as stored
+  (`H5Ocopy`, no decompression); a reordered or reduced output decodes it and
+  selects rows. On 9S04 refinement read fell from 0.82 s to 0.24 s, output
+  from 0.98 s to 0.57 s, total from 5.6 s to 4.1 s and peak RSS from 1.9 to
+  0.76 GB; on 9PBX from 1.5 s to 0.8 s and 1.0 to 0.15 GB.
 - **Prediction**, about 35% of refinement CPU: scalar `sin`/`cos`/`hypot`
   per reflection and a 3×3 chain per derivative. Folding `d_inv · rot` once
   per reflection and batching reflections for SIMD remain.
