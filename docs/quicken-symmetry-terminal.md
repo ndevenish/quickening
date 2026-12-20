@@ -1,11 +1,34 @@
 # Symmetry terminal preview
 
+Preview the captured 8BXT report in a colour terminal from the repository root.
+
+```sh
+cat docs/quicken-symmetry.ansi
+```
+
+The report goes to stdout. Progress, warnings and errors go to stderr.
+With the default `--color=auto`, redirection gives plain text. Use
+`NO_COLOR=1` to disable colour or `CLICOLOR_FORCE=1` to keep it when
+redirecting. An explicit `--color=always` or `--color=never` takes precedence.
+
+```sh
+quicken symmetry integrated.expt integrated.refl --color=always > report.ansi
+cat report.ansi
+```
+
+Green bars indicate scores of at least 0.75, amber bars start at 0.25,
+and grey bars cover lower scores. These thresholds only affect the display.
+A green triangle marks the selected group even when its score is low.
+Cyan highlights headings and selected basis changes. Bold white marks the
+final space group and unit cells.
+
+## Plain text
+
 Captured from `quicken symmetry integrated.expt integrated.refl nproc=12` at 80 columns.
 
 ## 8BXT · Hexagonal symmetry and screw-axis tests
 
 ```text
- INFO
   Rotation symmetry ────────────────────────────────────────────────────────────
   1 sweep   ·   analysis limit 1.885 Å
   Unrelated pairs 20000   CC 0.321
@@ -61,14 +84,11 @@ Captured from `quicken symmetry integrated.expt integrated.refl nproc=12` at 80 
   Space group P 61   ·   Hall P 61
   Sweep 1   →   c,b-c,-a
     133.671  133.671  58.509 Å    90.00°  90.00°  120.00°
-
- INFO Wrote symmetrized.expt and symmetrized.refl
 ```
 
 ## 1VQR · Four rotation sweeps
 
 ```text
- INFO
   Rotation symmetry ────────────────────────────────────────────────────────────
   4 sweeps   ·   analysis limit 1.713 Å
   Unrelated pairs 20000   CC 0.288
@@ -98,6 +118,4 @@ Captured from `quicken symmetry integrated.expt integrated.refl nproc=12` at 80 
     96.748  121.925  111.216 Å    90.00°  107.92°  90.00°
   Sweep 4   →   -c,a-b,-a-b+c
     96.857  122.008  111.313 Å    90.00°  107.91°  90.00°
-
- INFO Wrote symmetrized.expt and symmetrized.refl
 ```

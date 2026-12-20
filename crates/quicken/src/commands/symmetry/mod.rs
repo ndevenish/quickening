@@ -150,7 +150,12 @@ fn reflections(
     writer.finish().map_err(|e| e.to_string())
 }
 
-pub fn run(p: &Params, files: &[PathBuf], threads: Option<usize>) -> Result<(), String> {
+pub fn run(
+    p: &Params,
+    files: &[PathBuf],
+    threads: Option<usize>,
+    color: clap::ColorChoice,
+) -> Result<(), String> {
     let count = threads.or(match p.nproc {
         Auto::Value(n) => Some(n),
         Auto::Auto => None,
@@ -161,9 +166,9 @@ pub fn run(p: &Params, files: &[PathBuf], threads: Option<usize>) -> Result<(), 
     }
     pool.build()
         .map_err(|e| e.to_string())?
-        .install(|| process(p, files))
+        .install(|| process(p, files, color))
 }
-fn process(p: &Params, files: &[PathBuf]) -> Result<(), String> {
+fn process(p: &Params, files: &[PathBuf], color: clap::ColorChoice) -> Result<(), String> {
     if files.is_empty() || !files.len().is_multiple_of(2) {
         return Err("symmetry requires integrated .expt/.refl pairs".into());
     }
@@ -340,15 +345,12 @@ fn process(p: &Params, files: &[PathBuf]) -> Result<(), String> {
         .iter()
         .map(|e| basis(&out.crystals[e.crystal.unwrap()]).map(cell))
         .collect::<Result<Vec<_>, _>>()?;
-    info!(
-        "{}",
-        terminal::render(
-            &report,
-            &settings,
-            &cells,
-            p.systematic_absences.check,
-            crate::help_width()
-        )
+    let summary = terminal::render(
+        &report,
+        &settings,
+        &cells,
+        p.systematic_absences.check,
+        crate::help_width(),
     );
     reflections(&paths, &out, &settings, Path::new(&o.reflections))?;
     dx2rs::serialize::history::append(&mut out.history, "quicken.symmetry", crate::VERSION);
@@ -366,7 +368,8 @@ fn process(p: &Params, files: &[PathBuf]) -> Result<(), String> {
     info!("Wrote {} and {}", o.experiments, o.reflections);
     write(&o.json, &text)?;
     write(&o.log, &format!("Selected Hall symbol {hall}\n{text}\n"))?;
-    write(&o.html, &report::html(&report))
+    write(&o.html, &report::html(&report))?;
+    terminal::print(&summary, color)
 }
 
 /// C^-1 D must map integral indices to integral indices.

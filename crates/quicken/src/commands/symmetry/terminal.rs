@@ -2,13 +2,44 @@
 use super::*;
 use std::fmt::Write;
 
+const RESET: &str = "\x1b[0m";
+const GREEN: &str = "\x1b[32m";
+const AMBER: &str = "\x1b[33m";
+const GREY: &str = "\x1b[90m";
+const CYAN: &str = "\x1b[36m";
+const WHITE: &str = "\x1b[1;37m";
+
+pub(super) fn print(summary: &str, color: clap::ColorChoice) -> Result<(), String> {
+    use std::io::Write;
+    let choice = match color {
+        clap::ColorChoice::Always => anstream::ColorChoice::AlwaysAnsi,
+        clap::ColorChoice::Never => anstream::ColorChoice::Never,
+        clap::ColorChoice::Auto => anstream::ColorChoice::Auto,
+    };
+    anstream::AutoStream::new(std::io::stdout(), choice)
+        .lock()
+        .write_all(summary.as_bytes())
+        .map_err(|e| format!("writing symmetry report: {e}"))
+}
+
+// Display thresholds only. The scores and group selection are unchanged.
+fn ink(score: f64) -> &'static str {
+    if score >= 0.75 {
+        GREEN
+    } else if score >= 0.25 {
+        AMBER
+    } else {
+        GREY
+    }
+}
+
 fn bar(score: f64, width: usize) -> String {
     let units = (score.clamp(0., 1.) * (8 * width) as f64).round() as usize;
     let mut plot = "█".repeat(units / 8);
     if !units.is_multiple_of(8) {
         plot.push([' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'][units % 8]);
     }
-    format!("│{plot:width$}│")
+    format!("│{}{plot:width$}{RESET}│", ink(score))
 }
 
 fn number(row: &Value, key: &str) -> f64 {
@@ -21,7 +52,10 @@ fn label<'a>(symbols: &'a Value, hall: &'a str) -> &'a str {
 
 fn heading(out: &mut String, title: &str, width: usize) {
     let rule = "─".repeat(width.saturating_sub(title.chars().count() + 3));
-    writeln!(out, "\n  {title} {rule}").unwrap();
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    writeln!(out, "  {CYAN}{title} {rule}{RESET}").unwrap();
 }
 
 pub(super) fn render(
@@ -117,7 +151,7 @@ pub(super) fn render(
         write!(
             out,
             "  {} {name:13} {} {:5.1}%",
-            if i == 0 { "▶" } else { " " },
+            if i == 0 { "\x1b[32m▶\x1b[0m" } else { " " },
             bar(p, w),
             p * 100.
         )
@@ -127,7 +161,11 @@ pub(super) fn render(
                 out,
                 "  {:7.3}  {}",
                 number(g, "max_angular_difference"),
-                g["cb_op"].as_str().unwrap()
+                if i == 0 {
+                    format!("{CYAN}{}{RESET}", g["cb_op"].as_str().unwrap())
+                } else {
+                    g["cb_op"].as_str().unwrap().to_owned()
+                }
             )
             .unwrap();
         }
@@ -135,7 +173,7 @@ pub(super) fn render(
     }
     writeln!(
         out,
-        "  Selected {laue}   ·   confidence {:.3}",
+        "  Selected {GREEN}{laue}{RESET}   ·   confidence {:.3}",
         number(top, "confidence")
     )
     .unwrap();
@@ -162,7 +200,7 @@ pub(super) fn render(
             let p = number(axis, "score");
             write!(out, "  {title:13} {present:7} {absent:7}  ").unwrap();
             if present == 0 || absent == 0 {
-                writeln!(out, "insufficient data").unwrap();
+                writeln!(out, "{AMBER}insufficient data{RESET}").unwrap();
             } else {
                 writeln!(out, "{} {p:.3}", bar(p, w)).unwrap();
             }
@@ -174,14 +212,14 @@ pub(super) fn render(
             writeln!(
                 out,
                 "  {} {:13} {} {p:.3}",
-                if h == hall { "▶" } else { " " },
+                if h == hall { "\x1b[32m▶\x1b[0m" } else { " " },
                 label(&symbols, h),
                 bar(p, w)
             )
             .unwrap();
         }
         if let Some(mate) = symbols["mates"][hall].as_str() {
-            writeln!(out, "  Equal score for enantiomorph {mate}").unwrap();
+            writeln!(out, "  {AMBER}Equal score for enantiomorph {mate}{RESET}").unwrap();
         }
     } else if check {
         writeln!(out, "  No applicable screw-axis tests for {laue}").unwrap();
@@ -192,21 +230,21 @@ pub(super) fn render(
     heading(&mut out, "Result", width);
     writeln!(
         out,
-        "  Space group {}   ·   Hall {hall}",
+        "  Space group {WHITE}{}{RESET}   ·   Hall {hall}",
         label(&symbols, hall)
     )
     .unwrap();
     for (i, (s, &[a, b, c, alpha, beta, gamma])) in settings.iter().zip(cells).enumerate() {
         writeln!(
             out,
-            "  Sweep {}   →   {}",
+            "  Sweep {}   →   {CYAN}{}{RESET}",
             i + 1,
             report::triplet(s.cb, false)
         )
         .unwrap();
-        write!(out, "    {a:.3}  {b:.3}  {c:.3} Å").unwrap();
+        write!(out, "    {WHITE}{a:.3}  {b:.3}  {c:.3} Å").unwrap();
         out.push_str(if compact { "\n    " } else { "    " });
-        writeln!(out, "{alpha:.2}°  {beta:.2}°  {gamma:.2}°").unwrap();
+        writeln!(out, "{alpha:.2}°  {beta:.2}°  {gamma:.2}°{RESET}").unwrap();
     }
     out
 }
@@ -216,8 +254,8 @@ mod tests {
     use super::*;
     #[test]
     fn bars_have_fixed_width_and_fractional_blocks() {
-        assert_eq!(bar(0., 4), "│    │");
-        assert_eq!(bar(0.375, 4), "│█▌  │");
-        assert_eq!(bar(1., 4), "│████│");
+        assert_eq!(bar(0., 4), format!("│{GREY}    {RESET}│"));
+        assert_eq!(bar(0.375, 4), format!("│{AMBER}█▌  {RESET}│"));
+        assert_eq!(bar(1., 4), format!("│{GREEN}████{RESET}│"));
     }
 }
