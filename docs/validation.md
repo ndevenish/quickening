@@ -1140,3 +1140,16 @@ fused multiply-adds about −2.3%; frame-innermost accumulation was neutral on 9
 frame loop's per-frame joins leave cores idle (the core-count scaling section above).
 All five widen with SIMD width, so AVX2 and AVX-512 should gain more; x86 is not yet
 measured. Agreement with DIALS is in the parity record.
+
+### Rotation corner geometry without cancellation (2026-12-20)
+
+Rotation plan §6.4's reformulated corner geometry. The transform's corners moved to
+f32 (6aa02d9): CPU was unchanged on NEON (9S04 −0.2% and +1.3%, 8BXT −1.6% and 0% over
+two runs). The mask's corner test, reformulated in f64 (75a7f2e), gave identical output
+and cost less, on 24 confined cores:
+
+| Dataset | CPU | Wall |
+|---|---:|---:|
+| 8BXT | 206.3 → 184.6 s (−10.5%) | 16.4 → 14.2 s |
+| 9XYK | 611.8 → 595.7 s (−2.6%) | 35.2 → 34.7 s |
+| 9S04 | 492.4 → 473.7 s (−3.8%) | 32.0 → 31.4 s |
