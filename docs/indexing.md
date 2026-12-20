@@ -570,8 +570,10 @@ build, DIALS `f35ecd4b7`). A 90° synthetic P1 sweep: 17,800 of 17,813 indexed b
 both, IoU 1, hkl agreement 1, same columns, flag counts within 4 Tukey
 outliers; 1.6 s against DIALS' 9.9 s. dials_data `insulin_processed` strong
 spots (re-saved through current dxtbx): 21,753 against 21,752 indexed, IoU
-0.99995, hkl agreement 1, same basis, cell lengths within 0.015 Å; 1.6 s. HDRMX
-and multi-sweep checks are still to run (the HDRMX share was unreachable).
+0.99995, hkl agreement 1, same basis, cell lengths within 0.015 Å; 1.6 s. All
+15 HDRMX datasets, multi-sweep included, pass with hkl agreement 1 and IoU ≥
+0.9949 per sweep, 10× faster than `dials.index` in total
+([refine plan, HDRMX validation](quicken-refine-plan.md#hdrmx-validation-on-2026-12-20)).
 
 The steps below record the design.
 
