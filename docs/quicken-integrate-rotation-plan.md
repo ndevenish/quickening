@@ -689,6 +689,8 @@ bit-identical cuts):
      coordinate comes from `ds = s1_pixel − s1`, the small difference of two vectors of
      length 1/λ, so f32 keeps only 4–5 significant digits of it and moves corners by
      about 1e-4 of a cell, far more error than the other changes, for about 1% of CPU.
+     **To do, with change 5:** the cancellation is in the formulation, not the problem.
+     See the reformulation under change 5, which would make f32 corners accurate.
    - Not adopted: clipping several pixels at once in SIMD. The clipping is branchy and
      its polygons vary in size; the gain is uncertain.
 3. **Reciprocals in place of divisions** in the profile fit (one division per grid point per
@@ -708,6 +710,26 @@ bit-identical cuts):
    switch class, moving counts and intensities by more than rounding. An investigation
    must measure how many pixels and reflections change against DIALS before it is
    decided.
+
+   **To do: reformulate the corner geometry without cancellation** (recorded
+   2026-12-20), for this investigation and 2b together. The mask (`b·radius − s1`) and
+   the transform's corners (`ds = s1_pixel − s1`) both subtract two vectors of length
+   1/λ to get one about σ_b/λ long, losing about four digits; that is what makes f32
+   inaccurate here. An exact rewrite avoids it:
+   - Write the corner's lab position as `c + d`: `c` is where `s1` meets the detector
+     (computed once per box in f64), and `d = Δx·fast + Δy·slow` is the corner's offset
+     in mm, built from small offsets directly.
+   - `e1` and `e2` are perpendicular to `s1`, which is parallel to `c`. So
+     `e1·ds = L·(e1·c + e1·d)/|c + d|`, where `e1·c` is zero up to rounding and kept as an
+     f64 per-box constant, `e1·d` keeps full relative precision, and `|c + d|` is
+     well-conditioned. The same holds for `e2`, and for the mask's distance test.
+   - The parallax correction needs the difference of two unit rays. Rewrite it the same
+     way, with `|c + d| − |c| = (2c·d + d·d)/(|c + d| + |c|)`.
+
+   f32 corners would then be accurate to about 1e-7 relative, so the mask and corners
+   can be vectorised in f32 (8 and 16 lanes on AVX2 and AVX-512). f64 corners would also
+   gain about four digits. Pixels exactly on the mask boundary can still flip class,
+   which the investigation must measure.
 6. **Fused multiply-add in the references.** Kernels and staged references may use FMA
    where the reference fixes its placement, so NEON and AVX2 still agree bit for bit. A
    few percent, spread across kernels.
