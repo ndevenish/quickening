@@ -85,6 +85,48 @@ impl ExperimentList {
         intern(&mut self.goniometers, g)
     }
 
+    /// Move every experiment of `other` to the end of this list, with its own models:
+    /// nothing is shared between the two lists, as `dials.import` keeps the models of
+    /// separate NXmx files apart. History lines are appended.
+    pub fn append(&mut self, other: ExperimentList) {
+        fn shift(i: Option<usize>, by: usize) -> Option<usize> {
+            i.map(|i| i + by)
+        }
+        let (b, d, g, s) = (
+            self.beams.len(),
+            self.detectors.len(),
+            self.goniometers.len(),
+            self.scans.len(),
+        );
+        let (c, p, m, im) = (
+            self.crystals.len(),
+            self.profiles.len(),
+            self.scaling_models.len(),
+            self.imagesets.len(),
+        );
+        self.experiments
+            .extend(other.experiments.into_iter().map(|e| Experiment {
+                identifier: e.identifier,
+                beam: shift(e.beam, b),
+                detector: shift(e.detector, d),
+                goniometer: shift(e.goniometer, g),
+                scan: shift(e.scan, s),
+                crystal: shift(e.crystal, c),
+                profile: shift(e.profile, p),
+                scaling_model: shift(e.scaling_model, m),
+                imageset: shift(e.imageset, im),
+            }));
+        self.history.extend(other.history);
+        self.imagesets.extend(other.imagesets);
+        self.beams.extend(other.beams);
+        self.detectors.extend(other.detectors);
+        self.goniometers.extend(other.goniometers);
+        self.scans.extend(other.scans);
+        self.crystals.extend(other.crystals);
+        self.profiles.extend(other.profiles);
+        self.scaling_models.extend(other.scaling_models);
+    }
+
     /// Check that every index is in range and identifiers are unique.
     pub fn validate(&self) -> Result<(), String> {
         let check = |what: &str, i: Option<usize>, n: usize| match i {
@@ -118,4 +160,41 @@ fn intern<T: PartialEq>(v: &mut Vec<T>, x: T) -> usize {
     }
     v.push(x);
     v.len() - 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(id: &str, crystal: &str) -> ExperimentList {
+        ExperimentList {
+            experiments: vec![Experiment {
+                identifier: id.into(),
+                beam: None,
+                detector: None,
+                goniometer: None,
+                scan: None,
+                crystal: Some(0),
+                profile: None,
+                scaling_model: None,
+                imageset: None,
+            }],
+            history: vec![format!("made {id}")],
+            crystals: vec![Value::String(crystal.into())],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn append_offsets_model_indices() {
+        let mut a = one("a", "first");
+        a.append(one("b", "second"));
+        assert_eq!(a.len(), 2);
+        assert_eq!(a.experiments[1].identifier, "b");
+        assert_eq!(a.experiments[1].crystal, Some(1));
+        assert_eq!(a.experiments[1].profile, None);
+        assert_eq!(a.crystals[1], Value::String("second".into()));
+        assert_eq!(a.history, ["made a", "made b"]);
+        a.validate().unwrap();
+    }
 }

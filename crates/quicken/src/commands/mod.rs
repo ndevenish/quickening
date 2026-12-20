@@ -75,22 +75,45 @@ pub fn load_experiments(inputs: &[PathBuf]) -> Result<ExperimentList, String> {
     if !inputs.is_empty() && inputs.iter().all(|p| dx2rs::format::sequence::accepts(p)) {
         return dx2rs::format::sequence::import(inputs).map_err(|e| e.to_string());
     }
-    let input = match inputs {
-        [one] => one,
-        [] => return Err("no input file given".into()),
-        _ => return Err("only one input file is supported per invocation".into()),
+    let is_expt = |p: &Path| {
+        p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("expt"))
     };
-    let is_expt = input
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("expt"));
-    if is_expt {
-        dx2rs::serialize::read(input).map_err(|e| format!("{}: {e}", input.display()))
-    } else {
-        let format = dx2rs::format::open(input).map_err(|e| e.to_string())?;
-        format
-            .experiments()
-            .map_err(|e| format!("{}: {e}", input.display()))
+    match inputs {
+        [] => return Err("no input file given".into()),
+        [one] if is_expt(one) => {
+            return dx2rs::serialize::read(one).map_err(|e| format!("{}: {e}", one.display()));
+        }
+        _ if inputs.iter().any(|p| is_expt(p)) => {
+            return Err("an .expt file must be the only input file".into());
+        }
+        _ => {}
     }
+    // Image data: each NXmx master (or other single-file format) is opened on its own,
+    // consecutive numbered images are imported together, and the experiments are
+    // concatenated in input order with separate models, as dials.import does.
+    let mut list = ExperimentList::default();
+    let mut rest = inputs;
+    while let Some(first) = rest.first() {
+        let part = if dx2rs::format::sequence::accepts(first) {
+            let n = rest
+                .iter()
+                .take_while(|p| dx2rs::format::sequence::accepts(p))
+                .count();
+            let (run, tail) = rest.split_at(n);
+            rest = tail;
+            dx2rs::format::sequence::import(run).map_err(|e| e.to_string())?
+        } else {
+            rest = &rest[1..];
+            let format = dx2rs::format::open(first).map_err(|e| e.to_string())?;
+            format
+                .experiments()
+                .map_err(|e| format!("{}: {e}", first.display()))?
+        };
+        list.append(part);
+    }
+    list.validate()?;
+    Ok(list)
 }
 
 #[cfg(test)]
