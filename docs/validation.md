@@ -1247,3 +1247,62 @@ and cost less, on 24 confined cores:
 | 8BXT | 206.3 → 184.6 s (−10.5%) | 16.4 → 14.2 s |
 | 9XYK | 611.8 → 595.7 s (−2.6%) | 35.2 → 34.7 s |
 | 9S04 | 492.4 → 473.7 s (−3.8%) | 32.0 → 31.4 s |
+
+### Integration thread scaling: stills and the strip pass (2026-12-20)
+
+Build 4136aaf on the 72-core aarch64 host (quiet, `ondemand` governor, inputs in
+the page cache). `/usr/bin/time` for wall, CPU and RSS; `QUICKEN_INTEGRATE_PROFILE=1`
+for the stills stage times.
+
+**Stills.** galileo run 193 hits, quicken's `indexed.expt`/`indexed.refl`
+(`data/emc_packet9/galileo/hits`): 3343 crystals on 3343 images, 2854 integrated,
+3,075,696 reflections, `output.batch_size=100000`. "Confined" is
+`taskset -c 0-(n−1)`.
+
+| Threads | Wall confined | Wall unconfined | Speedup (confined) | CPU s | Integration phase s | Read ms/image | Decode ms/image |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 325.3 s | — | 1.0× | 325 | 323.8 | 0.40 | 11.9 |
+| 6 | 55.9 s | 56.2 s | 5.8× | 328 | 54.4 | 0.45 | 12.4 |
+| 12 | 29.1 s | 29.2 s | 11.2× | 330 | 27.3 | 0.55 | 12.4 |
+| 24 | 15.5 s | 20.7 s | 21.0× | 334 | 13.9 | 0.88 | 13.2 |
+| 48 | 9.1 s | 9.3 s | 36.0× | 337 | 7.3 | 4.70 | 13.5 |
+| 72 | 7.8 s | 7.7 s | 41.7× | 345 | 6.0 | 25.5 | 14.6 |
+
+CPU stays within 6% of one thread's at every count, so no work is wasted; the
+loss is waiting. Two causes:
+
+- **The HDF5 library lock.** `read_raw` (`H5Dread_chunk`, through
+  `dx2rs::image::nexus`) runs on every worker and takes the library lock.
+  Per-image read time grows from 0.40 ms to 4.7 ms at 48 threads and 25.5 ms
+  at 72: summed over workers 85 s, about 1.2 s of each worker's 6.0 s, which is
+  the gap between the integration phase (6.0 s) and 1/72 of the one-thread time
+  (4.5 s). The pread-based `ChunkIndex` that `.refl` reading already uses
+  (`crates/h5io/src/chunk.rs`) avoids the lock.
+- **Serial work around the parallel phase.** Setup 0.25 s, output 1.39 s and
+  input reading take 1.8 s, 23% of wall at 72 threads.
+
+The slowest crystal took 0.35 s, so the tail is not load imbalance. One-thread
+stage sums: summation 112 s, preprocessing 109 s, prediction 58 s, decode 40 s,
+refinement 4 s. System time is small (7–11 s), so the allocator is not a problem
+here.
+
+**Strip pass.** 9S04 (`/tmp/qr-data/9S04/refined.*`), `nproc=72 memory_limit=2GiB`
+under `perf record -F 199 -g`: reference pass and one row strip, 43 workers,
+91.2 s wall, 1338 s user, 308 s system, 1.27 GB peak RSS, 3.9 M voluntary
+context switches. Kernel samples by the user-space function that entered the
+kernel:
+
+| Caller | Share of kernel samples | Source |
+|---|---:|---|
+| `__lll_lock_wait_private` + `__lll_lock_wake_private` | 42% | glibc arena lock in `free`, from `scatter` (`rotation_decode.rs`) |
+| `sched_yield` | 22% | rayon idle workers |
+| `syscall` (futex) | 15% | rayon `wake_specific_thread` |
+| `pread` | 13% | `rotation::read_at`, the prediction spool (and 1.5% HDF5) |
+
+`scatter` builds one `Vec<Segment>` per bitshuffle block on the calling thread
+for every frame, then drains them with `into_par_iter`: each worker frees
+vectors allocated in the calling thread's arena, so all of them queue on that
+arena's lock, about 130 s of system time. `map_init` also allocates a decode
+buffer and scratch for every rayon split of every frame. In user time, rayon's
+idle loop (`crossbeam_epoch` pinning, `wait_until_cold`, `try_advance`) takes
+about 19% of samples: the per-frame join of rotation plan §6.
