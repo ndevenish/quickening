@@ -9,7 +9,8 @@ integrates serial data, and `docs/quicken-integrate-rotation-plan.md`, the rotat
 quicken port's feasibility; plans in `docs/quicken-scale-plan.md`, with its parity record
 `docs/quicken-scale-parity.md`, and `docs/quicken-merge-plan.md`, with its parity record
 `docs/quicken-merge-parity.md`; rotation scaling in `docs/quicken-scale-rotation-plan.md`), `docs/quicken-beam-search-plan.md`
-(the rotation beam-centre search), `docs/sim.md` (`quicken sim`, synthetic data),
+(the rotation beam-centre search), `docs/quicken-xia2-plan.md` (`quicken xia2`, plus
+`docs/dials-xia2.md`, how xia2 decides), `docs/sim.md` (`quicken sim`, synthetic data),
 `docs/validation.md`), and `docs/formats.md` for
 on-disk formats. Update them when a decision changes; each fact lives in one place.
 `docs/plan-review-2026-11-26.md` is a historical snapshot: don't edit it.
