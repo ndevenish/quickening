@@ -124,23 +124,25 @@ impl Format for Sequence {
 /// Preserve the order in which templates first occurred. Explicit paths select
 /// exactly those images. Each gap starts a new scan, never an invented frame.
 pub fn import(inputs: &[PathBuf]) -> Result<ExperimentList> {
-    let mut groups = Vec::<(Template, BTreeSet<usize>)>::new();
+    let mut groups = Vec::<(Template, BTreeSet<usize>, bool)>::new();
     let mut indices = HashMap::new();
     for path in inputs {
         let (template, index) = Template::parse(path)?;
         let i = *indices.entry(template.clone()).or_insert_with(|| {
-            groups.push((template, BTreeSet::new()));
+            groups.push((template, BTreeSet::new(), false));
             groups.len() - 1
         });
-        let (t, frames) = &mut groups[i];
+        let (t, frames, from_template) = &mut groups[i];
         if let Some(n) = index {
             frames.insert(n);
         } else {
+            *from_template = true;
             t.discover(frames)?;
         }
     }
     let mut list = ExperimentList::default();
-    for (t, frames) in groups {
+    let mut filename_models = FilenameModels::default();
+    for (t, frames, from_template) in groups {
         if frames.is_empty() {
             return Err(FormatError(format!(
                 "no images match {}",
@@ -153,13 +155,45 @@ pub fn import(inputs: &[PathBuf]) -> Result<ExperimentList> {
             while iter.next_if_eq(&(last + 1)).is_some() {
                 last += 1;
             }
-            add_sweep(&mut list, &t, first, last)?;
+            // DIALS template= imports build models independently for each
+            // sequence. Keep those models out of filename-list interning.
+            let share = (!from_template).then_some(&mut filename_models);
+            add_sweep(&mut list, &t, first, last, share)?;
         }
     }
     Ok(list)
 }
 
-fn add_sweep(list: &mut ExperimentList, t: &Template, first: usize, last: usize) -> Result<()> {
+#[derive(Default)]
+struct FilenameModels {
+    beams: Vec<usize>,
+    detectors: Vec<usize>,
+    goniometers: Vec<usize>,
+}
+
+fn store_model<T: PartialEq>(
+    pool: &mut Vec<T>,
+    model: T,
+    shared: Option<&mut Vec<usize>>,
+) -> usize {
+    let index = pool.len();
+    if let Some(indices) = shared {
+        if let Some(existing) = indices.iter().copied().find(|&i| pool[i] == model) {
+            return existing;
+        }
+        indices.push(index);
+    }
+    pool.push(model);
+    index
+}
+
+fn add_sweep(
+    list: &mut ExperimentList,
+    t: &Template,
+    first: usize,
+    last: usize,
+    share: Option<&mut FilenameModels>,
+) -> Result<()> {
     let path = t.path(first);
     let m = models::Metadata::read(&path)
         .map_err(|e| FormatError(format!("{}: {e}", path.display())))?;
@@ -170,9 +204,21 @@ fn add_sweep(list: &mut ExperimentList, t: &Template, first: usize, last: usize)
             children: vec![HierarchyChild::Panel { panel: 0 }],
         },
     };
-    let beam = list.intern_beam(m.beam);
-    let detector = list.intern_detector(detector);
-    let gon = list.intern_goniometer(Goniometer::single_axis([m.axis, 0., 0.]));
+    let (beams, detectors, goniometers) = match share {
+        Some(models) => (
+            Some(&mut models.beams),
+            Some(&mut models.detectors),
+            Some(&mut models.goniometers),
+        ),
+        None => (None, None, None),
+    };
+    let beam = store_model(&mut list.beams, m.beam, beams);
+    let detector = store_model(&mut list.detectors, detector, detectors);
+    let gon = store_model(
+        &mut list.goniometers,
+        Goniometer::single_axis([m.axis, 0., 0.]),
+        goniometers,
+    );
     let n = last - first + 1;
     // Like dials.import template=, only the first frame supplies timing.
     let mut scan = Scan::still(first as i64, m.epoch, m.exposure);

@@ -4,8 +4,10 @@ The original HDRMX benchmark has 15 rotation datasets. Quicken imports 14
 with the benchmark's arguments, and all 14 match the DIALS models for every
 experiment. Eleven also match the serialized model tables. The remaining
 dataset, 36GK, needs both a legacy Eiger reader and multi-master import.
+After the numbered-template compatibility change, a rebuilt Quicken CLI
+matched all 14 importable baselines, including the serialized model tables.
 
-## Original benchmark inputs
+## Original benchmark inputs at the time of the audit
 
 | Datasets | Result |
 | --- | --- |
@@ -34,12 +36,15 @@ dataset, 36GK, needs both a legacy Eiger reader and multi-master import.
    Validate each 36GK master against its corresponding DIALS experiment and
    then compare the combined invocation against the full baseline. The
    existing numbered-image grouping needs to retain its sweep behavior.
-3. **Preserve model identity during import for serialized parity.** For the
-   independent sweeps here, append beam, detector and goniometer models per
-   sweep even when their values compare equal. Preserve genuine sharing within
-   a single imageset where the format requires it. Scope this to import so
-   other model-interning callers retain their behavior. Test sharing and
-   pool indices separately from field equality.
+3. **Preserve model identity for numbered templates (implemented).**
+   Quicken now stores separate beam, detector and goniometer models per
+   numbered template sweep for compatibility with `dials.import template=`.
+   DIALS reads each template independently and appends its experiment. For
+   individual filename inputs, DIALS can compare adjacent image metadata;
+   Quicken continues to intern equal models among filename inputs.
+   In DIALS, `combine_experiments` can explicitly share chosen models after
+   import through `reference_from_experiment`. Its default comparison checks
+   each selected model before replacing it. This leaves the scans separate.
 
 ## Converted NXmx inputs
 

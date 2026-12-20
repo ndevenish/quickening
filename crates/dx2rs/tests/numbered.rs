@@ -109,10 +109,25 @@ fn numbered_smv_sweeps_and_gaps() {
     let b = dir.write("x2_010.img", &image(12.5));
     dir.write("x2_012.img", &image(13.5));
     let c = dir.write("x3_001.img", &image(41.));
-    let list = sequence::import(&[dir.0.join("x2_###.img"), c]).unwrap();
+    let d = dir.write("x4_001.img", &image(51.));
+    let list = sequence::import(&[dir.0.join("x2_###.img"), c, d]).unwrap();
+    assert_eq!(
+        (
+            list.beams.len(),
+            list.detectors.len(),
+            list.goniometers.len()
+        ),
+        (3, 3, 3)
+    );
+    for (experiment, index) in list.experiments.iter().zip([0, 1, 2, 2]) {
+        assert_eq!(
+            (experiment.beam, experiment.detector, experiment.goniometer),
+            (Some(index), Some(index), Some(index))
+        );
+    }
     assert_eq!(
         list.scans.iter().map(|s| s.image_range).collect::<Vec<_>>(),
-        [[9, 10], [12, 12], [1, 1]]
+        [[9, 10], [12, 12], [1, 1], [1, 1]]
     );
     assert_eq!(list.scans[0].oscillation().unwrap(), [12., 12.5]);
     assert_eq!(list.scans[0].batch_offset, 8);
