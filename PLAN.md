@@ -481,6 +481,11 @@ Open:
 - **Eiger "nearly NeXus" masters:** HDRMX 36GK's CLS master files have no
   `definition = NXmx`, which dxtbx reads as `FormatHDF5EigerNearlyNexus`. dx2rs rejects
   them, so `quicken import` needs the `bench convert` NXmx copies (`36GK_NXS`).
+- **`valid_image_ranges` in scale's `.expt`:** `dials.scale` writes
+  `scan.valid_image_ranges` keyed by experiment identifier (e.g. `{"<id>": [[1, 200]]}`),
+  the image ranges kept after any `exclude_images` or batch rejection; quicken scale writes
+  it empty (seen on HDRMX 6DKM, 2026-12-20). Downstream DIALS tools that read it (image
+  exclusion, multi-crystal workflows) then see no valid ranges. Write it as DIALS does.
 - **Possible: dxtbx format fallback.** Read formats dx2rs does not understand through
   dxtbx's format registry, much slower than native but covering the inputs dxtbx reads
   (non-NXmx HDF5 such as the Eiger masters above, TIFF, stills or multi-panel CBF headers
