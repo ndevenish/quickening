@@ -481,5 +481,19 @@ Open:
 - **Eiger "nearly NeXus" masters:** HDRMX 36GK's CLS master files have no
   `definition = NXmx`, which dxtbx reads as `FormatHDF5EigerNearlyNexus`. dx2rs rejects
   them, so `quicken import` needs the `bench convert` NXmx copies (`36GK_NXS`).
+- **Possible: dxtbx format fallback.** Read formats dx2rs does not understand through
+  dxtbx's format registry, much slower than native but covering the inputs dxtbx reads
+  (non-NXmx HDF5 such as the Eiger masters above, TIFF, stills or multi-panel CBF headers
+  outside the numbered layouts, beamline-specific classes). Import: when no native format
+  understands the input, run `dials.python` with `ExperimentListFactory` and read back
+  its `.expt` (small). Pixels: a `Source::Dxtbx` variant beside `Nexus` and `Files` in
+  `crates/dx2rs/src/image/source.rs`, implementing `ImageSource` through a pool of
+  external `dials.python` worker processes that return `get_raw_data(i)` via shared
+  memory (about a week). Use external processes, not embedded Python (pyo3): dxtbx
+  decoding mostly holds the GIL, an embedded libpython ties the binary to one Python
+  build, and a format-class crash would take quicken down. Masks and trusted ranges must
+  come from dxtbx too (`imageset.get_mask`, static masks). Multi-panel detectors would
+  import but may not process end to end. Make it opt-in or loudly logged
+  (e.g. `format.fallback=dxtbx`) so a slow path never slips into benchmarks unnoticed.
 
 New questions go here as they come up.
