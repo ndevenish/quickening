@@ -15,6 +15,7 @@ This file is the top-level plan. Detailed designs live in `docs/`:
 | [docs/ingest.md](docs/ingest.md) | Image ingest: pipeline, streamed decode, supported layouts, pixel type and bit depth |
 | [docs/spotfinding.md](docs/spotfinding.md) | Threshold algorithms, hit-finding outputs, kernel structure, CPU/GPU acceleration, `quicken screen` |
 | [docs/indexing.md](docs/indexing.md) | Candidate-cell choice in `screen` (powder likelihood), `quicken index` |
+| [docs/quicken-refine-plan.md](docs/quicken-refine-plan.md) | Static and scan-varying refinement, parameter freezes, HDRMX validation and timings |
 | [docs/validation.md](docs/validation.md) | Reference datasets, parity harness, usefulness metrics, benchmarks |
 | [docs/formats.md](docs/formats.md) | On-disk formats: `.expt`, `.refl`, `.reflex` notes, Eiger chunks |
 | [docs/sim.md](docs/sim.md) | `quicken sim`: synthetic rotation and stills data, determinism, resolution calibration |
@@ -26,8 +27,8 @@ This file is the top-level plan. Detailed designs live in `docs/`:
 
 **Goals**
 
-- One binary, `quicken`, with DIALS-like subcommands (`import`, `find_spots`, `screen`, and
-  later `index`, `integrate`, …) and forgiving names (`quicken fs`).
+- One binary, `quicken`, with DIALS-like subcommands (`import`, `find_spots`, `screen`,
+  `index`, `refine`, `integrate`, …) and forgiving names (`quicken fs`).
 - **Rapid feedback first.** `quicken screen` ([spotfinding §4](docs/spotfinding.md#4-quicken-screen-rapid-feedback))
   classifies frames and measures per-frame quantities (spots, spot size, rings, beam-centre
   offset) as fast as the data arrives. It optimises for useful answers, not DIALS parity.
@@ -113,8 +114,8 @@ quickening/
     screen/                  # per-frame features (FWHM, rings, beam centre), Arrow table,
                              #   selection-expression parser
     index/                   # cells, space groups, reflection lists, candidate-cell
-                             #   likelihood; later indexing (docs/indexing.md)
-    integrate/               # stills integration, ellipsoid model (docs/integration.md)
+                             #   likelihood, indexing and static refinement
+    integrate/               # stills and rotation integration
     nxsubset/                # NeXus file of selected frames (VDS over the data files);
                              #   HDF5/NeXus only, independent of the other crates
     sim/                     # synthetic NXmx data: rotation and stills (docs/sim.md)
@@ -408,6 +409,9 @@ Reference datasets, the DIALS parity harness, usefulness metrics and benchmarks:
 | M15 (implemented 2026-12-11: rotation and stills processed by DIALS with recovered models matching the truth, and the CC½ point near the requested resolution on rotation; open: the stills calibration against xia2.ssx CC½, PDB input through DIALS: [sim](docs/sim.md)) | `quicken sim`: synthetic NXmx rotation sweeps and stills from a PDB or MTZ, Poisson counts, air/ring/ice background and beamstop, the true models alongside, bit-reproducible across machines and thread counts | DIALS imports, indexes and processes the data; recovered models match the truth; DIALS' CC½ = 0.3 point near the requested resolution ([sim §6](docs/sim.md#6-validation-and-open-points)) |
 | M16 (implemented 2026-12-19: native for static and scan-varying sweeps; accepted against DIALS nproc=1 on 1VQR, 8BXT, 9XYK and 9S04; single pass, two passes or row strips chosen from the memory limit; 3.4–12.7× faster than DIALS on 24 cores at 13–22% of its memory; relaxed agreement with DIALS accepted 2026-12-20; open: running the x86-64 SIMD kernels' bit-identity tests and timings with the current arithmetic, an f32/SIMD foreground mask (change 5), scaling past ~24 threads: [rotation integration plan](docs/quicken-integrate-rotation-plan.md)) | `quicken integrate` for rotation sweeps: `dials.integrate` defaults (`gaussian_rs`, GLM background, profile fitting in reciprocal space) on `dials.refine` output | Statistically equivalent to `dials.integrate` and the same merging statistics downstream on 8BXT, 9S04 and 9XYK and on multi-sweep 1VQR (36GK out of scope: non-NXmx input); at least 3–4× faster than DIALS on the same cores, at a quarter of its memory or less ([plan §4](docs/quicken-integrate-rotation-plan.md#4-parity-bar)) |
 | M17 (implemented 2026-12-18: single sweeps and multi-sweep 1VQR match `dials.scale`, accepted by both mergers; open: weak or disconnected sweeps, end-to-end fixtures, thread comparisons, performance goals: [rotation scaling plan](docs/quicken-scale-rotation-plan.md)) | `quicken scale` for rotation sweeps: `dials.scale`'s physical model (smooth scale and decay, spherical-harmonic absorption), intensity combination, full-matrix errors, `d_min=auto`, several sweeps; `dials.symmetry` stays in DIALS | Statistically equivalent to `dials.scale` and the same merging statistics downstream on 8BXT, 9S04, 9XYK, 1VQR and 36GK ([plan §4](docs/quicken-scale-rotation-plan.md#4-parity-bar)) |
+| [Static refinement](docs/quicken-refine-plan.md#implementation-status) (native for single panels) | `quicken refine` on stills and `scan_varying=False` sweeps without Python | [Five HDRMX comparisons](docs/quicken-refine-plan.md#native-static-benchmark-on-hdrmx) passed. Four reached 10× end-to-end on eight CPUs. 36GK measured 9.8×. |
+| [Rotation indexing](docs/indexing.md#45-rotation-indexing) (native) | Single-panel sweeps index in Rust (FFT3D search, candidate fits, refine_shells); other inputs are rejected as not implemented | Validate on HDRMX and multi-sweep data; port multi-panel, known symmetry and multiple lattices. |
+| [Scan-varying refinement](docs/quicken-refine-plan.md#3-implementation-sequence) (native, crystal only) | `scan_varying=Auto`/`True` with a varying crystal run in Rust and match DIALS to 10⁻⁸; other settings use DIALS Python | Port centroid analysis for Auto interval widths and varying beam, detector and goniometer models. |
 | M9 | General image layouts: split-frame VDS (e.g. Jungfrau module mosaics), sub-frame chunks, further filters ([ingest §3](docs/ingest.md#3-supported-image-layouts-phase-1)) | Pixel-identical vs dxtbx on a split-frame VDS dataset; streaming and fused paths still bit-identical |
 
 M1–M3 can partly run in parallel. `screen` (M4) comes first because rapid feedback is the
@@ -460,7 +464,7 @@ Decided (2026-11-28):
 
 Decided (2026-12-17):
 
-33. **Rotation: integration before indexing.** `quicken integrate` for rotation data comes first, on `dials.refine` output; rotation indexing is deferred. Its parity bar is statistical equivalence with DIALS, not ULP parity ([rotation integration plan §4](docs/quicken-integrate-rotation-plan.md#4-parity-bar)).
+33. **Rotation: integration before indexing.** `quicken integrate` for rotation data comes first, on `dials.refine` output; the follow-on [rotation indexing design](docs/indexing.md#45-rotation-indexing) depends on the static library in the [refinement plan](docs/quicken-refine-plan.md). Its parity bar is statistical equivalence with DIALS, not ULP parity ([rotation integration plan §4](docs/quicken-integrate-rotation-plan.md#4-parity-bar)).
 
 Open:
 

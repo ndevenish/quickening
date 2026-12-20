@@ -15,12 +15,15 @@ pub mod merge;
 pub mod merge_checkpoint;
 pub mod merge_output;
 pub mod overlays_file;
+pub mod refinement;
 mod rotation;
+pub mod rotation_index;
 pub mod scale;
 pub mod scale_checkpoint;
 pub mod scale_timing;
 pub mod screen;
 pub mod sim;
+pub mod static_refine;
 pub mod suggest;
 
 use std::path::{Path, PathBuf};

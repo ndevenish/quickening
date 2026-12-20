@@ -22,7 +22,7 @@ use crate::params::index::Params;
 use phil_rs::Auto;
 
 /// The input files: one `.expt` and one `.refl`.
-fn inputs_of(inputs: &[PathBuf]) -> Result<(&Path, &Path), String> {
+pub(super) fn inputs_of(inputs: &[PathBuf]) -> Result<(&Path, &Path), String> {
     let ext = |p: &PathBuf, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
     let expts: Vec<_> = inputs.iter().filter(|p| ext(p, "expt")).collect();
     let refls: Vec<_> = inputs.iter().filter(|p| ext(p, "refl")).collect();
@@ -92,7 +92,7 @@ pub fn run(params: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> Command
         .iter()
         .any(|e| list.kind(e) == ExperimentKind::Rotation)
     {
-        return Err("index handles still sequences only (rotation data: not yet)".into());
+        return Err("rotation data passed to the stills indexer".into());
     }
     let read_started = profile.then(std::time::Instant::now);
     let tables = refl::read(refl_path).map_err(|e| e.to_string())?;

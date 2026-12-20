@@ -34,9 +34,11 @@ enum Command {
     /// Rapid per-frame screening: spot counts, spot sizes, rings, beam centre.
     #[command(name = "screen")]
     Screen(CommonArgs),
-    /// Index stills: find each image's lattices (as dials.ssx_index).
+    /// Index stills or rotation sweeps (rotation uses DIALS Python and FFT3D).
     #[command(name = "index")]
     Index(CommonArgs),
+    /// Refine indexed stills or sweeps (scan-varying fits need DIALS Python).
+    Refine(CommonArgs),
     /// Integrate indexed stills or refined rotation sweeps (rotation needs DIALS Python).
     #[command(name = "integrate")]
     Integrate(CommonArgs),
@@ -72,6 +74,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "index",
         aliases: &["ssx_index"],
+    },
+    CommandName {
+        name: "refine",
+        aliases: &[],
     },
     CommandName {
         name: "integrate",
@@ -138,6 +144,7 @@ impl Command {
             | Command::FindSpots(c)
             | Command::Screen(c)
             | Command::Index(c)
+            | Command::Refine(c)
             | Command::Integrate(c)
             | Command::Bench(c)
             | Command::Scale(c)
@@ -153,6 +160,7 @@ impl Command {
             "find_spots" => Some(params::find_spots::MASTER),
             "import" => Some(params::import::MASTER),
             "screen" => Some(params::screen::MASTER),
+            "refine" => Some(commands::refinement::MASTER),
             "index" => Some(params::index::MASTER),
             "integrate" => Some(params::integrate::MASTER),
             "bench" => Some(params::bench::MASTER),
@@ -168,6 +176,7 @@ impl Command {
             Command::FindSpots(_) => "find_spots",
             Command::Screen(_) => "screen",
             Command::Index(_) => "index",
+            Command::Refine(_) => "refine",
             Command::Integrate(_) => "integrate",
             Command::Bench(_) => "bench",
             Command::Scale(_) => "scale",
@@ -243,7 +252,13 @@ fn cli_command(opt: &phil_rs::HelpOptions) -> clap::Command {
         let Some(master) = Command::master_for(c.name) else {
             continue;
         };
-        let text = params_help(&master, opt.clone(), &styles);
+        let mut text = params_help(&master, opt.clone(), &styles);
+        if c.name == "index" {
+            text = format!(
+                "Stills\n{text}\n\nRotation sweeps\n{}",
+                params_help(&commands::refinement::ROTATION_INDEX, opt.clone(), &styles)
+            );
+        }
         cmd = cmd.mut_subcommand(c.name, |s| s.after_long_help(text));
     }
     cmd
@@ -341,7 +356,20 @@ fn main() -> ExitCode {
         "parsed arguments"
     );
 
-    let resolved = match cli.command.master() {
+    let rotation_index = matches!(cli.command, Command::Index(_))
+        && match commands::refinement::rotation_inputs(&classified) {
+            Ok(rotation) => rotation,
+            Err(e) => {
+                error!("{e}");
+                return ExitCode::from(2);
+            }
+        };
+    let master = if rotation_index {
+        Some(commands::refinement::ROTATION_INDEX)
+    } else {
+        cli.command.master()
+    };
+    let resolved = match master {
         Some(master) => match master.resolve(&classified.phil_files, &classified.assignments) {
             Ok(r) => Some(r),
             Err(e) => {
@@ -376,6 +404,41 @@ fn main() -> ExitCode {
         Command::Screen(_) => params::screen::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::screen::run(&p, &classified.inputs, common.nproc)),
+        Command::Index(_) if rotation_index => {
+            let params = value.expect("master");
+            match commands::rotation_index::unsupported(params, &classified.inputs) {
+                None => commands::rotation_index::run(params, &classified.inputs, common.nproc),
+                Some(reason) => Err(format!(
+                    "Not implemented: native rotation indexing does not support {reason}"
+                )),
+            }
+        }
+        Command::Refine(_) => {
+            let params = value.expect("master");
+            let static_only = params.get("refinement.parameterisation.scan_varying")
+                == Some(&phil_rs::Value::Bool(false));
+            if static_only
+                || params.get("refinement.parameterisation.treat_single_image_as_still")
+                    == Some(&phil_rs::Value::Bool(true))
+                    && commands::refinement::single_image(&classified)
+            {
+                commands::static_refine::run(&classified.inputs, params, common.nproc)
+            } else {
+                commands::refinement::rotation_inputs(&classified).and_then(|scan| {
+                    match scan
+                        .then(|| commands::static_refine::unsupported(params, &classified.inputs))
+                        .flatten()
+                    {
+                        Some(reason) => Err(format!(
+                            "Not implemented: native refinement does not support {reason}"
+                        )),
+                        None => {
+                            commands::static_refine::run(&classified.inputs, params, common.nproc)
+                        }
+                    }
+                })
+            }
+        }
         Command::Index(_) => params::index::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::index::run(&p, &classified.inputs, common.nproc)),
@@ -457,6 +520,7 @@ mod tests {
             ("screen", "screen"),
             ("bench", "bench"),
             ("index", "index"),
+            ("ref", "refine"),
             ("ind", "index"),
             ("dials.ssx_index", "index"),
             ("integrate", "integrate"),

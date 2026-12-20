@@ -1,15 +1,15 @@
 # Indexing: candidate cells in `screen`, and `quicken index`
 
 Detailed design for deciding which of a few candidate unit cells a serial dataset has
-(in `quicken screen`), and for the later `quicken index`. The top-level plan is
+(in `quicken screen`), and for `quicken index`. The top-level plan is
 [PLAN.md](../PLAN.md); the spots these use come from `screen`
 ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)); how the results are
 judged is [validation.md](validation.md).
 
-Status (2026-11-29): §2 is implemented (M10) in `quicken-index` and `screen`, except
+Status as of 2026-12-19. §2 is implemented (M10) in `quicken-index` and `screen`, except
 where marked *not yet*. §4.1 and the DIALS-equivalent part of §4.2 are implemented
 (M11): `quicken index` without a cell, and with a known cell and space group. §4.3 is
-implemented (M12). §3, the rest of §4.2, and §4.4 are design only.
+implemented (M12). Rotation indexing (§4.5) runs natively for single-panel sweeps; other inputs are rejected as not implemented. §3, the rest of §4.2, and §4.4 are design only.
 
 ---
 
@@ -539,6 +539,110 @@ on basis search, candidate generation and selection, candidate refinement, and
 joint refinement. Attempts on different workers overlap, so their times add up
 to worker time and can exceed wall time. Set the same variable on
 `quicken find_spots` to time writing its strong-reflection table.
+
+### 4.5 Rotation indexing
+
+Native implementation (2026-12-19). `quicken index imported.expt strong.refl`
+runs steps 1–4 below in Rust with no Python
+(`crates/quicken/src/commands/rotation_index.rs`, `crates/index/src/rotation/`):
+mm/φ mapping with parallax, entering flags, max_cell estimation (ice-ring and
+overlap filters, 45° nearest-neighbour blocks, log histogram), FFT3D (DIALS
+gridding and weights, real-input transform, periodic flood fill, five-number
+outlier cut, vector grouping and harmonic removal), candidate combinations,
+rotation assignment (duplicate hkl compete only within π/4 in φ),
+non-primitive correction with rstbx's modularity tests, four-iteration static
+candidate fits on at most 20 reflections per degree in parallel, weighted
+ranking, and five refine_shells macro-cycles through the
+[static fitter](quicken-refine-plan.md#implementation-status). Several sweeps
+index independently (`joint_indexing=False`; Auto with several sweeps errors as
+DIALS does). Inputs or options outside this set (multi-panel detectors, input
+crystals, `joint_indexing=True`, other search methods, known symmetry, multiple
+lattices (`max_lattices` > 1), unsupported refinement options) are rejected
+with a "Not implemented" error naming the reason; quicken never hands indexing
+to DIALS.
+
+Known approximations: auto-reduction `action=fix` during candidate evaluation
+rejects the candidate instead of fixing parameters; the output keeps the
+input row order within each class rather than DIALS' concatenation order.
+
+Validation (`tools/indexing/check_rotation.py`, `compare_rotation.py`, release
+build, DIALS `f35ecd4b7`). A 90° synthetic P1 sweep: 17,800 of 17,813 indexed by
+both, IoU 1, hkl agreement 1, same columns, flag counts within 4 Tukey
+outliers; 1.6 s against DIALS' 9.9 s. dials_data `insulin_processed` strong
+spots (re-saved through current dxtbx): 21,753 against 21,752 indexed, IoU
+0.99995, hkl agreement 1, same basis, cell lengths within 0.015 Å; 1.6 s. All
+15 HDRMX datasets, multi-sweep included, pass with hkl agreement 1 and IoU ≥
+0.9949 per sweep, 10× faster than `dials.index` in total
+([refine plan, HDRMX validation](quicken-refine-plan.md#hdrmx-validation-on-2026-12-20)).
+
+The steps below record the design.
+
+The existing §4 plan covers independent stills. Running it
+on successive images would discard the spindle angle, split 3D spots and give
+a different crystal on every frame. Reuse the cell, symmetry, combination,
+FFT1D and known-cell search primitives. Audit assignment for repeated observations
+and retain the stills driver and its defaults for zero-width scans. The powder
+likelihood and alternative searches in §4.4 are independent of this work.
+
+Target `dials.index` at `f35ecd4b7` in `../dist/modules/dials`, especially
+`command_line/index.py`, `algorithms/indexing/{indexer,model_evaluation}.py`
+and `lattice_search`. [DIALS indexing](dials-indexing.md) describes the search
+and scoring. The [refinement plan](quicken-refine-plan.md) defines the common
+static fit. Rotation integration can continue using DIALS outputs meanwhile.
+
+1. **Map one sweep.** Dispatch before the still-only check in
+   `crates/quicken/src/commands/index.rs`. Resolve rotation PHIL separately
+   from SSX. Use merged 3D strong spots and map panel pixels through the detector
+   to s₁ and array z through the scan to φ in radians. For
+   q = S R(φ) F A h, compute rlp = F⁻¹ R(−φ) S⁻¹ (s₁ − s₀), using the datum
+   axis, fixed F and setting S exactly once. Keep experiment, imageset, panel,
+   entering sense and original row. Compare rlp and variance with DIALS for
+   offset, multi-axis and reverse sweeps. Estimate max_cell by angular blocks
+   and crossing sense as in [§2](dials-indexing.md), or use the primitive prior.
+2. **Find a lattice.** First exercise geometry and assignment with a supplied
+   reference crystal. Then implement default FFT3D gridding, weighting, transform,
+   peak clustering, harmonic filtering and vector optimisation. Compare intermediate
+   grids and ranked vectors. Offer FFT1D and real-space grid search with compatible
+   priors. Generate reduced candidates, correct nonprimitive bases when appropriate,
+   apply known symmetry and track changes of basis through hkl and crystal output.
+3. **Rank candidates.** Depends on refinement R1. Assign at the search cutoff,
+   fit static models for four iterations with auto-reduction fix and at most
+   20 reflections per degree under the reference sampling rules. Follow
+   [§4.1](dials-indexing.md) rejection and weighted volume, positional RMSD and
+   indexed-fraction scoring. Record candidate order, failures and tie breaks.
+   Keep this profile separate from standalone refinement.
+4. **Extend resolution.** Port refine_shells (up to five cycles), including
+   d_min_start, Auto step and final cutoff. Recompute reciprocal points after
+   geometry changes, reassign, refine and return outliers to the available pool.
+   Match index defaults including 100 reflections per degree and Tukey for scans.
+   Check cell volume stability and stop as DIALS does. Keep the scan-varying
+   pass for `quicken refine`. Write indexed.expt and indexed.refl with scan
+   ranges, identifiers, unassigned rows, flags, predictions and shoeboxes
+   checked against the reference output options.
+5. **Extend coverage.** Handle multiple sweeps independently by default and
+   jointly with combine_scans. Test shared models, gaps and repeated hkl on
+   different turns. Add multiple lattices with separation, residual spot
+   cutoff and joint reassignment tests. Never merge observations by hkl alone.
+
+**Performance.** Profile mapping, grid construction, FFT, peak finding, candidate
+assignment and fits individually. Batch f64 geometry and fractional hkl rounding,
+tolerance tests and counts with scalar and runtime SIMD paths as in refinement §4.
+Test exact half-integer ties and cutoffs. Use planned vectorised FFTs, reuse
+buffers and bound concurrent grids by memory. Parallelise candidate fits in
+batches, consuming results in generator order so stopping and ranking are stable.
+Compare scalar, SIMD and fixed-core throughput and peak RSS on the same strong
+tables as DIALS. Use the refinement plan's proposed speed and memory targets.
+
+**Acceptance.** Start with simulated truth and thaumatin_i03_rotation, then the
+single and multi-sweep sets in refinement §4. Freeze strong inputs and compare
+per stage. Align symmetry-equivalent settings and lattice IDs before comparing
+assignments by original spot. Proposed gates are ≥99% indexed-set intersection
+over union, ≥99.9% hkl agreement on common rows after alignment and matching
+lattice counts on unambiguous fixtures. Inspect alternate solutions and rejected
+spots. Run DIALS refinement on both index outputs before swapping in quicken
+refinement, then test integration and merging. Keep §5 stills regressions green.
+
+---
 
 ## 5. Validation
 
