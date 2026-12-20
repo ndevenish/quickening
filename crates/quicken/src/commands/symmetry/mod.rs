@@ -2,6 +2,7 @@
 mod absence;
 mod report;
 mod score;
+mod terminal;
 use crate::params::symmetry::Params;
 use dx2rs::ExperimentList;
 use phil_rs::Auto;
@@ -334,7 +335,21 @@ fn process(p: &Params, files: &[PathBuf]) -> Result<(), String> {
     report["input_to_best"] = json!(settings.iter().map(|s| s.cb).collect::<Vec<_>>());
     report["space_group_hall_symbol"] = json!(hall);
     let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
-    info!("Selected Hall symbol {hall}, analysis limit {limit:.3} Å");
+    let cells = out
+        .experiments
+        .iter()
+        .map(|e| basis(&out.crystals[e.crystal.unwrap()]).map(cell))
+        .collect::<Result<Vec<_>, _>>()?;
+    info!(
+        "{}",
+        terminal::render(
+            &report,
+            &settings,
+            &cells,
+            p.systematic_absences.check,
+            crate::help_width()
+        )
+    );
     reflections(&paths, &out, &settings, Path::new(&o.reflections))?;
     dx2rs::serialize::history::append(&mut out.history, "quicken.symmetry", crate::VERSION);
     dx2rs::serialize::to_writer(
@@ -348,6 +363,7 @@ fn process(p: &Params, files: &[PathBuf]) -> Result<(), String> {
         }
         Ok(())
     };
+    info!("Wrote {} and {}", o.experiments, o.reflections);
     write(&o.json, &text)?;
     write(&o.log, &format!("Selected Hall symbol {hall}\n{text}\n"))?;
     write(&o.html, &report::html(&report))

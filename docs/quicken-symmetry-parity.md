@@ -16,6 +16,8 @@ The comparison uses DIALS revision
 `efc16a8bdeb5d6ec472ec23b9714373116445625`. The four-sweep 1VQR input
 also passed when split into four pairs with `dials.split_experiments`.
 
+See the [terminal preview](quicken-symmetry-terminal.md) for single- and multi-sweep examples.
+
 ## Results
 
 The final Hall symbols, experiment identifiers, row counts, indices and
