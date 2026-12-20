@@ -471,5 +471,15 @@ Open:
 
 - **CLI `--serial`/`--rotation` override (§4.3):** not implemented yet in `quicken
   import`; detection is automatic from the scan.
+- **Multi-wavelength (MAD) merge:** `quicken merge` stops when the wavelengths form more
+  than one group (`wavelength_tolerance`), so HDRMX 3OUT (0.97856 and 0.77483 Å) does not
+  merge. `dials.merge` (`merge_data_to_mtz`) merges and truncates each wavelength group
+  separately, with one best unit cell over all experiments, per-wavelength statistics and
+  FreeR flags generated once over the combined Miller set. Its MTZ has HKL_base and one
+  dataset per wavelength (crystal_2, crystal_3…, dataset FROMDIALS) with every column
+  suffixed `_WAVE1`, `_WAVE2`…. Single-wavelength output must not change.
+- **Eiger "nearly NeXus" masters:** HDRMX 36GK's CLS master files have no
+  `definition = NXmx`, which dxtbx reads as `FormatHDF5EigerNearlyNexus`. dx2rs rejects
+  them, so `quicken import` needs the `bench convert` NXmx copies (`36GK_NXS`).
 
 New questions go here as they come up.
