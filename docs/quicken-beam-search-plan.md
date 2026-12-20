@@ -1,0 +1,215 @@
+# M19 · Robust beam-centre search for rotation sweeps
+
+Find a beam centre that indexes correctly from a header that may be badly wrong, more
+reliably than `dials.search_beam_position`. This is the first prerequisite of a
+xia2-style driver: xia2 runs the search after `find_spots` and `detect_blanks`, unless
+`trust_beam_centre` is set.
+
+```sh
+quicken search_beam_position imported.expt strong.refl nproc=8
+quicken index optimised.expt strong.refl
+```
+
+The deliverable is a Rust command that runs without Python. It reads `find_spots`'
+output and never decodes images again. It writes an `.expt` with the chosen centre
+and a JSON report: the candidates, how each was checked and the confidence.
+It is a quicken algorithm, so it is judged by usefulness metrics
+([validation §3](validation.md#3-usefulness-metrics)), not by parity with DIALS.
+
+Scope: single-panel rotation sweeps, the inputs native rotation indexing accepts
+([indexing §4.5](indexing.md#45-rotation-indexing)). Stills are out of scope:
+`screen`'s estimates already serve them, and `dials.search_beam_position` refuses a
+still sequence (validation §3).
+
+## 1. Why the DIALS search fails
+
+The default method (`dials/algorithms/beam_position/labelit_method.py`, after
+Sauter & Poon 2010):
+
+1. It takes a random subset of 10,000 spots (`seed=42`), maps them to reciprocal
+   space **at the header geometry**, and runs one 1D-FFT (DPS) search for basis
+   directions.
+2. It scores trial origin offsets on a grid of ±`mm_search_scope` (4 mm). The score is
+   how well the trial reciprocal-lattice points fit **those fixed directions**
+   (`_sum_score_detail`). The directions are never searched again at a trial centre.
+3. Among the grid scores above 90% of the maximum, it picks the one **closest to the
+   header**, then refines it with a simplex.
+
+So it fails in predictable ways:
+
+- **Header errors outside ±4 mm** are never reached.
+- **Directions found at a wrong centre** are themselves wrong, so the score surface
+  around the true centre is degraded exactly when the search matters.
+- **A flat or multi-modal score surface** (few spots, ice, a second lattice) resolves
+  towards the header by the 90% rule.
+- **No check:** it returns its best point whether or not it indexes, and has no
+  confidence measure.
+- It sets the goniometer's fixed rotation to identity while scoring. This is harmless
+  for single-axis sweeps; whether it matters on multi-axis goniometers has not been
+  checked.
+
+These are read from the code. §4 measures how often they happen.
+
+## 2. Design
+
+The search only needs to land inside indexing's convergence basin. Static refinement
+with the beam free then finishes the job. So robustness comes from diverse candidates
+and a direct check, not from a more precise single estimator.
+
+### 2.1 Candidates
+
+All cheap; all from `strong.refl` and the models, except where noted:
+
+| Source | Notes |
+|---|---|
+| Header | As imported. |
+| Header metadata errors | Fast and slow swapped; mirrored about the detector centre (each axis, and both); the detector midpoint; the value scaled by the pixel size (unit mix-up). These catch header bugs that no local search reaches. |
+| Point symmetry | `screen`'s method 3 ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)) on the deduplicated sweep spots. Independent of indexing. Declines below 20° of rotation and above 30% recurring spots. Measured on rotation data: 9S04 0.33 px, 9XYK 0.12 px and 8BXT (shifted) 0.45 px from the refined centre (validation §3). Its search window must widen from `max_offset` to cover §4's shifts. |
+| Coarse wide grid | Only if the sources above disagree or decline: trial centres over the detector area that a header error could plausibly reach, ordered by distance from the header. |
+| Sauter–Poon (later) | A port, as one more candidate, not the judge. Only if §4 shows it adds successes the others miss. |
+
+Not used on rotation data: the virtual powder (7.6 px off on 8BXT), and the average
+background unless Bragg spots are masked first (on 9S04 it took accumulated spots for
+19 "rings", ± 5.8 px). Both stay in `screen`.
+
+Candidates within 1 px of each other are merged.
+
+### 2.2 Check by indexing
+
+For each merged candidate, in parallel:
+
+1. Move the detector origin in its plane so the beam meets the candidate, as
+   `dials.import fast_slow_beam_centre` does (`screen`'s override in
+   `commands/screen.rs` already does this).
+2. Index a subset of the spots with native FFT3D indexing: at most about 20,000 spots,
+   spread over the whole sweep.
+3. Refine statically with the beam and detector free.
+4. Score by indexed fraction and positional RMSD. Record the refined centre.
+
+Candidates are ranked by this score. If refinement from several different starting
+candidates converges on the same centre, that is strong evidence, and the report says
+so. The grid is checked in distance order and stops at the first candidate that
+passes the acceptance rule in §2.3.
+
+Cost target: under 10% of native indexing's time on the full spot list, for the
+common case where the header or point symmetry passes. Full-list indexing takes
+0.7–15.2 s on 8 cores across the HDRMX sets
+([refine plan](quicken-refine-plan.md#hdrmx-validation-on-2026-12-20)).
+
+### 2.3 Acceptance and the off-by-one check
+
+A centre that is wrong by one reciprocal-lattice row can still index well, with an
+hkl offset (the error xia2's `check_indexing_symmetry` looks for). Two independent
+checks:
+
+- **Point-symmetry agreement:** the refined centre must lie within 3σ of the point
+  symmetry estimate (with σ floored at 0.25 px, as in `screen`'s consensus).
+  Disagreement is flagged, not silently resolved.
+- **Friedel correlation:** for the strong-spot intensities, the correlation between
+  I(hkl) and I(−h−k−l) at the chosen indexing against its ±1 offsets in each
+  direction. The chosen indexing must be the clear maximum.
+
+Acceptance rule (thresholds frozen in packet 1, §5): indexed fraction and RMSD within
+fixed limits of the best candidate's, and neither check failing. If no candidate
+passes, the command keeps the header and reports failure. It does not guess.
+
+### 2.4 Output
+
+- `optimised.expt`: the refined models of the accepted candidate, or the header models
+  on failure.
+- `output.json` (schema in `schemas/`): every candidate with its source, the indexing
+  score, the refined centre and each check's result; the chosen one; a confidence
+  (`agreed` when two or more independent sources converge, `single` when one source
+  passes alone, `failed`). This reuses `screen`'s `Consensus`/`Confidence` types where
+  they fit.
+
+### 2.5 Where the code lives
+
+- Point symmetry and the header variants move from `commands/beam_centre.rs` into the
+  `quicken-screen` crate's `beam` module, so `screen` and the new command share them.
+  `screen` keeps its estimates and does not check by indexing: it has to stay fast.
+- The check by indexing and the command live in `crates/quicken/src/commands/`, next
+  to `rotation_index.rs`.
+- A xia2-style driver calls the same library function. It does not shell out.
+
+## 3. What a beam-centre change does not change
+
+With DIALS' and xia2's default `find_spots` settings, the strong spots do not depend on
+the beam centre. Thresholding and labelling work in pixel space; `xyzobs.mm` and `rlp`
+are derived from the geometry and recomputed. The exceptions are resolution-dependent
+filters (`d_min`, `d_max`, ice-ring filtering, resolution-range masks). With those set,
+a new centre needs the spot list re-filtered. Whether quicken applies those filters
+after labelling, so that re-filtering does not need the images, is to be confirmed in
+packet 1.
+
+## 4. Validation
+
+### 4.1 Ground truth
+
+The refined beam centres from the archived HDRMX `dials.refine` runs, used for the
+[native refinement validation](quicken-refine-plan.md#hdrmx-validation-on-2026-12-20):
+1VQR, 8BXT, 9XYK, 36GK, 9S04, 6DKM, 9RP2, 7PD5, 5SP6, 9CN2, 5K7M, 9PBX, 9HG3, 3OUT and
+6NKQ. Also the dials.data rotation sets. The archive holds `imported.expt` and
+`strong.refl` for each, so the corpus needs no new spot finding: only the detector
+model is perturbed.
+
+### 4.2 Perturbation corpus
+
+Every dataset with:
+
+- **Radial shifts** of 0.5, 1, 2, 4, 8, 16 and 32 mm in 8 directions (56 cases).
+  DIALS' ±4 mm scope sits in the middle, so the corpus shows the cliff on both sides.
+- **Metadata errors**: the header variants of §2.1 applied to the true centre.
+- **Unshifted**, as a control.
+
+`quicken sim` for conditions the real data does not cover, where sim can produce them
+([sim §2](sim.md#2-model)): sweeps of 5°, 10° and 20° (point symmetry declines below
+20°, so the grid is the fallback), low signal (few spots), and ice rings. Multiple
+lattices are not modelled by sim yet ([sim §6](sim.md#6-validation-and-open-points)),
+so they are not covered.
+
+### 4.3 Scoring
+
+A case succeeds if the chosen centre indexes to the reference cell, with no hkl offset
+against the reference indexing, and the refined centre is within 0.5 px of the
+reference. Reported per dataset, per shift size and per case type:
+
+- success rate;
+- false accepts (an accepted centre that fails the success test): the critical number,
+  which should be zero;
+- honest failures (`failed` reported, header kept);
+- wall time and peak RSS.
+
+### 4.4 Baseline
+
+`dials.search_beam_position` (default method, default settings) on the same perturbed
+inputs, then `dials.index` from its output, scored by the same rule. This also
+measures how often the DIALS search fails, which has not been written down.
+
+Tooling under `tools/beam_search/`: a perturbation script writing the corpus manifest
+(dataset, case, true and perturbed centre), runners for both commands and a scorer.
+Bulk outputs stay outside Git; the manifest and a summary table go in the parity
+record.
+
+## 5. Implementation order
+
+| Packet | Work | Gate |
+|---|---|---|
+| 1 | Corpus tooling and the DIALS baseline on all HDRMX sets. Confirm §3's filter question. Freeze the acceptance thresholds of §2.3 from the unshifted controls. | Baseline table committed in a parity record (`docs/quicken-beam-search-parity.md`). |
+| 2 | Move point symmetry and the header variants into `quicken-screen`; `screen` output unchanged. | `screen` tests and the validation §3 numbers reproduce. |
+| 3 | `quicken search_beam_position` with header, header variants and point symmetry as candidates, the check by indexing, and the report. | Beats the baseline's success rate on the radial shifts within ±4 mm, with zero false accepts. |
+| 4 | The wide grid. | Success on the 8–32 mm shifts and on the narrow sim sweeps, zero false accepts. |
+| 5 | The Friedel off-by-one check. | Catches deliberately offset indexings (one reciprocal-lattice row shift) on every HDRMX set. |
+| 6 | Optional: a Sauter–Poon port as a candidate. | Only if packets 3–5 leave cases it would solve. |
+
+Release gate: on the full corpus, a success rate at least the DIALS baseline's in every
+shift bin and higher overall, **zero false accepts**, and the common case (header
+or point symmetry passes) within the §2.2 cost target.
+
+## 6. Open questions
+
+- Multi-sweep inputs: search per sweep, or jointly when sweeps share a detector
+  position. Start per sweep.
+- Multi-panel detectors wait for multi-panel native indexing.
+- Whether the beam-free static refinement needs the distance fixed on narrow sweeps,
+  where beam and distance correlate.
