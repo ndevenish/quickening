@@ -23,8 +23,7 @@ are also read directly. See
 [Numbered rotation images](docs/formats.md#numbered-rotation-images) for
 multi-sweep examples and supported layouts. Rotation integration accepts
 `quicken integrate refined.expt refined.refl` from quicken or DIALS refinement with
-shoeboxes. Integration runs in Rust when every sweep is scan-varying.
-If any sweep is static, integration uses DIALS Python on Unix.
+shoeboxes. Integration runs natively for every sweep, static or scan-varying.
 Set `QUICKEN_MEMORY_LIMIT=16GiB` or pass `memory_limit=16GiB` to cap the
 run. The [rotation notes](docs/quicken-integrate-rotation-plan.md) describe
 the startup estimates and current backend.
@@ -101,6 +100,7 @@ benchmarks; the source docs have the exact conditions.
 | `refine` (rotation, default `scan_varying=Auto`) | `dials.refine` | **~70×** in total on the same 15 datasets (38–99× per dataset) | 2–5× less than DIALS | 14 of 15 identical to DIALS in models and every reflection column; in 9PBX one reflection's outlier decision differs by roundoff |
 | `refine` (static rotation) | `dials.refine scan_varying=False` | **9.8–14.4×** end-to-end on eight CPUs. Four of five [HDRMX datasets](docs/quicken-refine-plan.md#native-static-benchmark-on-hdrmx) reached the 10× target in single runs | 19–58% of DIALS peak RSS | All five matched models and predictions within tolerance, with exact flags and row order |
 | `integrate` | `dials.ssx_integrate` | **~19×** single-threaded (48 ms vs ~0.9 s per crystal) | not measured | Same 246 crystals integrate and the same 22 fail; 49,068 reflections with identical summed intensities, centroids, backgrounds and flags |
+| `integrate` (rotation) | `dials.integrate` | **3.4–7.7×** unconfined, **4.9–12.7×** on 24 confined cores (three datasets, 24 threads, aarch64; [timings](docs/validation.md#rotation-integration-timings-against-dials-2026-12-19)) | 13–22% of DIALS peak PSS. `memory_limit=2GB` ran 14 HDRMX datasets in ≤ 1.84 GB at 1.23× the unlimited time in total ([record](docs/quicken-integrate-rotation-parity.md)) | Accepted against DIALS on 1VQR, 8BXT, 9XYK and 9S04 ([parity record](docs/quicken-integrate-rotation-parity.md)) |
 | `scale` | `dials.scale` (as `xia2.ssx_reduce` runs it) | **~300×** CcP (71 s vs 5 h 54 min); **~1,300×** Helsinki, 72,856 crystals (4 min vs 88.7 h) (quicken 20 threads, DIALS 20 CPUs) | ~250 B per observation, no fixed cap: CcP 5.1 GB, Helsinki 30.1 GB. **~6–7×** less than DIALS (~34 and ~209 GB) | Same flags on every row; scale factors agree to rounding (median relative 1.6e-10) |
 | `merge` | `dials.merge` | **~2,300×** Helsinki (14.9 s vs 9 h 43 min) | Helsinki 2.6 GiB, **~48×** less than DIALS (125.6 GiB). Budget: < 8 GB at any size, plus 12 B per observation with R factors (capped by `merging.retain_limit`); 3.0 G rows ran in 3.8 GiB without them | Merged intensities and amplitudes identical in the MTZ; every split-independent statistic matches |
 | `bench` | none | — | — | Kernel and pipeline benchmark; checks every timed frame against the scalar reference |
@@ -118,7 +118,7 @@ instead of 6 h 13 min, and suggests the same resolution limit. Symmetry determin
   ([validation §2](docs/validation.md#2-parity-harness)). Differences are accepted only
   when they are shown to be floating-point ordering or rounding (FMA contraction, sum
   order), each one explained by a test or an investigation.
-- **The SIMD kernels** (NEON, AVX2) each have a staged scalar reference, and tests
+- **The SIMD kernels** (NEON, AVX2, AVX-512) each have a staged scalar reference, and tests
   require bit-identical output at every dispatch level.
 - **`index`, `integrate`, `scale` and `merge`** are compared with DIALS run on the same
   inputs: indexed images and cells, integrated reflections, scale factors and flags,

@@ -34,12 +34,12 @@ enum Command {
     /// Rapid per-frame screening: spot counts, spot sizes, rings, beam centre.
     #[command(name = "screen")]
     Screen(CommonArgs),
-    /// Index stills or rotation sweeps (rotation uses DIALS Python and FFT3D).
+    /// Index stills or rotation sweeps (rotation with FFT3D).
     #[command(name = "index")]
     Index(CommonArgs),
-    /// Refine indexed stills or sweeps (scan-varying fits need DIALS Python).
+    /// Refine indexed stills or sweeps (static or scan-varying).
     Refine(CommonArgs),
-    /// Integrate indexed stills or refined rotation sweeps (rotation needs DIALS Python).
+    /// Integrate indexed stills or refined rotation sweeps.
     #[command(name = "integrate")]
     Integrate(CommonArgs),
     /// Benchmark the kernels and pipeline on data or synthetic frames, writing JSON;
