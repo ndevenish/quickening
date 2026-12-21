@@ -8,7 +8,8 @@
 use quicken_screen::ColType;
 
 use crate::commands::{
-    beam_centre_file, bench_file, cells_file, find_spots, overlays_file, scale_timing,
+    beam_centre_file, beam_search_file, bench_file, cells_file, find_spots, overlays_file,
+    scale_timing,
 };
 
 /// The `$id` of a schema: where the `schemas/` files are published, then
@@ -41,6 +42,11 @@ pub struct OutputSchema {
 
 /// Every output with a schema.
 pub const SCHEMAS: &[OutputSchema] = &[
+    OutputSchema {
+        command: "search_beam_position",
+        output: "output",
+        generate: || typed::<beam_search_file::SearchFile>(beam_search_file::SCHEMA_ID),
+    },
     OutputSchema {
         command: "screen",
         output: "beam_centre",

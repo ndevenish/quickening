@@ -58,6 +58,10 @@ enum Command {
         #[arg(long, alias = "colour", value_enum, default_value = "auto")]
         color: clap::ColorChoice,
     },
+    /// Find the beam centre of rotation sweeps from their strong spots, checking each
+    /// candidate by indexing.
+    #[command(name = "search_beam_position")]
+    SearchBeamPosition(CommonArgs),
     /// Merge scaled intensities (as dials.merge).
     #[command(name = "merge")]
     Merge(CommonArgs),
@@ -105,6 +109,10 @@ const COMMANDS: &[CommandName] = &[
         aliases: &[],
     },
     CommandName {
+        name: "search_beam_position",
+        aliases: &[],
+    },
+    CommandName {
         name: "merge",
         aliases: &[],
     },
@@ -135,7 +143,8 @@ struct CommonArgs {
     #[arg(short = 'c', long)]
     show_config: bool,
     /// Print the JSON Schema of a JSON output and exit: screen `beam_centre`, `cells`,
-    /// `overlays`, `table`; find_spots `hits`, `spots`; bench `results`; scale `timing`.
+    /// `overlays`, `table`; find_spots `hits`, `spots`; bench `results`; scale `timing`;
+    /// search_beam_position `output`.
     #[arg(long, value_name = "OUTPUT")]
     show_schema: Option<String>,
     /// Expert level for parameter display.
@@ -163,6 +172,7 @@ impl Command {
             | Command::Scale(c)
             | Command::Symmetry { common: c, .. }
             | Command::Merge(c)
+            | Command::SearchBeamPosition(c)
             | Command::Sim(c) => c,
         }
     }
@@ -181,6 +191,7 @@ impl Command {
             "scale" => Some(params::scale::MASTER),
             "symmetry" => Some(params::symmetry::MASTER),
             "merge" => Some(params::merge::MASTER),
+            "search_beam_position" => Some(params::search_beam_position::MASTER),
             "sim" => Some(params::sim::MASTER),
             _ => None,
         }
@@ -197,6 +208,7 @@ impl Command {
             Command::Scale(_) => "scale",
             Command::Symmetry { .. } => "symmetry",
             Command::Merge(_) => "merge",
+            Command::SearchBeamPosition(_) => "search_beam_position",
             Command::Sim(_) => "sim",
         }
     }
@@ -475,6 +487,11 @@ fn main() -> ExitCode {
         Command::Merge(_) => params::merge::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| commands::merge::run(&p, &classified.inputs, common.nproc)),
+        Command::SearchBeamPosition(_) => {
+            params::search_beam_position::Params::from_value(value.expect("master"))
+                .map_err(|e| e.to_string())
+                .and_then(|p| commands::beam_search::run(&p, &classified.inputs, common.nproc))
+        }
         Command::Sim(_) => params::sim::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| {
@@ -566,6 +583,8 @@ mod tests {
             ("dials.merge", "merge"),
             ("sim", "sim"),
             ("simulate", "sim"),
+            ("dials.search_beam_position", "search_beam_position"),
+            ("search", "search_beam_position"),
         ] {
             assert_eq!(
                 cli::resolve_typo(input, COMMANDS),

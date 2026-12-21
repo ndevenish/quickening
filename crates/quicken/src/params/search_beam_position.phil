@@ -1,0 +1,54 @@
+max_spots = 20000
+  .type = int(value_min=100)
+  .help = "Spots indexed per candidate centre, spread evenly over the sweep."
+header_variants = True
+  .type = bool
+  .help = "Try the centres that common header errors (fast and slow swapped, mirrored,"
+          "the detector midpoint, a pixel/mm mix-up) would have recorded as the header."
+point_symmetry {
+  peaks = 2
+    .type = int(value_min=0)
+    .help = "Point-symmetry centres tried, best first; 0 to skip."
+  window = None
+    .type = float(value_min=1)
+    .help = "Half-width (px) of the point-symmetry search about the header; None: the"
+            "whole detector."
+}
+grid {
+  enable = True
+    .type = bool
+    .help = "When no other candidate passes, try a grid of centres in order of distance"
+            "from the header, stopping at the first that passes."
+  max_shift = 40
+    .type = float(value_min=0)
+    .help = "The grid's reach from the header (mm)."
+  spacing = 1.5
+    .type = float(value_min=0.1)
+    .help = "The grid's spacing (mm)."
+  max_trials = 600
+    .type = int(value_min=1)
+    .help = "Most grid centres checked."
+}
+acceptance {
+  min_indexed_fraction = 0.5
+    .type = float(value_min=0, value_max=1)
+    .help = "The fewest spots, as a fraction, an accepted centre indexes."
+  max_rmsd = 1.0
+    .type = float(value_min=0)
+    .help = "The largest positional RMSD (px) of an accepted centre."
+  indexed_fraction_tolerance = 0.1
+    .type = float(value_min=0)
+    .help = "An accepted centre indexes at least the best candidate's fraction less this."
+  rmsd_ratio = 1.5
+    .type = float(value_min=1)
+    .help = "An accepted centre's RMSD is at most this times the best candidate's."
+  converged = 0.5
+    .type = float(value_min=0)
+    .help = "Refined centres within this (px) of each other are the same centre."
+}
+output {
+  experiments = optimised.expt
+    .type = str
+  json = output.json
+    .type = str
+}

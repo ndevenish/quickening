@@ -12,6 +12,7 @@ pub mod integrate;
 pub mod merge;
 pub mod scale;
 pub mod screen;
+pub mod search_beam_position;
 pub mod sim;
 pub mod symmetry;
 

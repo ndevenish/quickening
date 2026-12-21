@@ -39,6 +39,34 @@ HKL_AGREEMENT = 0.95
 CENTRE_PX = 0.5
 
 
+class _Column(np.ndarray):
+    def as_numpy_array(self):
+        return np.asarray(self)
+
+
+class Slim:
+    """slim.py's indexed.npz, read like the reflection table it replaced."""
+
+    def __init__(self, path):
+        z = np.load(path)
+        self.c = {
+            "id": z["id"],
+            "imageset_id": z["imageset_id"],
+            "xyzobs.px.value": z["xyz"],
+            "miller_index": z["hkl"],
+        }
+
+    def __getitem__(self, k):
+        return self.c[k].view(_Column)
+
+
+def read_indexed(d):
+    npz = os.path.join(d, "indexed.npz")
+    if os.path.exists(npz):
+        return Slim(npz)
+    return flex.reflection_table.from_file(os.path.join(d, "indexed.refl"))
+
+
 def read_time(path):
     try:
         wall, rss, status = open(path).read().split()[-3:]
@@ -100,7 +128,7 @@ def score_case(m, tool, refs):
         expts = ExperimentListFactory.from_json_file(
             os.path.join(d, "indexed.expt"), check_format=False
         )
-        refl = flex.reflection_table.from_file(os.path.join(d, "indexed.refl"))
+        refl = read_indexed(d)
         refl["id"]
     except Exception:
         out.update(success=False, reasons=["not indexed"])
@@ -169,16 +197,20 @@ def main():
     p.add_argument("--json")
     p.add_argument("--dataset", nargs="*")
     p.add_argument("--jobs", type=int, default=16)
+    p.add_argument("--from-json", help="print the tables of an earlier --json instead of scoring")
     a = p.parse_args()
-    manifest = json.load(open(os.path.join(a.corpus, "manifest.json")))
-    jobs = []
-    for m in manifest:
-        if a.dataset and m["dataset"] not in a.dataset:
-            continue
-        m["corpus"] = a.corpus
-        jobs.append(m)
-    with multiprocessing.Pool(a.jobs) as pool:
-        rows = pool.starmap(score_one, [(m, a.tool) for m in jobs])
+    if a.from_json:
+        rows = json.load(open(a.from_json))
+    else:
+        manifest = json.load(open(os.path.join(a.corpus, "manifest.json")))
+        jobs = []
+        for m in manifest:
+            if a.dataset and m["dataset"] not in a.dataset:
+                continue
+            m["corpus"] = a.corpus
+            jobs.append(m)
+        with multiprocessing.Pool(a.jobs) as pool:
+            rows = pool.starmap(score_one, [(m, a.tool) for m in jobs])
     if a.json:
         json.dump(rows, open(a.json, "w"), indent=1)
 

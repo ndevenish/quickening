@@ -958,6 +958,24 @@ impl Nxmx {
         p.is_file().then_some(p)
     }
 
+    /// The Eiger filewriter's own pixel mask (`detectorSpecific/pixel_mask`), `true`
+    /// where 0, row-major: module gaps and dead pixels. Not part of dxtbx's static mask
+    /// (which reads only the NXmx `pixel_mask`); for consumers that never see the
+    /// images, whose gap pixels otherwise fail the trusted range. `None` if absent.
+    pub fn filewriter_pixel_mask(&self) -> Result<Option<Vec<bool>>> {
+        let path = format!("{}/detectorSpecific/pixel_mask", self.detector);
+        if !h5::exists(&self.file.root(), &path) {
+            return Ok(None);
+        }
+        let ds = self.file.dataset(&path)?;
+        if ds.shape().len() != 2 || ds.shape().contains(&0) {
+            return Ok(None);
+        }
+        Ok(Some(
+            h5::read_i64(&ds)?.into_iter().map(|v| v == 0).collect(),
+        ))
+    }
+
     /// dxtbx's static mask (`dxtbx.nexus.get_static_mask`): per module, in panel order,
     /// `true` where `pixel_mask == 0`, row-major over the module's `data_size`. `None`
     /// without a (non-empty) pixel mask, and for legacy DLS files whose mask shape does
