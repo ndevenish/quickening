@@ -1,0 +1,404 @@
+{
+  "$id": "https://github.com/ndevenish/quickening/schemas/quicken-search_beam_position-output.v1.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The `$id` of this file's schema."
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "quicken_version": {
+      "type": "string"
+    },
+    "confidence": {
+      "$ref": "#/$defs/Confidence",
+      "description": "The worst of the sweeps' confidences."
+    },
+    "sweeps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SweepSearch"
+      }
+    },
+    "seconds": {
+      "type": "number",
+      "format": "double"
+    }
+  },
+  "required": [
+    "$schema",
+    "schema_version",
+    "quicken_version",
+    "confidence",
+    "sweeps",
+    "seconds"
+  ],
+  "description": "The beam-centre search of every sweep.",
+  "title": "SearchFile",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Confidence": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "agreed",
+          "description": "Candidates from two or more independent sources (the header and its error\nvariants; point symmetry; the grid) refine to the chosen centre."
+        },
+        {
+          "type": "string",
+          "const": "single",
+          "description": "The chosen centre passes, from one source only."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "No candidate passes: the header is kept."
+        }
+      ],
+      "description": "How well the chosen centre is supported."
+    },
+    "SweepSearch": {
+      "type": "object",
+      "properties": {
+        "experiment": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "The experiment's index in the input."
+        },
+        "header_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The imported centre, absolute (fast, slow) px."
+        },
+        "spots": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Strong spots in the sweep, and how many each candidate indexed."
+        },
+        "spots_indexed_per_candidate": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "point_symmetry": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PointSymmetryEstimate"
+          },
+          "description": "The point-symmetry estimates, best first; empty when declined."
+        },
+        "point_symmetry_declined": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why point symmetry gave no estimate, if it did not."
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Candidate"
+          },
+          "description": "Every candidate checked, in the order checked."
+        },
+        "chosen": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "The chosen candidate's index in `candidates`; null on failure."
+        },
+        "centre_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The centre written: the chosen candidate's refined centre, or the header."
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "converged_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "description": "The sources whose candidates refine to the chosen centre."
+        },
+        "point_symmetry_check": {
+          "$ref": "#/$defs/Check",
+          "description": "The chosen centre against the point-symmetry estimate."
+        },
+        "friedel_check": {
+          "$ref": "#/$defs/Check",
+          "description": "The chosen indexing against its ±1 offsets in Friedel-pair correlation."
+        }
+      },
+      "required": [
+        "experiment",
+        "header_px",
+        "spots",
+        "spots_indexed_per_candidate",
+        "point_symmetry",
+        "point_symmetry_declined",
+        "candidates",
+        "chosen",
+        "centre_px",
+        "confidence",
+        "converged_sources",
+        "point_symmetry_check",
+        "friedel_check"
+      ],
+      "description": "One sweep's search."
+    },
+    "PointSymmetryEstimate": {
+      "type": "object",
+      "properties": {
+        "centre_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Absolute (fast, slow) px."
+        },
+        "sigma_px": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "1σ (px) from the even/odd image split; null when a half failed."
+        },
+        "n": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Spots used."
+        }
+      },
+      "required": [
+        "centre_px",
+        "sigma_px",
+        "n"
+      ],
+      "description": "A point-symmetry estimate."
+    },
+    "Candidate": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "description": "Every source that proposed it (candidates within 1 px are merged)."
+        },
+        "start_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Absolute (fast, slow) px."
+        },
+        "indexed": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Spots indexed of those tried; 0 if indexing failed."
+        },
+        "indexed_fraction": {
+          "type": "number",
+          "format": "double"
+        },
+        "rmsd_px": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Positional RMSD (px) of the last refinement cycle, and the rotation RMSD (°)."
+        },
+        "rmsd_phi_deg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "refined_px": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The refined centre, absolute (fast, slow) px."
+        },
+        "cell": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 6,
+          "maxItems": 6,
+          "description": "The refined cell (a, b, c in Å; α, β, γ in °)."
+        },
+        "passed": {
+          "type": "boolean",
+          "description": "Whether it passes the acceptance rule's indexing limits."
+        },
+        "refused": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the point-symmetry or Friedel check refused it, if one did."
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why indexing failed, if it did."
+        },
+        "seconds": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "sources",
+        "start_px",
+        "indexed",
+        "indexed_fraction",
+        "rmsd_px",
+        "rmsd_phi_deg",
+        "refined_px",
+        "cell",
+        "passed",
+        "refused",
+        "error",
+        "seconds"
+      ],
+      "description": "One candidate centre and its check by indexing."
+    },
+    "Source": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "header",
+          "description": "The imported centre."
+        },
+        {
+          "type": "string",
+          "const": "swapped",
+          "description": "The header with fast and slow swapped."
+        },
+        {
+          "type": "string",
+          "const": "mirrored_fast",
+          "description": "The header mirrored about the detector's centre line along fast."
+        },
+        {
+          "type": "string",
+          "const": "mirrored_slow",
+          "description": "The header mirrored about the detector's centre line along slow."
+        },
+        {
+          "type": "string",
+          "const": "mirrored_both",
+          "description": "The header mirrored about the detector's centre."
+        },
+        {
+          "type": "string",
+          "const": "midpoint",
+          "description": "The detector's midpoint."
+        },
+        {
+          "type": "string",
+          "const": "pixels_as_mm",
+          "description": "The header as if the centre in pixels had been recorded where millimetres\nbelong."
+        },
+        {
+          "type": "string",
+          "const": "mm_as_pixels",
+          "description": "The header as if the centre in millimetres had been recorded where pixels\nbelong."
+        },
+        {
+          "type": "string",
+          "const": "point_symmetry",
+          "description": "A point-symmetry maximum of the strong spots."
+        },
+        {
+          "type": "string",
+          "const": "grid",
+          "description": "A point of the wide grid."
+        }
+      ],
+      "description": "Where a candidate centre comes from."
+    },
+    "Check": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/CheckResult"
+        },
+        "detail": {
+          "type": "string",
+          "description": "What was measured, for the log."
+        }
+      },
+      "required": [
+        "result",
+        "detail"
+      ],
+      "description": "An independent check of the chosen centre."
+    },
+    "CheckResult": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "not_available",
+          "description": "The check could not be made (no point-symmetry estimate; too few Friedel pairs)."
+        }
+      ]
+    }
+  }
+}

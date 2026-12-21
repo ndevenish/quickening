@@ -14,7 +14,7 @@ quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and
 its commands take DIALS' PHIL parameters. You can mix quicken and DIALS programs in one
 workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`,
 `quicken fs …`). One binary holds every subcommand: `import`, `find_spots`, `screen`,
-`index`, `refine`, `integrate`, `symmetry`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
+`search_beam_position`, `index`, `refine`, `integrate`, `symmetry`, `scale`, `merge`, `bench`, and `sim` (synthetic NXmx data from a
 PDB or MTZ, [docs/sim.md](docs/sim.md)).
 
 **Input support.** NXmx is the primary high-throughput format. For rotation
@@ -97,6 +97,7 @@ benchmarks; the source docs have the exact conditions.
 | `screen` | none (closest: `dials.find_spots`) | 181 frames/s on albion (M3 Pro, 12 threads); 280 frames/s on synthetic Eiger2 16M (72-thread Xeon) | Same pipeline and bound as `find_spots`; not measured separately | No DIALS counterpart. Judged by usefulness (hit-classification ROC against `dials.ssx_index`), not parity |
 | `index` | `dials.ssx_index` | **~13×** albion (12 vs 159 s); **~100×** with a known cell (2.2 vs 236 s); **~5×** grid scans | not measured | Same 268 albion images indexed, same cells; with a known cell, 461 of DIALS' 462 images |
 | `index` (rotation) | `dials.index` | **~18×** in total on 15 [HDRMX datasets](docs/quicken-refine-plan.md#hdrmx-validation-on-2026-12-20) (12–21× per dataset; quicken eight CPUs, DIALS 14) | 2–5× less than DIALS | All 15 pass: same basis, Miller-index agreement 1, indexed-set overlap (IoU) ≥ 0.9949 per sweep, multi-sweep sets included |
+| `search_beam_position` (rotation) | `dials.search_beam_position` | Single CPU: median 11.8 vs 12.3 s per search on the [perturbation corpus](docs/quicken-beam-search-parity.md) | 0.4–0.7 GB | Not a parity target: 320/320 perturbed HDRMX headers (0.5–32 mm shifts, header errors) index correctly with no false accepts, against DIALS' 106/320 with 22 |
 | `refine` (rotation, default `scan_varying=Auto`) | `dials.refine` | **~70×** in total on the same 15 datasets (38–99× per dataset) | 2–5× less than DIALS | 14 of 15 identical to DIALS in models and every reflection column; in 9PBX one reflection's outlier decision differs by roundoff |
 | `refine` (static rotation) | `dials.refine scan_varying=False` | **9.8–14.4×** end-to-end on eight CPUs. Four of five [HDRMX datasets](docs/quicken-refine-plan.md#native-static-benchmark-on-hdrmx) reached the 10× target in single runs | 19–58% of DIALS peak RSS | All five matched models and predictions within tolerance, with exact flags and row order |
 | `integrate` | `dials.ssx_integrate` | **~19×** single-threaded (48 ms vs ~0.9 s per crystal) | not measured | Same 246 crystals integrate and the same 22 fail; 49,068 reflections with identical summed intensities, centroids, backgrounds and flags |

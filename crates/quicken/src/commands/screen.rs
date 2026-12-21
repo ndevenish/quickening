@@ -1594,7 +1594,7 @@ impl Job {
 
 /// Move the (single) panel so the beam `s0` meets it at `centre` (px, fast and slow),
 /// as `dials.import fast_slow_beam_centre` does.
-fn set_beam_centre(
+pub(crate) fn set_beam_centre(
     detector: &mut Detector,
     s0: [f64; 3],
     centre: (f64, f64),

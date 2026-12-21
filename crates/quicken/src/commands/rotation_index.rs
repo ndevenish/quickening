@@ -137,7 +137,7 @@ fn sweep_of(list: &ExperimentList, k: usize) -> Result<Sweep, String> {
 }
 
 /// A list holding experiment `k` alone, with its own copies of the models.
-fn single(list: &ExperimentList, k: usize) -> ExperimentList {
+pub(crate) fn single(list: &ExperimentList, k: usize) -> ExperimentList {
     let e = &list.experiments[k];
     let mut l = ExperimentList {
         imagesets: list.imagesets.clone(),
@@ -198,6 +198,8 @@ struct Indexed {
     /// `s1` and `rlp` when the last macro-cycle selected its reflections.
     s1: Vec<V3>,
     rlp: Vec<V3>,
+    /// The last macro-cycle's RMSDs (mm, mm, rad).
+    rmsd: [f64; 3],
 }
 
 struct Settings<'a> {
@@ -579,12 +581,12 @@ fn index_sweep(
         if remap {
             spots.remap(&sweep_of(&list, 0)?);
         }
-        last = Some((hkl, outcome, snapshot));
+        last = Some((hkl, outcome, snapshot, fitted.rmsd()));
         if cycle >= 2 && d_min_final == Some(d_min) {
             break;
         }
     }
-    let (hkl, outcome, (s1, rlp)) = last.ok_or("None of the experiments could refine.")?;
+    let (hkl, outcome, (s1, rlp), rmsd) = last.ok_or("None of the experiments could refine.")?;
     Ok(Indexed {
         list,
         spots,
@@ -592,6 +594,73 @@ fn index_sweep(
         outcome,
         s1,
         rlp,
+        rmsd,
+    })
+}
+
+/// The spots `rows` of the single sweep in `base`, mapped to reciprocal space.
+/// `may_enter[r]`: whether row `r` can be flagged entering (DIALS: `id == 0`).
+fn spots_of(
+    sweep: &Sweep,
+    rows: Vec<usize>,
+    px: &[V3],
+    px_var: &[V3],
+    may_enter: impl Fn(usize) -> bool,
+) -> Spots {
+    let (mm, var): (Vec<V3>, Vec<V3>) = rows
+        .iter()
+        .map(|&r| sweep.centroid_mm(px[r], px_var[r]))
+        .unzip();
+    let mut spots = Spots {
+        entering: Vec::new(),
+        s1: Vec::new(),
+        rlp: Vec::new(),
+        mm,
+        var,
+        rows,
+    };
+    spots.remap(sweep);
+    spots.entering = spots
+        .rows
+        .iter()
+        .zip(&spots.s1)
+        .map(|(&r, &s1)| may_enter(r) && sweep.entering(s1))
+        .collect();
+    spots
+}
+
+/// One sweep indexed by [`index_spots`].
+pub(crate) struct Trial {
+    /// The refined models, with the crystal.
+    pub list: ExperimentList,
+    /// Per row given, its Miller index if indexed.
+    pub hkl: Vec<Option<[i32; 3]>>,
+    /// The last macro-cycle's RMSDs (mm, mm, rad).
+    pub rmsd: [f64; 3],
+}
+
+/// Index the strong spots `rows` (pixel centroids `px`, variances `px_var`) of the
+/// single sweep in `base` (its experiment 0) as native rotation indexing does, with
+/// the rotation-index parameters `value`: the check by indexing of
+/// `search_beam_position`. `hkl` follows `rows`.
+pub(crate) fn index_spots(
+    value: &Value,
+    base: ExperimentList,
+    rows: Vec<usize>,
+    px: &[V3],
+    px_var: &[V3],
+) -> Result<Trial, String> {
+    let set = Settings {
+        value,
+        opt: Options::new(value),
+    };
+    let sweep = sweep_of(&base, 0)?;
+    let spots = spots_of(&sweep, rows, px, px_var, |_| true);
+    let r = index_sweep(&set, base, spots, None)?;
+    Ok(Trial {
+        list: r.list,
+        hkl: r.hkl,
+        rmsd: r.rmsd,
     })
 }
 
@@ -651,27 +720,9 @@ pub fn run(value: &Value, inputs: &[PathBuf], workers: Option<usize>) -> Command
                 imageset_id[r] == k as i32 && (!any_strong || input_flags[r] & flags::STRONG != 0)
             })
             .collect();
-        let (mm, var): (Vec<V3>, Vec<V3>) = rows
-            .iter()
-            .map(|&r| sweep.centroid_mm(px[r], px_var[r]))
-            .unzip();
-        let mut spots = Spots {
-            entering: Vec::new(),
-            s1: Vec::new(),
-            rlp: Vec::new(),
-            mm,
-            var,
-            rows,
-        };
-        pool.install(|| spots.remap(&sweep));
         // DIALS flags entering by `id == experiment index` within each job, so
         // spots of later sweeps never enter.
-        spots.entering = spots
-            .rows
-            .iter()
-            .zip(&spots.s1)
-            .map(|(&r, &s1)| ids[r] == 0 && sweep.entering(s1))
-            .collect();
+        let spots = pool.install(|| spots_of(&sweep, rows, px, px_var, |r| ids[r] == 0));
         let boxes = bbox.map(|b| spots.rows.iter().map(|&r| b[r]).collect());
         if list.len() > 1 {
             info!("Indexing imageset id {k} ({}/{})", k + 1, list.len());
