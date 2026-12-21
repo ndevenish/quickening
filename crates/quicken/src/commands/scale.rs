@@ -841,12 +841,32 @@ fn run_rotation(
             "rotation scaling does not support anomalous refinement or stills checkpoints".into(),
         );
     }
-    let auto = match params.d_min {
-        None => false,
-        Some(Auto::Auto) => true,
-        _ => return Err("rotation scaling supports d_min=auto or no cutoff".into()),
+    let (auto, cut) = match params.d_min {
+        None => (false, None),
+        Some(Auto::Auto) => (true, None),
+        Some(Auto::Value(d)) => (false, Some(d)),
     };
     let (mut data, sweeps) = input::prepare(lists, refls)?;
+    // A fixed d_min excludes the rows beyond it before scaling, as dials.scale's
+    // prepare_input does: they are neither fitted nor used for outliers or the error
+    // model. Like DIALS, d comes from the Miller index and the best cell (the median
+    // of the experiments' cells, recalculated ones first), not from the d column.
+    if let Some(d_min) = cut {
+        let mut cells = Vec::new();
+        for (expt, _) in pairs {
+            cells.extend(quicken::merging::crystals::read(expt)?.cells);
+        }
+        let best = quicken::merging::cell::Cell::new(quicken::merging::cell::median_cell(&cells))?;
+        let mut n = 0;
+        for o in data.datasets.iter_mut().flat_map(|d| &mut d.observations) {
+            if best.d(o.hkl) < d_min {
+                o.flags |= flags::USER_EXCLUDED_IN_SCALING;
+                o.selected = false;
+                n += 1;
+            }
+        }
+        info!("Excluded {n} observations beyond d_min {d_min} Å");
+    }
     let layout = Layout::new(&data);
     tally.stage("prepare");
     info!(

@@ -32,7 +32,7 @@ xia2's done-flag machinery (dials-xia2 §1) is not ported.
 | Spot finding | `find_spots` | done |
 | Blank detection | DIALS' rule on the strong spots (dials-xia2 §2, step 5) | to do: small |
 | Sweep split on blanks (`remove_blanks`, default off) | re-enter the pipeline per piece | to do |
-| Beam centre (`trust_beam_centre=False`) | [M19](quicken-beam-search-plan.md) | planned |
+| Beam centre (`trust_beam_centre=False`) | [M19](quicken-beam-search-plan.md) | done (packet 6 wires it in) |
 | Index, P1 | native FFT3D ([indexing §4.5](indexing.md#45-rotation-indexing)) | done |
 | Refine | static, then scan-varying ([refine plan](quicken-refine-plan.md)) | done |
 | Integrate | to the detector corner ([M16](quicken-integrate-rotation-plan.md)) | done |
@@ -63,15 +63,16 @@ xia2's default integrates in the highest-symmetry lattice that
 - **Consequence:** `refine_bravais_settings` is not on the critical path and is not
   ported for M20. Scan-varying refinement runs unconstrained in P1.
 - **Validation:** compare with xia2 run both ways (§5): the default, and
-  `integrate_p1=True`, which is the like-for-like comparison.
+  `integrate_p1=True reintegrate_correct_lattice=False`, which is the like-for-like
+  comparison. `integrate_p1=True` alone still re-integrates in the accepted lattice
+  (dials-xia2 §3).
 
 ### 2.2 Indexing method
 
-xia2 runs fft3d and fft1d and keeps fft1d only when it wins on count and all three
-RMSDs (dials-xia2 §2, Index step 1). Native rotation indexing has FFT3D only. M20 uses
-FFT3D alone; fft1d is ported only if §5 shows datasets where xia2 chose it and FFT3D
-then fails or does worse. On an indexing failure the driver stops with the error: no
-fallback to DIALS.
+xia2's PHIL sets `dials.index.method=fft3d`, and every baseline ran fft3d alone
+(dials-xia2 §2, Index step 1; [parity](quicken-xia2-parity.md)). Native rotation
+indexing has FFT3D, so there is no fft1d to port (settled in packet 1). On an indexing
+failure the driver stops with the error: no fallback to DIALS.
 
 ### 2.3 Resolution
 
@@ -144,11 +145,13 @@ Command-line keys follow xia2 where one exists: `image=`, `space_group=`,
 **Reference runs.** xia2 (`pipeline=dials`) on the HDRMX datasets the native stages
 were validated on ([refine plan](quicken-refine-plan.md#hdrmx-validation-on-2026-12-20)),
 excluding inputs quicken does not import (36GK: pre-NXmx Eiger), and on the dials.data
-rotation sets. Twice per dataset: the default and `integrate_p1=True`. Record the xia2,
+rotation sets. Three times per dataset: the default, `integrate_p1=True`, and `p1only` (both P1
+options). Record the xia2,
 DIALS and cctbx versions, the effective PHIL, `xia2.json`, wall time and peak RSS on a
 fixed CPU set; bulk outputs outside Git.
 
-**Comparison**, against the `integrate_p1=True` run first:
+**Comparison**, against the `p1only` run (`integrate_p1=True
+reintegrate_correct_lattice=False`) first:
 
 | Quantity | Bar |
 |---|---|
@@ -172,7 +175,7 @@ should be at least 5× xia2 on the same cores.
 
 | Packet | Work | Gate |
 |---|---|---|
-| 1 | xia2 baselines (§5) and their decisions extracted from `xia2.json`; agree CLI, outputs and the speed target. | Baselines and a decision table per dataset in `docs/quicken-xia2-parity.md`. |
+| 1 ✅ ([parity](quicken-xia2-parity.md); CLI, outputs and speed target proposed, awaiting agreement) | xia2 baselines (§5) and their decisions extracted from `xia2.json`; agree CLI, outputs and the speed target. | Baselines and a decision table per dataset in `docs/quicken-xia2-parity.md`. |
 | 2 | Driver for one sweep with `trust_beam_centre=True`: import → find_spots → index → refine → integrate → symmetry → scale → merge, in process, with the report. | Same space group and resolution within 0.05 Å as xia2 `integrate_p1=True` on 8BXT, 9XYK and 9S04, with the resolution step done as in §2.3. |
 | 3 | Resolution rescale, the absences step, unmerged MTZ, table 1. | §5's comparison on every single-sweep dataset. |
 | 4 | Several sweeps: common setting (gap 3), batch offsets. | §5 on 1VQR and the other multi-sweep HDRMX sets. |

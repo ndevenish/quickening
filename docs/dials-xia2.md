@@ -45,9 +45,11 @@ writes `automatic.xinfo`.
 
 **Index** (`_index`):
 
-1. Method: with a user cell, `real_space_grid_search`. Otherwise it runs **both fft3d and
-   fft1d** and keeps fft1d only if it indexed more reflections *and* all three RMSDs are
-   smaller.
+1. Method: xia2's PHIL sets `dials.index.method = fft3d`, so by default it runs
+   **fft3d alone** (seen in every baseline run, docs/quicken-xia2-parity.md). Only with
+   the method unset (`None`/Auto): with a user cell `real_space_grid_search`; otherwise
+   both fft3d and fft1d, keeping fft1d only if it indexed more reflections *and* all
+   three RMSDs are smaller.
 2. `check_indexing_symmetry` (default off): hkl offset search, then reindex and two
    static refinements.
 3. `dials.refine_bravais_settings` (unless a lattice was given): keeps only the
@@ -59,8 +61,9 @@ writes `automatic.xinfo`.
    with that lattice and cell as input.
 
 **Refine** (`Modules/Refiner/DialsRefiner.py`): static refinement, then scan-varying
-if the oscillation range is over 5° and not `fast_mode`. Below 36° the interval width
-is set to range / 2.
+if the oscillation range is over 5° and not `fast_mode`, both with
+`reflections_per_degree=100`, `close_to_spindle_cutoff=0.02` and a smoother interval
+width of 36° (range / 2 below 36°).
 
 **Integrate** (`Modules/Integrater/DialsIntegrater.py`):
 
@@ -112,5 +115,10 @@ history.
 | New resolution limit after scaling | scale |
 | Blank regions with `remove_blanks` | sweep split; the pipeline per piece |
 
-With `integrate_p1=True` (and `reintegrate_correct_lattice=False`), the second and
-third rows do not re-run anything: symmetry is re-run with the lattice fixed instead.
+`reintegrate_correct_lattice` defaults to True, so `integrate_p1=True` alone still
+takes the second row: on 8BXT xia2 integrated in P1, `dials.symmetry` accepted hP, and
+xia2 then re-indexed with `known_symmetry.space_group=143` (P3) from the same spots,
+refined and integrated again before scaling. Only with
+`reintegrate_correct_lattice=False` as well do the second and third rows re-run
+nothing: symmetry is re-run with the lattice fixed instead
+(`DialsScaler.py`, `integrate_p1 and not reintegrate_correct_lattice`).

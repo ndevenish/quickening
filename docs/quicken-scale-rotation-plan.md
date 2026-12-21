@@ -121,6 +121,12 @@ The 8BXT log illustrates the long-sweep case. Capture the DIALS revision in pack
    or redetermine it from surviving experiments. Recompute d from Miller indices,
    flag rows below the cutoff as `user_excluded_in_scaling` and rebuild the scaled
    Miller array for reporting. Keep these rows in the output.
+   A numeric `d_min` instead cuts before scaling (`prepare_input`): d from the Miller
+   indices and the median experiment cell, rows below it flagged
+   `user_excluded_in_scaling` and left out of the fit, the outlier rejection and the
+   error model. This is xia2's second scale (M20, [xia2 plan §2.3](quicken-xia2-plan.md#23-resolution));
+   on 8BXT with `d_min=1.6` every flag matches `dials.scale` and the scales agree to
+   1e-13 (2026-12-21).
 6. **Output** (`scaler.py`). Preserve the input columns. Store the chosen corrected
    intensity and apply the final error model to its variance. When parameter covariance
    is available, DIALS additionally multiplies this variance by
