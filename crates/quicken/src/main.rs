@@ -68,6 +68,9 @@ enum Command {
     /// Simulate NXmx data of a crystal (rotation or stills) from a PDB or MTZ file.
     #[command(name = "sim")]
     Sim(CommonArgs),
+    /// Process rotation sweeps from images to merged intensities, as xia2 does.
+    #[command(name = "xia2")]
+    Xia2(CommonArgs),
 }
 
 /// Subcommand names for the resolver. A test checks this matches the clap definitions.
@@ -119,6 +122,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "sim",
         aliases: &["simulate"],
+    },
+    CommandName {
+        name: "xia2",
+        aliases: &[],
     },
 ];
 
@@ -173,7 +180,8 @@ impl Command {
             | Command::Symmetry { common: c, .. }
             | Command::Merge(c)
             | Command::SearchBeamPosition(c)
-            | Command::Sim(c) => c,
+            | Command::Sim(c)
+            | Command::Xia2(c) => c,
         }
     }
     fn master(&self) -> Option<params::Master> {
@@ -193,6 +201,7 @@ impl Command {
             "merge" => Some(params::merge::MASTER),
             "search_beam_position" => Some(params::search_beam_position::MASTER),
             "sim" => Some(params::sim::MASTER),
+            "xia2" => Some(params::xia2::MASTER),
             _ => None,
         }
     }
@@ -210,6 +219,7 @@ impl Command {
             Command::Merge(_) => "merge",
             Command::SearchBeamPosition(_) => "search_beam_position",
             Command::Sim(_) => "sim",
+            Command::Xia2(_) => "xia2",
         }
     }
 }
@@ -492,6 +502,9 @@ fn main() -> ExitCode {
                 .map_err(|e| e.to_string())
                 .and_then(|p| commands::beam_search::run(&p, &classified.inputs, common.nproc))
         }
+        Command::Xia2(_) => params::xia2::Params::from_value(value.expect("master"))
+            .map_err(|e| e.to_string())
+            .and_then(|p| commands::xia2::run(&p, &classified.inputs, common.nproc)),
         Command::Sim(_) => params::sim::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
             .and_then(|p| {

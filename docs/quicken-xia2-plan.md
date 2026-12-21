@@ -39,7 +39,8 @@ xia2's done-flag machinery (dials-xia2 §1) is not ported.
 | Symmetry | [M18](quicken-symmetry-plan.md), jointly over sweeps | done for P1 inputs |
 | Common setting across sweeps | reindex to the first sweep (§3) | to do |
 | Scale | [M17](quicken-scale-rotation-plan.md) | done |
-| Resolution → rescale | CC½ = 0.3, then scale again with that `d_min` (§2.3) | partly: estimate exists |
+| Resolution → rescale | CC½ = 0.3, then scale again with that `d_min` (§2.3) | done (packet 2) |
+| Final cell (`dials.two_theta_refine`) | not in quicken; xia2 refines the merged cell with it | to do (packet 3) |
 | Space group from absences | after scaling, Laue group fixed (§3) | to do |
 | Merge and export | [merge](quicken-merge-plan.md): French–Wilson, free R, merged MTZ | merged done; unmerged MTZ to do (§3) |
 | Report | decisions, table 1, timings | to do |
@@ -176,7 +177,7 @@ should be at least 5× xia2 on the same cores.
 | Packet | Work | Gate |
 |---|---|---|
 | 1 ✅ ([parity](quicken-xia2-parity.md); CLI, outputs and speed target proposed, awaiting agreement) | xia2 baselines (§5) and their decisions extracted from `xia2.json`; agree CLI, outputs and the speed target. | Baselines and a decision table per dataset in `docs/quicken-xia2-parity.md`. |
-| 2 | Driver for one sweep with `trust_beam_centre=True`: import → find_spots → index → refine → integrate → symmetry → scale → merge, in process, with the report. | Same space group and resolution within 0.05 Å as xia2 `integrate_p1=True` on 8BXT, 9XYK and 9S04, with the resolution step done as in §2.3. |
+| 2 ✅ ([parity](quicken-xia2-parity.md#driver-one-sweep-packet-2): gate passed; 9.7–13.2× xia2) | Driver for one sweep with `trust_beam_centre=True`: import → find_spots → index → refine → integrate → symmetry → scale → merge, in process, with the report. | Same space group and resolution within 0.05 Å as xia2 `integrate_p1=True` on 8BXT, 9XYK and 9S04, with the resolution step done as in §2.3. |
 | 3 | Resolution rescale, the absences step, unmerged MTZ, table 1. | §5's comparison on every single-sweep dataset. |
 | 4 | Several sweeps: common setting (gap 3), batch offsets. | §5 on 1VQR and the other multi-sweep HDRMX sets. |
 | 5 | Blank detection and the sweep split. | Blank regions identical to xia2's on every dataset; split runs on a sim sweep with a blank block. |

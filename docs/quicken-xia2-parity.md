@@ -101,3 +101,53 @@ packets 2–7 until changed:
 | 8BXT | 778 | 156 |
 | 9S04 | 1480 | 296 |
 | 9XYK | 1029 | 206 |
+
+## Driver, one sweep (packet 2)
+
+```sh
+quicken xia2 image=<master> trust_beam_centre=True nproc=8    # taskset -c <8 CPUs>
+```
+
+Same host and CPU sets as the baselines, three runs at a time; quicken at the commit
+that adds this section. Against xia2 `p1only`:
+
+| Dataset | Space group (xia2) | d_min, Å (xia2) | Cell (Å, °) | Wall (s), xia2 / quicken | Speed-up | Peak RSS (GB), xia2 / quicken |
+|---|---|---|---|---|---:|---|
+| 8BXT | P 61 (P 61) | 1.48 (1.48) | 133.68 133.68 58.51 90 90 120 | 778 / 58.8 | 13.2× | 8.3 / 2.1 |
+| 9XYK | P 1 21 1 (P 1 21 1) | 1.94 (1.94) | 103.42 66.21 156.02 90 102.12 90 | 1029 / 106.2 | 9.7× | 10.4 / 8.4 |
+| 9S04 | P 21 2 21 (P 21 2 21) | 1.44 (1.44) | 87.96 116.80 163.64 90 90 90 | 1480 / 123.6 | 12.0× | 14.3 / 2.9 |
+
+The gate (same space group, resolution within 0.05 Å) passes on all three. The CC½
+estimates before rounding: 1.4828, 1.9359 and 1.4385 Å.
+
+Table 1, overall / outer shell (`quicken merge`), with xia2 `p1only` in brackets:
+
+| Dataset | CC½ | Completeness (%) | Multiplicity | I/σ | Rpim(I) |
+|---|---|---|---|---|---|
+| 8BXT | 0.998 / 0.325 (0.998 / 0.322) | 100 / 100 (100 / 100) | 20.7 / 18.2 (20.7 / 18.2) | 7.6 / 0.5 (7.6 / 0.5) | 0.070 / 1.039 (0.070 / 1.036) |
+| 9XYK | 0.981 / 0.307 (0.982 / 0.305) | 100 / 100 (99.8 / 95.2) | 7.0 / 7.1 (7.0 / 7.1) | 4.8 / 0.7 (4.9 / 0.7) | 0.131 / 0.842 (0.132 / 0.840) |
+| 9S04 | 1.000 / 0.330 (0.999 / 0.322) | 99.4 / 91.9 (99.3 / 91.4) | 12.6 / 7.0 (12.6 / 7.0) | 15.1 / 0.3 (15.1 / 0.3) | 0.019 / 1.155 (0.019 / 1.156) |
+
+Integration is the longest stage (24.8, 68.3 and 56.7 s), then spot finding (13.3,
+17.7, 33.0 s); every other stage takes under 8 s.
+
+Known differences from xia2's stages, for packet 3 to measure or close:
+
+- **Cell:** xia2 refines the final cell with `dials.two_theta_refine`; the driver
+  reports the median cell of the scan-varying P1 refinement. On 9XYK this cell is
+  0.23% shorter in a and 0.29% in c (above the 0.1% bar). That probably also explains
+  the outer-shell completeness (100% against 95.2%): a smaller cell predicts fewer
+  reflections per shell. 8BXT (0.05%) and 9S04 (≤ 0.06%) are within the bar.
+- **Space group:** chosen by `quicken symmetry` on the P1 data (Laue group, then its
+  screw-axis tests), not by an absences-only pass on the scaled data.
+- **Resolution estimate:** from `quicken merge` statistics on 100 volume shells, not
+  `dials.estimate_resolution`'s 100 `counting_sorted` shells. It matched xia2's limit
+  on all three datasets.
+- **Second scale:** from the symmetrized data with `d_min`; xia2 scales again from
+  the first scale's output.
+- **Stage parameters not ported:** the hot-pixel mask from spot finding into
+  integration; integration's `d_max` (xia2: 1.05 × the lowest indexed resolution);
+  `cut_data.partiality_cutoff=0.4` (quicken implements 0.25); the reindex into the P1
+  Bravais setting (a change of basis only).
+- **Peak RSS:** the stages' maximum, from `VmHWM` reset before each stage. Because of
+  that reset, `/usr/bin/time` shows only the last stage's peak.

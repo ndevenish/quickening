@@ -1,0 +1,32 @@
+# quicken xia2 master parameters (docs/quicken-xia2-plan.md §2.6). Keys follow xia2
+# where it has one; the stages' own parameters are fixed as xia2 sets them.
+image = None
+  .help = "A sweep's first image or NeXus master file; repeat for several sweeps."
+          " Files can also be given as plain arguments."
+  .type = path
+  .multiple = True
+trust_beam_centre = False
+  .help = "Keep the header beam centre. False (as in xia2) runs the beam-centre"
+          " search, which the driver does not do yet: give True."
+  .type = bool
+d_min = None
+  .help = "High-resolution limit (Å) for the final scaling and merging. None:"
+          " estimate it from CC½ = 0.3 after a first scaling, as xia2 does."
+  .type = float(value_min=0, allow_none=True)
+space_group = None
+  .help = "Not implemented yet: the space group is decided from the intensities."
+  .type = str
+unit_cell = None
+  .help = "Not implemented yet."
+  .type = floats(size=6)
+remove_blanks = False
+  .help = "Not implemented yet."
+  .type = bool
+nproc = Auto
+  .help = "Threads for each stage. Auto: every available CPU."
+  .type = int(value_min=1)
+output {
+  json = quicken-xia2.json
+    .help = "Every decision with its inputs, table 1 and the stages' times."
+    .type = str
+}
