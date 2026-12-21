@@ -5,7 +5,9 @@ with a heavy focus on CPU performance and memory usage. This achieves:
 
 - Generally 10x performance of DIALS standard algorithms, end-end.
 - Drastically reduced memory usage (at least 5x reduction)
-- Operation with as little as 2 GB of memory (currently costs 1.5x the performance)
+- Operation with as little as 2 GB of memory, by dynamically changing
+  algorithmic implementations vs available memory (currently 2 GB costs
+  1.5x the performance if the dataset needed more).
 - Single executable with no external dependencies.
 
 quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and

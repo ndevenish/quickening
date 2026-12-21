@@ -22,16 +22,58 @@ struct Hit {
 }
 
 #[derive(Debug)]
-struct Reference<'a> {
+struct Reference {
     px: V3,
     flags: u64,
-    pixels: &'a Shoebox,
+    /// The reference's row in the input table, for its shoebox.
+    row: usize,
     best: Option<Hit>,
 }
 
+/// Where [`References::estimate`] gets the reference spots' pixels.
+pub trait ShoeboxSource {
+    /// Pass the shoeboxes of `rows` (ascending, distinct table rows) to `f` in
+    /// row order, in one or more batches.
+    fn visit(
+        &mut self,
+        rows: &[usize],
+        f: &mut dyn FnMut(Vec<(usize, Shoebox)>) -> Result<(), String>,
+    ) -> Result<(), String>;
+}
+
+/// A whole shoebox column in memory.
+impl ShoeboxSource for &[Shoebox] {
+    fn visit(
+        &mut self,
+        rows: &[usize],
+        f: &mut dyn FnMut(Vec<(usize, Shoebox)>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let boxes = rows
+            .iter()
+            .map(|&r| {
+                let sb = self.get(r).ok_or("shoebox row beyond the column")?;
+                Ok((r, sb.clone()))
+            })
+            .collect::<Result<_, String>>()?;
+        f(boxes)
+    }
+}
+
+/// The shoebox column of a `.refl` file, decoded a window at a time.
+impl ShoeboxSource for quicken_reflection::refl::ShoeboxReader {
+    fn visit(
+        &mut self,
+        rows: &[usize],
+        f: &mut dyn FnMut(Vec<(usize, Shoebox)>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use quicken_reflection::refl::{Error, ShoeboxReader};
+        ShoeboxReader::visit(self, rows, |batch| f(batch).map_err(Error)).map_err(|e| e.0)
+    }
+}
+
 #[derive(Debug)]
-pub struct References<'a> {
-    refs: Vec<Reference<'a>>,
+pub struct References {
+    refs: Vec<Reference>,
     /// Indices into `refs` by Miller index and entering flag, in table order.
     lookup: HashMap<([i32; 3], bool), Vec<u32>>,
 }
@@ -62,8 +104,15 @@ pub struct Profile {
     pub flags: Vec<(u64, u64)>,
 }
 
-impl<'a> References<'a> {
-    pub fn new(table: &'a ReflectionTable, id: i32) -> Result<Self, String> {
+impl References {
+    /// Bytes held per indexed reference spot: the entry, its lookup slot and
+    /// its eventual match. An upper bound for preflight estimates.
+    pub const BYTES_PER_SPOT: u64 = (size_of::<Reference>() + 48) as u64;
+
+    /// The indexed spots of experiment `id`. Needs `id`, `miller_index`,
+    /// `entering`, `flags`, `xyzcal.px` and `panel`; the pixels come later from a
+    /// [`ShoeboxSource`].
+    pub fn new(table: &ReflectionTable, id: i32) -> Result<Self, String> {
         macro_rules! column {
             ($name:literal,$kind:ident) => {
                 match table.get($name) {
@@ -77,7 +126,6 @@ impl<'a> References<'a> {
         let entering = column!("entering", Bool);
         let flags = column!("flags", SizeT);
         let px = column!("xyzcal.px", Vec3Double);
-        let boxes = column!("shoebox", Shoebox);
         let panels = column!("panel", SizeT);
         let mut refs = Self {
             refs: Vec::new(),
@@ -91,7 +139,7 @@ impl<'a> References<'a> {
             {
                 continue;
             }
-            if panels[i] != 0 || boxes[i].panel != 0 {
+            if panels[i] != 0 {
                 return Err("reference shoebox panel mismatch".into());
             }
             let index = u32::try_from(refs.refs.len())
@@ -103,7 +151,7 @@ impl<'a> References<'a> {
             refs.refs.push(Reference {
                 px: px[i],
                 flags: flags[i],
-                pixels: &boxes[i],
+                row: i,
                 best: None,
             });
         }
@@ -148,11 +196,17 @@ impl<'a> References<'a> {
         }
     }
 
-    pub fn estimate(self, geom: &Geometry<'_>) -> Result<Profile, String> {
+    /// Estimate σ_b and σ_m from the matched references, reading their pixels
+    /// from `boxes` one batch at a time, so only a batch of shoeboxes is held.
+    pub fn estimate(
+        self,
+        geom: &Geometry<'_>,
+        boxes: &mut impl ShoeboxSource,
+    ) -> Result<Profile, String> {
         let mut matched: Vec<_> = self
             .refs
             .into_iter()
-            .filter_map(|r| Some((r.best?, r.flags, r.pixels)))
+            .filter_map(|r| Some((r.best?, r.flags, r.row)))
             .collect();
         matched.sort_unstable_by_key(|r| r.0.index);
         let flags = matched
@@ -187,7 +241,7 @@ impl<'a> References<'a> {
         );
         let mut other = 0;
         let mut selected = Vec::new();
-        for (hit, f, pixels) in matched {
+        for (hit, f, row) in matched {
             if !used(f) {
                 let take = step > 0 && other % step == 0;
                 other += 1;
@@ -200,19 +254,47 @@ impl<'a> References<'a> {
             if zeta < 0.05 {
                 continue;
             }
-            selected.push((p, pixels, zeta));
+            selected.push((p, row, zeta));
         }
-        // Spots are independent: measure them in parallel, then combine in
-        // order so every sum is the serial one.
+        // Spots are independent: measure each batch of shoeboxes, in table
+        // row order, in parallel, then combine in selection order so every
+        // sum is the serial one.
         use rayon::prelude::*;
-        let measured = selected
-            .par_iter()
-            .map(|(p, pixels, zeta)| {
-                let mut one = Samples::default();
-                let var = one.add(geom, p, pixels, *zeta)?;
-                Ok((one.frames, var))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let mut order: Vec<usize> = (0..selected.len()).collect();
+        order.sort_unstable_by_key(|&k| selected[k].1);
+        let rows: Vec<usize> = order.iter().map(|&k| selected[k].1).collect();
+        let mut measured: Vec<Option<Measured>> = vec![None; selected.len()];
+        let mut done = 0;
+        boxes.visit(&rows, &mut |batch| {
+            let keys = order
+                .get(done..done + batch.len())
+                .ok_or("more reference shoeboxes than requested")?;
+            let results = batch
+                .par_iter()
+                .zip(keys)
+                .map(|((row, sb), &k)| {
+                    let (p, want, zeta) = &selected[k];
+                    if row != want {
+                        return Err(format!("reference shoebox row {row}, expected {want}"));
+                    }
+                    if sb.panel != 0 {
+                        return Err("reference shoebox panel mismatch".into());
+                    }
+                    let mut one = Samples::default();
+                    let var = one.add(geom, p, sb, *zeta)?;
+                    Ok((one.frames, var))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            for (&k, r) in keys.iter().zip(results) {
+                measured[k] = Some(r);
+            }
+            done += batch.len();
+            Ok(())
+        })?;
+        let measured = measured
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("reference shoeboxes missing")?;
         let mut variances = Vec::new();
         let mut samples = Samples::default();
         for (frames, var) in measured {
@@ -235,6 +317,9 @@ impl<'a> References<'a> {
         })
     }
 }
+
+/// One spot's samples and beam-divergence variance, from [`Samples::add`].
+type Measured = (Vec<[f64; 3]>, Option<f64>);
 
 #[derive(Default)]
 struct Samples {
@@ -413,7 +498,6 @@ mod tests {
                 "xyzcal.px",
                 Column::Vec3Double(vec![[60., 50., 0.5], [60., 50., 100.5]]),
             ),
-            ("shoebox", Column::Shoebox(vec![sb.clone(), sb])),
         ] {
             table.insert(name, column).unwrap();
         }
@@ -439,17 +523,21 @@ mod tests {
             None,
         )
         .unwrap();
+        let boxes = vec![sb.clone(), sb];
         let model = refs
-            .estimate(&Geometry {
-                panel: &panel,
-                beam: [0., 0., -1.],
-                axis: [0., 1., 0.],
-                setting_inverse: IDENTITY,
-                fixed_crystal_inverse: [[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]],
-                angle_at_zero: 0.,
-                width: 0.001,
-                degrees: 0.04,
-            })
+            .estimate(
+                &Geometry {
+                    panel: &panel,
+                    beam: [0., 0., -1.],
+                    axis: [0., 1., 0.],
+                    setting_inverse: IDENTITY,
+                    fixed_crystal_inverse: [[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]],
+                    angle_at_zero: 0.,
+                    width: 0.001,
+                    degrees: 0.04,
+                },
+                &mut boxes.as_slice(),
+            )
             .unwrap();
         assert_eq!(
             model.flags,

@@ -1079,6 +1079,7 @@ fn spool(
     sweeps: &[Sweep<'_>],
     threads: usize,
     table: &quicken_reflection::table::ReflectionTable,
+    boxes: &mut quicken_reflection::refl::ShoeboxReader,
     reserve: u64,
     limit: u64,
 ) -> Result<(std::fs::File, Vec<u64>, Vec<Need>), String> {
@@ -1130,7 +1131,7 @@ fn spool(
             }
         }
         let geometry = sweep.reference_geometry()?;
-        let model = pool.install(|| reference.estimate(&geometry))?;
+        let model = pool.install(|| reference.estimate(&geometry, boxes))?;
         tracing::info!(
             "Sweep {id}: {count} predictions, sigma_b {:.9}°, sigma_m {:.9}°",
             model.sigma_b.to_degrees(),
@@ -1370,19 +1371,29 @@ pub(super) fn run(
             _ => None,
         })
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
-    let input = quicken_reflection::refl::rotation_input_bytes(refl).map_err(|e| e.to_string())?;
+    // Shoebox pixels are decoded a window at a time while the profile is
+    // estimated, so the input costs its rows, not its pixels.
+    let mut boxes =
+        quicken_reflection::refl::ShoeboxReader::open(refl).map_err(|e| e.to_string())?;
+    let rows = boxes.len() as u64;
     const WORKER: u64 = 16 << 20;
-    // Calibrated on 1VQR, 8BXT, 9XYK and 9S04 (2026-12-19, RSS sampled every
-    // 50 ms): the process holds 0.12-0.21 GB before reading the table, and
-    // peaks at 1.18 GB on 9S04 (575 MB of shoeboxes, 24 workers) while
-    // reading it and predicting. The table is dropped before integration;
-    // what integration retains outside its own accounting is charged as
-    // the base plus one copy of the shoebox bytes.
+    // The process holds 0.12-0.21 GB before reading the table (1VQR, 8BXT,
+    // 9XYK and 9S04, 2026-12-19, RSS sampled every 50 ms). Per row while
+    // reading: the decoded columns and their raw bytes, the shoebox bounds,
+    // the reference entry and its measured samples.
     const BASE: u64 = 256 << 20;
-    let floor = BASE.saturating_add(input.saturating_mul(2));
-    let retained = BASE.saturating_add(input);
+    const COLUMN_BYTES: u64 = 57;
+    let per_row = 2 * COLUMN_BYTES
+        + quicken_reflection::refl::ShoeboxReader::ROW_BYTES
+        + quicken_integrate::rotation_profile::References::BYTES_PER_SPOT
+        + 160;
+    let floor = BASE
+        .saturating_add(rows.saturating_mul(per_row))
+        .saturating_add(quicken_reflection::refl::ShoeboxReader::WINDOW_BYTES);
+    // The table and the shoebox reader are dropped before integration.
+    let retained = BASE;
     tracing::info!(
-        "  Input reserve: {floor} bytes while reading (256 MiB + 2 × {input} decoded shoebox bytes), {retained} during integration"
+        "  Input reserve: {floor} bytes while reading (256 MiB + {rows} rows × {per_row} + a 64 MiB shoebox window), {retained} during integration"
     );
     let minimum = floor.saturating_add(WORKER);
     if limit < minimum {
@@ -1423,7 +1434,7 @@ pub(super) fn run(
     let tables = quicken_reflection::refl::read_columns(refl, |name| {
         matches!(
             name,
-            "miller_index" | "flags" | "id" | "panel" | "entering" | "xyzcal.px" | "shoebox"
+            "miller_index" | "flags" | "id" | "panel" | "entering" | "xyzcal.px"
         )
     })
     .map_err(|e| e.to_string())?;
@@ -1437,8 +1448,12 @@ pub(super) fn run(
             return Err(format!("experiment identifier mismatch for sweep {i}"));
         }
     }
-    let (file, counts, needs) = spool(&sweeps, threads, table, retained, limit)?;
+    if table.nrows() != boxes.len() {
+        return Err("shoebox column length differs from the table".into());
+    }
+    let (file, counts, needs) = spool(&sweeps, threads, table, &mut boxes, retained, limit)?;
     drop(tables);
+    drop(boxes);
     tracing::info!("  Integration: native on {threads} workers");
     native::run(list, &sweeps, &file, &counts, &needs, threads, limit)
 }
@@ -1971,10 +1986,11 @@ mod tests {
             .into_iter()
             .find(|p| p.exists())
             .unwrap();
+        let mut boxes = refl::ShoeboxReader::open(&input).unwrap();
         let input = refl::read_columns(&input, |name| {
             matches!(
                 name,
-                "miller_index" | "flags" | "id" | "panel" | "entering" | "xyzcal.px" | "shoebox"
+                "miller_index" | "flags" | "id" | "panel" | "entering" | "xyzcal.px"
             )
         })
         .unwrap();
@@ -1993,7 +2009,7 @@ mod tests {
             writer.flush().unwrap();
         }
         let estimated = references
-            .estimate(&sweep.reference_geometry().unwrap())
+            .estimate(&sweep.reference_geometry().unwrap(), &mut boxes)
             .unwrap();
         let reference: std::collections::HashSet<u32> = estimated
             .flags

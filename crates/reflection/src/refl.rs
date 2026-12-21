@@ -624,26 +624,271 @@ impl TableWriter {
     }
 }
 
-/// Inspect the reference shoeboxes before allocating their pixel planes.
-pub fn rotation_input_bytes(path: &Path) -> Result<u64> {
-    let (_file, groups) = open_tables(path)?;
-    let [group] = groups.as_slice() else {
-        return Err(e(path.display(), "expected one reflection table"));
-    };
-    let boxes=group.group("shoebox").map_err(|_|e(path.display(),"missing shoebox column: rerun quicken fs output.shoeboxes=True or dials.find_spots, then preserve shoeboxes through indexing and refinement"))?;
-    let mut bytes = 0u64;
-    for name in [
-        "shoebox_data",
-        "shoebox_mask",
-        "shoebox_background",
-        "bbox",
-        "panel",
-    ] {
-        let ds = boxes.dataset(name).ctx(name)?;
-        bytes = bytes
-            .saturating_add((ds.size() as u64).saturating_mul(ds.dtype().ctx(name)?.size() as u64));
+/// The `shoebox` column of a one-table file, decoded for chosen rows a window of
+/// pixels at a time ([`ShoeboxReader::visit`]). Holds only the bounding boxes and
+/// panels between calls, not the pixels.
+#[derive(Debug)]
+pub struct ShoeboxReader {
+    _file: hdf5::File,
+    bbox: Vec<[i32; 6]>,
+    panel: Vec<u64>,
+    data: Flat,
+    background: Flat,
+    mask: Flat,
+}
+
+impl ShoeboxReader {
+    /// Pixels decoded together by [`ShoeboxReader::visit`], unless one box is larger.
+    pub const WINDOW_PIXELS: usize = 1 << 21;
+    /// An upper bound on the bytes a [`ShoeboxReader::visit`] window holds: the raw
+    /// pixel ranges, their decoded chunks and the shoeboxes built from them.
+    pub const WINDOW_BYTES: u64 = 64 << 20;
+    /// Bytes held per table row between calls (bounding box and panel).
+    pub const ROW_BYTES: u64 = 32;
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let (file, groups) = open_tables(path)?;
+        let [group] = groups.as_slice() else {
+            return Err(e(path.display(), "expected one reflection table"));
+        };
+        let boxes = group.group("shoebox").map_err(|_| {
+            e(
+                path.display(),
+                "missing shoebox column: rerun quicken fs output.shoeboxes=True or dials.find_spots, then preserve shoeboxes through indexing and refinement",
+            )
+        })?;
+        let h = boxes.name();
+        let ds = |name: &str| boxes.dataset(name).ctx(&h);
+        let (Column::Int6(bbox), Column::SizeT(panel)) =
+            (decode_column(&ds("bbox")?)?, decode_column(&ds("panel")?)?)
+        else {
+            return Err(e(&h, "unexpected shoebox bbox or panel types"));
+        };
+        if bbox.len() != panel.len() {
+            return Err(e(&h, "shoebox bbox and panel lengths differ"));
+        }
+        Ok(Self {
+            bbox,
+            panel,
+            data: Flat::open(ds("shoebox_data")?, 4)?,
+            background: Flat::open(ds("shoebox_background")?, 4)?,
+            mask: Flat::open(ds("shoebox_mask")?, 1)?,
+            _file: file,
+        })
     }
-    Ok(bytes)
+
+    /// Rows in the table.
+    pub fn len(&self) -> usize {
+        self.bbox.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bbox.is_empty()
+    }
+
+    /// Decode the shoeboxes of `rows` (ascending, distinct) and pass them to `f` in
+    /// row order, in batches of about [`ShoeboxReader::WINDOW_PIXELS`] pixels.
+    pub fn visit(
+        &mut self,
+        rows: &[usize],
+        f: impl FnMut(Vec<(usize, Shoebox)>) -> Result<()>,
+    ) -> Result<()> {
+        self.visit_in(rows, Self::WINDOW_PIXELS, f)
+    }
+
+    fn visit_in(
+        &mut self,
+        rows: &[usize],
+        window_pixels: usize,
+        mut f: impl FnMut(Vec<(usize, Shoebox)>) -> Result<()>,
+    ) -> Result<()> {
+        if !rows.is_sorted_by(|a, b| a < b) {
+            return Err(e("shoebox", "rows must be ascending and distinct"));
+        }
+        if rows.last().is_some_and(|&r| r >= self.bbox.len()) {
+            return Err(e("shoebox", "row beyond the end of the table"));
+        }
+        let size = |bbox: [i32; 6]| {
+            Shoebox {
+                panel: 0,
+                bbox,
+                data: Vec::new(),
+                background: Vec::new(),
+                mask: Vec::new(),
+            }
+            .size()
+        };
+        let total = self.data.len.min(self.background.len).min(self.mask.len);
+        // (row, first pixel, pixels) of the window being gathered.
+        let mut window: Vec<(usize, usize, usize)> = Vec::new();
+        let mut at = 0;
+        let mut next = 0;
+        for &row in rows {
+            while next < row {
+                at += size(self.bbox[next]);
+                next += 1;
+            }
+            let n = size(self.bbox[row]);
+            if at + n > total {
+                return Err(e(
+                    "shoebox",
+                    "shoebox arrays shorter than the bounding boxes",
+                ));
+            }
+            if window
+                .first()
+                .is_some_and(|&(_, start, _)| at + n - start > window_pixels)
+            {
+                f(self.window(&window)?)?;
+                window.clear();
+            }
+            window.push((row, at, n));
+        }
+        if !window.is_empty() {
+            f(self.window(&window)?)?;
+        }
+        Ok(())
+    }
+
+    fn window(&mut self, rows: &[(usize, usize, usize)]) -> Result<Vec<(usize, Shoebox)>> {
+        let start = rows[0].1;
+        let &(_, last, n) = rows.last().expect("a window has rows");
+        let range = start..last + n;
+        let f32s = |bytes: &[u8]| -> Vec<f32> {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect()
+        };
+        let data = self.data.read(range.clone())?;
+        let background = self.background.read(range.clone())?;
+        let mask = self.mask.read(range)?;
+        Ok(rows
+            .iter()
+            .map(|&(row, at, n)| {
+                let (a, b) = (at - start, at - start + n);
+                (
+                    row,
+                    Shoebox {
+                        panel: self.panel[row],
+                        bbox: self.bbox[row],
+                        data: f32s(&data[4 * a..4 * b]),
+                        background: f32s(&background[4 * a..4 * b]),
+                        mask: mask[a..b].to_vec(),
+                    },
+                )
+            })
+            .collect())
+    }
+}
+
+/// A 1-D dataset read by element range: whole bitshuffle/LZ4 chunks decoded in
+/// parallel, keeping the last one for the next range, or through HDF5 when
+/// unfiltered.
+#[derive(Debug)]
+struct Flat {
+    ds: Dataset,
+    elem: usize,
+    len: usize,
+    /// Elements per chunk, for a filtered dataset.
+    chunk: Option<usize>,
+    last: Option<(usize, Vec<u8>)>,
+}
+
+impl Flat {
+    fn open(ds: Dataset, elem: usize) -> Result<Self> {
+        let h = ds.name();
+        let shape = ds.shape();
+        let [len] = shape[..] else {
+            return Err(e(&h, "expected a 1-D shoebox array"));
+        };
+        let fl = filters(&ds).ctx(&h)?;
+        let chunk = if fl.is_empty() {
+            None
+        } else if fl.len() == 1 && fl[0].id == bslz4::FILTER_ID as i32 {
+            let [n] = chunk_dims(&ds).ctx(&h)?[..] else {
+                return Err(e(&h, "expected 1-D chunks"));
+            };
+            Some(n)
+        } else {
+            return Err(e(
+                &h,
+                format!(
+                    "unsupported filters {:?}",
+                    fl.iter().map(|f| &f.name).collect::<Vec<_>>()
+                ),
+            ));
+        };
+        Ok(Self {
+            ds,
+            elem,
+            len,
+            chunk,
+            last: None,
+        })
+    }
+
+    /// The little-endian bytes of elements `range`.
+    fn read(&mut self, range: std::ops::Range<usize>) -> Result<Vec<u8>> {
+        let h = self.ds.name();
+        if range.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(cn) = self.chunk else {
+            return Ok(match self.elem {
+                1 => self.ds.read_slice_1d::<u8, _>(range).ctx(&h)?.to_vec(),
+                _ => self
+                    .ds
+                    .read_slice_1d::<u32, _>(range)
+                    .ctx(&h)?
+                    .iter()
+                    .flat_map(|x| x.to_le_bytes())
+                    .collect(),
+            });
+        };
+        let (first, end) = (range.start / cn, range.end.div_ceil(cn));
+        // Read the missing chunks through HDF5 (serialised by its lock), then
+        // decode them in parallel.
+        let raw = (first..end)
+            .filter(|&k| self.last.as_ref().is_none_or(|(c, _)| *c != k))
+            .map(|k| {
+                let mut raw = Vec::new();
+                let mask = read_chunk(&self.ds, &[(k * cn) as u64], &mut raw).ctx(&h)?;
+                Ok((k, mask, raw))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        use rayon::prelude::*;
+        let elem = self.elem;
+        let mut decoded = raw
+            .into_par_iter()
+            .map(|(k, mask, raw)| {
+                if mask & 1 != 0 {
+                    return Ok((k, raw));
+                }
+                let mut dec = vec![0u8; cn * elem];
+                bslz4::decode(&raw, elem, &mut dec).ctx(&h)?;
+                Ok((k, dec))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(last) = self.last.take().filter(|(k, _)| (first..end).contains(k)) {
+            decoded.push(last);
+            decoded.sort_unstable_by_key(|(k, _)| *k);
+        }
+        let mut out = Vec::with_capacity(range.len() * elem);
+        for (k, chunk) in &decoded {
+            let base = k * cn;
+            let a = range.start.max(base) - base;
+            let b = range.end.min(base + cn) - base;
+            if chunk.len() < b * elem {
+                return Err(e(&h, format!("chunk {k} is shorter than its extent")));
+            }
+            out.extend_from_slice(&chunk[a * elem..b * elem]);
+        }
+        self.last = decoded.pop().filter(|(k, _)| *k == end - 1);
+        Ok(out)
+    }
 }
 
 /// Read every table of a `.refl` file (the groups of the last group under `/dials`).
@@ -1318,6 +1563,55 @@ mod tests {
         .unwrap();
         t.identifiers = [(0, "a".to_owned()), (1, "b".into()), (2, "ü".into())].into();
         t
+    }
+
+    #[test]
+    fn shoebox_reader_matches_the_whole_column() {
+        // About 600 k pixels: several 1 MiB chunks of f32 and of u8.
+        let boxes: Vec<Shoebox> = (0..3000)
+            .map(|k| {
+                let (w, h, d) = (1 + k % 13, 1 + k % 7, 1 + k % 5);
+                let n = (w * h * d) as usize;
+                Shoebox {
+                    panel: (k % 2) as u64,
+                    bbox: [k, k + w, 0, h, 2, 2 + d],
+                    data: (0..n).map(|j| (k as usize * 31 + j) as f32).collect(),
+                    background: (0..n).map(|j| j as f32 * 0.25).collect(),
+                    mask: (0..n).map(|j| (j + k as usize) as u8).collect(),
+                }
+            })
+            .collect();
+        let mut t = ReflectionTable::new();
+        t.insert("shoebox", Column::Shoebox(boxes.clone())).unwrap();
+        let path = tmp("shoebox_reader.refl");
+        write(&path, &[t]).unwrap();
+        let mut reader = ShoeboxReader::open(&path).unwrap();
+        assert_eq!(reader.len(), boxes.len());
+        let rows: Vec<usize> = (0..boxes.len())
+            .filter(|r| r % 7 == 0 || r % 11 == 3 || *r == boxes.len() - 1)
+            .collect();
+        // Windows smaller than some boxes, smaller than a chunk, and the default.
+        for window in [100, 5000, ShoeboxReader::WINDOW_PIXELS] {
+            let mut seen = Vec::new();
+            let mut batches = 0;
+            reader
+                .visit_in(&rows, window, |batch| {
+                    batches += 1;
+                    seen.extend(batch);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(seen.len(), rows.len(), "window {window}");
+            for ((row, sb), &want) in seen.iter().zip(&rows) {
+                assert_eq!(*row, want);
+                assert_eq!(sb, &boxes[want], "row {want}, window {window}");
+            }
+            assert!(window < ShoeboxReader::WINDOW_PIXELS || batches == 1);
+            assert!(window > 100 || batches > 100);
+        }
+        assert!(reader.visit(&[5, 5], |_| Ok(())).is_err());
+        assert!(reader.visit(&[boxes.len()], |_| Ok(())).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 
     /// `table(n)` without the shoebox column, its rows split at `cuts`.

@@ -113,10 +113,29 @@ applicable value wins, including these additional inputs where available.
 
 Startup logs each limit and its source, the binding ceiling, input reserve,
 requested and selected prediction workers and the available schedule.
-The input check reserves 1 GiB plus three copies of the decoded shoebox
-data and 16 MiB per prediction worker. Native integration estimates
-open planes, profiles, indices, output and scratch as described in §6.3.
-The native ceiling is an estimate. It does not enforce a process RSS cap.
+The input check reserves 256 MiB, a per-row charge for the input table
+(its decoded columns, the shoebox bounds and the reference entries), a
+64 MiB shoebox window and 16 MiB per prediction worker. The reference
+shoeboxes are never all in memory: the table is read without them, and
+the profile-width estimate decodes the pixels of the selected references
+one window of about 2 M pixels at a time, in table order
+(`refl::ShoeboxReader`). During integration only the 256 MiB stays charged.
+Native integration estimates open planes, profiles, indices, output and
+scratch as described in §6.3. The native ceiling is an estimate. It does
+not enforce a process RSS cap.
+
+**The 2 GB floor.** With a 2 GB limit every hdrmx rotation dataset
+integrates, in row strips where needed
+([record](quicken-integrate-rotation-parity.md#streamed-reference-shoeboxes-2026-12-21)).
+The largest single sweeps there have about 4.7 M predictions (9HG3,
+9S04), and 6NKQ has 6.5 M over seven sweeps. What still grows with the
+dataset at 2 GB is 37 bytes per prediction of the current sweep (strip
+planning indices) and 21 bytes per prediction of earlier sweeps (the
+summary report's rows). With about 1.25 GB left for these on an Eiger
+16M, the next breakpoint is roughly 35 M predictions in one sweep, or
+about 60 M in total over many smaller sweeps. These are preflight
+estimates, not measurements. Well before that, dense data needs many
+strips, each a further pass over the images, so time grows first.
 
 **Future batch submission tool.** Consider `quicken memestimate` or a
 `screen` report that gives an imageset-based estimate and accepts
