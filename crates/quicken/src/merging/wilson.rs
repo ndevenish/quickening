@@ -294,6 +294,16 @@ pub fn wilson_b(
     Ok(x[1])
 }
 
+/// Acentric P1 scattering power per residue including the empirical
+/// protein Wilson curve. The fitted intercept absorbs the residue count.
+pub fn protein_expectation(q: f64) -> f64 {
+    PROTEIN
+        .iter()
+        .map(|(a, b, c, n)| form_factor(a, b, *c, q).powi(2) * n)
+        .sum::<f64>()
+        * (1. + gamma_protein(q))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,14 +368,4 @@ mod tests {
         };
         assert!(wilson_b(&few, &cell, &group, 200).is_err());
     }
-}
-
-/// Acentric P1 scattering power per residue including the empirical
-/// protein Wilson curve. The fitted intercept absorbs the residue count.
-pub fn protein_expectation(q: f64) -> f64 {
-    PROTEIN
-        .iter()
-        .map(|(a, b, c, n)| form_factor(a, b, *c, q).powi(2) * n)
-        .sum::<f64>()
-        * (1. + gamma_protein(q))
 }
