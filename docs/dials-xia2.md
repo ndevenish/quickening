@@ -99,6 +99,10 @@ width of 36° (range / 2 below 36°).
    (`Handlers/Phil.py`), so the DIALS default CC½ = 0.3 (tanh fit) decides. A new limit
    clears the scaler's done flag, and `dials.scale` runs again with that `d_min`.
 3. `dials.symmetry` in absences-only mode chooses the space group (no loop).
+4. `dials.two_theta_refine` on the scaled reflections refines the unit cell
+   (symmetry-constrained, from 2θ alone) that the merge and the MTZ files report. On
+   9XYK it moved the cell 0.23–0.29% from the scan-varying refinement's (p1only) and
+   0.7% (default).
 
 **Finish** (`CommonScaler._scale_finish`): `dials.merge` (French–Wilson), merged and
 unmerged MTZ, mmCIF, free-R flags, radiation-damage analysis with several sweeps, MTZ

@@ -130,6 +130,12 @@ Command-line keys follow xia2 where one exists: `image=`, `space_group=`,
    writes one (2026-12-20); xia2 always does. Write it from the scaled table, with
    DIALS' `dials.export` columns.
 6. **The driver and its report.**
+8. **The final cell** (found in packet 2): xia2 reports the cell
+   `dials.two_theta_refine` refines after scaling (dials-xia2 §2, Scale step 4), not
+   the refinement's. quicken reproduces DIALS' scan-varying cell exactly (9XYK:
+   66.211, 103.419, 156.022 Å in both), but the two-theta cell differs from it by up to
+   0.3% (9XYK, p1only), so §5's 0.1% cell bar needs a `two_theta_refine` port. Open
+   decision: port it, or compare the cell before two-theta refinement.
 7. **M19**, the beam-centre search, for xia2's default `trust_beam_centre=False`.
 
 ## 4. What the driver does not do
