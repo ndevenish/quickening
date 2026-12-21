@@ -369,7 +369,7 @@ fn process(p: &Params, files: &[PathBuf], color: clap::ColorChoice) -> Result<()
     write(&o.json, &text)?;
     write(&o.log, &format!("Selected Hall symbol {hall}\n{text}\n"))?;
     write(&o.html, &report::html(&report))?;
-    terminal::print(&summary, color)
+    super::terminal::print(&summary, color)
 }
 
 /// C^-1 D must map integral indices to integral indices.

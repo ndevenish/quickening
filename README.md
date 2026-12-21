@@ -64,8 +64,25 @@ quicken merge refined_cell.expt scaled.refl
 The fit also accepts an integrated experiment and reflection pair. It
 preserves the original crystal and adds the recalculated cell and its
 uncertainties to `refined_cell.expt`. Set `output.experiments` to change
-the filename. The JSON report is optional. See the [comparison with
-DIALS](docs/quicken-xia2-parity.md#final-cell-packet-3a).
+the filename. The optional JSON report includes the 2θ RMSD at every
+iteration in radians. The terminal shows the initial and final RMSD in
+degrees, the cell changes (Δ) and estimated standard deviations (σ).
+Bold highlights changed digits after the decimal point. When the integer
+part changes, the entire refined value is bold. Comparisons use the
+displayed precision.
+See the [comparison with DIALS](docs/quicken-xia2-parity.md#final-cell-packet-3a).
+
+Preview the 9XYK terminal report with its captured colours or save your own.
+
+```sh
+cat docs/quicken-two-theta-refine.ansi
+quicken two_theta_refine scaled.expt scaled.refl --colour=always > report.ansi
+```
+
+As with `symmetry`, `--color` and `--colour` accept `auto`, `always` and
+`never`. Auto mode writes plain text to a pipe or file by default and
+respects `NO_COLOR=1` and `CLICOLOR_FORCE=1`. Explicit `always` and
+`never` take precedence.
 
 **Rotation symmetry** accepts unscaled P1 rotation experiments and
 integrated reflections, including multiple sweeps. It scores Laue groups,

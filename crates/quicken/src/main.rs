@@ -69,8 +69,14 @@ enum Command {
     #[command(name = "sim")]
     Sim(CommonArgs),
     /// Refine a single rotation cell from integrated or scaled .expt and .refl files.
-    #[command(name = "two_theta_refine")]
-    TwoThetaRefine(CommonArgs),
+    #[command(name = "two_theta_refine", disable_help_flag = true)]
+    TwoThetaRefine {
+        #[command(flatten)]
+        common: CommonArgs,
+        /// Colour the two-theta report on stdout.
+        #[arg(long, alias = "colour", value_enum, default_value = "auto")]
+        color: clap::ColorChoice,
+    },
     /// Process rotation sweeps from images to merged intensities, as xia2 does.
     #[command(name = "xia2")]
     Xia2(CommonArgs),
@@ -188,7 +194,7 @@ impl Command {
             | Command::Merge(c)
             | Command::SearchBeamPosition(c)
             | Command::Sim(c)
-            | Command::TwoThetaRefine(c)
+            | Command::TwoThetaRefine { common: c, .. }
             | Command::Xia2(c) => c,
         }
     }
@@ -228,7 +234,7 @@ impl Command {
             Command::Merge(_) => "merge",
             Command::SearchBeamPosition(_) => "search_beam_position",
             Command::Sim(_) => "sim",
-            Command::TwoThetaRefine(_) => "two_theta_refine",
+            Command::TwoThetaRefine { .. } => "two_theta_refine",
             Command::Xia2(_) => "xia2",
         }
     }
@@ -512,10 +518,10 @@ fn main() -> ExitCode {
                 .map_err(|e| e.to_string())
                 .and_then(|p| commands::beam_search::run(&p, &classified.inputs, common.nproc))
         }
-        Command::TwoThetaRefine(_) => {
+        Command::TwoThetaRefine { color, .. } => {
             params::two_theta_refine::Params::from_value(value.expect("master"))
                 .map_err(|e| e.to_string())
-                .and_then(|p| commands::two_theta_refine::run(&p, &classified.inputs))
+                .and_then(|p| commands::two_theta_refine::run(&p, &classified.inputs, *color))
         }
         Command::Xia2(_) => params::xia2::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())
@@ -543,17 +549,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn symmetry_report_colour_options() {
+    fn report_colour_options() {
         for (flag, expected) in [
             (None, clap::ColorChoice::Auto),
             (Some("--color=always"), clap::ColorChoice::Always),
             (Some("--colour=never"), clap::ColorChoice::Never),
         ] {
-            let args = ["quicken", "symmetry"].into_iter().chain(flag);
-            let Command::Symmetry { color, .. } = Cli::try_parse_from(args).unwrap().command else {
-                panic!("expected symmetry command");
-            };
-            assert_eq!(color, expected);
+            for command in ["symmetry", "two_theta_refine"] {
+                let args = ["quicken", command].into_iter().chain(flag);
+                let (Command::Symmetry { color, .. } | Command::TwoThetaRefine { color, .. }) =
+                    Cli::try_parse_from(args).unwrap().command
+                else {
+                    panic!("expected report command");
+                };
+                assert_eq!(color, expected);
+            }
         }
     }
 

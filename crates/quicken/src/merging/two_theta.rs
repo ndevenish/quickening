@@ -14,6 +14,10 @@ use std::path::Path;
 
 #[derive(Debug, serde::Serialize)]
 pub struct Fit {
+    pub space_group: String,
+    pub initial_cell: [f64; 6],
+    pub initial_volume: f64,
+    pub rmsd_history_rad: Vec<f64>,
     pub cell: [f64; 6],
     pub cell_sd: [f64; 6],
     pub volume: f64,
@@ -178,6 +182,8 @@ fn fit(initial: [f64; 6], hall: &str, wavelength: f64, obs: &[Observation]) -> R
     let group = SpaceGroup::from_name(&format!("hall:{hall}"))?;
     let [a, b, c, d, e, f] = Cell::new(initial)?.symmetrized(&group)?.reciprocal_metric;
     let mut g = [[a, d, e], [d, b, f], [e, f, c]];
+    let start = parameters(g)?;
+    let mut history = Vec::new();
     let basis = metric_basis(hall)?;
     let n = basis.len();
     if obs.len() <= n {
@@ -209,6 +215,7 @@ fn fit(initial: [f64; 6], hall: &str, wavelength: f64, obs: &[Observation]) -> R
         if !ss.is_finite() {
             return Err("invalid scattering angle".into());
         }
+        history.push((ss / obs.len() as f64).sqrt());
         let solve = |v: &[f64]| solve_spd(&normal, v).ok_or("singular two-theta normal matrix");
         let step = solve(&rhs)?;
         if step.iter().all(|v| v.abs() < 1e-9) {
@@ -229,6 +236,12 @@ fn fit(initial: [f64; 6], hall: &str, wavelength: f64, obs: &[Observation]) -> R
                     (variance * grad.iter().zip(v).map(|(a, b)| a * b).sum::<f64>()).sqrt();
             }
             return Ok(Fit {
+                space_group: group
+                    .ccp4_symmetry()
+                    .map_or_else(|| hall.to_string(), |c| c.hm),
+                initial_cell: std::array::from_fn(|i| start[i]),
+                initial_volume: start[6],
+                rmsd_history_rad: history,
                 cell: std::array::from_fn(|i| p[i]),
                 cell_sd: std::array::from_fn(|i| sd[i]),
                 volume: p[6],

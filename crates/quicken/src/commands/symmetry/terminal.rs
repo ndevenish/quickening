@@ -2,26 +2,7 @@
 use super::*;
 use std::fmt::Write;
 
-const RESET: &str = "\x1b[0m";
-const GREEN: &str = "\x1b[32m";
-const AMBER: &str = "\x1b[33m";
-const GREY: &str = "\x1b[90m";
-const CYAN: &str = "\x1b[36m";
-const WHITE: &str = "\x1b[1;37m";
-
-pub(super) fn print(summary: &str, color: clap::ColorChoice) -> Result<(), String> {
-    use std::io::Write;
-    let choice = match color {
-        clap::ColorChoice::Always => anstream::ColorChoice::AlwaysAnsi,
-        clap::ColorChoice::Never => anstream::ColorChoice::Never,
-        clap::ColorChoice::Auto => anstream::ColorChoice::Auto,
-    };
-    anstream::AutoStream::new(std::io::stdout(), choice)
-        .lock()
-        .write_all(summary.as_bytes())
-        .map_err(|e| format!("writing symmetry report: {e}"))
-}
-
+use crate::commands::terminal::*;
 // Display thresholds only. The scores and group selection are unchanged.
 fn ink(score: f64) -> &'static str {
     if score >= 0.75 {
@@ -48,14 +29,6 @@ fn number(row: &Value, key: &str) -> f64 {
 
 fn label<'a>(symbols: &'a Value, hall: &'a str) -> &'a str {
     symbols["labels"][hall].as_str().unwrap_or(hall)
-}
-
-fn heading(out: &mut String, title: &str, width: usize) {
-    let rule = "─".repeat(width.saturating_sub(title.chars().count() + 3));
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    writeln!(out, "  {CYAN}{title} {rule}{RESET}").unwrap();
 }
 
 pub(super) fn render(
