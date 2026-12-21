@@ -189,6 +189,7 @@ should be at least 5× xia2 on the same cores.
 | 1 ✅ ([parity](quicken-xia2-parity.md); CLI, outputs and speed target proposed, awaiting agreement) | xia2 baselines (§5) and their decisions extracted from `xia2.json`; agree CLI, outputs and the speed target. | Baselines and a decision table per dataset in `docs/quicken-xia2-parity.md`. |
 | 2 ✅ ([parity](quicken-xia2-parity.md#driver-one-sweep-packet-2): gate passed; 9.7–13.2× xia2) | Driver for one sweep with `trust_beam_centre=True`: import → find_spots → index → refine → integrate → symmetry → scale → merge, in process, with the report. | Same space group and resolution within 0.05 Å as xia2 `integrate_p1=True` on 8BXT, 9XYK and 9S04, with the resolution step done as in §2.3. |
 | 3 | Resolution rescale, the absences step, unmerged MTZ, table 1. | §5's comparison on every single-sweep dataset. |
+| 3a ✅ | Final symmetry-constrained cell from two-theta observations, used by merge. Standalone `quicken two_theta_refine` command and terminal report. | Matches DIALS on the three scaled datasets and integrated 8BXT; cell included in the merged MTZ. [Parity and timings](quicken-xia2-parity.md#final-cell-packet-3a). |
 | 4 | Several sweeps: common setting (gap 3), batch offsets. | §5 on 1VQR and the other multi-sweep HDRMX sets. |
 | 5 | Blank detection and the sweep split. | Blank regions identical to xia2's on every dataset; split runs on a sim sweep with a blank block. |
 | 6 | Header verification in the index stage (§2.5), search on failure. | §5 with the default settings. |
