@@ -18,9 +18,6 @@ use crate::params::screen::Params;
 
 /// Spots kept for the dataset beam-centre estimates.
 pub const CLOUD_CAP: usize = 200_000;
-/// Above this fraction of recurring spots ([`SpotCloud::recurrence`]) the spot-based
-/// estimates are not attempted.
-const MAX_RECURRENCE: f64 = 0.3;
 /// Pooled files' detector distances (mm) and wavelengths (relative) agree within these.
 const POOL_DISTANCE: f64 = 0.5;
 const POOL_WAVELENGTH: f64 = 1e-3;
@@ -30,11 +27,6 @@ const UNKNOWN_SIGMA: f64 = 1.0;
 /// even/odd splits miss systematic errors (on PAL runs 283 and 293 the virtual powder
 /// claimed ± 0.01 px and moved 0.5 px between the runs).
 const MIN_SIGMA: f64 = 0.25;
-/// The point-symmetry search's final step (px); its rounding error is step/√12.
-const SYMMETRY_STEP: f64 = 0.25;
-/// Rotation data: the narrowest sweep for a spot-based estimate (degrees). On quicken
-/// sim sweeps point symmetry is exact from 30° and wrong at 10° (docs/spotfinding.md §4).
-const MIN_ROTATION_SWEEP: f64 = 20.0;
 
 /// What one set of frames (a file, or a pool of files) gives the estimates.
 pub struct Sources<'a> {
@@ -154,30 +146,8 @@ pub fn estimate(mut s: Sources, params: &Params) -> Vec<Estimate> {
     let (Some(rings), Some(cloud)) = (s.rings, s.cloud) else {
         return out;
     };
-    if cloud.len() < 1000 {
-        info!(
-            "Beam centre{label}: too few spots ({}) for a dataset estimate",
-            cloud.len()
-        );
-        return out;
-    }
-    if let Some(sweep) = s.sweep_deg
-        && sweep < MIN_ROTATION_SWEEP
-    {
-        info!(
-            "Beam centre{label}: no spot-based dataset estimate: a {sweep:.1}° sweep (needs \
-             {MIN_ROTATION_SWEEP}°)"
-        );
-        return out;
-    }
-    let recurrence = cloud.recurrence(centre);
-    if recurrence > MAX_RECURRENCE {
-        info!(
-            "Beam centre{label}: no spot-based dataset estimate: {:.0}% of the spots recur at \
-             the same pixels (preferred orientation?), so the spot distribution is not \
-             rotationally symmetric",
-            100.0 * recurrence
-        );
+    if let Err(why) = beam::spot_estimates_allowed(cloud, centre, s.sweep_deg) {
+        info!("Beam centre{label}: {why}");
         return out;
     }
     let (h, w) = s.shape;
@@ -194,7 +164,7 @@ pub fn estimate(mut s: Sources, params: &Params) -> Vec<Estimate> {
                 centre.1 + e.dy
             );
             let sigma = if method == Method::PointSymmetry {
-                e.sigma.max(SYMMETRY_STEP / 12f64.sqrt())
+                beam::point_symmetry_sigma(e.sigma)
             } else {
                 e.sigma
             };
