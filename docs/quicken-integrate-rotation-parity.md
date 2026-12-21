@@ -637,7 +637,7 @@ The reserve above still scaled with the input's shoebox pixels, and 6NKQ
 (seven sweeps, 378,009 strong spots, 139 M shoebox pixels, 1.27 GB decoded)
 needed 2.82 GB before any schedule. Only the profile-width estimate reads
 those pixels, and only for the references it selects (on 6NKQ about 73% of
-the pixels, 7–20 M per sweep). Since ef84df2 `quicken integrate` reads the
+the pixels, 7–20 M per sweep). Since 63dd420 `quicken integrate` reads the
 table without the `shoebox` column. `refl::ShoeboxReader` keeps each row's
 bounding box and panel, and `References::estimate` asks it for the selected
 rows in table order. It decodes them a window of about 2 M pixels at a time
