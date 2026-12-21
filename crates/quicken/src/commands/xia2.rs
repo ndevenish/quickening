@@ -372,7 +372,12 @@ pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResul
     let summary = crystal_summary(&scaled.join("scaled.expt"))?;
     let mut refinement = None;
     run.stage("two_theta_refine", || {
-        let fit = quicken::merging::two_theta::refine(&scaled, summary.2, &summary.1)?;
+        let fit = quicken::merging::two_theta::refine(
+            &scaled.join("scaled.expt"),
+            &scaled.join("scaled.refl"),
+            true,
+            0.4,
+        )?;
         std::fs::write(
             "cell.json",
             serde_json::to_vec_pretty(&fit).map_err(|e| e.to_string())?,
@@ -428,18 +433,14 @@ pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResul
     Ok(())
 }
 
-/// The space group (Hermann–Mauguin and Hall) and the median cell of an `.expt`.
-fn crystal_summary(path: &Path) -> Result<(String, String, [f64; 6]), String> {
+/// The space group (Hermann–Mauguin and Hall) of an `.expt`.
+fn crystal_summary(path: &Path) -> Result<(String, String), String> {
     let s = quicken::merging::crystals::read(path)?;
     let hm =
         quicken_index::symmetry::SpaceGroup::from_name(&format!("hall:{}", s.space_group_hall))?
             .ccp4_symmetry()
             .map_or_else(|| s.space_group_hall.clone(), |c| c.hm);
-    Ok((
-        hm,
-        s.space_group_hall,
-        quicken::merging::cell::median_cell(&s.cells),
-    ))
+    Ok((hm, s.space_group_hall))
 }
 
 fn print_summary(r: &Value) {

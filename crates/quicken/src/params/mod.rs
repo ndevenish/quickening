@@ -15,6 +15,7 @@ pub mod screen;
 pub mod search_beam_position;
 pub mod sim;
 pub mod symmetry;
+pub mod two_theta_refine;
 pub mod xia2;
 
 use std::path::PathBuf;

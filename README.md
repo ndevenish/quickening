@@ -14,7 +14,7 @@ quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and
 its commands take DIALS' PHIL parameters. You can mix quicken and DIALS programs in one
 workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`,
 `quicken fs …`). One binary holds every subcommand: `import`, `find_spots`, `screen`,
-`search_beam_position`, `index`, `refine`, `integrate`, `symmetry`, `scale`, `merge`, `xia2` (one rotation
+`search_beam_position`, `index`, `refine`, `integrate`, `symmetry`, `scale`, `two_theta_refine`, `merge`, `xia2` (one rotation
 sweep from images to merged MTZ, in progress: [plan](docs/quicken-xia2-plan.md)), `bench`, and `sim` (synthetic NXmx data from a
 PDB or MTZ, [docs/sim.md](docs/sim.md)).
 
@@ -52,6 +52,20 @@ quicken symmetry integrated.expt integrated.refl
 quicken scale symmetrized.expt symmetrized.refl d_min=auto
 quicken merge scaled.expt scaled.refl
 ```
+
+For a single-panel rotation sweep, refine the final cell after scaling and
+use it in the merge with
+
+```sh
+quicken two_theta_refine scaled.expt scaled.refl output.json=cell.json
+quicken merge refined_cell.expt scaled.refl
+```
+
+The fit also accepts an integrated experiment and reflection pair. It
+preserves the original crystal and adds the recalculated cell and its
+uncertainties to `refined_cell.expt`. Set `output.experiments` to change
+the filename. The JSON report is optional. See the [comparison with
+DIALS](docs/quicken-xia2-parity.md#final-cell-packet-3a).
 
 **Rotation symmetry** accepts unscaled P1 rotation experiments and
 integrated reflections, including multiple sweeps. It scores Laue groups,

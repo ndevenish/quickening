@@ -1,0 +1,16 @@
+output {
+  experiments = refined_cell.expt
+    .type = str
+    .help = "Experiment file with recalculated cell and uncertainties."
+  json = None
+    .type = str
+    .help = "Optional fit report."
+}
+refinement {
+  filter_integrated_centroids = True
+    .type = bool
+    .help = "Require strong spots with summation and profile integration."
+  partiality_threshold = 0.4
+    .type = float(value_min=0)
+    .help = "Minimum partiality on scaled data."
+}

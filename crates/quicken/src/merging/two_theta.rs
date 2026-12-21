@@ -1,4 +1,4 @@
-//! Final cell from observed scattering angles on a scaled rotation sweep.
+//! Final cell from observed scattering angles on a rotation sweep.
 use super::cell::Cell;
 use quicken_index::{
     linalg::{M3, V3, angle, cross, det, dot, inverse, mat_vec},
@@ -28,8 +28,13 @@ struct Observation {
 }
 
 /// Read only the required columns, in blocks to bound peak memory.
-pub fn refine(dir: &Path, initial: [f64; 6], hall: &str) -> Result<Fit, String> {
-    let list = dx2rs::serialize::read(&dir.join("scaled.expt")).map_err(|e| e.to_string())?;
+pub fn refine(
+    expt_path: &Path,
+    refl_path: &Path,
+    filter_integrated: bool,
+    partiality_threshold: f64,
+) -> Result<Fit, String> {
+    let list = dx2rs::serialize::read(expt_path).map_err(|e| e.to_string())?;
     let [expt] = list.experiments.as_slice() else {
         return Err("two-theta refinement expects one sweep".into());
     };
@@ -60,14 +65,16 @@ pub fn refine(dir: &Path, initial: [f64; 6], hall: &str) -> Result<Fit, String> 
         .to_radians();
     let width = (scan.oscillation_width() * scan.num_images() as f64).to_radians();
     let names = [
+        "inverse_scale_factor",
         "s1",
         "flags",
         "partiality",
         "miller_index",
         "xyzobs.mm.value",
     ];
-    let reader = TableReader::open(&dir.join("scaled.refl"), |name| names.contains(&name))
-        .map_err(|e| e.to_string())?;
+    let reader =
+        TableReader::open(refl_path, |name| names.contains(&name)).map_err(|e| e.to_string())?;
+    let scaled = reader.has("inverse_scale_factor");
     let mut observations = Vec::new();
     let s0 = beam.s0();
     let block = reader.aligned_rows(65536);
@@ -86,22 +93,32 @@ pub fn refine(dir: &Path, initial: [f64; 6], hall: &str) -> Result<Fit, String> 
         ) = (
             read("s1")?,
             read("flags")?,
-            read("partiality")?,
+            if scaled {
+                read("partiality")?
+            } else {
+                Column::Double(Vec::new())
+            },
             read("miller_index")?,
             read("xyzobs.mm.value")?,
         )
         else {
-            return Err("unexpected scaled column types".into());
+            return Err("unexpected reflection column types".into());
         };
         // DIALS get_flags(integrated) requires both integration methods.
-        let required =
-            flags::INTEGRATED_SUM | flags::INTEGRATED_PRF | flags::STRONG | flags::SCALED;
+        let mut required = if filter_integrated {
+            flags::INTEGRATED_SUM | flags::INTEGRATED_PRF | flags::STRONG
+        } else {
+            0
+        };
+        if scaled {
+            required |= flags::SCALED;
+        }
         for (i, f) in flags.into_iter().enumerate() {
             if f & required != required
                 || f & (quicken_integrate::integrator::more_flags::OVERLOADED
                     | flags::NOT_SUITABLE_FOR_REFINEMENT)
                     != 0
-                || partiality[i] < 0.4
+                || (scaled && partiality[i] < partiality_threshold)
                 || indices[i] == [0; 3]
             {
                 continue;
@@ -120,7 +137,13 @@ pub fn refine(dir: &Path, initial: [f64; 6], hall: &str) -> Result<Fit, String> 
             });
         }
     }
-    fit(initial, hall, beam.wavelength, &observations)
+    let summary = super::crystals::read(expt_path)?;
+    fit(
+        summary.cells[0],
+        &summary.space_group_hall,
+        beam.wavelength,
+        &observations,
+    )
 }
 
 fn shifted(mut g: M3, basis: &[M3], step: &[f64]) -> M3 {
@@ -282,8 +305,13 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("TWO_THETA_DATA").unwrap());
         for (name, count) in [("8BXT", 168638), ("9XYK", 42329), ("9S04", 759674)] {
             let dir = root.join(name);
-            let s = crate::merging::crystals::read(&dir.join("scaled.expt")).unwrap();
-            let result = refine(&dir, s.cells[0], &s.space_group_hall).unwrap();
+            let result = refine(
+                &dir.join("scaled.expt"),
+                &dir.join("scaled.refl"),
+                true,
+                0.4,
+            )
+            .unwrap();
             assert_eq!(result.reflections, count, "{name}");
             let reference = crate::merging::crystals::read(&dir.join("refined_cell.expt")).unwrap();
             for (a, b) in result.cell.into_iter().zip(reference.cells[0]) {

@@ -68,6 +68,9 @@ enum Command {
     /// Simulate NXmx data of a crystal (rotation or stills) from a PDB or MTZ file.
     #[command(name = "sim")]
     Sim(CommonArgs),
+    /// Refine a single rotation cell from integrated or scaled .expt and .refl files.
+    #[command(name = "two_theta_refine")]
+    TwoThetaRefine(CommonArgs),
     /// Process rotation sweeps from images to merged intensities, as xia2 does.
     #[command(name = "xia2")]
     Xia2(CommonArgs),
@@ -122,6 +125,10 @@ const COMMANDS: &[CommandName] = &[
     CommandName {
         name: "sim",
         aliases: &["simulate"],
+    },
+    CommandName {
+        name: "two_theta_refine",
+        aliases: &[],
     },
     CommandName {
         name: "xia2",
@@ -181,6 +188,7 @@ impl Command {
             | Command::Merge(c)
             | Command::SearchBeamPosition(c)
             | Command::Sim(c)
+            | Command::TwoThetaRefine(c)
             | Command::Xia2(c) => c,
         }
     }
@@ -201,6 +209,7 @@ impl Command {
             "merge" => Some(params::merge::MASTER),
             "search_beam_position" => Some(params::search_beam_position::MASTER),
             "sim" => Some(params::sim::MASTER),
+            "two_theta_refine" => Some(params::two_theta_refine::MASTER),
             "xia2" => Some(params::xia2::MASTER),
             _ => None,
         }
@@ -219,6 +228,7 @@ impl Command {
             Command::Merge(_) => "merge",
             Command::SearchBeamPosition(_) => "search_beam_position",
             Command::Sim(_) => "sim",
+            Command::TwoThetaRefine(_) => "two_theta_refine",
             Command::Xia2(_) => "xia2",
         }
     }
@@ -501,6 +511,11 @@ fn main() -> ExitCode {
             params::search_beam_position::Params::from_value(value.expect("master"))
                 .map_err(|e| e.to_string())
                 .and_then(|p| commands::beam_search::run(&p, &classified.inputs, common.nproc))
+        }
+        Command::TwoThetaRefine(_) => {
+            params::two_theta_refine::Params::from_value(value.expect("master"))
+                .map_err(|e| e.to_string())
+                .and_then(|p| commands::two_theta_refine::run(&p, &classified.inputs))
         }
         Command::Xia2(_) => params::xia2::Params::from_value(value.expect("master"))
             .map_err(|e| e.to_string())

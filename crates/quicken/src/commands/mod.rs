@@ -156,4 +156,5 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+pub mod two_theta_refine;
 pub mod xia2;
