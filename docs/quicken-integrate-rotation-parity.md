@@ -622,11 +622,64 @@ more than one strip, so a single strip decodes frames densely. On 24
 cores, 9S04 now takes 64.8 s (reference pass 28.4 → 13.4 s, strip 63.7 →
 41.0 s) and 9XYK 98.7 s, at the same peaks.
 
+The reserve described here was replaced on 2026-12-21: see
+[streamed reference shoeboxes](#streamed-reference-shoeboxes-2026-12-21).
+
 9S04 used to need 2.81 GB to start, and 9XYK took 7 strips in 212 s.
 Strips use 40–43 workers' worth of CPU on 72 threads, and much of it is
 system time (394 s on 9S04): the strip pass does not scale past about 24
 threads.
 
+
+### Streamed reference shoeboxes (2026-12-21)
+
+The reserve above still scaled with the input's shoebox pixels, and 6NKQ
+(seven sweeps, 378,009 strong spots, 139 M shoebox pixels, 1.27 GB decoded)
+needed 2.82 GB before any schedule. Only the profile-width estimate reads
+those pixels, and only for the references it selects (on 6NKQ about 73% of
+the pixels, 7–20 M per sweep). Since ef84df2 `quicken integrate` reads the
+table without the `shoebox` column. `refl::ShoeboxReader` keeps each row's
+bounding box and panel, and `References::estimate` asks it for the selected
+rows in table order. It decodes them a window of about 2 M pixels at a time
+(whole bitshuffle/LZ4 chunks, in parallel, keeping the last chunk for the
+next window), and each window's spots are measured in parallel. Their results
+are combined in selection order as before, so the sums are unchanged. The
+preflight reserves 256 MiB, 498 bytes per input row and a 64 MiB window while
+reading (0.52 GB on 6NKQ, 0.34 GB on 6DKM), and charges only the 256 MiB
+during integration.
+
+hdrbench on ws448 (Xeon W-2275, 14 cores, `taskset -c 0-13`, images
+prewarmed), all 14 hdrmx rotation datasets but 36GK, with no limit and with
+`memory_limit=2GB` (report `quicken-integrate-mem-20261221` on the
+HDRMX-profile-dials `reports` branch). All 28 `integrated.refl` files are
+identical, dataset by dataset, to the 4b357d4 runs of 2026-12-20, and so are
+6NKQ's σ_b and σ_m.
+
+| Dataset | No limit | 2 GB | Schedule at 2 GB | 2 GB at 4b357d4 |
+|---|---|---|---|---|
+| 5SP6 | 48.6 s, 5.67 GB | 56.6 s, 1.50 GB | strips (2) | 57.6 s, 1.38 GB |
+| 9XYK | 85.6 s, 8.81 GB | 106.0 s, 1.49 GB | strips (4) | 108.3 s, 1.47 GB |
+| 9HG3 | 206.3 s, 10.67 GB | 255.9 s, 1.59 GB | strips (5) | 255.0 s, 1.51 GB |
+| 9S04 | 64.4 s, 4.50 GB | 84.8 s, 0.77 GB | strips (1) | 83.4 s, 1.19 GB |
+| 3OUT | 71.2 s, 6.77 GB | 85.5 s, 0.73 GB | strips (1+1+1+1) | 86.8 s, 1.17 GB |
+| 6NKQ | 641.2 s, 16.39 GB | 774.2 s, 1.84 GB | strips (4+4+5+6+9+5+6) | failed (needed 2.82 GB) |
+
+Times are wall, memory the step's peak PSS. Summed over the 14, 2 GB takes
+1.23× the unlimited time. At 2 GB the other eight datasets changed by at
+most 0.6 s and 0.18 GB. The datasets with large input shoeboxes now peak
+lower at 2 GB (9S04 and 3OUT above). Those where integration was tight peak slightly higher
+(5SP6, 9HG3), because integration is no longer charged for the input.
+Unlimited times are unchanged within noise except 6NKQ (547 → 641 s). Its
+extra time is all in sweeps 3 and 4, whose frame loops waited on image reads
+(copy and measure times unchanged, CPU 6,938 → 6,793 s). The changed code
+runs before any frame is decoded, and the time outside the frame passes was
+7–8 s in both runs.
+
+The next 2 GB breakpoint is about 35 M predictions in one sweep, or 60 M over
+many (plan, [current memory policy](quicken-integrate-rotation-plan.md#current-memory-policy)).
+6NKQ shows what comes first: dense sweeps need many strips, each a further
+pass over the images, and 6NKQ at 2 GB read 303 GB of images against 49 GB
+unlimited.
 
 ### Lane-summed background fit (packet 9c)
 
