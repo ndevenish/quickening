@@ -51,7 +51,7 @@
         {
           "type": "string",
           "const": "agreed",
-          "description": "Candidates from two or more independent sources (the header and its error\nvariants; point symmetry; the grid) refine to the chosen centre."
+          "description": "Candidates from two or more independent sources (the header and its error\nvariants; point symmetry; the grid; Sauter–Poon) refine to the chosen centre."
         },
         {
           "type": "string",
@@ -122,6 +122,17 @@
         "header_friedel": {
           "$ref": "#/$defs/Check"
         },
+        "sauter_poon": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PhasePeak"
+          },
+          "description": "Local phase peaks from disjoint halves of the spots, empty if skipped or unavailable."
+        },
+        "verified_by_sauter_poon": {
+          "type": "boolean",
+          "description": "Split directional FFT peaks and rotation residual verified the narrow-sweep fit."
+        },
         "candidates": {
           "type": "array",
           "items": {
@@ -176,6 +187,8 @@
         "point_symmetry_declined",
         "header_trial",
         "header_friedel",
+        "sauter_poon",
+        "verified_by_sauter_poon",
         "candidates",
         "chosen",
         "centre_px",
@@ -380,6 +393,11 @@
         },
         {
           "type": "string",
+          "const": "sauter_poon",
+          "description": "Local Sauter–Poon origin search using directional FFT phases."
+        },
+        {
+          "type": "string",
           "const": "grid",
           "description": "A point of the wide grid."
         }
@@ -418,6 +436,37 @@
           "description": "The check could not be made (no point-symmetry estimate; too few Friedel pairs)."
         }
       ]
+    },
+    "PhasePeak": {
+      "type": "object",
+      "properties": {
+        "centre_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "score": {
+          "type": "number",
+          "format": "double",
+          "description": "Sum of cosines of the phases at reciprocal zero."
+        },
+        "directions": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Number of directional FFT peaks contributing to the score."
+        }
+      },
+      "required": [
+        "centre_px",
+        "score",
+        "directions"
+      ],
+      "description": "Sauter–Poon local maximum from one half of the spots."
     }
   }
 }

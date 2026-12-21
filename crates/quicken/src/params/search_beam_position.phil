@@ -1,3 +1,6 @@
+sauter_poon = True
+  .type = bool
+  .help = "Try a local directional FFT phase search before the wide grid on unresolved sweeps."
 max_spots = 20000
   .type = int(value_min=100)
   .help = "Spots indexed per candidate centre, spread evenly over the sweep."

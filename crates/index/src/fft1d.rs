@@ -2,6 +2,7 @@
 //! docs/dials-indexing.md §3.1): 1D FFTs of the rlps projected onto directions over a
 //! hemisphere, adaptive sampling, and direction refinement.
 
+pub mod origin;
 #[cfg(target_arch = "x86_64")]
 mod simd;
 
@@ -98,7 +99,7 @@ pub(crate) fn ring_directions(rings: &[(f64, usize)]) -> Vec<(f64, f64)> {
     out
 }
 
-/// The DPS search over one still's rlps.
+/// The DPS search over one set of reciprocal-lattice points.
 pub struct Dps<'a> {
     rlps: &'a [V3],
     max_cell: f64,
@@ -339,6 +340,18 @@ impl FftWorkspace {
         pmax: f64,
         max_cell: f64,
     ) -> (f64, usize, f64) {
+        let delta_p = self.transform(projections, pmin, pmax, max_cell);
+        let (kval, kmax) = spectrum_peak(&self.spectrum);
+        (kval, kmax, kmax as f64 / (self.hist.len() as f64 * delta_p))
+    }
+
+    fn transform(
+        &mut self,
+        projections: impl Iterator<Item = f64>,
+        pmin: f64,
+        pmax: f64,
+        max_cell: f64,
+    ) -> f64 {
         let m = smooth(1 + ((pmax - pmin) * GRANULARITY * max_cell) as usize).max(2);
         let delta_p = (pmax - pmin) / (m - 1) as f64;
         self.hist.clear();
@@ -357,8 +370,7 @@ impl FftWorkspace {
             .resize(plan.get_scratch_len(), Complex::default());
         plan.process_with_scratch(&mut self.hist, &mut self.spectrum, &mut self.scratch)
             .expect("FFT buffer sizes");
-        let (kval, kmax) = spectrum_peak(&self.spectrum);
-        (kval, kmax, kmax as f64 / (m as f64 * delta_p))
+        delta_p
     }
 }
 

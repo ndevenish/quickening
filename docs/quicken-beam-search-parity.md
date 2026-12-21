@@ -250,3 +250,71 @@ Standalone search on eight CPUs (0–7), one run per real control, took
 four of five controls. The driver avoids that duplication. In the single-CPU
 corpus jobs the median / maximum search times were 12.7 / 31.8 s real and
 2.4 / 203.8 s simulated. Peak search RSS reached 1334 and 319 MB respectively.
+
+## Local Sauter–Poon fallback (packet 6)
+
+The [phase search](quicken-beam-search-plan.md#local-phase-search) targets
+the short sweeps for which neither Friedel pairs nor point symmetry supplied
+a check. DIALS recovered 17 cases missed by the initial header-first run,
+all within 2 mm. In eight of those, an existing quicken candidate had already
+refined within 0.021 px of the reference but lacked independent support.
+
+### Calibration and checks
+
+The first trial used two disjoint sets of spots and required the phase
+maxima to agree within 1 px and be within 1.5 px of the refined centre.
+There were four false accepts. On the 5° mirrored-both case, the two peaks
+were only 0.08 px apart but the chosen centre missed by 73 px. Both halves
+can select the same wrong lattice row.
+
+Among trial fits passing the indexing limits, correct centres had rotation
+RMSDs of 0.012–0.014° on 0.1° images. The incorrect centres in the initial
+trial had at least 0.038°. The final rule adds a quarter-frame rotation
+limit capped at 0.025° and allows 3 px of phase uncertainty. This calibration
+uses the original simulation corpus. It needs validation on different
+crystals, spot densities, rotation widths and mosaicities.
+
+With the wide grid disabled to isolate the new stage, the final thresholds
+gave 99/192 downstream successes, nine gains and no losses against the
+header-first baseline. All 96 accepted cases were correct, including 32
+verified by Sauter–Poon. The largest error in the latter 32 centres before
+reindexing was 0.015 px or less.
+
+Separately repeated the 5° and 10° radial tests on the same strong spots
+at 22.5° + 45° × k for k = 0…7, using all seven shift sizes and no grid.
+These 112 additional perturbations were held out of threshold selection.
+All 32 accepted solutions passed the downstream checks. Another 3 of
+25 unverified cases indexed correctly and 55 failed. These probe new
+directions on the same two sweeps and do not establish a general false
+accept rate.
+
+### Default order and cost
+
+The default run (`qsp-final`) used the same 32 single-CPU workers on CPUs
+40–71 as the header-first run. The corpus executable used release optimisation
+with ThinLTO. All 320 real cases passed without false accepts. The 448 sweeps
+retained exactly the previous confidence decisions and none ran Sauter–Poon.
+The existing methods resolved the large shifts and metadata errors first.
+
+A separate eight-thread smoke test with the normal release build on CPUs 0–7
+confirmed that the 20° control, 32 mm shift at 0° and pixel-as-mm error all
+skipped the phase search. For the 5° 1 mm shift at 0°, enabling it changed the
+result from an unverified header 13.33 px off to a verified centre within
+0.003 px. That search took 1.30 s against 0.31 s disabled in single runs.
+The fallback adds cost to unresolved sweeps and does not guarantee recovery
+beyond its local range.
+
+Enabling the grid gave the same success and confidence for every simulated
+case as the isolated run. Median search time was 3.6 s and the maximum was
+206.1 s. All earlier successes were retained.
+
+| Sweep | DIALS correct (false accepts) | Header first correct | Packet 6 correct | Verified | Unverified | Failed |
+|---|---:|---:|---:|---:|---:|---:|
+| 5° | 21 (41) | 13 | 18 | 16 | 18 | 30 |
+| 10° | 22 (38) | 13 | 17 | 16 | 14 | 34 |
+| 20° | 24 (32) | 64 | 64 | 64 | 0 | 0 |
+| All | 67 (111) | 90 | 99 | 96 | 32 | 64 |
+
+Both quicken variants had zero false accepts. Relative to the preceding
+per-bin table, the downstream success counts changed only at 0.5 mm (22 to
+23), 1 mm (18 to 21) and 2 mm (8 to 13).

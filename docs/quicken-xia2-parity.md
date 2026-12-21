@@ -225,3 +225,18 @@ unverified results met the reference criteria. The headline 90/192 downstream
 successes therefore include 26 cases where the driver cannot establish
 correctness. Zero false accepts applies only to verified decisions.
 See the [per-bin comparison](quicken-beam-search-parity.md#header-first-validation-2026-12-21).
+
+### Narrow sweeps after M19 packet 6
+
+The [local Sauter–Poon fallback](quicken-beam-search-parity.md#local-sauterpoon-fallback-packet-6)
+improved the shared search from 90 to 99 correct downstream indexings in
+192 simulations, retaining every previous success. On 5° and 10° sweeps it
+verified 32 centres, all correct. Another 32 remained unverified and only
+three of those indexed correctly. The remaining 64 failed. All 64 cases
+at 20° still passed. All 448 real sweeps resolved before the new stage.
+
+Two disjoint spot sets sometimes favour the same incorrect lattice row.
+The additional rotation residual limit removed the false accepts observed
+during development. These results cover the shared search followed by
+fresh indexing. The limit remains provisional outside the tested 0.1°
+images and simulated crystal. Keep treating unverified results as provisional.

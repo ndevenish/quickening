@@ -111,7 +111,7 @@ fn matrix(flat: [f64; 9]) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| flat[3 * i + j]))
 }
 
-fn sweep_of(list: &ExperimentList, k: usize) -> Result<Sweep, String> {
+pub(super) fn sweep_of(list: &ExperimentList, k: usize) -> Result<Sweep, String> {
     let e = &list.experiments[k];
     let beam = list.beam(e).ok_or("missing beam")?;
     let det = list.detector(e).ok_or("missing detector")?;

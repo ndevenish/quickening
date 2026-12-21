@@ -16,13 +16,15 @@ and a JSON report: the candidates, how each was checked and the confidence.
 It is a quicken algorithm, so it is judged by usefulness metrics
 ([validation §3](validation.md#3-usefulness-metrics)), not by parity with DIALS.
 
-**Status (2026-12-21): packets 1–5 implemented**
+**Status (2026-12-21): packets 1–6 implemented**
 ([parity record](quicken-beam-search-parity.md)). On the five local HDRMX sets: 320/320
-cases, no false accepts (DIALS: 106/320, 22 false accepts). On narrow sim sweeps: 90/192,
+cases, no false accepts (DIALS: 106/320, 22 false accepts). On narrow sim sweeps before packet 6: 90/192,
 no false accepts (DIALS: 67/192, 111). The header-first revision changes
 the narrow-sweep and timing gates (§5).
 
-Packet 6 (Sauter–Poon) was not started: no real case is left for it to solve.
+Packet 6 adds a local Sauter–Poon fallback for unresolved sweeps. The
+motivation was the 17 small perturbations on 5° and 10° simulations that
+DIALS recovered and the header-first command missed.
 
 Scope: single-panel rotation sweeps, the inputs native rotation indexing accepts
 ([indexing §4.5](indexing.md#45-rotation-indexing)). Stills are out of scope:
@@ -74,7 +76,7 @@ All cheap; all from `strong.refl` and the models, except where noted:
 | Header metadata errors | Fast and slow swapped; mirrored about the detector centre (each axis, and both); the detector midpoint; the value scaled by the pixel size (unit mix-up). These catch header bugs that no local search reaches. |
 | Point symmetry | `screen`'s method 3 ([spotfinding §4](spotfinding.md#4-quicken-screen-rapid-feedback)) on the deduplicated sweep spots. Independent of indexing. Declines below 20° of rotation and above 30% recurring spots. Measured on rotation data: 9S04 0.33 px, 9XYK 0.12 px and 8BXT (shifted) 0.45 px from the refined centre (validation §3). As built (`beam::point_symmetry_wide`), the window covers the whole detector: a coarse map of the spot density's self-convolution by FFT, on bins of ⌈max(w, h)/1400⌉ px (at least 2) from all spots, normalised by the usable-pixel mask's; its `point_symmetry.peaks` (2) highest local maxima, at least 4 bins apart, are each refined by `screen`'s fine search on up to 200,000 spots. The mask is the NXmx static mask or, failing that, the Eiger filewriter's `detectorSpecific/pixel_mask`, which dxtbx does not read: without it the module gaps pulled the estimate off on 8BXT and 9S04. An estimate whose σ is above 1 px is still a candidate but does not check one (§2.3). |
 | Coarse wide grid | Only if no earlier candidate passes: trial centres spaced `grid.spacing` (1.5 mm) within `grid.max_shift` (40 mm) of the header, on the detector, nearest first, at most `grid.max_trials` (600), checked in batches of the thread count. |
-| Sauter–Poon (later) | A port, as one more candidate, not the judge. Only if §4 shows it adds successes the others miss. |
+| Sauter–Poon | A local ±4 mm search after metadata corrections and before the grid (§2.3). |
 
 Not used on rotation data: the virtual powder (7.6 px off on 8BXT), and the average
 background unless Bragg spots are masked first (on 9S04 it took accumulated spots for
@@ -90,8 +92,10 @@ fraction and RMSD limits in §2.3. A passing Friedel check gives
 refinement moves the centre more than the minimum agreement limit (1.56 px).
 A disagreement vetoes the header. If Friedel evidence is unavailable on such
 a sweep, require agreement with point symmetry regardless of movement.
-Below 20°, when indexing passes and Friedel evidence is unavailable, keep the header as `unverified`. A failed check, poor indexing
-or insufficient evidence on a wider sweep starts the fallback search.
+Below 20°, when indexing passes and Friedel evidence is unavailable, try
+metadata corrections and Sauter–Poon before retaining an `unverified` header.
+A failed check, poor indexing or insufficient evidence on a wider sweep
+starts the fallback search.
 
 Use the full header indexing's max_cell estimate throughout the fallback when
 available and the header centre is on the panel. Off the panel, estimate from
@@ -113,14 +117,19 @@ For each merged fallback candidate, in parallel:
    native rotation indexing's tolerance and duplicate rejection. Compute the
    Friedel check from these assignments without repeating the crystal search.
 
-Candidates are checked in tiers: the header and point symmetry, then the header
-variants, then the grid batches. The search stops after the first tier (or batch) in
-which a candidate passes §2.3's indexing limits; later candidates only refine to the
-same centres. Among those that pass, the smallest RMSD comes first: all are within the
+Check the header and wide point symmetry first, then header variants. Stop
+on verified success. For unresolved sweeps with an on-panel header and an
+available max_cell, try Sauter–Poon next. A header that already passed indexing
+without independent evidence on a short sweep skips the repeated header trial
+and the grid. Only run grid batches if no candidate passed the indexing limits.
+Stop at the first batch that meets those limits. `sauter_poon=False` restores
+the earlier search order and acceptance rules.
+
+Among those that pass, the smallest RMSD comes first: all are within the
 indexed-fraction tolerance of the best, and a centre one row off can index as many
 spots but fits them worse (1VQR, 80.1% at 0.35 px against 79.7% at 0.24 px). The first
 of them that §2.3's checks do not refuse is chosen. If refinement from candidates of
-two source families (header and its variants; point symmetry; grid) converges within
+two source families (header and its variants, point symmetry, Sauter–Poon, grid) converges within
 0.5 px on that centre, the report says so (`agreed`).
 
 For a Friedel-verified header within 1.56 px the driver should perform exactly one full
@@ -143,8 +152,9 @@ checks:
 
 Acceptance rule, as built: indexed fraction ≥ 0.5 and within 0.1 of the best
 candidate's; positional RMSD ≤ 1 px and ≤ 1.5 × the best RMSD among the candidates
-within that tolerance; **at least one** of the two checks passing, and neither
-failing. The limits come from the reference indexings (fraction 0.67–0.99, RMSD ≤ 0.53
+within that tolerance. Require at least one independent check to pass.
+A failed point-symmetry or Friedel check always vetoes the candidate.
+Below 20°, the split phase test below can supply missing evidence. The limits come from the reference indexings (fraction 0.67–0.99, RMSD ≤ 0.53
 px). The requirement that a check pass was added in packet 4: on narrow sim sweeps a
 wrong centre indexes as well as the right one, with a distorted cell, so indexing
 alone accepted wrong centres. If no candidate passes, the command keeps the header and
@@ -156,12 +166,37 @@ correlation of mean intensities, over at least 100 pairs, beating every measurab
 at least 0.25. On the corpus correct indexings won by at least 0.35 and wrong ones by
 at most 0.17; the first thresholds (50 pairs, 0.1) let four wrong ones through.
 
+#### Local phase search
+
+The native implementation in `crates/index/src/fft1d/origin.rs` uses the
+Sauter–Poon phase score with quicken's DPS implementation. It is an adaptation.
+Split at most 10,000 spots spread over the sweep into two interleaved halves.
+Each half needs at least 100 spots. Independently find up to 20 DPS directions
+at the header geometry, preserving the sweep rotations. Skip the search outside
+the supported 3–1000 Å max_cell range.
+
+For each half, shift the panel in its own plane over ±4 mm at 0.2 mm spacing.
+Use up to 512 spots for this grid. Reproject at each trial and sum the cosines
+of the phases at reciprocal zero for directions with a peak at channel ≥11
+and amplitude above a quarter of the spot count. Among trials above 90% of
+the best score, start nearest the header. Refine on the full half with five
+successively halved steps starting at 0.1 mm. Each on-panel maximum can seed
+indexing. Recheck existing fits if a maximum coincides with an earlier seed.
+
+On a sweep below 20°, both peaks must be within 3 px of each other and of
+the refined centre. Each needs at least five contributing directions and
+a mean cosine ≥0.75. Also require rotation RMSD ≤¼ frame and ≤0.025°.
+The two halves can pick the same wrong lattice row. The rotation bound
+addresses this observed failure, and needs testing on new crystals and
+oscillation widths. On wider sweeps the phase search only proposes candidates.
+
 ### 2.4 Output
 
 - `optimised.expt`: the refined models of the accepted candidate, or the header models
   on failure or when unverified.
 - `output.json` (schema in `schemas/`): every candidate with its source, the indexing
-  score, the refined centre and each check's result; the chosen one; a confidence
+  score, the refined centre and each check's result, including the split
+  `sauter_poon` peaks and `verified_by_sauter_poon`; the chosen one; a confidence
   (`header_verified` or `unverified` as above, `agreed` when two or more independent sources converge, `single` when one source
   passes alone, `failed`). The types are the command's own
   (`commands/beam_search_file.rs`): `screen`'s `Consensus` describes agreeing
@@ -250,7 +285,7 @@ record.
 | 3 ✅ | `quicken search_beam_position` with header, header variants and point symmetry as candidates, the check by indexing, and the report. | Beats the baseline's success rate on the radial shifts within ±4 mm, with zero false accepts. |
 | 4 ✅ (narrow-sweep successes partial) | The wide grid, and the wide point-symmetry map. | Success on the 8–32 mm shifts and on the narrow sim sweeps, zero false accepts. |
 | 5 ✅ | The Friedel off-by-one check. | Catches deliberately offset indexings (one reciprocal-lattice row shift) on every HDRMX set. |
-| 6 | Optional: a Sauter–Poon port as a candidate. | Only if packets 3–5 leave cases it would solve. |
+| 6 ✅ | Sauter–Poon local fallback and narrow-sweep verification. | Improve narrow recovery with zero false accepts. |
 
 Release gate for header-first processing: **zero false accepts**, at least
 320/320 real and 90/192 simulated downstream successes. Report each bin against
@@ -264,9 +299,8 @@ coverage and correctness separately so retained headers cannot inflate it.
 - Multi-panel detectors wait for multi-panel native indexing.
 - Whether the beam-free static refinement needs the distance fixed on narrow sweeps,
   where beam and distance correlate.
-- Narrow sweeps (under 20°) with too few Friedel pairs have no independent check, so
-  the search cannot verify them. Candidates for a check there: metric symmetry
-  of the refined cell (a wrong centre distorts it), or a Sauter–Poon estimate.
+- Can metric symmetry distinguish the remaining narrow-sweep ambiguities
+  without assuming the lattice type in advance?
 - With the header far outside the panel (`px_as_mm`), the wide point-symmetry map
   finds no maximum; the header variants cover that case.
 - When nothing passes, the grid's 600 checks take up to 5 minutes on one CPU.

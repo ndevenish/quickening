@@ -17,8 +17,8 @@ use tracing::{debug, info, warn};
 
 use super::CommandResult;
 use super::beam_search_file::{
-    Candidate, Check, CheckResult, Confidence, PointSymmetryEstimate, SCHEMA_ID, SCHEMA_VERSION,
-    SearchFile, Source, SweepSearch,
+    Candidate, Check, CheckResult, Confidence, PhasePeak, PointSymmetryEstimate, SCHEMA_ID,
+    SCHEMA_VERSION, SearchFile, Source, SweepSearch,
 };
 use crate::params::search_beam_position::Params;
 
@@ -229,7 +229,7 @@ fn trial_record(
             record.indexed = indexed;
             record.indexed_fraction = indexed as f64 / n.max(1) as f64;
             record.rmsd_px = Some((t.rmsd[0] / pixel[0]).hypot(t.rmsd[1] / pixel[1]));
-            record.rmsd_phi_deg = Some(round(t.rmsd[2].to_degrees()));
+            record.rmsd_phi_deg = Some(t.rmsd[2].to_degrees());
             record.refined_px = centre_of(&t.list, 0).ok().map(round2);
             record.cell = t
                 .list
@@ -489,6 +489,55 @@ fn header_decision(
     }
 }
 
+fn sauter_poon(
+    list: &ExperimentList,
+    k: usize,
+    header: [f64; 2],
+    spots: &Spots,
+    rows: &[usize],
+    limit: f64,
+) -> Result<Vec<PhasePeak>, String> {
+    let sweep = super::rotation_index::sweep_of(list, k)?;
+    let pixel = sweep.panel.pixel_size;
+    let samples = spread(rows.to_vec(), &spots.px, 10000);
+    let peaks: Vec<_> = (0..2usize)
+        .into_par_iter()
+        .filter_map(|half| {
+            let mm: Vec<_> = samples
+                .iter()
+                .skip(half)
+                .step_by(2)
+                .map(|&r| sweep.centroid_mm(spots.px[r], spots.var[r]).0)
+                .collect();
+            let p = quicken_index::fft1d::origin::search(&sweep, &mm, limit)?;
+            Some(PhasePeak {
+                centre_px: round2(std::array::from_fn(|i| header[i] + p.shift[i] / pixel[i])),
+                score: round(p.score),
+                directions: p.directions,
+            })
+        })
+        .collect();
+    info!("Sweep {k}: Sauter–Poon {peaks:?}");
+    Ok(peaks)
+}
+
+/// A phase maximum can seed indexing even when it cannot verify the result.
+/// Require reproducible, strong peaks before using it as independent evidence.
+fn phase_support(peaks: &[PhasePeak], refined: [f64; 2], rmsd: Option<f64>, width: f64) -> bool {
+    let [a, b] = peaks else { return false };
+    let distance = |x: [f64; 2], y: [f64; 2]| (x[0] - y[0]).hypot(x[1] - y[1]);
+    // The two halves can favour the same neighbouring lattice row. On narrow
+    // sweeps such fits can have small xy residuals but disagree in rotation.
+    let phi_limit = (width.abs() / 4.).min(0.025);
+    rmsd.is_some_and(|r| r <= phi_limit)
+        && distance(a.centre_px, b.centre_px) <= 3.0
+        && peaks.iter().all(|p| {
+            p.directions >= 5
+                && p.score >= 0.75 * p.directions as f64
+                && distance(p.centre_px, refined) <= 3.0
+        })
+}
+
 /// Search sweep `k` of `list`.
 pub(super) fn search_sweep(
     params: &Params,
@@ -646,25 +695,20 @@ pub(super) fn search_sweep(
         }
     }
 
-    if header_trial.passed && !header_friedel.failed() {
-        let refined = header_trial.refined_px.expect("passed");
+    let unverified = header_trial.passed
+        && header_friedel.result == CheckResult::NotAvailable
+        && sweep_deg.abs() < beam::MIN_ROTATION_SWEEP - 1e-6;
+    if let Some(refined) = header_trial.refined_px {
         let psc = point_symmetry_check(refined, &ps);
-        if let Some(confidence) = header_decision(
+        if header_decision(
             header_trial.passed,
             sweep_deg,
             header_friedel.result,
             psc.result,
-        ) {
-            let verified = confidence == Confidence::HeaderVerified;
-            if !verified {
-                warn!("Sweep {k}: retaining unverified header, insufficient independent evidence");
-            }
+        ) == Some(Confidence::HeaderVerified)
+        {
             return Ok(SweepResult {
-                chosen: trial
-                    .as_ref()
-                    .ok()
-                    .filter(|_| verified)
-                    .map(|t| t.list.clone()),
+                chosen: trial.as_ref().ok().map(|t| t.list.clone()),
                 report: SweepSearch {
                     experiment: k,
                     header_px: round2(header),
@@ -674,10 +718,12 @@ pub(super) fn search_sweep(
                     point_symmetry_declined: ps_declined,
                     header_trial,
                     header_friedel: header_friedel.clone(),
+                    sauter_poon: vec![],
+                    verified_by_sauter_poon: false,
                     candidates: vec![],
                     chosen: None,
-                    centre_px: if verified { refined } else { round2(header) },
-                    confidence,
+                    centre_px: refined,
+                    confidence: Confidence::HeaderVerified,
                     converged_sources: vec![Source::Header],
                     point_symmetry_check: psc,
                     friedel_check: header_friedel,
@@ -688,17 +734,25 @@ pub(super) fn search_sweep(
     // With a unit error the header can be many panels away. Its max_cell
     // can exclude every spot from FFT3D even at a corrected centre.
     let cell_limit = cell_limit.filter(|_| on_panel(header, size));
-    // Tiers, checked in order until a candidate passes: the header and point
-    // symmetry; the header variants; the grid.
+    // Resolve large shifts and known metadata errors before the local search.
+    // A local maximum cannot replace an explicit point-symmetry or Friedel veto.
+    enum Tier {
+        Seeds(Vec<Proposal>),
+        Phase(f64),
+        Grid,
+    }
+    let phase_limit = cell_limit.filter(|_| params.sauter_poon);
     let rows = spread(all.clone(), &spots.px, params.max_spots);
-    let mut tiers: Vec<Vec<Proposal>> = Vec::new();
+    let mut tiers = Vec::new();
     let mut first = Vec::new();
     propose(&mut first, Source::Header, header);
     for e in &ps {
         propose(&mut first, Source::PointSymmetry, e.centre_px);
     }
-    tiers.push(first);
-    if params.header_variants {
+    if !unverified {
+        tiers.push(Tier::Seeds(first));
+    }
+    if params.header_variants && (!unverified || phase_limit.is_some()) {
         let mut t = Vec::new();
         for (err, c) in beam::header_variants(
             (header[0], header[1]),
@@ -707,20 +761,41 @@ pub(super) fn search_sweep(
         ) {
             propose(&mut t, header_source(err), [c.0, c.1]);
         }
-        tiers.push(t);
+        tiers.push(Tier::Seeds(t));
     }
-    if params.grid.enable {
-        let mut t = Vec::new();
-        for c in grid(header, size, pixel, &params.grid) {
-            propose(&mut t, Source::Grid, c);
-        }
-        tiers.push(t);
+    let mut peaks = Vec::new();
+    if let Some(limit) = phase_limit {
+        tiers.push(Tier::Phase(limit));
+    }
+    if params.grid.enable && !unverified {
+        tiers.push(Tier::Grid);
     }
     let batch = rayon::current_num_threads().max(1);
     let mut checked: Vec<Checked> = Vec::new();
     let mut chosen = None;
-    let mut stop = false;
-    for tier in tiers {
+    let mut passed_limits = false;
+    for stage in tiers {
+        let phase_stage = matches!(stage, Tier::Phase(_));
+        let mut tier = Vec::new();
+        match stage {
+            Tier::Seeds(seeds) => tier = seeds,
+            Tier::Phase(limit) => {
+                peaks = sauter_poon(list, k, header, spots, &all, limit)?;
+                for peak in &peaks {
+                    if on_panel(peak.centre_px, size) {
+                        propose(&mut tier, Source::SauterPoon, peak.centre_px);
+                    }
+                }
+            }
+            Tier::Grid => {
+                if passed_limits {
+                    break;
+                }
+                for c in grid(header, size, pixel, &params.grid) {
+                    propose(&mut tier, Source::Grid, c);
+                }
+            }
+        }
         // Drop proposals already checked (within 1 px), keeping their sources.
         let mut fresh = Vec::new();
         for p in tier {
@@ -742,7 +817,9 @@ pub(super) fn search_sweep(
         // The grid goes in batches, nearest first, stopping at the first batch with a
         // passing candidate; other tiers are checked whole.
         let size = if grid_tier { batch } else { fresh.len().max(1) };
-        for chunk in fresh.chunks(size) {
+        // A merged phase peak can corroborate an already checked candidate.
+        let recheck = phase_stage && fresh.is_empty() && !peaks.is_empty();
+        for chunk in fresh.chunks(size).chain(recheck.then_some(&[][..])) {
             let results: Vec<Checked> = chunk
                 .par_iter()
                 .map(|p| check(index_params, list, k, p, spots, &rows, cell_limit))
@@ -770,12 +847,10 @@ pub(super) fn search_sweep(
             }
             checked.extend(results);
             // The best passing candidate that the independent checks do not refuse.
-            // Either way the search stops here: further candidates refine to the same
-            // centres.
             let passing = accept(&mut checked, params);
-            stop = !passing.is_empty();
-            chosen = None;
+            passed_limits = !passing.is_empty();
             for i in passing {
+                checked[i].record.refused = None;
                 let refined = checked[i].record.refined_px.expect("passed");
                 let psc = point_symmetry_check(refined, &ps);
                 let models = checked[i].list.as_ref().expect("passed");
@@ -787,25 +862,36 @@ pub(super) fn search_sweep(
                     &spots.var,
                 )?;
                 let fc = friedel_check(&hkl, &intensity);
-                // Indexing alone does not identify the centre on narrow sweeps: a wrong
-                // centre indexes as well, with a distorted cell. So one of the two
-                // independent checks must pass, and neither may fail.
-                if psc.failed() || fc.failed() || !(psc.passed() || fc.passed()) {
+                // Phase evidence supplements missing checks but never overrides a veto.
+                let phase_ok = sweep_deg.abs() < beam::MIN_ROTATION_SWEEP - 1e-6
+                    && phase_support(
+                        &peaks,
+                        refined,
+                        checked[i].record.rmsd_phi_deg,
+                        scan.oscillation_width(),
+                    );
+                if psc.failed() || fc.failed() || !(psc.passed() || fc.passed() || phase_ok) {
                     info!(
                         "Candidate refined to ({:.2}, {:.2}) refused: {}; {}",
                         refined[0], refined[1], psc.detail, fc.detail
                     );
-                    checked[i].record.refused = Some(format!("{}; {}", psc.detail, fc.detail));
+                    let reason = if peaks.is_empty() {
+                        ""
+                    } else {
+                        "; no sufficient Sauter–Poon support"
+                    };
+                    checked[i].record.refused =
+                        Some(format!("{}; {}{reason}", psc.detail, fc.detail));
                     continue;
                 }
                 chosen = Some((i, fc));
                 break;
             }
-            if stop {
+            if passed_limits {
                 break;
             }
         }
-        if stop {
+        if chosen.is_some() || (passed_limits && phase_limit.is_none()) {
             break;
         }
     }
@@ -830,6 +916,17 @@ pub(super) fn search_sweep(
                 point_symmetry_check(refined, &ps),
                 fc,
                 checked[i].list.clone(),
+            )
+        }
+        None if unverified => {
+            warn!("Sweep {k}: retaining unverified header, insufficient independent evidence");
+            (
+                header,
+                Confidence::Unverified,
+                vec![Source::Header],
+                Check::not_available("narrow sweep"),
+                header_friedel.clone(),
+                None,
             )
         }
         None => (
@@ -867,6 +964,8 @@ pub(super) fn search_sweep(
             point_symmetry_declined: ps_declined,
             header_trial,
             header_friedel,
+            sauter_poon: peaks,
+            verified_by_sauter_poon: chosen_index.is_some() && !psc.passed() && !fc.passed(),
             candidates: checked.iter().map(|c| c.record.clone()).collect(),
             chosen: chosen_index,
             centre_px: round2(centre),
@@ -1084,6 +1183,33 @@ pub fn run(params: &Params, inputs: &[PathBuf], workers: Option<usize>) -> Comma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_phase_peaks_require_consistency_and_small_rotation_residuals() {
+        let mut peaks = [
+            PhasePeak {
+                centre_px: [50., 50.],
+                score: 9.,
+                directions: 10,
+            },
+            PhasePeak {
+                centre_px: [51., 50.],
+                score: 8.,
+                directions: 10,
+            },
+        ];
+        let centre = [50.5, 50.];
+        assert!(phase_support(&peaks, centre, Some(0.013), 0.1));
+        assert!(!phase_support(&peaks, centre, Some(0.047), 0.1));
+        assert!(!phase_support(&peaks, centre, Some(0.047), 1.0));
+        assert!(!phase_support(&peaks, centre, Some(0.013), 0.04));
+        assert!(!phase_support(&peaks[..1], centre, Some(0.013), 0.1));
+        peaks[0].score = 3.;
+        assert!(!phase_support(&peaks, centre, Some(0.013), 0.1));
+        peaks[0].score = 9.;
+        peaks[0].centre_px = [60., 50.];
+        assert!(!phase_support(&peaks, centre, Some(0.013), 0.1));
+    }
 
     #[test]
     fn unit_error_places_header_outside_panel() {

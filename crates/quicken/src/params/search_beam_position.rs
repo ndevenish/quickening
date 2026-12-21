@@ -13,6 +13,7 @@ pub const MASTER: Master = Master {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Params {
     pub max_spots: usize,
+    pub sauter_poon: bool,
     pub header_variants: bool,
     pub point_symmetry: PointSymmetry,
     pub grid: Grid,

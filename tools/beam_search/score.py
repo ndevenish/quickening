@@ -110,6 +110,8 @@ def hkl_check(ref, refl, e_ref, e):
 
 
 def decision_path(sweep):
+    if sweep.get("verified_by_sauter_poon"):
+        return "sauter_poon"
     if sweep["confidence"] != "header_verified":
         return sweep["confidence"]
     if sweep["friedel_check"]["result"] != "passed":

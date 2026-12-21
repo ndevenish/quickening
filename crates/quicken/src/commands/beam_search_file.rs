@@ -32,7 +32,7 @@ pub enum Confidence {
     /// Full indexing from the header passed an independent check.
     HeaderVerified,
     /// Candidates from two or more independent sources (the header and its error
-    /// variants; point symmetry; the grid) refine to the chosen centre.
+    /// variants; point symmetry; the grid; Sauter–Poon) refine to the chosen centre.
     Agreed,
     /// The chosen centre passes, from one source only.
     Single,
@@ -66,17 +66,20 @@ pub enum Source {
     MmAsPixels,
     /// A point-symmetry maximum of the strong spots.
     PointSymmetry,
+    /// Local Sauter–Poon origin search using directional FFT phases.
+    SauterPoon,
     /// A point of the wide grid.
     Grid,
 }
 
 impl Source {
     /// The independent source family: the header and its error variants; point
-    /// symmetry; the grid.
+    /// symmetry; the grid; Sauter–Poon.
     pub fn family(self) -> u8 {
         match self {
             Source::PointSymmetry => 1,
             Source::Grid => 2,
+            Source::SauterPoon => 3,
             _ => 0,
         }
     }
@@ -99,6 +102,10 @@ pub struct SweepSearch {
     /// Full indexing from the header, before any fallback search.
     pub header_trial: Candidate,
     pub header_friedel: Check,
+    /// Local phase peaks from disjoint halves of the spots, empty if skipped or unavailable.
+    pub sauter_poon: Vec<PhasePeak>,
+    /// Split directional FFT peaks and rotation residual verified the narrow-sweep fit.
+    pub verified_by_sauter_poon: bool,
     /// Every fallback candidate checked, in the order checked.
     pub candidates: Vec<Candidate>,
     /// The chosen candidate's index in `candidates`; null without a fallback selection.
@@ -112,6 +119,16 @@ pub struct SweepSearch {
     pub point_symmetry_check: Check,
     /// The chosen indexing against its ±1 offsets in Friedel-pair correlation.
     pub friedel_check: Check,
+}
+
+/// Sauter–Poon local maximum from one half of the spots.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PhasePeak {
+    pub centre_px: [f64; 2],
+    /// Sum of cosines of the phases at reciprocal zero.
+    pub score: f64,
+    /// Number of directional FFT peaks contributing to the score.
+    pub directions: usize,
 }
 
 /// A point-symmetry estimate.

@@ -97,7 +97,8 @@ xia2 direct. Whether `Auto` does as well is a later question.
 one-sweep driver. The default `trust_beam_centre=False` applies
 [M19 §2.2](quicken-beam-search-plan.md#22-check-by-indexing) to the normal
 index stage. Reuse the full indexing for a verified header or an explicitly
-unverified narrow sweep. Warn on the latter. After fallback, index afresh with
+unverified narrow sweep. Warn on the latter. Before reporting an unverified
+header, try the M19 local Sauter–Poon fallback. A verified header skips it. After fallback, index afresh with
 the chosen beam and detector because the candidate fit used a subset. Stop on
 failure. Save the decision in `index/beam.json` even on verification failure,
 and include it as `beam_centre` in the final report. Explicit trust skips
