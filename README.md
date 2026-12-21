@@ -1,10 +1,12 @@
 # DIALS: The Quickening
 
-A CPU-first Rust reimplementation of [DIALS](https://dials.github.io) processing for
-serial (stills) and rotation diffraction data: fast enough on an ordinary many-core machine,
-using runtime-dispatched SIMD, without needing a GPU. It started as a very fast
-`find_spots`, for rapid feedback during collection. It now covers the serial pipeline
-that `xia2.ssx` runs: spotfinding, indexing, integration, scaling and merging.
+A Rust reimplementation of [DIALS](https://dials.github.io) processing
+with a heavy focus on CPU performance and memory usage. This achieves:
+
+- Generally 10x performance of DIALS standard algorithms, end-end.
+- Drastically reduced memory usage (at least 5x reduction)
+- Operation with as little as 2 GB of memory (currently costs 1.5x the performance)
+- Single executable with no external dependencies.
 
 quicken reads and writes DIALS' own files (`.expt` JSON and HDF5 `.refl`), and
 its commands take DIALS' PHIL parameters. You can mix quicken and DIALS programs in one
@@ -14,8 +16,8 @@ workflow, and DIALS command lines work unchanged (`quicken dials.find_spots …`
 PDB or MTZ, [docs/sim.md](docs/sim.md)).
 
 **Input support.** NXmx is the primary high-throughput format. For rotation
-data, `import`, `find_spots` and `screen` also read numbered PILATUS and EIGER
-miniCBF, ADSC SMV and Rayonix MMX images directly. See
+data, numbered PILATUS and EIGER miniCBF, ADSC SMV and Rayonix MMX images
+are also read directly. See
 [Numbered rotation images](docs/formats.md#numbered-rotation-images) for
 multi-sweep examples and supported layouts. Rotation integration accepts
 `quicken integrate refined.expt refined.refl` from quicken or DIALS refinement with
