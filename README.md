@@ -67,9 +67,9 @@ uncertainties to `refined_cell.expt`. Set `output.experiments` to change
 the filename. The optional JSON report includes the 2θ RMSD at every
 iteration in radians. The terminal shows the initial and final RMSD in
 degrees, the cell changes (Δ) and estimated standard deviations (σ).
-Bold highlights changed digits after the decimal point. When the integer
-part changes, the entire refined value is bold. Comparisons use the
-displayed precision.
+Bold starts at the first changed decimal digit and continues to the end
+of the number. When the integer part changes, the entire refined value
+is bold. Comparisons use the displayed precision.
 See the [comparison with DIALS](docs/quicken-xia2-parity.md#final-cell-packet-3a).
 
 Preview the 9XYK terminal report with its captured colours or save your own.

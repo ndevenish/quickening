@@ -274,5 +274,35 @@ the following from the repository in a DIALS environment.
 for name in 8BXT 9XYK 9S04; do
     (cd "$root/$name" && dials.two_theta_refine scaled.expt scaled.refl)
 done
-TWO_THETA_DATA="$root" cargo test -p quicken --lib two_theta -- --include-ignored
+TWO_THETA_DATA="$root" cargo test -p quicken --lib --bins two_theta -- --include-ignored
 ```
+
+#### Standalone command and performance
+
+`quicken two_theta_refine scaled.expt scaled.refl` writes
+`refined_cell.expt`. The [terminal capture](quicken-two-theta-refine.ansi)
+uses 9XYK with `COLUMNS=80`, `--colour=always` and `output.json=cell.json`.
+The terminal shows the initial and final angular residuals in degrees.
+The JSON includes each step in radians. The initial cell is the
+symmetry-compatible starting point. Δ is refined minus initial.
+
+On 8BXT's integrated P1 inputs, both commands selected 168695 reflections
+and all six parameters agreed within 0.000001 Å or degrees. dxtbx read the
+recalculated cell from the native output.
+
+Medians of three invocations per program on the packet 2 scaled data,
+including process startup, reading the HDF5 table and writing the experiment
+file. All three datasets ran concurrently on disjoint CPU sets (0–7 for
+8BXT, 8–15 for 9XYK, 16–23 for 9S04), with OpenBLAS and OpenMP limited to
+one thread. GNU time measured elapsed time and maximum RSS. The native
+build used the release profile. Both commands wrote terminal output to files.
+
+| Dataset | DIALS (s) | quicken (s) | Speed-up | DIALS RSS (MiB) | quicken RSS (MiB) |
+|---|---:|---:|---:|---:|---:|
+| 8BXT | 8.10 | 0.20 | 40.5× | 3261 | 62 |
+| 9XYK | 7.23 | 0.24 | 30.1× | 4017 | 52 |
+| 9S04 | 17.44 | 0.35 | 49.8× | 5392 | 72 |
+
+The standalone stage took 0.23–0.34% of the corresponding packet 2
+end-to-end quicken time. This ratio estimates the extra cost. The driver
+runs the fit in process and writes JSON instead of a separate experiment.

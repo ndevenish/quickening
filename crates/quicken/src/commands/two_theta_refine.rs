@@ -59,23 +59,21 @@ fn changed_digits(before: f64, after: f64, digits: usize) -> String {
     use super::terminal::{BOLD, RESET};
     let initial = format!("{before:.digits$}");
     let refined = format!("{after:.digits$}");
-    let mut out = " ".repeat(15usize.saturating_sub(refined.len()));
-    if initial.split('.').next() != refined.split('.').next() {
-        return format!("{out}{BOLD}{refined}{RESET}");
-    }
-    let mut bold = false;
-    for (old, new) in initial.bytes().zip(refined.bytes()) {
-        let changed = old != new;
-        if changed != bold {
-            out.push_str(if changed { BOLD } else { RESET });
-            bold = changed;
-        }
-        out.push(char::from(new));
-    }
-    if bold {
-        out.push_str(RESET);
-    }
-    out
+    let padding = " ".repeat(15usize.saturating_sub(refined.len()));
+    let Some(first) = initial
+        .bytes()
+        .zip(refined.bytes())
+        .position(|(a, b)| a != b)
+    else {
+        return format!("{padding}{refined}");
+    };
+    let start = if initial.split('.').next() == refined.split('.').next() {
+        first
+    } else {
+        0
+    };
+    let (prefix, suffix) = refined.split_at(start);
+    format!("{padding}{prefix}{BOLD}{suffix}{RESET}")
 }
 
 fn render(fit: &quicken::merging::two_theta::Fit, p: &Params, width: usize) -> String {
@@ -167,8 +165,12 @@ mod tests {
     fn highlight_displayed_changes() {
         use super::super::terminal::{BOLD, RESET};
         assert_eq!(
+            changed_digits(12.3456, 12.3496, 4).trim_start(),
+            format!("12.34{BOLD}96{RESET}")
+        );
+        assert_eq!(
             changed_digits(12.3456, 12.7458, 4).trim_start(),
-            format!("12.{BOLD}7{RESET}45{BOLD}8{RESET}")
+            format!("12.{BOLD}7458{RESET}")
         );
         assert_eq!(
             changed_digits(12.3456, 12.34561, 4),
