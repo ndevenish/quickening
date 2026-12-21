@@ -15,7 +15,7 @@ indexing from the search's output (``indexed.expt``/``.refl``), the search's rep
   basis for at least 95% of them, and
 * has its refined beam centre within 0.5 px of the reference (``refined.expt``).
 
-A search *accepts* unless it reports failure: quicken's confidence ``failed``, or a
+Unverified headers count separately. Failures are quicken confidence ``failed``, or a
 DIALS search that exits with an error (the header is then kept, as xia2 does). A
 false accept is an accepted case that fails the test; an honest failure is a
 reported failure.
@@ -26,7 +26,7 @@ import json
 import math
 import multiprocessing
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 from cctbx import uctbx
@@ -109,6 +109,49 @@ def hkl_check(ref, refl, e_ref, e):
     return agree, m[3].astype(int).tolist()
 
 
+def decision_path(sweep):
+    if sweep["confidence"] != "header_verified":
+        return sweep["confidence"]
+    if sweep["friedel_check"]["result"] != "passed":
+        return "header_symmetry"
+    if sweep["point_symmetry_check"]["result"] == "passed":
+        return "header_both"
+    return "header_friedel"
+
+
+def audit_headers(corpus, tool, baseline, rows):
+    """Compare verified headers with the same sweep's archived M19 estimate."""
+    counts = Counter()
+    for row in rows:
+        case = os.path.join(corpus, row["dataset"], row["case"])
+        if not any(p.startswith("header_") for p in row.get("paths", [])):
+            continue
+        with open(os.path.join(case, tool, "output.json")) as f:
+            current = json.load(f)["sweeps"]
+        with open(os.path.join(case, baseline, "output.json")) as f:
+            previous = json.load(f)["sweeps"]
+        for sweep in current:
+            if sweep["confidence"] != "header_verified":
+                continue
+            k = sweep["experiment"]
+            old = previous[k]
+            if old["header_px"] != sweep["header_px"] or old["spots"] != sweep["spots"]:
+                raise ValueError(f"Different input for {case} sweep {k}")
+            peaks = old["point_symmetry"]
+            sigma = peaks[0]["sigma_px"] if peaks else None
+            if sigma is None or sigma > 1:
+                counts["unavailable"] += 1
+                continue
+            distance = math.dist(sweep["centre_px"], peaks[0]["centre_px"])
+            limit = 3 * math.hypot(max(sigma, 0.25), 0.25) + 0.5
+            if distance > limit:
+                print(f"{case} sweep {k}: {distance:.3f} px exceeds {limit:.3f} px")
+                counts["disagree"] += 1
+            else:
+                counts["agree"] += 1
+    print("Header audit against", baseline, dict(counts))
+
+
 def score_case(m, tool, refs):
     d = os.path.join(m["corpus"], m["dataset"], m["case"], tool)
     out = {"dataset": m["dataset"], "case": m["case"], "kind": m["kind"], "shift_mm": m["shift_mm"]}
@@ -118,7 +161,16 @@ def score_case(m, tool, refs):
     if os.path.exists(report):
         r = json.load(open(report))
         out["confidence"] = r.get("confidence")
-        out["accepted"] = r.get("confidence") != "failed"
+        out["accepted"] = r.get("confidence") in ("agreed", "single", "header_verified")
+        out["paths"] = [decision_path(s) for s in r.get("sweeps", [])]
+        # The driver reuses this fit. Standalone reindexing can hide a bad decision.
+        out["header_errors_px"] = {
+            str(s["experiment"]): math.dist(
+                s["centre_px"], centre_px(refs[2][s["experiment"]])
+            )
+            for s in r.get("sweeps", [])
+            if s["confidence"] == "header_verified"
+        }
     else:
         out["confidence"] = None
         out["accepted"] = status == 0
@@ -195,6 +247,7 @@ def main():
     p.add_argument("corpus")
     p.add_argument("tool")
     p.add_argument("--json")
+    p.add_argument("--audit-against", help="M19 results directory name for point-symmetry audit")
     p.add_argument("--dataset", nargs="*")
     p.add_argument("--jobs", type=int, default=16)
     p.add_argument("--from-json", help="print the tables of an earlier --json instead of scoring")
@@ -214,19 +267,26 @@ def main():
     if a.json:
         json.dump(rows, open(a.json, "w"), indent=1)
 
+    if a.audit_against:
+        audit_headers(a.corpus, a.tool, a.audit_against, rows)
+
+    def failed(r):
+        return not r["accepted"] and r.get("confidence") != "unverified"
+
     def table(group):
-        t = defaultdict(lambda: [0, 0, 0, 0])
+        t = defaultdict(lambda: [0, 0, 0, 0, 0])
         for r in rows:
             g = group(r)
             t[g][0] += 1
             t[g][1] += r["success"]
             t[g][2] += r["accepted"] and not r["success"]
-            t[g][3] += not r["accepted"]
+            t[g][3] += failed(r)
+            t[g][4] += r.get("confidence") == "unverified"
         return t
 
     order = ["control"] + [f"{s:g} mm" for s in (0.5, 1, 2, 4, 8, 16, 32)] + ["metadata"]
     datasets = sorted({r["dataset"] for r in rows})
-    print(f"{a.tool}: success / cases (false accepts, honest failures)")
+    print(f"{a.tool}: success / cases (false accepts, failures, unverified)")
     print("| Bin | " + " | ".join(datasets) + " | All |")
     print("|---|" + "---:|" * (len(datasets) + 1))
     by = table(lambda r: (r["dataset"], shift_bin(r)))
@@ -234,15 +294,27 @@ def main():
     for b in order:
         cells = []
         for ds in datasets + [None]:
-            n, s, fa, hf = (tot if ds is None else by)[b if ds is None else (ds, b)]
-            cells.append(f"{s}/{n} ({fa}, {hf})" if n else "")
+            n, s, fa, hf, uv = (tot if ds is None else by)[b if ds is None else (ds, b)]
+            cells.append(f"{s}/{n} ({fa}, {hf}, {uv})" if n else "")
         print(f"| {b} | " + " | ".join(cells) + " |")
     n = len(rows)
     print(
         f"overall {sum(r['success'] for r in rows)}/{n}, false accepts "
         f"{sum(r['accepted'] and not r['success'] for r in rows)}, honest failures "
-        f"{sum(not r['accepted'] for r in rows)}"
+        f"{sum(map(failed, rows))}"
     )
+    for label, subset in (
+        ("accepted", [r for r in rows if r["accepted"]]),
+        ("unverified", [r for r in rows if r.get("confidence") == "unverified"]),
+        ("failed", list(filter(failed, rows))),
+    ):
+        print(f"{label}: {len(subset)}, correct {sum(r['success'] for r in subset)}")
+    print("Sweep decisions", dict(Counter(p for r in rows for p in r.get("paths", []))))
+    errors = [d for r in rows for d in r.get("header_errors_px", {}).values()]
+    if errors:
+        print(f"Verified headers before reindexing: {len(errors)}, "
+              f"{sum(d > CENTRE_PX for d in errors)} beyond {CENTRE_PX} px, "
+              f"max {max(errors):.3f} px")
     for name in ("search_s", "index_s"):
         v = [r[name] for r in rows if r[name] is not None]
         if v:

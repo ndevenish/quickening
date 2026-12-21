@@ -190,16 +190,16 @@ impl Spots {
 }
 
 /// The result of one sweep: its experiment list and per-spot outcome.
-struct Indexed {
-    list: ExperimentList,
+pub(super) struct Indexed {
+    pub(super) list: ExperimentList,
     spots: Spots,
-    hkl: Vec<Option<[i32; 3]>>,
+    pub(super) hkl: Vec<Option<[i32; 3]>>,
     outcome: Vec<Outcome>,
     /// `s1` and `rlp` when the last macro-cycle selected its reflections.
     s1: Vec<V3>,
     rlp: Vec<V3>,
     /// The last macro-cycle's RMSDs (mm, mm, rad).
-    rmsd: [f64; 3],
+    pub(super) rmsd: [f64; 3],
 }
 
 struct Settings<'a> {
@@ -278,6 +278,7 @@ fn index_sweep(
     base: ExperimentList,
     mut spots: Spots,
     bbox: Option<Vec<[i32; 6]>>,
+    cell_limit: &mut Option<f64>,
 ) -> Result<Indexed, String> {
     let n = spots.rows.len();
     if n == 0 {
@@ -287,7 +288,7 @@ fn index_sweep(
     let phi: Vec<f64> = spots.mm.iter().map(|m| m[2]).collect();
 
     // max_cell
-    let max_cell = match set.optional("indexing.max_cell") {
+    let max_cell = match cell_limit.or_else(|| set.optional("indexing.max_cell")) {
         Some(v) => v,
         None => {
             let e = "indexing.max_cell_estimation";
@@ -332,6 +333,7 @@ fn index_sweep(
         }
     };
 
+    *cell_limit = Some(max_cell);
     // Basis vectors.
     let d_min_start = set.optional("indexing.refinement_protocol.d_min_start");
     let searched: Vec<usize> = (0..n)
@@ -629,39 +631,55 @@ fn spots_of(
     spots
 }
 
-/// One sweep indexed by [`index_spots`].
-pub(crate) struct Trial {
-    /// The refined models, with the crystal.
-    pub list: ExperimentList,
-    /// Per row given, its Miller index if indexed.
-    pub hkl: Vec<Option<[i32; 3]>>,
-    /// The last macro-cycle's RMSDs (mm, mm, rad).
-    pub rmsd: [f64; 3],
+/// Assign all strong spots to an already refined candidate. Use the same
+/// fractional-index tolerance and duplicate handling as the shell fits.
+pub(super) fn assign_spots(
+    value: &Value,
+    list: &ExperimentList,
+    rows: &[usize],
+    px: &[V3],
+    var: &[V3],
+) -> Result<Vec<Option<[i32; 3]>>, String> {
+    let sweep = sweep_of(list, 0)?;
+    let crystal = crystal_of(list)?;
+    let (rlp, phi): (Vec<_>, Vec<_>) = rows
+        .par_iter()
+        .map(|&r| {
+            let (mm, _) = sweep.centroid_mm(px[r], var[r]);
+            (sweep.rlp(mm).1, mm[2])
+        })
+        .unzip();
+    let settings = Settings {
+        value,
+        opt: Options::new(value),
+    };
+    let tolerance = settings.number("indexing.index_assignment.simple.hkl_tolerance", 0.3);
+    Ok(assign_rotation(&rlp, Some(&phi), &[crystal], tolerance)
+        .into_iter()
+        .map(|a| a.map(|(_, h)| h))
+        .collect())
 }
 
 /// Index the strong spots `rows` (pixel centroids `px`, variances `px_var`) of the
 /// single sweep in `base` (its experiment 0) as native rotation indexing does, with
 /// the rotation-index parameters `value`: the check by indexing of
 /// `search_beam_position`. `hkl` follows `rows`.
-pub(crate) fn index_spots(
+pub(super) fn index_spots(
     value: &Value,
     base: ExperimentList,
     rows: Vec<usize>,
     px: &[V3],
     px_var: &[V3],
-) -> Result<Trial, String> {
+    boxes: Option<Vec<[i32; 6]>>,
+    cell_limit: &mut Option<f64>,
+) -> Result<Indexed, String> {
     let set = Settings {
         value,
         opt: Options::new(value),
     };
     let sweep = sweep_of(&base, 0)?;
     let spots = spots_of(&sweep, rows, px, px_var, |_| true);
-    let r = index_sweep(&set, base, spots, None)?;
-    Ok(Trial {
-        list: r.list,
-        hkl: r.hkl,
-        rmsd: r.rmsd,
-    })
+    index_sweep(&set, base, spots, boxes, cell_limit)
 }
 
 fn col<'a>(t: &'a ReflectionTable, name: &str) -> Result<&'a Column, String> {
@@ -670,6 +688,19 @@ fn col<'a>(t: &'a ReflectionTable, name: &str) -> Result<&'a Column, String> {
 }
 
 pub fn run(value: &Value, inputs: &[PathBuf], workers: Option<usize>) -> CommandResult {
+    run_checked(value, inputs, workers, None)
+}
+
+/// The one-sweep driver can verify the full indexing before writing it.
+pub(super) fn run_checked(
+    value: &Value,
+    inputs: &[PathBuf],
+    workers: Option<usize>,
+    mut beam: Option<(
+        &crate::params::search_beam_position::Params,
+        &mut Option<super::beam_search_file::SweepSearch>,
+    )>,
+) -> CommandResult {
     let started = Instant::now();
     let opt = Options::new(value);
     let (ep, rp) = super::index::inputs_of(inputs)?;
@@ -714,20 +745,57 @@ pub fn run(value: &Value, inputs: &[PathBuf], workers: Option<usize>) -> Command
     let mut results = Vec::new();
     for k in 0..list.len() {
         let base = single(&list, k);
-        let sweep = sweep_of(&base, 0)?;
-        let rows: Vec<usize> = (0..table.nrows())
-            .filter(|&r| {
-                imageset_id[r] == k as i32 && (!any_strong || input_flags[r] & flags::STRONG != 0)
+        let index_from = |base: ExperimentList, cell_limit: &mut Option<f64>| {
+            pool.install(|| {
+                let sweep = sweep_of(&base, 0)?;
+                let rows: Vec<usize> = (0..table.nrows())
+                    .filter(|&r| {
+                        imageset_id[r] == k as i32
+                            && (!any_strong || input_flags[r] & flags::STRONG != 0)
+                    })
+                    .collect();
+                // DIALS flags entering by `id == experiment index` within each job, so
+                // spots of later sweeps never enter.
+                let spots = spots_of(&sweep, rows, px, px_var, |r| ids[r] == 0);
+                let boxes = bbox.map(|b| spots.rows.iter().map(|&r| b[r]).collect());
+                index_sweep(&set, base, spots, boxes, cell_limit)
             })
-            .collect();
-        // DIALS flags entering by `id == experiment index` within each job, so
-        // spots of later sweeps never enter.
-        let spots = pool.install(|| spots_of(&sweep, rows, px, px_var, |r| ids[r] == 0));
-        let boxes = bbox.map(|b| spots.rows.iter().map(|&r| b[r]).collect());
+        };
         if list.len() > 1 {
             info!("Indexing imageset id {k} ({}/{})", k + 1, list.len());
         }
-        match pool.install(|| index_sweep(&set, base, spots, boxes)) {
+        let header_start = Instant::now();
+        let mut cell_limit = None;
+        let mut result = index_from(base, &mut cell_limit);
+        if let Some((params, report)) = &mut beam {
+            use super::beam_search_file::Confidence;
+            let data = super::beam_search::table_spots(&table)?;
+            let decision = pool.install(|| {
+                super::beam_search::search_sweep(
+                    params,
+                    value,
+                    &list,
+                    k,
+                    &data,
+                    Some((&result, header_start, cell_limit)),
+                )
+            })?;
+            let confidence = decision.report.confidence;
+            info!("Beam centre: {confidence:?}");
+            **report = Some(decision.report);
+            match confidence {
+                Confidence::Failed => return Err("no beam centre passed verification".into()),
+                Confidence::HeaderVerified | Confidence::Unverified => {}
+                Confidence::Single | Confidence::Agreed => {
+                    let mut corrected = single(&list, k);
+                    let chosen = decision.chosen.expect("verified candidate");
+                    corrected.beams = chosen.beams;
+                    corrected.detectors = chosen.detectors;
+                    result = index_from(corrected, &mut None);
+                }
+            }
+        }
+        match result {
             Ok(r) => results.push((k, r)),
             Err(e) if list.len() > 1 => warn!("{e}"),
             Err(e) => return Err(e),

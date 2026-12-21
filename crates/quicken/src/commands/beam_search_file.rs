@@ -29,11 +29,15 @@ pub struct SearchFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
+    /// Full indexing from the header passed an independent check.
+    HeaderVerified,
     /// Candidates from two or more independent sources (the header and its error
     /// variants; point symmetry; the grid) refine to the chosen centre.
     Agreed,
     /// The chosen centre passes, from one source only.
     Single,
+    /// Narrow sweep with acceptable indexing but no independent evidence.
+    Unverified,
     /// No candidate passes: the header is kept.
     Failed,
 }
@@ -92,9 +96,12 @@ pub struct SweepSearch {
     pub point_symmetry: Vec<PointSymmetryEstimate>,
     /// Why point symmetry gave no estimate, if it did not.
     pub point_symmetry_declined: Option<String>,
-    /// Every candidate checked, in the order checked.
+    /// Full indexing from the header, before any fallback search.
+    pub header_trial: Candidate,
+    pub header_friedel: Check,
+    /// Every fallback candidate checked, in the order checked.
     pub candidates: Vec<Candidate>,
-    /// The chosen candidate's index in `candidates`; null on failure.
+    /// The chosen candidate's index in `candidates`; null without a fallback selection.
     pub chosen: Option<usize>,
     /// The centre written: the chosen candidate's refined centre, or the header.
     pub centre_px: [f64; 2],

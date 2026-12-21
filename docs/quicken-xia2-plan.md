@@ -91,12 +91,17 @@ xia2's rule, not quicken's `scan_varying=Auto`: scan-varying only above 5° of r
 with the interval width set to range / 2 below 36°. This keeps the comparison with
 xia2 direct. Whether `Auto` does as well is a later question.
 
-### 2.5 Beam centre before M19
+### 2.5 Header verification
 
-Until M19 lands, `trust_beam_centre=False` (xia2's default) has nothing to run. The
-driver then **refuses to start unless `trust_beam_centre=True` is given**, with a
-message saying why. It does not call `dials.search_beam_position` and does not
-silently trust the header.
+**Plan deviation, 2026-12-21.** Packet 6 moves ahead of packets 3–5 for the
+one-sweep driver. The default `trust_beam_centre=False` applies
+[M19 §2.2](quicken-beam-search-plan.md#22-check-by-indexing) to the normal
+index stage. Reuse the full indexing for a verified header or an explicitly
+unverified narrow sweep. Warn on the latter. After fallback, index afresh with
+the chosen beam and detector because the candidate fit used a subset. Stop on
+failure. Save the decision in `index/beam.json` even on verification failure,
+and include it as `beam_centre` in the final report. Explicit trust skips
+verification and search and sets that field to null.
 
 ### 2.6 Interface and outputs
 
@@ -187,7 +192,7 @@ should be at least 5× xia2 on the same cores.
 | 3 | Resolution rescale, the absences step, unmerged MTZ, table 1. | §5's comparison on every single-sweep dataset. |
 | 4 | Several sweeps: common setting (gap 3), batch offsets. | §5 on 1VQR and the other multi-sweep HDRMX sets. |
 | 5 | Blank detection and the sweep split. | Blank regions identical to xia2's on every dataset; split runs on a sim sweep with a blank block. |
-| 6 | M19 in the driver; `trust_beam_centre=False` becomes the default. | §5 with the default settings. |
+| 6 | Header verification in the index stage (§2.5), search on failure. | §5 with the default settings. |
 | 7 | Performance: overlap stages where the data allow (find_spots during import; per-sweep stages across sweeps). | The speed target. |
 
 Release gate: §5's bars on every dataset with default settings, and the speed target.

@@ -45,6 +45,11 @@
       "oneOf": [
         {
           "type": "string",
+          "const": "header_verified",
+          "description": "Full indexing from the header passed an independent check."
+        },
+        {
+          "type": "string",
           "const": "agreed",
           "description": "Candidates from two or more independent sources (the header and its error\nvariants; point symmetry; the grid) refine to the chosen centre."
         },
@@ -52,6 +57,11 @@
           "type": "string",
           "const": "single",
           "description": "The chosen centre passes, from one source only."
+        },
+        {
+          "type": "string",
+          "const": "unverified",
+          "description": "Narrow sweep with acceptable indexing but no independent evidence."
         },
         {
           "type": "string",
@@ -105,12 +115,19 @@
           ],
           "description": "Why point symmetry gave no estimate, if it did not."
         },
+        "header_trial": {
+          "$ref": "#/$defs/Candidate",
+          "description": "Full indexing from the header, before any fallback search."
+        },
+        "header_friedel": {
+          "$ref": "#/$defs/Check"
+        },
         "candidates": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/Candidate"
           },
-          "description": "Every candidate checked, in the order checked."
+          "description": "Every fallback candidate checked, in the order checked."
         },
         "chosen": {
           "type": [
@@ -119,7 +136,7 @@
           ],
           "format": "uint",
           "minimum": 0,
-          "description": "The chosen candidate's index in `candidates`; null on failure."
+          "description": "The chosen candidate's index in `candidates`; null without a fallback selection."
         },
         "centre_px": {
           "type": "array",
@@ -157,6 +174,8 @@
         "spots_indexed_per_candidate",
         "point_symmetry",
         "point_symmetry_declined",
+        "header_trial",
+        "header_friedel",
         "candidates",
         "chosen",
         "centre_px",

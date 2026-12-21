@@ -182,3 +182,71 @@ The plan's target, under 10% of full indexing, is not met. One check by indexing
 20,000 spots) takes 1.0–1.4 s on its own, a third or more of a full indexing, and every
 result is verified that way. Point symmetry takes about 1 s more on a 16M detector
 (2.3 s before the scoring loop and the blur were reworked). See the plan's §2.2.
+
+## Header-first validation, 2026-12-21
+
+The preceding sections describe the original M19 search. Reran both manifests
+with 32 one-CPU jobs pinned to CPUs 40–71. The same reference cells, Miller
+indices and refined centres were used throughout. Report downstream successes
+separately from verification. A retained header can index correctly after a
+refusal, and reindexing can correct a bad initial fit.
+
+| Variant | Real successes | Simulated successes | Downstream false accepts, real / sim |
+|---|---:|---:|---:|
+| DIALS baseline | 106/320 | 67/192 | 22 / 111 |
+| Original M19 | 320/320 | 90/192 | 0 / 0 |
+| Header first, original fallback (`qbeam-a`) | 320/320 | 90/192 | 0 / 0 |
+| Share max_cell even off panel (`qbeam-b`) | 315/320 | 89/192 | 0 / 0 |
+| Guard large shifts and off-panel estimates, all-spot Friedel (`qbeam-c`) | 320/320 | 90/192 | 0 / 0 |
+
+The last run combines the two guards with all-spot assignment, so its timing
+does not isolate the cost of assignment. See the [driver robustness analysis](quicken-xia2-parity.md#robustness-of-header-first-processing)
+for the failures that motivated the guards. To repeat the independent audit,
+add `--audit-against quicken-v2` (real) or `--audit-against quicken-v3` (sim)
+to `score.py` with the final run. All 96 real and 16 simulated verified headers
+agreed with archived point symmetry. Before fresh indexing the maximum errors
+against the reference were 0.177 and 0.019 px respectively.
+
+| Sweep decision | Real | Simulated |
+|---|---:|---:|
+| Header, Friedel only | 7 | 1 |
+| Header, Friedel and point symmetry | 89 | 15 |
+| Header, point symmetry alone | 0 | 0 |
+| Fallback, single source | 349 | 48 |
+| Fallback, converged sources | 3 | 0 |
+| Unverified | 0 | 59 |
+| Failed | 0 | 69 |
+
+Each entry below gives downstream successes / false accepts / failures /
+unverified cases. The first count can overlap the last two.
+
+| Real | Cases | DIALS | M19 | Header first |
+|---|---:|---:|---:|---:|
+| control | 5 | 5/0/0/0 | 5/0/0/0 | 5/0/0/0 |
+| 0.5 mm | 40 | 39/0/9/0 | 40/0/0/0 | 40/0/0/0 |
+| 1 mm | 40 | 31/1/8/0 | 40/0/0/0 | 40/0/0/0 |
+| 2 mm | 40 | 15/1/24/0 | 40/0/0/0 | 40/0/0/0 |
+| 4 mm | 40 | 10/2/28/0 | 40/0/0/0 | 40/0/0/0 |
+| 8 mm | 40 | 0/8/32/0 | 40/0/0/0 | 40/0/0/0 |
+| 16 mm | 40 | 0/7/33/0 | 40/0/0/0 | 40/0/0/0 |
+| 32 mm | 40 | 0/2/38/0 | 40/0/0/0 | 40/0/0/0 |
+| metadata | 35 | 6/1/28/0 | 35/0/0/0 | 35/0/0/0 |
+
+| Simulated | Cases | DIALS | M19 | Header first |
+|---|---:|---:|---:|---:|
+| control | 3 | 3/0/0/0 | 3/0/2/0 | 3/0/0/2 |
+| 0.5 mm | 24 | 24/0/0/0 | 22/0/16/0 | 22/0/2/14 |
+| 1 mm | 24 | 24/0/0/0 | 18/0/16/0 | 18/0/5/11 |
+| 2 mm | 24 | 15/9/0/0 | 8/0/16/0 | 8/0/10/6 |
+| 4 mm | 24 | 0/24/0/0 | 8/0/16/0 | 8/0/6/10 |
+| 8 mm | 24 | 0/24/0/0 | 8/0/16/0 | 8/0/10/6 |
+| 16 mm | 24 | 0/24/0/0 | 8/0/16/0 | 8/0/14/2 |
+| 32 mm | 24 | 0/16/8/0 | 8/0/16/0 | 8/0/14/2 |
+| metadata | 21 | 1/14/6/0 | 7/0/14/0 | 7/0/8/6 |
+
+Standalone search on eight CPUs (0–7), one run per real control, took
+1.82 s on 1VQR, 3.63 s on 8BXT, 2.17 s on 9XYK, 12.12 s on 36GK and
+6.56 s on 9S04. It pays full indexing cost and was slower than M19 on
+four of five controls. The driver avoids that duplication. In the single-CPU
+corpus jobs the median / maximum search times were 12.7 / 31.8 s real and
+2.4 / 203.8 s simulated. Peak search RSS reached 1334 and 319 MB respectively.

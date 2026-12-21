@@ -151,3 +151,77 @@ Known differences from xia2's stages, for packet 3 to measure or close:
   Bravais setting (a change of basis only).
 - **Peak RSS:** the stages' maximum, from `VmHWM` reset before each stage. Because of
   that reset, `/usr/bin/time` shows only the last stage's peak.
+
+## Header verification in the one-sweep driver (packet 6)
+
+On 2026-12-21, ran the packet 2 images with the default
+`trust_beam_centre=False`, eight CPUs each (0–7, 8–15, 16–23 respectively).
+All three returned `header_verified` and reused the full index. Space group,
+unit cell, resolution estimate and cutoff, and every table 1 field matched
+the archived explicit-trust reports exactly. Times compare separate runs,
+so the differences include run-to-run variation.
+
+| Dataset | Verification | Index (s), trust / default | Default wall (s) | Peak RSS (GB) |
+|---|---|---:|---:|---:|
+| 8BXT | Friedel | 4.20 / 4.29 | 60.8 | 2.15 |
+| 9XYK | Friedel | 2.26 / 2.39 | 108.9 | 8.46 |
+| 9S04 | Friedel and point symmetry | 7.51 / 9.30 | 128.7 | 4.64 |
+
+9S04 triggered the large-correction check. Its refined centre was 0.31 px
+from the point-symmetry estimate. The separate ignored regression test
+`reindex_after_beam_search` passed on the 8BXT 8 mm perturbation at 0°.
+It exercises the driver's index stage through fallback and checks that the
+result contains the full sweep and more indexed spots than the trial subset.
+
+### Robustness of header-first processing
+
+**A correct final indexing can hide an incorrect header decision.** In the
+first header-first run, all 320 real cases passed after fresh indexing. Yet
+one of the 97 sweeps accepted directly from the header disagreed with the
+independent point-symmetry estimate. On the second sweep of 36GK `r1_90`,
+50.3% indexed at 0.82 px RMSD. Friedel CC was 0.943 over 87,528 pairs and
+the best offset scored 0.365. The centre still missed point symmetry by
+1.758 px, beyond the 1.561 px limit. The error against the refined reference
+was 2.053 px, compared with at most 0.178 px on the other 96. The second
+indexing recovered. The driver would have reused the first fit. Friedel
+correlation is good evidence for the indexing origin but cannot by itself
+establish accurate detector geometry. The driver now checks large corrections
+against point symmetry where available.
+
+**An erroneous header can also compromise recovery.** Sharing the header's
+full-list max_cell unconditionally lost the `px_as_mm` case on all five real
+datasets and the 20° simulation. On 9S04 the estimated limit rose from
+217.7 to 3277 Å, leaving FFT3D with zero spots even at the corrected centre.
+An off-panel header therefore disables reuse of that estimate. The search
+still tries the candidate geometries and fits a fresh crystal before refinement.
+
+**Treat unverified results as provisional.** A narrow sweep can absorb a
+wrong centre into a distorted cell with small residuals. The driver continues
+when indexing passes without independent evidence below 20°, emits a warning
+and records `beam_centre.confidence = unverified`. Consumers requiring verified
+geometry should exclude these results. A failed search stops the driver.
+Explicit trust bypasses verification and provides no evidence of correctness.
+
+The three end-to-end comparisons above cover ordinary one-sweep inputs.
+The perturbation corpus exercises the shared decision and standalone search
+followed by fresh indexing. It does not measure merged intensities for every
+perturbation. These repeated perturbations of five datasets are regression
+tests, not independent estimates of the error rate on new crystals.
+
+**Final real-data check.** All 320 perturbed cases indexed correctly with
+zero false accepts, including all five off-panel unit errors. Of 448 sweeps,
+96 reused the header decision in the shared algorithm. Seven needed Friedel
+alone and 89 also passed point symmetry. All 96 agreed with the archived
+point-symmetry estimates, and their centres were within 0.178 px of the
+refined reference **before** fresh indexing. The other 352 required fallback.
+Both 36GK `r1_90` sweeps used fallback and ended within 0.34 px of point
+symmetry. This supports the guarded shortcut on the tested data. The corpus
+deliberately perturbs headers, so 96/448 does not predict the frequency
+of reuse on routine collections.
+
+**Final simulation check.** All 64 verified cases were correct, all at 20°.
+Of 128 shorter sweeps, 69 failed and 59 were unverified. Only 26 of the 59
+unverified results met the reference criteria. The headline 90/192 downstream
+successes therefore include 26 cases where the driver cannot establish
+correctness. Zero false accepts applies only to verified decisions.
+See the [per-bin comparison](quicken-beam-search-parity.md#header-first-validation-2026-12-21).

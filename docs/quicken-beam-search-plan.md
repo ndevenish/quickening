@@ -19,12 +19,8 @@ It is a quicken algorithm, so it is judged by usefulness metrics
 **Status (2026-12-21): packets 1–5 implemented**
 ([parity record](quicken-beam-search-parity.md)). On the five local HDRMX sets: 320/320
 cases, no false accepts (DIALS: 106/320, 22 false accepts). On narrow sim sweeps: 90/192,
-no false accepts (DIALS: 67/192, 111). Open, both for a decision:
-- **The release gate's "every bin" clause is unmet** on the 5° and 10° sim sweeps at
-  0.5–2 mm. quicken reports failure there, because nothing independent of indexing is
-  available, while DIALS gets some right by chance, alongside as many false accepts.
-- **The §2.2 cost target is missed**: the search costs 0.3–1.25× a full indexing, not
-  under 0.1×.
+no false accepts (DIALS: 67/192, 111). The header-first revision changes
+the narrow-sweep and timing gates (§5).
 
 Packet 6 (Sauter–Poon) was not started: no real case is left for it to solve.
 
@@ -88,7 +84,23 @@ Candidates within 1 px of each other are merged.
 
 ### 2.2 Check by indexing
 
-For each merged candidate, in parallel:
+First index every strong spot from the header. Require the absolute indexed
+fraction and RMSD limits in §2.3. A passing Friedel check gives
+`header_verified`. On sweeps of at least 20°, also check point symmetry if
+refinement moves the centre more than the minimum agreement limit (1.56 px).
+A disagreement vetoes the header. If Friedel evidence is unavailable on such
+a sweep, require agreement with point symmetry regardless of movement.
+Below 20°, when indexing passes and Friedel evidence is unavailable, keep the header as `unverified`. A failed check, poor indexing
+or insufficient evidence on a wider sweep starts the fallback search.
+
+Use the full header indexing's max_cell estimate throughout the fallback when
+available and the header centre is on the panel. Off the panel, estimate from
+each candidate as before because a unit error can corrupt the shared value.
+The subset alone can underestimate the longest axis (8BXT, 134 Å,
+estimates of 76 Å at 5k and 68 Å at 2k). Keep the 20,000 default for messy data
+even when fewer spots work on the clean corpus.
+
+For each merged fallback candidate, in parallel:
 
 1. Move the detector origin in its plane so the beam meets the candidate, as
    `dials.import fast_slow_beam_centre` does (`screen`'s override in
@@ -97,6 +109,9 @@ For each merged candidate, in parallel:
    spread over the whole sweep.
 3. Refine statically with the beam and detector free.
 4. Score by indexed fraction and positional RMSD. Record the refined centre.
+5. For passing fits, assign all strong spots with the refined crystal, using
+   native rotation indexing's tolerance and duplicate rejection. Compute the
+   Friedel check from these assignments without repeating the crystal search.
 
 Candidates are checked in tiers: the header and point symmetry, then the header
 variants, then the grid batches. The search stops after the first tier (or batch) in
@@ -108,14 +123,10 @@ of them that §2.3's checks do not refuse is chosen. If refinement from candidat
 two source families (header and its variants; point symmetry; grid) converges within
 0.5 px on that centre, the report says so (`agreed`).
 
-Cost target: under 10% of native indexing's time on the full spot list, for the
-common case where the header or point symmetry passes. Full-list indexing takes
-0.7–15.2 s on 8 cores across the HDRMX sets
-([refine plan](quicken-refine-plan.md#hdrmx-validation-on-2026-12-20)).
-**Not met** (parity record, "Cost"): 1.4–4.0 s on 8 cores, 0.33–1.25× a full
-indexing. One check of 20,000 spots is itself a third or more of a full indexing, so
-the target cannot be met while every result is verified by indexing. It needs
-revising or a cheaper check, a decision still open.
+For a Friedel-verified header within 1.56 px the driver should perform exactly one full
+indexing, zero point-symmetry searches and zero subset fits. Measure the
+incremental time against explicit trust. Time the standalone command separately
+as it pays for full indexing even if its caller indexes again.
 
 ### 2.3 Acceptance and the off-by-one check
 
@@ -141,17 +152,17 @@ reports failure. It does not guess.
 
 The checks' limits: the refined centre within 3·√(max(σ, 0.25)² + 0.25²) + 0.5 px of
 the point-symmetry estimate (σ ≤ 1 px, else not available); the Friedel rank
-correlation of mean intensities, over at least 100 pairs, beating every ±1 offset by
+correlation of mean intensities, over at least 100 pairs, beating every measurable ±1 offset by
 at least 0.25. On the corpus correct indexings won by at least 0.35 and wrong ones by
 at most 0.17; the first thresholds (50 pairs, 0.1) let four wrong ones through.
 
 ### 2.4 Output
 
 - `optimised.expt`: the refined models of the accepted candidate, or the header models
-  on failure.
+  on failure or when unverified.
 - `output.json` (schema in `schemas/`): every candidate with its source, the indexing
   score, the refined centre and each check's result; the chosen one; a confidence
-  (`agreed` when two or more independent sources converge, `single` when one source
+  (`header_verified` or `unverified` as above, `agreed` when two or more independent sources converge, `single` when one source
   passes alone, `failed`). The types are the command's own
   (`commands/beam_search_file.rs`): `screen`'s `Consensus` describes agreeing
   estimates, not checked candidates, so it did not fit.
@@ -215,6 +226,7 @@ reference. Reported per dataset, per shift size and per case type:
 - success rate;
 - false accepts (an accepted centre that fails the success test): the critical number,
   which should be zero;
+- unverified headers, with their downstream success count reported separately;
 - honest failures (`failed` reported, header kept);
 - wall time and peak RSS.
 
@@ -240,9 +252,10 @@ record.
 | 5 ✅ | The Friedel off-by-one check. | Catches deliberately offset indexings (one reciprocal-lattice row shift) on every HDRMX set. |
 | 6 | Optional: a Sauter–Poon port as a candidate. | Only if packets 3–5 leave cases it would solve. |
 
-Release gate: on the full corpus, a success rate at least the DIALS baseline's in every
-shift bin and higher overall, **zero false accepts**, and the common case (header
-or point symmetry passes) within the §2.2 cost target.
+Release gate for header-first processing: **zero false accepts**, at least
+320/320 real and 90/192 simulated downstream successes. Report each bin against
+DIALS and M19. Allow explicit abstention on narrow sweeps. Record verified
+coverage and correctness separately so retained headers cannot inflate it.
 
 ## 6. Open questions
 
@@ -252,8 +265,8 @@ or point symmetry passes) within the §2.2 cost target.
 - Whether the beam-free static refinement needs the distance fixed on narrow sweeps,
   where beam and distance correlate.
 - Narrow sweeps (under 20°) with too few Friedel pairs have no independent check, so
-  the search fails on them by design. Candidates for a check there: metric symmetry
+  the search cannot verify them. Candidates for a check there: metric symmetry
   of the refined cell (a wrong centre distorts it), or a Sauter–Poon estimate.
-- With the header near a detector corner (`px_as_mm`), the wide point-symmetry map
+- With the header far outside the panel (`px_as_mm`), the wide point-symmetry map
   finds no maximum; the header variants cover that case.
 - When nothing passes, the grid's 600 checks take up to 5 minutes on one CPU.

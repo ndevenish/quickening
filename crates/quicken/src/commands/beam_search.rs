@@ -41,18 +41,24 @@ const MIN_FRIEDEL_PAIRS: usize = 100;
 const FRIEDEL_MARGIN: f64 = 0.25;
 
 /// The strong spots of the input, as the search uses them.
-struct Spots {
+pub(super) struct Spots {
     px: Vec<V3>,
     var: Vec<V3>,
     intensity: Vec<f64>,
     imageset: Vec<i32>,
     strong: Vec<bool>,
+    bbox: Option<Vec<[i32; 6]>>,
 }
 
 fn read_spots(path: &Path) -> Result<Spots, String> {
     let table = refl::read_deferring(path, |name| name == "shoebox")
         .map_err(|e| format!("{}: {e}", path.display()))?
         .0;
+    table_spots(&table)
+}
+pub(super) fn table_spots(
+    table: &quicken_reflection::table::ReflectionTable,
+) -> Result<Spots, String> {
     let get = |n: &str| {
         table
             .get(n)
@@ -84,6 +90,10 @@ fn read_spots(path: &Path) -> Result<Spots, String> {
         intensity,
         imageset,
         strong,
+        bbox: match table.get("bbox") {
+            Some(Column::Int6(b)) => Some(b.clone()),
+            _ => None,
+        },
     })
 }
 
@@ -149,11 +159,10 @@ fn propose(list: &mut Vec<Proposal>, source: Source, centre: [f64; 2]) {
     }
 }
 
-/// A checked candidate: its report row, the refined models and Miller indices.
+/// A checked candidate: its report row and refined models.
 struct Checked {
     record: Candidate,
     list: Option<ExperimentList>,
-    hkl: Vec<Option<[i32; 3]>>,
 }
 
 fn round(v: f64) -> f64 {
@@ -172,8 +181,33 @@ fn check(
     p: &Proposal,
     spots: &Spots,
     rows: &[usize],
+    mut cell_limit: Option<f64>,
 ) -> Checked {
     let started = Instant::now();
+    let result = moved(list, k, p.centre).and_then(|base| {
+        super::rotation_index::index_spots(
+            index_params,
+            base,
+            rows.to_vec(),
+            &spots.px,
+            &spots.var,
+            None,
+            &mut cell_limit,
+        )
+    });
+    let record = trial_record(p, rows.len(), &result, started);
+    Checked {
+        record,
+        list: result.ok().map(|t| t.list),
+    }
+}
+
+fn trial_record(
+    p: &Proposal,
+    n: usize,
+    result: &Result<super::rotation_index::Indexed, String>,
+    started: Instant,
+) -> Candidate {
     let mut record = Candidate {
         sources: p.sources.clone(),
         start_px: round2(p.centre),
@@ -188,17 +222,13 @@ fn check(
         error: None,
         seconds: 0.0,
     };
-    let result = moved(list, k, p.centre).and_then(|base| {
-        let pixel = base.detectors[0].panels[0].pixel_size;
-        super::rotation_index::index_spots(index_params, base, rows.to_vec(), &spots.px, &spots.var)
-            .map(|t| (t, pixel))
-    });
-    let checked = match result {
-        Ok((t, pixel)) => {
+    match result {
+        Ok(t) => {
+            let pixel = t.list.detectors[0].panels[0].pixel_size;
             let indexed = t.hkl.iter().filter(|h| h.is_some()).count();
             record.indexed = indexed;
-            record.indexed_fraction = round(indexed as f64 / rows.len().max(1) as f64);
-            record.rmsd_px = Some(round((t.rmsd[0] / pixel[0]).hypot(t.rmsd[1] / pixel[1])));
+            record.indexed_fraction = indexed as f64 / n.max(1) as f64;
+            record.rmsd_px = Some((t.rmsd[0] / pixel[0]).hypot(t.rmsd[1] / pixel[1]));
             record.rmsd_phi_deg = Some(round(t.rmsd[2].to_degrees()));
             record.refined_px = centre_of(&t.list, 0).ok().map(round2);
             record.cell = t
@@ -207,24 +237,11 @@ fn check(
                 .first()
                 .and_then(|c| RefinedCrystal::from_json(c).ok())
                 .map(|c| c.basis.unit_cell().map(round));
-            Checked {
-                record,
-                list: Some(t.list),
-                hkl: t.hkl,
-            }
         }
-        Err(e) => {
-            record.error = Some(e);
-            Checked {
-                record,
-                list: None,
-                hkl: Vec::new(),
-            }
-        }
-    };
-    let mut checked = checked;
-    checked.record.seconds = round(started.elapsed().as_secs_f64());
-    checked
+        Err(e) => record.error = Some(e.clone()),
+    }
+    record.seconds = round(started.elapsed().as_secs_f64());
+    record
 }
 
 /// Mark the candidates that pass the acceptance rule's indexing limits; returns them
@@ -262,6 +279,10 @@ fn accept(checked: &mut [Checked], params: &Params) -> Vec<usize> {
     passing
 }
 
+fn symmetry_limit(sigma: f64) -> f64 {
+    3.0 * sigma.max(MIN_SIGMA).hypot(MIN_SIGMA) + 0.5
+}
+
 /// The point-symmetry check: the chosen centre within 3σ (σ floored at 0.25 px) plus
 /// 0.5 px of the best point-symmetry estimate, as `screen`'s consensus agrees two. An
 /// estimate whose even and odd halves disagree by more than [`MAX_CHECK_SIGMA`] (or
@@ -280,7 +301,7 @@ fn point_symmetry_check(chosen: [f64; 2], ps: &[PointSymmetryEstimate]) -> Check
         }
     }
     let sigma = e.sigma_px.unwrap_or(UNKNOWN_SIGMA).max(MIN_SIGMA);
-    let limit = 3.0 * sigma.hypot(MIN_SIGMA) + 0.5;
+    let limit = symmetry_limit(sigma);
     let d = (chosen[0] - e.centre_px[0]).hypot(chosen[1] - e.centre_px[1]);
     Check {
         result: if d <= limit {
@@ -390,6 +411,10 @@ fn friedel_check(hkl: &[Option<[i32; 3]>], intensity: &[f64]) -> Check {
     }
 }
 
+fn on_panel(c: [f64; 2], size: [usize; 2]) -> bool {
+    (0..2).all(|i| (0.0..=size[i] as f64).contains(&c[i]))
+}
+
 /// The grid: centres within `max_shift` mm of the header at `spacing` mm, on the
 /// detector, nearest the header first, excluding the header itself.
 fn grid(
@@ -411,7 +436,7 @@ fn grid(
                 continue;
             }
             let c = [header[0] + dx / pixel[0], header[1] + dy / pixel[1]];
-            if c[0] >= 0.0 && c[1] >= 0.0 && c[0] <= size[0] as f64 && c[1] <= size[1] as f64 {
+            if on_panel(c, size) {
                 points.push((r, c));
             }
         }
@@ -443,18 +468,39 @@ fn converged(checked: &[Checked], centre: [f64; 2], tolerance: f64) -> Vec<Sourc
 }
 
 /// The outcome of one sweep: the report and the chosen models.
-struct SweepResult {
-    report: SweepSearch,
-    chosen: Option<ExperimentList>,
+pub(super) struct SweepResult {
+    pub report: SweepSearch,
+    pub chosen: Option<ExperimentList>,
+}
+
+/// None triggers fallback. A missing check can never override a failed one.
+fn header_decision(
+    limits: bool,
+    deg: f64,
+    friedel: CheckResult,
+    symmetry: CheckResult,
+) -> Option<Confidence> {
+    use CheckResult::*;
+    match (limits, friedel, symmetry) {
+        (false, _, _) | (_, Failed, _) | (_, _, Failed) => None,
+        (_, Passed, _) | (_, _, Passed) => Some(Confidence::HeaderVerified),
+        _ if deg.abs() < beam::MIN_ROTATION_SWEEP - 1e-6 => Some(Confidence::Unverified),
+        _ => None,
+    }
 }
 
 /// Search sweep `k` of `list`.
-fn search_sweep(
+pub(super) fn search_sweep(
     params: &Params,
     index_params: &phil_rs::Value,
     list: &ExperimentList,
     k: usize,
     spots: &Spots,
+    existing: Option<(
+        &Result<super::rotation_index::Indexed, String>,
+        Instant,
+        Option<f64>,
+    )>,
 ) -> Result<SweepResult, String> {
     let e = &list.experiments[k];
     let det = list.detector(e).ok_or("missing detector")?;
@@ -470,28 +516,82 @@ fn search_sweep(
     if all.is_empty() {
         return Err(format!("sweep {k}: no strong spots"));
     }
-    let rows = spread(all.clone(), &spots.px, params.max_spots);
+    let intensity: Vec<_> = all.iter().map(|&r| spots.intensity[r]).collect();
     info!(
         "Sweep {k}: header centre ({:.2}, {:.2}) px, {} strong spots, {} per candidate",
         header[0],
         header[1],
         all.len(),
-        rows.len()
+        all.len().min(params.max_spots)
     );
 
-    // Point symmetry on all the sweep's spots.
-    let mut cloud = SpotCloud::new(CLOUD_CAP);
-    for &r in &all {
-        let p = spots.px[r];
-        cloud.add(p[2].max(0.0) as usize, &[(p[0] as f32, p[1] as f32)]);
-    }
-    let points: Vec<(f64, f64)> = all
-        .iter()
-        .map(|&r| (spots.px[r][0], spots.px[r][1]))
-        .collect();
+    let attempt;
+    let (trial, started, cell_limit) = match existing {
+        Some(pair) => pair,
+        None => {
+            let started = Instant::now();
+            let boxes = spots
+                .bbox
+                .as_ref()
+                .map(|b| all.iter().map(|&i| b[i]).collect());
+            let mut limit = None;
+            attempt = super::rotation_index::index_spots(
+                index_params,
+                super::rotation_index::single(list, k),
+                all.clone(),
+                &spots.px,
+                &spots.var,
+                boxes,
+                &mut limit,
+            );
+            (&attempt, started, limit)
+        }
+    };
+    let mut header_trial = trial_record(
+        &Proposal {
+            sources: vec![Source::Header],
+            centre: header,
+        },
+        all.len(),
+        trial,
+        started,
+    );
+    header_trial.passed = header_trial.refined_px.is_some()
+        && header_trial.indexed_fraction >= params.acceptance.min_indexed_fraction
+        && header_trial
+            .rmsd_px
+            .is_some_and(|x| x <= params.acceptance.max_rmsd);
+    let header_friedel = match trial {
+        Ok(t) if header_trial.passed => friedel_check(&t.hkl, &intensity),
+        _ => Check::not_available("header indexing outside limits"),
+    };
     let mut ps = Vec::new();
     let mut ps_declined = None;
-    if params.point_symmetry.peaks > 0 {
+    // A high Friedel CC can coexist with a biased geometry (36GK r1_90).
+    // Check large corrections against point symmetry even if the hkl look right.
+    let moved_far = header_trial
+        .refined_px
+        .is_some_and(|c| (c[0] - header[0]).hypot(c[1] - header[1]) > symmetry_limit(MIN_SIGMA));
+    let need_symmetry = header_decision(
+        header_trial.passed,
+        sweep_deg,
+        header_friedel.result,
+        CheckResult::NotAvailable,
+    )
+    .is_none()
+        || (moved_far && sweep_deg.abs() >= beam::MIN_ROTATION_SWEEP - 1e-6);
+    if need_symmetry && params.point_symmetry.peaks > 0 {
+        // Point symmetry on all the sweep's spots.
+        let mut cloud = SpotCloud::new(CLOUD_CAP);
+        for &r in &all {
+            let p = spots.px[r];
+            cloud.add(p[2].max(0.0) as usize, &[(p[0] as f32, p[1] as f32)]);
+        }
+        let points: Vec<(f64, f64)> = all
+            .iter()
+            .map(|&r| (spots.px[r][0], spots.px[r][1]))
+            .collect();
+
         match beam::spot_estimates_allowed(&cloud, (header[0], header[1]), Some(sweep_deg)) {
             Err(why) => {
                 info!("Point symmetry: {why}");
@@ -546,8 +646,51 @@ fn search_sweep(
         }
     }
 
+    if header_trial.passed && !header_friedel.failed() {
+        let refined = header_trial.refined_px.expect("passed");
+        let psc = point_symmetry_check(refined, &ps);
+        if let Some(confidence) = header_decision(
+            header_trial.passed,
+            sweep_deg,
+            header_friedel.result,
+            psc.result,
+        ) {
+            let verified = confidence == Confidence::HeaderVerified;
+            if !verified {
+                warn!("Sweep {k}: retaining unverified header, insufficient independent evidence");
+            }
+            return Ok(SweepResult {
+                chosen: trial
+                    .as_ref()
+                    .ok()
+                    .filter(|_| verified)
+                    .map(|t| t.list.clone()),
+                report: SweepSearch {
+                    experiment: k,
+                    header_px: round2(header),
+                    spots: all.len(),
+                    spots_indexed_per_candidate: 0,
+                    point_symmetry: ps,
+                    point_symmetry_declined: ps_declined,
+                    header_trial,
+                    header_friedel: header_friedel.clone(),
+                    candidates: vec![],
+                    chosen: None,
+                    centre_px: if verified { refined } else { round2(header) },
+                    confidence,
+                    converged_sources: vec![Source::Header],
+                    point_symmetry_check: psc,
+                    friedel_check: header_friedel,
+                },
+            });
+        }
+    }
+    // With a unit error the header can be many panels away. Its max_cell
+    // can exclude every spot from FFT3D even at a corrected centre.
+    let cell_limit = cell_limit.filter(|_| on_panel(header, size));
     // Tiers, checked in order until a candidate passes: the header and point
     // symmetry; the header variants; the grid.
+    let rows = spread(all.clone(), &spots.px, params.max_spots);
     let mut tiers: Vec<Vec<Proposal>> = Vec::new();
     let mut first = Vec::new();
     propose(&mut first, Source::Header, header);
@@ -602,7 +745,7 @@ fn search_sweep(
         for chunk in fresh.chunks(size) {
             let results: Vec<Checked> = chunk
                 .par_iter()
-                .map(|p| check(index_params, list, k, p, spots, &rows))
+                .map(|p| check(index_params, list, k, p, spots, &rows, cell_limit))
                 .collect();
             for c in &results {
                 let r = &c.record;
@@ -631,12 +774,19 @@ fn search_sweep(
             // centres.
             let passing = accept(&mut checked, params);
             stop = !passing.is_empty();
-            let intensity: Vec<f64> = rows.iter().map(|&r| spots.intensity[r]).collect();
             chosen = None;
             for i in passing {
                 let refined = checked[i].record.refined_px.expect("passed");
                 let psc = point_symmetry_check(refined, &ps);
-                let fc = friedel_check(&checked[i].hkl, &intensity);
+                let models = checked[i].list.as_ref().expect("passed");
+                let hkl = super::rotation_index::assign_spots(
+                    index_params,
+                    models,
+                    &all,
+                    &spots.px,
+                    &spots.var,
+                )?;
+                let fc = friedel_check(&hkl, &intensity);
                 // Indexing alone does not identify the centre on narrow sweeps: a wrong
                 // centre indexes as well, with a distorted cell. So one of the two
                 // independent checks must pass, and neither may fail.
@@ -648,7 +798,7 @@ fn search_sweep(
                     checked[i].record.refused = Some(format!("{}; {}", psc.detail, fc.detail));
                     continue;
                 }
-                chosen = Some(i);
+                chosen = Some((i, fc));
                 break;
             }
             if stop {
@@ -660,8 +810,9 @@ fn search_sweep(
         }
     }
 
+    let chosen_index = chosen.as_ref().map(|(i, _)| *i);
     let (centre, confidence, sources, psc, fc, models) = match chosen {
-        Some(i) => {
+        Some((i, fc)) => {
             let refined = checked[i].record.refined_px.expect("passed");
             let sources = converged(&checked, refined, params.acceptance.converged);
             let mut families: Vec<u8> = sources.iter().map(|s| s.family()).collect();
@@ -672,13 +823,12 @@ fn search_sweep(
             } else {
                 Confidence::Single
             };
-            let intensity: Vec<f64> = rows.iter().map(|&r| spots.intensity[r]).collect();
             (
                 refined,
                 confidence,
                 sources,
                 point_symmetry_check(refined, &ps),
-                friedel_check(&checked[i].hkl, &intensity),
+                fc,
                 checked[i].list.clone(),
             )
         }
@@ -715,8 +865,10 @@ fn search_sweep(
             spots_indexed_per_candidate: rows.len(),
             point_symmetry: ps,
             point_symmetry_declined: ps_declined,
+            header_trial,
+            header_friedel,
             candidates: checked.iter().map(|c| c.record.clone()).collect(),
-            chosen,
+            chosen: chosen_index,
             centre_px: round2(centre),
             confidence,
             converged_sources: sources,
@@ -878,7 +1030,7 @@ pub(crate) fn search(
         .value;
     let mut results = Vec::new();
     for k in 0..list.len() {
-        results.push(search_sweep(params, &index_params, list, k, &spots)?);
+        results.push(search_sweep(params, &index_params, list, k, &spots, None)?);
     }
     let out = output_list(list, &results);
     let confidence = results
@@ -932,6 +1084,36 @@ pub fn run(params: &Params, inputs: &[PathBuf], workers: Option<usize>) -> Comma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_error_places_header_outside_panel() {
+        let size = [4150, 4371];
+        assert!(!on_panel([27914.32, 28266.72], size));
+        assert!(on_panel([2093.57, 2120.], size));
+    }
+
+    #[test]
+    fn header_requires_independent_evidence() {
+        use CheckResult::*;
+        let verified = Some(Confidence::HeaderVerified);
+        assert_eq!(header_decision(true, 90., Passed, Failed), None);
+        assert!(symmetry_limit(MIN_SIGMA) < 1.758);
+        assert_eq!(header_decision(false, 90., Passed, Passed), None);
+        assert_eq!(header_decision(true, 10., Failed, NotAvailable), None);
+        assert_eq!(
+            header_decision(true, 10., NotAvailable, NotAvailable),
+            Some(Confidence::Unverified)
+        );
+        assert_eq!(
+            header_decision(true, 20. - 1e-10, NotAvailable, NotAvailable),
+            None
+        );
+        assert_eq!(header_decision(true, 90., Passed, NotAvailable), verified);
+        assert_eq!(header_decision(true, 90., NotAvailable, Passed), verified);
+        assert_eq!(header_decision(true, 90., Failed, Passed), None);
+        assert!(Confidence::Unverified > Confidence::Single);
+        assert!(Confidence::Failed > Confidence::Unverified);
+    }
 
     #[test]
     fn friedel_check_finds_an_offset_indexing() {

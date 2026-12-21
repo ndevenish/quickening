@@ -167,13 +167,6 @@ fn resolution_of(merge_json: &Path) -> Result<f64, String> {
 
 pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResult {
     let started = Instant::now();
-    if !p.trust_beam_centre {
-        return Err(
-            "trust_beam_centre=False runs the beam-centre search, which quicken xia2 \
-                    does not do yet (docs/quicken-xia2-plan.md §2.5): give trust_beam_centre=True"
-                .into(),
-        );
-    }
     for (set, what) in [
         (p.space_group.is_some(), "space_group"),
         (p.unit_cell.is_some(), "unit_cell"),
@@ -240,6 +233,7 @@ pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResul
     })?;
     let strong = spots.join("strong.refl");
 
+    let mut beam_report = None;
     let index = run.stage("index", || {
         let v = resolve(super::refinement::ROTATION_INDEX, none)?;
         let inputs = [imported.clone(), strong.clone()];
@@ -248,7 +242,28 @@ pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResul
                 "Not implemented: native rotation indexing does not support {why}"
             ));
         }
-        super::rotation_index::run(&v, &inputs, nproc)
+        if p.trust_beam_centre {
+            return super::rotation_index::run(&v, &inputs, nproc);
+        }
+        let params = params::search_beam_position::Params::from_value(&resolve(
+            params::search_beam_position::MASTER,
+            none,
+        )?)
+        .map_err(|e| e.0)?;
+        let result = super::rotation_index::run_checked(
+            &v,
+            &inputs,
+            nproc,
+            Some((&params, &mut beam_report)),
+        );
+        if let Some(report) = &beam_report {
+            std::fs::write(
+                "beam.json",
+                serde_json::to_string_pretty(report).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        result
     })?;
 
     let refine = |run: &mut Run, name: &str, from: &Path, varying: bool| {
@@ -371,6 +386,7 @@ pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResul
         "version": crate::VERSION,
         "images": images,
         "sweep": {"images": scan.num_images(), "oscillation_range_deg": range_deg},
+        "beam_centre": beam_report,
         "trust_beam_centre": p.trust_beam_centre,
         "space_group": summary.0,
         "space_group_hall": summary.1,
@@ -442,4 +458,59 @@ fn print_summary(r: &Value) {
             .as_f64()
             .map_or("-".into(), |b| format!("{:.1}", b / 1e9))
     );
+}
+
+/// Exercise the driver's recovery path on a one-sweep corpus perturbation.
+/// Set QUICKEN_BEAM_CASE to the case directory and QUICKEN_BEAM_STRONG to
+/// its dataset's strong.refl. The output must be a fresh full indexing.
+#[test]
+#[ignore = "needs a perturbed real sweep and strong spots"]
+fn reindex_after_beam_search() {
+    use super::beam_search_file::Confidence;
+    use quicken_reflection::{refl, table::Column};
+    let case = PathBuf::from(std::env::var_os("QUICKEN_BEAM_CASE").unwrap());
+    let strong = PathBuf::from(std::env::var_os("QUICKEN_BEAM_STRONG").unwrap());
+    let dir = std::env::temp_dir().join(format!("quicken-beam-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let expt = dir.join("indexed.expt");
+    let reflections = dir.join("indexed.refl");
+    let v = resolve(
+        super::refinement::ROTATION_INDEX,
+        &[
+            format!("output.experiments={}", expt.display()),
+            format!("output.reflections={}", reflections.display()),
+        ],
+    )
+    .unwrap();
+    let params = params::search_beam_position::Params::from_value(
+        &resolve(params::search_beam_position::MASTER, &[]).unwrap(),
+    )
+    .unwrap();
+    let mut report = None;
+    super::rotation_index::run_checked(
+        &v,
+        &[case.join("imported.expt"), strong],
+        Some(8),
+        Some((&params, &mut report)),
+    )
+    .unwrap();
+    let r = report.unwrap();
+    assert!(matches!(
+        r.confidence,
+        Confidence::Agreed | Confidence::Single
+    ));
+    assert!(
+        dx2rs::serialize::read(&expt).unwrap().experiments[0]
+            .crystal
+            .is_some()
+    );
+    let table = refl::read_deferring(&reflections, |name| name == "shoebox")
+        .unwrap()
+        .0;
+    let Some(Column::Int(ids)) = table.get("id") else {
+        panic!("missing experiment ids")
+    };
+    assert_eq!(ids.len(), r.spots);
+    assert!(ids.iter().filter(|&&id| id == 0).count() > r.spots_indexed_per_candidate);
+    std::fs::remove_dir_all(dir).unwrap();
 }

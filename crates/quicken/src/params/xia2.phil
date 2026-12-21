@@ -6,8 +6,8 @@ image = None
   .type = path
   .multiple = True
 trust_beam_centre = False
-  .help = "Keep the header beam centre. False (as in xia2) runs the beam-centre"
-          " search, which the driver does not do yet: give True."
+  .help = "Skip header verification. False verifies indexing and searches"
+          " for a replacement centre on failure."
   .type = bool
 d_min = None
   .help = "High-resolution limit (Å) for the final scaling and merging. None:"
