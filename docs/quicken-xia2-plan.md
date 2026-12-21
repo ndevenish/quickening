@@ -40,7 +40,7 @@ xia2's done-flag machinery (dials-xia2 §1) is not ported.
 | Common setting across sweeps | reindex to the first sweep (§3) | to do |
 | Scale | [M17](quicken-scale-rotation-plan.md) | done |
 | Resolution → rescale | CC½ = 0.3, then scale again with that `d_min` (§2.3) | done (packet 2) |
-| Final cell (`dials.two_theta_refine`) | not in quicken; xia2 refines the merged cell with it | to do (packet 3) |
+| Final cell (`dials.two_theta_refine`) | symmetry-constrained fit after the second scale | done for one sweep (packet 3a) |
 | Space group from absences | after scaling, Laue group fixed (§3) | to do |
 | Merge and export | [merge](quicken-merge-plan.md): French–Wilson, free R, merged MTZ | merged done; unmerged MTZ to do (§3) |
 | Report | decisions, table 1, timings | to do |
@@ -136,13 +136,11 @@ Command-line keys follow xia2 where one exists: `image=`, `space_group=`,
    writes one (2026-12-20); xia2 always does. Write it from the scaled table, with
    DIALS' `dials.export` columns.
 6. **The driver and its report.**
-8. **The final cell** (found in packet 2): xia2 reports the cell
-   `dials.two_theta_refine` refines after scaling (dials-xia2 §2, Scale step 4), not
-   the refinement's. quicken reproduces DIALS' scan-varying cell exactly (9XYK:
-   66.211, 103.419, 156.022 Å in both), but the two-theta cell differs from it by up to
-   0.3% (9XYK, p1only), so §5's 0.1% cell bar needs a `two_theta_refine` port. Open
-   decision: port it, or compare the cell before two-theta refinement.
 7. **M19**, the beam-centre search, for xia2's default `trust_beam_centre=False`.
+8. **The final cell** (packet 3a). The single-sweep driver fits a static cell to
+   observed scattering angles after scaling and passes it to merge as
+   `best_unit_cell`. See the [comparison](quicken-xia2-parity.md#final-cell-packet-3a).
+   Joint refinement across sweeps remains for packet 4.
 
 ## 4. What the driver does not do
 

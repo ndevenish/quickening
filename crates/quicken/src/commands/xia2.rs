@@ -369,18 +369,35 @@ pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResul
     // xia2 passes the limit as dials.estimate_resolution prints it, to 2 decimals.
     let d_min = (d_min * 100.0).round() / 100.0;
     let scaled = scale(&mut run, "scale", Some(d_min))?;
+    let summary = crystal_summary(&scaled.join("scaled.expt"))?;
+    let mut refinement = None;
+    run.stage("two_theta_refine", || {
+        let fit = quicken::merging::two_theta::refine(&scaled, summary.2, &summary.1)?;
+        std::fs::write(
+            "cell.json",
+            serde_json::to_vec_pretty(&fit).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        refinement = Some(fit);
+        Ok(())
+    })?;
+    let fit = refinement.ok_or("missing two-theta fit")?;
+    let cell = fit.cell.map(|v| v.to_string()).join(",");
     let merged = merge(
         &mut run,
         "merge",
         &scaled,
-        &["output.json=merge.json".into(), format!("d_min={d_min}")],
+        &[
+            "output.json=merge.json".into(),
+            format!("d_min={d_min}"),
+            format!("best_unit_cell={cell}"),
+        ],
     )?;
     let data_files = root.join("DataFiles");
     std::fs::create_dir_all(&data_files).map_err(|e| e.to_string())?;
     std::fs::copy(merged.join("merged.mtz"), data_files.join("merged.mtz"))
         .map_err(|e| format!("copying merged.mtz: {e}"))?;
 
-    let summary = crystal_summary(&scaled.join("scaled.expt"))?;
     let table = table_1(&merged.join("merge.json"))?;
     let report = json!({
         "version": crate::VERSION,
@@ -390,7 +407,8 @@ pub fn run(p: &Params, inputs: &[PathBuf], nproc: Option<usize>) -> CommandResul
         "trust_beam_centre": p.trust_beam_centre,
         "space_group": summary.0,
         "space_group_hall": summary.1,
-        "unit_cell": summary.2,
+        "unit_cell": fit.cell,
+        "two_theta_refine": fit,
         "resolution": {"estimate": estimate, "d_min": d_min, "user": p.d_min},
         "table_1": table,
         // The stages' maximum: resetting the high-water mark per stage also resets

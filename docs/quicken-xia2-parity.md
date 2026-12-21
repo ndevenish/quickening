@@ -240,3 +240,39 @@ The additional rotation residual limit removed the false accepts observed
 during development. These results cover the shared search followed by
 fresh indexing. The limit remains provisional outside the tested 0.1°
 images and simulated crystal. Keep treating unverified results as provisional.
+
+### Final cell (packet 3a)
+
+Ran DIALS and the native fit on the same packet 2 final scaled files. Counts
+agree exactly. The largest differences from DIALS were below 0.000001 Å
+and 0.000001°. All three cells also pass §5 against the separate xia2
+`p1only` runs. The table gives the native fit and outer-shell completeness
+from re-merging those files at the original resolution with `best_unit_cell`.
+Checked the CELL record of each merged MTZ.
+
+| Dataset | Spots | a, b, c (Å) | α, β, γ (°) | Outer completeness (xia2) |
+|---|---:|---|---|---|
+| 8BXT | 168638 | 133.60756 133.60756 58.47900 | 90 90 120 | 100.0% (100.0%) |
+| 9XYK | 42329 | 103.63032 66.37521 156.42397 | 90 102.02323 90 | 95.2% (95.2%) |
+| 9S04 | 759674 | 87.98444 116.86901 163.68813 | 90 90 90 | 91.4% (91.4%) |
+
+This closes the 9XYK completeness discrepancy above. These are stage
+comparisons using archived outputs. Packet 2 timings exclude the fit.
+
+The driver writes `two_theta_refine/cell.json` and includes the fit in
+`quicken-xia2.json`. Uncertainties use the residual variance and full
+inverse normal matrix propagated through the reciprocal metric. Volume
+standard deviations differ from DIALS on 8BXT (1.707 vs 1.493 Å³) and
+9XYK (10.921 vs 12.352 Å³). The cubic test checks the correlated case
+against σ(V) = 3a²σ(a). The current selection assumes the driver's single
+panel and both profile and summation integration.
+
+To reproduce, put each pair of scaled files in `$root/<dataset>/` and run
+the following from the repository in a DIALS environment.
+
+```sh
+for name in 8BXT 9XYK 9S04; do
+    (cd "$root/$name" && dials.two_theta_refine scaled.expt scaled.refl)
+done
+TWO_THETA_DATA="$root" cargo test -p quicken --lib two_theta -- --include-ignored
+```

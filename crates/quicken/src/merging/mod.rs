@@ -31,6 +31,7 @@ pub mod rfree;
 pub mod source;
 pub mod state;
 pub mod statistics;
+pub mod two_theta;
 pub mod wilson;
 
 use std::collections::BTreeMap;

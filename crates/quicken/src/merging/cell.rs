@@ -10,7 +10,7 @@ pub struct Cell {
     /// `a, b, c` (Å) and `α, β, γ` (degrees).
     pub params: [f64; 6],
     /// `(a*², b*², c*², a*b*cos γ*, a*c*cos β*, b*c*cos α*)`.
-    reciprocal_metric: [f64; 6],
+    pub(super) reciprocal_metric: [f64; 6],
 }
 
 impl Cell {

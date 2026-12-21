@@ -449,7 +449,7 @@ fn line_search(ll: &dyn Fn(&[f64]) -> Option<f64>, x: &[f64], p: &[f64], delta: 
 }
 
 /// Solve `I·p = s` by Cholesky.
-fn solve_spd(i: &[Vec<f64>], s: &[f64]) -> Option<Vec<f64>> {
+pub fn solve_spd(i: &[Vec<f64>], s: &[f64]) -> Option<Vec<f64>> {
     let n = s.len();
     let mut l = vec![vec![0.0; n]; n];
     for r in 0..n {
