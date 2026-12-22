@@ -5,7 +5,7 @@
 //! `dials.merge` filters it) and the minimal `group_*` table xia2's `_merge`
 //! writes ([`GroupSource`], already filtered).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -233,6 +233,9 @@ pub struct ScaledSource {
     bounds: Vec<usize>,
     /// The half dataset of each crystal number.
     halves: HashMap<i32, u8>,
+    /// The crystal numbers kept (a wavelength group's), when the table is
+    /// filtered to one; `None` keeps every crystal.
+    keep: Option<HashSet<i32>>,
     has_partiality: bool,
     /// Whether step 5 applies.
     combine: bool,
@@ -260,6 +263,10 @@ impl ScaledSource {
     /// Open `path`, whose crystals must be among `identifiers` (those of the
     /// paired `.expt`). `block_rows` is the nominal block length.
     ///
+    /// `wave`, when given, keeps only the rows of the named crystals (a
+    /// wavelength group's): the other crystals' rows never reach the filter,
+    /// so the counts describe the wave, not the file.
+    ///
     /// Blocks are fixed row ranges. When partials are combined each block is
     /// extended to the end of its last crystal, so a block holds all the rows
     /// of each of its crystals; a crystal's rows must then be contiguous.
@@ -268,6 +275,7 @@ impl ScaledSource {
         identifiers: &[String],
         selection: Selection,
         block_rows: usize,
+        wave: Option<&HashSet<String>>,
     ) -> Result<Self, String> {
         let name = path.display().to_string();
         let table = Table::new(path, SCALED_COLUMNS);
@@ -282,6 +290,7 @@ impl ScaledSource {
         let known: std::collections::HashSet<&str> =
             identifiers.iter().map(String::as_str).collect();
         let mut halves = HashMap::with_capacity(reader.identifiers.len());
+        let mut keep: Option<HashSet<i32>> = wave.map(|_| HashSet::new());
         for (&id, identifier) in &reader.identifiers {
             if !known.contains(identifier.as_str()) {
                 return Err(format!(
@@ -291,6 +300,11 @@ impl ScaledSource {
             let id = i32::try_from(id)
                 .map_err(|_| format!("{name}: experiment id {id} is out of range"))?;
             halves.insert(id, half_of_identifier(identifier, selection.split_seed));
+            if let (Some(wave), Some(keep)) = (wave, keep.as_mut())
+                && wave.contains(identifier.as_str())
+            {
+                keep.insert(id);
+            }
         }
         let has_partiality = reader.has("partiality");
         let combine = selection.combine_partials && has_partiality && reader.has("partial_id");
@@ -303,6 +317,7 @@ impl ScaledSource {
             selection,
             bounds,
             halves,
+            keep,
             has_partiality,
             combine,
         })
@@ -396,6 +411,7 @@ impl Source for ScaledSource {
                 partial_id: partial_id.as_deref(),
             },
             self.selection.partiality_threshold,
+            self.keep.as_ref(),
             &mut out.counts,
         )
         .map_err(|e| format!("{}: {e}", self.name))?;
@@ -460,12 +476,18 @@ fn filter_rows(
     first_row: usize,
     c: &Columns<'_>,
     partiality_threshold: f64,
+    keep: Option<&HashSet<i32>>,
     counts: &mut Counts,
 ) -> Result<Vec<Row>, String> {
     let n = c.id.len();
-    counts.rows += n as u64;
+    let mut kept = 0u64;
     let mut rows = Vec::with_capacity(n);
     for i in 0..n {
+        // Rows of another wavelength group are dropped before any counting.
+        if keep.is_some_and(|k| !k.contains(&c.id[i])) {
+            continue;
+        }
+        kept += 1;
         if c.id[i] < 0 {
             counts.unassigned += 1;
         } else if c.flags[i] & BAD_FOR_SCALING != 0 {
@@ -502,6 +524,7 @@ fn filter_rows(
         rows.retain(|r| r.partiality >= partiality_threshold || r.partiality.is_nan());
         counts.below_partiality += (before - rows.len()) as u64;
     }
+    counts.rows += kept;
     Ok(rows)
 }
 
@@ -698,6 +721,7 @@ mod tests {
                     partial_id: combine.then_some(&self.partial_id[..]),
                 },
                 threshold,
+                None,
                 &mut counts,
             )
             .unwrap();
@@ -801,6 +825,7 @@ mod tests {
                 partial_id: Some(&f.partial_id),
             },
             0.4,
+            None,
             &mut counts,
         );
         assert!(unordered.is_err_and(|e| e.contains("not together")));
@@ -882,7 +907,7 @@ mod tests {
             split: crate::merging::state::Split::Balanced,
             split_seed: 0,
         };
-        let combining = ScaledSource::open(&path, &identifiers, selection(true), 4).unwrap();
+        let combining = ScaledSource::open(&path, &identifiers, selection(true), 4, None).unwrap();
         assert_eq!(combining.bounds, [0, 7, 8, 20, 20, 20, 32, 32, 32]);
         let (observations, rows, counts) = read_all(&combining);
         // Row 4 is an outlier; rows 9 and 15 became row 9.
@@ -891,7 +916,7 @@ mod tests {
         assert_eq!(counts.observations, 30);
         assert!(rows.contains(&9) && !rows.contains(&15) && !rows.contains(&4));
         // One block gives the same observations.
-        let whole = ScaledSource::open(&path, &identifiers, selection(true), 1000).unwrap();
+        let whole = ScaledSource::open(&path, &identifiers, selection(true), 1000, None).unwrap();
         assert_eq!(whole.bounds, [0, 32]);
         assert_eq!(read_all(&whole), (observations.clone(), rows, counts));
         // The half follows the crystal.
@@ -900,14 +925,14 @@ mod tests {
         }
         // Without combining the blocks are plain row ranges, and both parts
         // fall below the threshold.
-        let plain = ScaledSource::open(&path, &identifiers, selection(false), 4).unwrap();
+        let plain = ScaledSource::open(&path, &identifiers, selection(false), 4, None).unwrap();
         assert_eq!(plain.bounds, (0..=8).map(|k| k * 4).collect::<Vec<_>>());
         let (_, rows, counts) = read_all(&plain);
         assert_eq!((counts.combined_partials, counts.below_partiality), (0, 2));
         assert!(!rows.contains(&9) && !rows.contains(&15));
         assert_eq!(counts.observations, 29);
         // A crystal that is not in the experiment list is refused.
-        let e = ScaledSource::open(&path, &identifiers[..4], selection(true), 4).unwrap_err();
+        let e = ScaledSource::open(&path, &identifiers[..4], selection(true), 4, None).unwrap_err();
         assert!(e.contains("\"c4\" is not in the experiment list"), "{e}");
         assert!(!GroupSource::matches(&path).unwrap());
     }
@@ -956,6 +981,7 @@ mod tests {
                 split_seed: 0,
             },
             4,
+            None,
         )
         .unwrap_err();
         assert!(e.contains("needs scaled reflections"), "{e}");

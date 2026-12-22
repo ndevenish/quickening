@@ -138,6 +138,28 @@ pub fn wavelength_groups(wavelengths: impl IntoIterator<Item = f64>, tolerance: 
     groups
 }
 
+/// The group index of each experiment, first-appearance order — the same
+/// assignment `wavelength_groups` derives, as a `Vec<usize>` (one per input)
+/// so the caller can keep the per-experiment wavelengths alongside.
+pub fn wavelength_group_assignments(
+    wavelengths: impl IntoIterator<Item = f64>,
+    tolerance: f64,
+) -> Vec<usize> {
+    let mut groups: Vec<f64> = Vec::new();
+    wavelengths
+        .into_iter()
+        .map(|w| {
+            for (i, g) in groups.iter().enumerate() {
+                if (w - g).abs() <= tolerance.max(1e-9 * w.abs().max(g.abs())) {
+                    return i;
+                }
+            }
+            groups.push(w);
+            groups.len() - 1
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +226,19 @@ mod tests {
             [1.0, 1.2]
         );
         assert!(wavelength_groups([], 1e-4).is_empty());
+    }
+
+    #[test]
+    fn wave_assignments_match_the_group_order() {
+        let wavelengths = [1.0, 1.2, 1.00005, 1.2, 0.777];
+        let assignments = wavelength_group_assignments(wavelengths, 1e-4);
+        assert_eq!(assignments, [0, 1, 0, 1, 2]);
+        let mut first: Vec<f64> = Vec::new();
+        for (w, g) in wavelengths.iter().zip(assignments) {
+            if first.len() <= g {
+                first.push(*w);
+            }
+        }
+        assert_eq!(first, [1.0, 1.2, 0.777]);
     }
 }
