@@ -36,8 +36,8 @@ quicken merge scaled.expt scaled.refl \
   xia2 passes 0.25), `combine_partials` (xia2: False), `anomalous` (True),
   `merging.n_bins` (20), `merging.use_internal_variance` (False), `truncate` (True),
   `french_wilson.*`, `r_free_flags.*`, `n_residues` (200, Wilson B),
-  `output.additional_stats` (xia2: True). One
-  wavelength only; fail clearly on several, and on `exclude_images`,
+  `output.additional_stats` (xia2: True). Several
+  wavelengths are merged separately (Design, below). Fail clearly on `exclude_images`,
   `assess_space_group=True`, `r_free_flags.reference` and `french_wilson.implementation=cctbx`.
   `assess_space_group` defaults to False (`dials.merge`: True), so the default run works.
   A `dials.merge` parameter that no packet has implemented yet is rejected as known but
@@ -48,6 +48,17 @@ quicken merge scaled.expt scaled.refl \
   and `table_1_stats` in `dials.merge.json`'s layout (quicken's additions, such as the
   cut statistics, under `quicken`), and the table-1 log text xia2 parses ("High
   resolution limit", "Suggested"). No HTML report, plots or xtriage.
+- **Several wavelengths** (decided 2026-12-22): experiments are grouped by
+  `wavelength_tolerance` and each group is merged on its own, as
+  `dials.split_experiments` by wavelength then `dials.merge` on each part (own median
+  cell, statistics and R-free flags). This is not `dials.merge` on the whole input, which
+  writes one MTZ with `_WAVEn` columns, one cell and one set of R-free flags. A group's
+  wavelength (to 5 decimals; two groups may not share it) names `<mtz stem>_<w>.mtz`,
+  `<checkpoints>/<w>/` and its key in the one `output.json`. One `crystal_names` or
+  `dataset_names` entry per group is taken in first-appearance order, as `dials.merge`;
+  a single name serves all. Unassigned rows are counted in the shortest wavelength's
+  group. The MTZs and JSON are written only when every group has merged. A `group_*`
+  table has no crystal identifiers, so it cannot be split.
 - **Out of scope**: multi-wavelength MTZ datasets, the space-group assessment, the HTML
   report, and the xia2 back end (a follow-on, [reduction §8.4](dials-reduction.md#84-order-and-benefit) step 3).
 

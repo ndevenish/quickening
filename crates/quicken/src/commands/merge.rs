@@ -4,10 +4,10 @@
 //! Like `dials.merge`, the command reads the crystals' cells, streams the
 //! reflections once and logs the merged intensities' counts and the
 //! statistics; `output.checkpoints` writes the arrays, the statistics and the
-//! amplitudes. A dataset with more than one wavelength is merged the way
-//! DIALS does it: the experiments are grouped by wavelength (as
-//! `dials.split_experiments` does) and each group is merged on its own, with
-//! its own MTZ, JSON entry, checkpoint dir and statistics.
+//! amplitudes. A dataset with more than one wavelength is grouped by
+//! wavelength and each group is merged on its own, as
+//! `dials.split_experiments` by wavelength and `dials.merge` on each part
+//! would, with its own MTZ, JSON entry, checkpoint dir and statistics.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -17,7 +17,7 @@ use quicken::merging::french_wilson::{self, Method, Truncated};
 use quicken::merging::report;
 use quicken::merging::resolution::{self, CC_HALF_LIMIT, Fit, Shell};
 use quicken::merging::rfree;
-use quicken::merging::source::{GroupSource, ScaledSource, Source};
+use quicken::merging::source::{GroupSource, ScaledSource, Source, Wave};
 use quicken::merging::state::{Merged, Resolution, STATE_VERSION, Selection, Split, State};
 use quicken::merging::statistics::{self, CompleteSet, Query, Settings, Statistics};
 use quicken::merging::{Accumulated, accumulate, crystals, deviations, wilson};
@@ -125,7 +125,8 @@ fn validate(params: &Params) -> Result<Resolution, String> {
 #[derive(Debug)]
 #[allow(dead_code)]
 pub struct MergeWave {
-    /// The wave's wavelength (Å), the first of its experiments.
+    /// The wave's wavelength (Å), [`dataset_wavelength`] of its experiments;
+    /// it names the wave's outputs and JSON entry.
     pub wavelength: f64,
     /// The crystals in the wave, in file order.
     pub identifiers: Vec<String>,
@@ -172,6 +173,59 @@ fn wave_checkpoint_dir(configured: &Path, wavelength: f64, multi: bool) -> PathB
         return configured.to_owned();
     }
     configured.join(format!("{wavelength:.5}"))
+}
+
+/// Fail when two waves would be written under one name: the wavelengths name
+/// the outputs to 5 decimals.
+fn check_wave_labels(wavelengths: &[f64]) -> Result<(), String> {
+    let labels: Vec<String> = wavelengths.iter().map(|w| format!("{w:.5}")).collect();
+    match duplicate(&labels) {
+        Some(label) => Err(format!(
+            "two wavelength groups are both {label} Å to 5 decimals, which names their outputs: \
+             raise wavelength_tolerance"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The MTZ crystal or dataset name of each wave, the waves being in
+/// first-appearance order. As `dials.merge`, one name per wavelength is taken
+/// in that order; a single name serves every wave, as it would the parts of a
+/// split; any other number gives the default.
+fn wave_names(given: &[String], waves: usize, default: &str, what: &str) -> Vec<String> {
+    if waves > 1 && given.len() == waves {
+        return given.to_vec();
+    }
+    if waves > 1 && given.len() > 1 {
+        warn!(
+            "{} {what} names for {waves} wavelengths, using {default}",
+            given.len()
+        );
+        return vec![default.into(); waves];
+    }
+    let name = given.first().cloned().unwrap_or_else(|| default.into());
+    vec![name; waves]
+}
+
+/// An MTZ built for a wave and not yet written.
+struct PendingMtz {
+    path: PathBuf,
+    mtz: quicken_reflection::mtz::Mtz,
+}
+
+impl PendingMtz {
+    fn write(&self) -> Result<(), String> {
+        self.mtz
+            .write_to_file(&self.path)
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        info!(
+            "Wrote {} reflections, {} columns, to {}",
+            self.mtz.hkl.len(),
+            self.mtz.columns.len() + 3,
+            self.path.display()
+        );
+        Ok(())
+    }
 }
 
 /// `quicken merge`: merge scaled intensities, as `dials.merge`.
@@ -242,15 +296,31 @@ fn run_impl(
     let mut order: Vec<usize> = (0..members.len()).collect();
     order.sort_by(|&a, &b| first_wavelengths[a].total_cmp(&first_wavelengths[b]));
 
+    // Each wave's wavelength, which also names its outputs.
+    let labels: Vec<f64> = members
+        .iter()
+        .map(|m| dataset_wavelength(&m.iter().map(|&i| wavelengths[i]).collect::<Vec<_>>()))
+        .collect();
+    check_wave_labels(&labels)?;
+    let crystal_names = wave_names(
+        &params.output.crystal_names,
+        members.len(),
+        "XTAL",
+        "crystal",
+    );
+    let dataset_names = wave_names(
+        &params.output.dataset_names,
+        members.len(),
+        "NATIVE",
+        "dataset",
+    );
+
     let asu = scale_asu::entry(&hall)
         .ok_or_else(|| format!("space group {hall:?}: no asymmetric unit table"))?;
     let group = SpaceGroup::from_name(&format!("hall:{hall}"))?;
     let multi = members.len() > 1;
     if multi {
-        let ws: Vec<String> = order
-            .iter()
-            .map(|&g| format!("{:.5}", first_wavelengths[g]))
-            .collect();
+        let ws: Vec<String> = order.iter().map(|&g| format!("{:.5}", labels[g])).collect();
         info!(
             "{} crystals in {} input pair(s), space group {hall}, wavelengths {} Å",
             identifiers.len(),
@@ -262,7 +332,7 @@ fn run_impl(
             "{} crystals in {} input pair(s), space group {hall}, wavelength {:.5} Å",
             identifiers.len(),
             pairs.len(),
-            first_wavelengths[order[0]]
+            labels[order[0]]
         );
     }
 
@@ -282,7 +352,11 @@ fn run_impl(
     // The merged `output.json`, one entry per wave.
     let mut json_keys: serde_json::Map<String, Value> = serde_json::Map::new();
 
-    for &g in &order {
+    // With several waves, no MTZ or JSON is written until every wave has
+    // merged: a failure leaves neither behind (checkpoints stay).
+    let mut pending: Vec<PendingMtz> = Vec::new();
+
+    for (position, &g) in order.iter().enumerate() {
         let loop_start = Instant::now();
         let wave_members = &members[g];
         let wave_cells: Vec<[f64; 6]> = wave_members.iter().map(|&i| cells[i]).collect();
@@ -291,6 +365,7 @@ fn run_impl(
             .iter()
             .map(|&i| identifiers[i].clone())
             .collect();
+        let wavelength = labels[g];
         // The wave's crystals, for the source filter. The .expt guard still
         // sees the pair's full identifier list.
         let wave_ids: std::collections::HashSet<String> =
@@ -315,8 +390,7 @@ fn run_impl(
         let crystals_s = loop_start.elapsed().as_secs_f64();
         if multi {
             info!(
-                "Wavelength {:.5} Å: {} experiments",
-                wave_wavelengths[0],
+                "Wavelength {wavelength:.5} Å: {} experiments",
                 wave_identifiers.len()
             );
         }
@@ -345,7 +419,10 @@ fn run_impl(
                     pair_identifiers,
                     selection,
                     block_rows,
-                    Some(&wave_ids),
+                    multi.then_some(Wave {
+                        identifiers: &wave_ids,
+                        unassigned: position == 0,
+                    }),
                 )?)
             });
         }
@@ -419,8 +496,7 @@ fn run_impl(
         }
         if c.observations == 0 {
             return Err(format!(
-                "no reflections remain after filtering for wavelength {:.5} Å",
-                wave_wavelengths[0]
+                "no reflections remain after filtering for wavelength {wavelength:.5} Å"
             ));
         }
         let normal = state.merged(false, resolution)?;
@@ -570,12 +646,11 @@ fn run_impl(
             None
         };
 
-        let wavelength = dataset_wavelength(&wave_wavelengths);
         let wave_mtz = params
             .output
             .mtz
             .as_ref()
-            .map(|p| wave_mtz_path(Path::new(p), wave_wavelengths[0], multi));
+            .map(|p| wave_mtz_path(Path::new(p), wavelength, multi));
         if let Some(path) = &wave_mtz {
             let date = dx2rs::serialize::history::iso8601(
                 std::time::SystemTime::now()
@@ -586,9 +661,6 @@ fn run_impl(
                 .trim_end_matches('Z')
                 .split_once('T')
                 .unwrap_or((&date, ""));
-            let name = |names: &[String], default: &str| {
-                names.first().cloned().unwrap_or_else(|| default.into())
-            };
             let mtz = merge_output::build_mtz(&merge_output::MtzContents {
                 title: "From quicken merge".into(),
                 history: vec![format!(
@@ -603,8 +675,8 @@ fn run_impl(
                         .project_name
                         .clone()
                         .unwrap_or_else(|| "AUTOMATIC".into()),
-                    crystal: name(&params.output.crystal_names, "XTAL"),
-                    dataset: name(&params.output.dataset_names, "NATIVE"),
+                    crystal: crystal_names[g].clone(),
+                    dataset: dataset_names[g].clone(),
                     wavelength,
                 },
                 normal: &merged_normal,
@@ -613,14 +685,15 @@ fn run_impl(
                 half_datasets: stats.as_ref().and_then(|s| s.half_datasets.as_ref()),
                 free: free.as_ref().map(|f| f.flags.as_slice()),
             })?;
-            mtz.write_to_file(path)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            info!(
-                "Wrote {} reflections, {} columns, to {}",
-                mtz.hkl.len(),
-                mtz.columns.len() + 3,
-                path.display()
-            );
+            let built = PendingMtz {
+                path: path.clone(),
+                mtz,
+            };
+            if multi {
+                pending.push(built);
+            } else {
+                built.write()?;
+            }
         }
         let extra = json!({
             "resolution": estimate.as_ref().map_or(Value::Null, CutEstimate::to_json),
@@ -661,13 +734,8 @@ fn run_impl(
             }
         }
         // The per-wave checkpoint dir, written once per wave.
-        let wave_checkpoints = keep.then(|| {
-            wave_checkpoint_dir(
-                Path::new(&params.output.checkpoints),
-                wave_wavelengths[0],
-                multi,
-            )
-        });
+        let wave_checkpoints = keep
+            .then(|| wave_checkpoint_dir(Path::new(&params.output.checkpoints), wavelength, multi));
         if let Some(dir) = &wave_checkpoints {
             let names: Vec<String> = pairs
                 .iter()
@@ -709,13 +777,16 @@ fn run_impl(
             machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
         );
         waves.push(MergeWave {
-            wavelength: wave_wavelengths[0],
+            wavelength,
             identifiers: wave_identifiers,
             mtz: wave_mtz,
             checkpoints: wave_checkpoints,
         });
     }
 
+    for mtz in &pending {
+        mtz.write()?;
+    }
     if multi && let Some(path) = &params.output.json {
         checkpoint::write_json(Path::new(path), &Value::Object(json_keys))?;
         info!("Wrote the merging statistics to {path}");
@@ -1031,5 +1102,118 @@ mod tests {
         assert_eq!(duplicate(&ids(&["a", "b", "c"])), None);
         assert_eq!(duplicate(&ids(&["b", "a", "b"])), Some("b"));
         assert_eq!(duplicate(&ids(&["", ""])), None);
+    }
+
+    #[test]
+    fn waves_need_distinct_labels() {
+        assert!(check_wave_labels(&[0.97951, 0.97953]).is_ok());
+        let e = check_wave_labels(&[1.000001, 1.000004]).unwrap_err();
+        assert!(e.contains("1.00000"), "{e}");
+    }
+
+    #[test]
+    fn names_are_taken_per_wave() {
+        let names = |given: &[&str], waves| {
+            let given: Vec<String> = given.iter().map(|s| s.to_string()).collect();
+            wave_names(&given, waves, "NATIVE", "dataset")
+        };
+        assert_eq!(names(&["PEAK", "INFL"], 2), ["PEAK", "INFL"]);
+        assert_eq!(names(&["X"], 2), ["X", "X"]);
+        assert_eq!(names(&["A", "B"], 3), ["NATIVE", "NATIVE", "NATIVE"]);
+        assert_eq!(names(&["A", "B"], 1), ["A"]);
+        assert_eq!(names(&[], 2), ["NATIVE", "NATIVE"]);
+    }
+
+    /// Two crystals at 1.2 Å and 1.0 Å and one unassigned row, merged; with
+    /// `second_bad` every row of the 1.2 Å crystal is a scaling outlier.
+    fn merge_two_waves(name: &str, second_bad: bool) -> (PathBuf, Result<MergeResult, String>) {
+        use quicken_reflection::{Column, ReflectionTable, flags};
+        let dir = std::env::temp_dir().join(format!("quicken-waves-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let crystal = json!({
+            "real_space_a": [50.0, 0.0, 0.0],
+            "real_space_b": [0.0, 60.0, 0.0],
+            "real_space_c": [0.0, 0.0, 70.0],
+            "space_group_hall_symbol": " P 1",
+        });
+        let expt = json!({
+            "__id__": "ExperimentList",
+            "experiment": [
+                {"identifier": "a", "crystal": 0, "beam": 0},
+                {"identifier": "b", "crystal": 0, "beam": 1},
+            ],
+            "crystal": [crystal],
+            "beam": [{"wavelength": 1.2}, {"wavelength": 1.0}],
+        });
+        std::fs::write(dir.join("in.expt"), expt.to_string()).unwrap();
+
+        const ROWS: i32 = 60;
+        let n = 2 * ROWS as usize + 1;
+        let mut id = vec![-1];
+        id.extend((0..2 * ROWS).map(|i| i / ROWS));
+        let row_flags = id
+            .iter()
+            .map(|&i| {
+                if second_bad && i == 0 {
+                    flags::OUTLIER_IN_SCALING
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let hkl = (0..n as i32)
+            .map(|i| [1 + i % 3, i % 4, 1 + i % 5])
+            .collect();
+        let value = (0..n).map(|i| 100.0 + (i % 7) as f64).collect();
+        let mut t = ReflectionTable::new();
+        t.insert("id", Column::Int(id)).unwrap();
+        t.insert("flags", Column::SizeT(row_flags)).unwrap();
+        t.insert("miller_index", Column::MillerIndex(hkl)).unwrap();
+        t.insert("intensity.scale.value", Column::Double(value))
+            .unwrap();
+        t.insert("intensity.scale.variance", Column::Double(vec![4.0; n]))
+            .unwrap();
+        t.insert("inverse_scale_factor", Column::Double(vec![1.0; n]))
+            .unwrap();
+        t.identifiers = [(0, "a".to_string()), (1, "b".to_string())].into();
+        quicken_reflection::refl::write(&dir.join("in.refl"), &[t]).unwrap();
+
+        let at = |file: &str| dir.join(file).display().to_string();
+        let p = params(&[
+            "truncate=False",
+            &format!("output.mtz={}", at("merged.mtz")),
+            &format!("output.json={}", at("merged.json")),
+            "output.dataset_names=PEAK INFL",
+        ]);
+        let inputs = [dir.join("in.expt"), dir.join("in.refl")];
+        let result = run_impl(&p, &inputs, Some(1));
+        (dir, result)
+    }
+
+    #[test]
+    fn two_wavelengths_are_merged_apart() {
+        let (dir, result) = merge_two_waves("ok", false);
+        let waves = result.unwrap().waves;
+        assert_eq!(
+            waves.iter().map(|w| w.wavelength).collect::<Vec<_>>(),
+            [1.0, 1.2]
+        );
+        assert!(dir.join("merged_1.00000.mtz").is_file());
+        assert!(dir.join("merged_1.20000.mtz").is_file());
+        let text = std::fs::read_to_string(dir.join("merged.json")).unwrap();
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert!(json.get("1.00000").is_some() && json.get("1.20000").is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_wave_leaves_no_mtz_or_json() {
+        // The shorter wavelength merges first; the longer then has nothing.
+        let (dir, result) = merge_two_waves("bad", true);
+        let e = result.unwrap_err();
+        assert!(e.contains("no reflections remain"), "{e}");
+        assert!(!dir.join("merged_1.00000.mtz").exists());
+        assert!(!dir.join("merged.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
