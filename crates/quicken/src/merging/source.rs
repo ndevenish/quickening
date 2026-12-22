@@ -5,7 +5,7 @@
 //! `dials.merge` filters it) and the minimal `group_*` table xia2's `_merge`
 //! writes ([`GroupSource`], already filtered).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -233,9 +233,40 @@ pub struct ScaledSource {
     bounds: Vec<usize>,
     /// The half dataset of each crystal number.
     halves: HashMap<i32, u8>,
+    /// The rows left to other wavelength groups.
+    skip: Skip,
     has_partiality: bool,
     /// Whether step 5 applies.
     combine: bool,
+}
+
+/// The crystals of one wavelength group, for [`ScaledSource::open`].
+#[derive(Debug, Clone, Copy)]
+pub struct Wave<'a> {
+    /// The identifiers of the group's crystals.
+    pub identifiers: &'a HashSet<String>,
+    /// Whether this group counts the rows with no experiment (`id` < 0), so
+    /// that each is counted once over the groups.
+    pub unassigned: bool,
+}
+
+/// The rows of a table that belong to another wavelength group. They are
+/// dropped before any counting. A row whose `id` has no identifier belongs to
+/// none, and fails as it does without groups.
+#[derive(Debug, Default)]
+struct Skip {
+    crystals: HashSet<i32>,
+    unassigned: bool,
+}
+
+impl Skip {
+    fn skips(&self, id: i32) -> bool {
+        if id < 0 {
+            self.unassigned
+        } else {
+            self.crystals.contains(&id)
+        }
+    }
 }
 
 /// The columns [`ScaledSource`] reads.
@@ -260,6 +291,9 @@ impl ScaledSource {
     /// Open `path`, whose crystals must be among `identifiers` (those of the
     /// paired `.expt`). `block_rows` is the nominal block length.
     ///
+    /// `wave`, when given, leaves out the rows of the other wavelength
+    /// groups' crystals, so the counts describe the wave, not the file.
+    ///
     /// Blocks are fixed row ranges. When partials are combined each block is
     /// extended to the end of its last crystal, so a block holds all the rows
     /// of each of its crystals; a crystal's rows must then be contiguous.
@@ -268,6 +302,7 @@ impl ScaledSource {
         identifiers: &[String],
         selection: Selection,
         block_rows: usize,
+        wave: Option<Wave<'_>>,
     ) -> Result<Self, String> {
         let name = path.display().to_string();
         let table = Table::new(path, SCALED_COLUMNS);
@@ -282,6 +317,10 @@ impl ScaledSource {
         let known: std::collections::HashSet<&str> =
             identifiers.iter().map(String::as_str).collect();
         let mut halves = HashMap::with_capacity(reader.identifiers.len());
+        let mut skip = Skip {
+            crystals: HashSet::new(),
+            unassigned: wave.is_some_and(|w| !w.unassigned),
+        };
         for (&id, identifier) in &reader.identifiers {
             if !known.contains(identifier.as_str()) {
                 return Err(format!(
@@ -291,6 +330,9 @@ impl ScaledSource {
             let id = i32::try_from(id)
                 .map_err(|_| format!("{name}: experiment id {id} is out of range"))?;
             halves.insert(id, half_of_identifier(identifier, selection.split_seed));
+            if wave.is_some_and(|w| !w.identifiers.contains(identifier)) {
+                skip.crystals.insert(id);
+            }
         }
         let has_partiality = reader.has("partiality");
         let combine = selection.combine_partials && has_partiality && reader.has("partial_id");
@@ -303,6 +345,7 @@ impl ScaledSource {
             selection,
             bounds,
             halves,
+            skip,
             has_partiality,
             combine,
         })
@@ -396,6 +439,7 @@ impl Source for ScaledSource {
                 partial_id: partial_id.as_deref(),
             },
             self.selection.partiality_threshold,
+            &self.skip,
             &mut out.counts,
         )
         .map_err(|e| format!("{}: {e}", self.name))?;
@@ -460,12 +504,17 @@ fn filter_rows(
     first_row: usize,
     c: &Columns<'_>,
     partiality_threshold: f64,
+    skip: &Skip,
     counts: &mut Counts,
 ) -> Result<Vec<Row>, String> {
     let n = c.id.len();
-    counts.rows += n as u64;
+    let mut kept = 0u64;
     let mut rows = Vec::with_capacity(n);
     for i in 0..n {
+        if skip.skips(c.id[i]) {
+            continue;
+        }
+        kept += 1;
         if c.id[i] < 0 {
             counts.unassigned += 1;
         } else if c.flags[i] & BAD_FOR_SCALING != 0 {
@@ -502,6 +551,7 @@ fn filter_rows(
         rows.retain(|r| r.partiality >= partiality_threshold || r.partiality.is_nan());
         counts.below_partiality += (before - rows.len()) as u64;
     }
+    counts.rows += kept;
     Ok(rows)
 }
 
@@ -698,6 +748,7 @@ mod tests {
                     partial_id: combine.then_some(&self.partial_id[..]),
                 },
                 threshold,
+                &Skip::default(),
                 &mut counts,
             )
             .unwrap();
@@ -801,6 +852,7 @@ mod tests {
                 partial_id: Some(&f.partial_id),
             },
             0.4,
+            &Skip::default(),
             &mut counts,
         );
         assert!(unordered.is_err_and(|e| e.contains("not together")));
@@ -882,7 +934,7 @@ mod tests {
             split: crate::merging::state::Split::Balanced,
             split_seed: 0,
         };
-        let combining = ScaledSource::open(&path, &identifiers, selection(true), 4).unwrap();
+        let combining = ScaledSource::open(&path, &identifiers, selection(true), 4, None).unwrap();
         assert_eq!(combining.bounds, [0, 7, 8, 20, 20, 20, 32, 32, 32]);
         let (observations, rows, counts) = read_all(&combining);
         // Row 4 is an outlier; rows 9 and 15 became row 9.
@@ -891,7 +943,7 @@ mod tests {
         assert_eq!(counts.observations, 30);
         assert!(rows.contains(&9) && !rows.contains(&15) && !rows.contains(&4));
         // One block gives the same observations.
-        let whole = ScaledSource::open(&path, &identifiers, selection(true), 1000).unwrap();
+        let whole = ScaledSource::open(&path, &identifiers, selection(true), 1000, None).unwrap();
         assert_eq!(whole.bounds, [0, 32]);
         assert_eq!(read_all(&whole), (observations.clone(), rows, counts));
         // The half follows the crystal.
@@ -900,14 +952,14 @@ mod tests {
         }
         // Without combining the blocks are plain row ranges, and both parts
         // fall below the threshold.
-        let plain = ScaledSource::open(&path, &identifiers, selection(false), 4).unwrap();
+        let plain = ScaledSource::open(&path, &identifiers, selection(false), 4, None).unwrap();
         assert_eq!(plain.bounds, (0..=8).map(|k| k * 4).collect::<Vec<_>>());
         let (_, rows, counts) = read_all(&plain);
         assert_eq!((counts.combined_partials, counts.below_partiality), (0, 2));
         assert!(!rows.contains(&9) && !rows.contains(&15));
         assert_eq!(counts.observations, 29);
         // A crystal that is not in the experiment list is refused.
-        let e = ScaledSource::open(&path, &identifiers[..4], selection(true), 4).unwrap_err();
+        let e = ScaledSource::open(&path, &identifiers[..4], selection(true), 4, None).unwrap_err();
         assert!(e.contains("\"c4\" is not in the experiment list"), "{e}");
         assert!(!GroupSource::matches(&path).unwrap());
     }
@@ -956,9 +1008,66 @@ mod tests {
                 split_seed: 0,
             },
             4,
+            None,
         )
         .unwrap_err();
         assert!(e.contains("needs scaled reflections"), "{e}");
+    }
+
+    #[test]
+    fn a_wave_leaves_out_only_the_other_waves_rows() {
+        use quicken_reflection::ReflectionTable;
+        // Crystals 0 and 1, an unassigned row and an id with no identifier.
+        let id = vec![-1, 0, 0, 1, 1, 1];
+        let mut f = Fixture::new(id.len());
+        f.id = id;
+        let mut t = ReflectionTable::new();
+        t.insert("id", Column::Int(f.id)).unwrap();
+        t.insert("flags", Column::SizeT(f.flags)).unwrap();
+        t.insert("miller_index", Column::MillerIndex(f.hkl))
+            .unwrap();
+        t.insert("intensity.scale.value", Column::Double(f.value))
+            .unwrap();
+        t.insert("intensity.scale.variance", Column::Double(f.variance))
+            .unwrap();
+        t.insert("inverse_scale_factor", Column::Double(f.scale))
+            .unwrap();
+        t.identifiers = [(0, "a".to_string()), (1, "b".to_string())].into();
+        let path = tmp("waves.refl");
+        quicken_reflection::refl::write(&path, &[t]).unwrap();
+        let identifiers = ["a".to_string(), "b".to_string()];
+        let selection = Selection {
+            partiality_threshold: 0.4,
+            combine_partials: true,
+            split: crate::merging::state::Split::Balanced,
+            split_seed: 0,
+        };
+        let counts = |wave: &str, unassigned| {
+            let ids = HashSet::from([wave.to_string()]);
+            let wave = Wave {
+                identifiers: &ids,
+                unassigned,
+            };
+            let source = ScaledSource::open(&path, &identifiers, selection, 100, Some(wave));
+            let (_, _, c) = read_all(&source.unwrap());
+            (c.rows, c.unassigned, c.observations)
+        };
+        assert_eq!(counts("a", true), (3, 1, 2));
+        assert_eq!(counts("b", false), (3, 0, 3));
+
+        // An id with no identifier belongs to no wave: still an error.
+        let mut t = quicken_reflection::refl::read(&path).unwrap().remove(0);
+        t.identifiers.remove(&1);
+        let bad = tmp("waves-unmapped.refl");
+        quicken_reflection::refl::write(&bad, &[t]).unwrap();
+        let ids = HashSet::from(["a".to_string()]);
+        let wave = Wave {
+            identifiers: &ids,
+            unassigned: false,
+        };
+        let source = ScaledSource::open(&bad, &identifiers, selection, 100, Some(wave)).unwrap();
+        let e = source.read(0, false).unwrap_err();
+        assert!(e.contains("with no experiment identifier"), "{e}");
     }
 
     #[test]

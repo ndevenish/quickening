@@ -47,8 +47,8 @@ d_max = None
 wavelength_tolerance = 1e-4
   .type = float(value_min=0)
   .help = "Absolute tolerance for determining wavelength grouping for merging."
-          " quicken merges one wavelength: it fails if the experiments form"
-          " more than one group."
+          " Each group is merged on its own, with its own MTZ and checkpoint"
+          " directory, named by its wavelength."
 
 combine_partials = True
   .type = bool
