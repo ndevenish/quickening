@@ -51,13 +51,15 @@ quicken merge scaled.expt scaled.refl \
 - **Several wavelengths** (decided 2026-12-22): experiments are grouped by
   `wavelength_tolerance` and each group is merged on its own, as
   `dials.split_experiments` by wavelength then `dials.merge` on each part (own median
-  cell, statistics and R-free flags). This is not `dials.merge` on the whole input, which
-  writes one MTZ with `_WAVEn` columns, one cell and one set of R-free flags. A group's
+  cell and statistics). The R-free flags are the exception: one largest flag and one set of
+  lattice-symmetry classes, from the groups' combined reflections and the median cell of
+  all crystals, so a reflection is flagged alike in every file. This is not `dials.merge` on the whole input, which
+  writes one MTZ with `_WAVEn` columns and one cell. A group's
   wavelength (to 5 decimals; two groups may not share it) names `<mtz stem>_<w>.mtz`,
   `<checkpoints>/<w>/` and its key in the one `output.json`. One `crystal_names` or
   `dataset_names` entry per group is taken in first-appearance order, as `dials.merge`;
   a single name serves all. Unassigned rows are counted in the shortest wavelength's
-  group. The MTZs and JSON are written only when every group has merged. A `group_*`
+  group. Nothing is written until every group has merged. A `group_*`
   table has no crystal identifiers, so it cannot be split.
 - **Out of scope**: multi-wavelength MTZ datasets, the space-group assessment, the HTML
   report, and the xia2 back end (a follow-on, [reduction §8.4](dials-reduction.md#84-order-and-benefit) step 3).

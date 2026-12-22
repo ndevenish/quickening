@@ -20,7 +20,7 @@ use quicken::merging::rfree;
 use quicken::merging::source::{GroupSource, ScaledSource, Source, Wave};
 use quicken::merging::state::{Merged, Resolution, STATE_VERSION, Selection, Split, State};
 use quicken::merging::statistics::{self, CompleteSet, Query, Settings, Statistics};
-use quicken::merging::{Accumulated, accumulate, crystals, deviations, wilson};
+use quicken::merging::{Accumulated, Kept, accumulate, crystals, deviations, wilson};
 use quicken_index::scale_asu;
 use quicken_index::symmetry::SpaceGroup;
 use quicken_reflection::mtz::MtzDataset;
@@ -207,25 +207,18 @@ fn wave_names(given: &[String], waves: usize, default: &str, what: &str) -> Vec<
     vec![name; waves]
 }
 
-/// An MTZ built for a wave and not yet written.
-struct PendingMtz {
-    path: PathBuf,
-    mtz: quicken_reflection::mtz::Mtz,
-}
-
-impl PendingMtz {
-    fn write(&self) -> Result<(), String> {
-        self.mtz
-            .write_to_file(&self.path)
-            .map_err(|e| format!("{}: {e}", self.path.display()))?;
-        info!(
-            "Wrote {} reflections, {} columns, to {}",
-            self.mtz.hkl.len(),
-            self.mtz.columns.len() + 3,
-            self.path.display()
-        );
-        Ok(())
-    }
+/// What one wave's merge leaves for its outputs, which are written once every
+/// wave has merged: the R-free flags are chosen from all of them.
+struct Merge {
+    state: State,
+    kept: Vec<Kept>,
+    stats: Option<Statistics>,
+    estimate: Option<CutEstimate>,
+    truncated: Option<Truncated>,
+    merged_normal: Merged,
+    merged_anom: Option<Merged>,
+    wilson_b: Result<f64, String>,
+    table_1: Option<String>,
 }
 
 /// `quicken merge`: merge scaled intensities, as `dials.merge`.
@@ -348,13 +341,9 @@ fn run_impl(
     let block_rows = params.merging.block_rows;
     let keep = !params.output.checkpoints.is_empty();
 
-    let mut waves: Vec<MergeWave> = Vec::with_capacity(order.len());
-    // The merged `output.json`, one entry per wave.
-    let mut json_keys: serde_json::Map<String, Value> = serde_json::Map::new();
-
-    // With several waves, no MTZ or JSON is written until every wave has
-    // merged: a failure leaves neither behind (checkpoints stay).
-    let mut pending: Vec<PendingMtz> = Vec::new();
+    // Nothing is written until every wave has merged: a failure leaves no
+    // outputs behind.
+    let mut merges: Vec<Merge> = Vec::with_capacity(order.len());
 
     for (position, &g) in order.iter().enumerate() {
         let loop_start = Instant::now();
@@ -639,13 +628,65 @@ fn run_impl(
             report::format_statistics(&t)
         });
 
-        // R-free flags, on the merged reflections.
-        let free = if params.r_free_flags.generate {
-            Some(free_flags(&merged_normal, &cell, &group, asu, params)?)
-        } else {
-            None
-        };
+        info!(
+            "Time: crystals {crystals_s:.2} s, opening {open_s:.2} s, first pass {pass_s:.2} s and \
+             second pass {pass2_s:.2} s on {threads} thread(s), statistics {stats_s:.2} s, \
+             amplitudes {fw_s:.2} s, Wilson B {:.2} s",
+            outputs.elapsed().as_secs_f64()
+        );
+        merges.push(Merge {
+            state,
+            kept,
+            stats,
+            estimate,
+            truncated,
+            merged_normal,
+            merged_anom,
+            wilson_b,
+            table_1,
+        });
+    }
 
+    // One set of R-free flags for all the waves, so that a reflection is in
+    // the test set of every wave's file or of none.
+    let outputs = Instant::now();
+    let r_free = if params.r_free_flags.generate {
+        let cell = match &params.best_unit_cell {
+            Some(text) => Cell::parse(text).map_err(|e| format!("best_unit_cell: {e}"))?,
+            None => Cell::new(median_cell(&cells))?,
+        }
+        .symmetrized(&group)?;
+        let mut hkl: Vec<[i32; 3]> = merges
+            .iter()
+            .flat_map(|m| m.merged_normal.hkl.iter().copied())
+            .collect();
+        hkl.sort_unstable();
+        hkl.dedup();
+        Some(FreeSet::new(&hkl, &cell, &group, asu, params)?)
+    } else {
+        None
+    };
+
+    let mut waves: Vec<MergeWave> = Vec::with_capacity(order.len());
+    // The merged `output.json`, one entry per wave.
+    let mut json_keys: serde_json::Map<String, Value> = serde_json::Map::new();
+
+    for (&g, merge) in order.iter().zip(&merges) {
+        let Merge {
+            state,
+            kept,
+            stats,
+            estimate,
+            truncated,
+            merged_normal,
+            merged_anom,
+            wilson_b,
+            table_1,
+        } = merge;
+        let wavelength = labels[g];
+        let cell = state.cell()?;
+        let cut = estimate.as_ref().and_then(|e| e.cut.as_ref());
+        let free = r_free.as_ref().map(|set| set.flags(&merged_normal.hkl));
         let wave_mtz = params
             .output
             .mtz
@@ -679,21 +720,20 @@ fn run_impl(
                     dataset: dataset_names[g].clone(),
                     wavelength,
                 },
-                normal: &merged_normal,
+                normal: merged_normal,
                 anomalous: merged_anom.as_ref(),
                 truncated: truncated.as_ref(),
                 half_datasets: stats.as_ref().and_then(|s| s.half_datasets.as_ref()),
                 free: free.as_ref().map(|f| f.flags.as_slice()),
             })?;
-            let built = PendingMtz {
-                path: path.clone(),
-                mtz,
-            };
-            if multi {
-                pending.push(built);
-            } else {
-                built.write()?;
-            }
+            mtz.write_to_file(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            info!(
+                "Wrote {} reflections, {} columns, to {}",
+                mtz.hkl.len(),
+                mtz.columns.len() + 3,
+                path.display()
+            );
         }
         let extra = json!({
             "resolution": estimate.as_ref().map_or(Value::Null, CutEstimate::to_json),
@@ -744,8 +784,8 @@ fn run_impl(
             checkpoint::write(
                 dir,
                 &names,
-                &state,
-                &kept,
+                state,
+                kept,
                 resolution,
                 block_rows,
                 stats.as_ref().map(|s| {
@@ -767,26 +807,20 @@ fn run_impl(
             )?;
             info!("Checkpoints written to {}", dir.display());
         }
-        info!(
-            "Time: crystals {crystals_s:.2} s, opening {open_s:.2} s, first pass {pass_s:.2} s and \
-             second pass {pass2_s:.2} s on {threads} thread(s), statistics {stats_s:.2} s, \
-             amplitudes {fw_s:.2} s, Wilson B, R-free flags and outputs {:.2} s, \
-             total {:.2} s{}",
-            outputs.elapsed().as_secs_f64(),
-            start.elapsed().as_secs_f64(),
-            machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
-        );
         waves.push(MergeWave {
             wavelength,
-            identifiers: wave_identifiers,
+            identifiers: state.identifiers.clone(),
             mtz: wave_mtz,
             checkpoints: wave_checkpoints,
         });
     }
 
-    for mtz in &pending {
-        mtz.write()?;
-    }
+    info!(
+        "R-free flags and outputs {:.2} s; total {:.2} s{}",
+        outputs.elapsed().as_secs_f64(),
+        start.elapsed().as_secs_f64(),
+        machine::peak_rss_mb().map_or(String::new(), |mb| format!("; peak RSS {mb:.0} MB"))
+    );
     if multi && let Some(path) = &params.output.json {
         checkpoint::write_json(Path::new(path), &Value::Object(json_keys))?;
         info!("Wrote the merging statistics to {path}");
@@ -855,69 +889,95 @@ struct Free {
     lattice_order: usize,
 }
 
-/// DIALS' `generate_r_free_flags` on the merged reflections (`rfree`), with
-/// `relative_to_complete_set` counting the complete set in their d range.
-fn free_flags(
-    merged: &Merged,
-    cell: &Cell,
-    group: &SpaceGroup,
-    asu: &scale_asu::Asu,
-    params: &Params,
-) -> Result<Free, String> {
-    let f = &params.r_free_flags;
-    let n_set = if f.relative_to_complete_set {
-        let (mut d_max, mut d_min) = merged
-            .hkl
+/// The choices of DIALS' `generate_r_free_flags` (`rfree`): the largest flag
+/// and the lattice-symmetry classes, from which the flags of any reflections
+/// follow.
+struct FreeSet {
+    classes: rfree::Classes,
+    flag_max: i64,
+    fraction: f64,
+    /// The size of the set the fraction applies to.
+    n_set: usize,
+    seed: u64,
+}
+
+impl FreeSet {
+    /// For the merged reflections `hkl`, with `relative_to_complete_set`
+    /// counting the complete set in their d range.
+    fn new(
+        hkl: &[[i32; 3]],
+        cell: &Cell,
+        group: &SpaceGroup,
+        asu: &scale_asu::Asu,
+        params: &Params,
+    ) -> Result<Self, String> {
+        let f = &params.r_free_flags;
+        let n_set = if f.relative_to_complete_set {
+            let (mut d_max, mut d_min) = hkl
+                .iter()
+                .map(|&h| cell.d(h))
+                .fold((0.0f64, f64::INFINITY), |(hi, lo), d| {
+                    (hi.max(d), lo.min(d))
+                });
+            // As DIALS: `if params.r_free_flags.d_max:` (so 0 is no limit).
+            if let Some(x) = f.d_max.filter(|x| *x != 0.0) {
+                d_max = d_max.max(x);
+            }
+            if let Some(x) = f.d_min.filter(|x| *x != 0.0) {
+                d_min = d_min.min(x);
+            }
+            let generator_d_min = d_min - f.d_eps;
+            CompleteSet::new(cell, group, asu, generator_d_min)?
+                .count(&Query {
+                    d_min: generator_d_min,
+                    exact_d_min: false,
+                    filter_d_max: Some(d_max + f.d_eps),
+                    filter_d_min: None,
+                })
+                .all
+        } else {
+            hkl.len()
+        };
+        let (flag_max, fraction) = rfree::flag_max(n_set, f.fraction, f.max_free)?;
+        let classes = rfree::Classes::new(
+            cell,
+            group,
+            f.use_lattice_symmetry,
+            f.lattice_symmetry_max_delta,
+        )?;
+        Ok(Self {
+            classes,
+            flag_max,
+            fraction,
+            n_set,
+            seed: f.seed,
+        })
+    }
+
+    fn flags(&self, hkl: &[[i32; 3]]) -> Free {
+        let class: Vec<[i32; 3]> = hkl.iter().map(|&h| self.classes.class(h)).collect();
+        let flags: Vec<i32> = class
             .iter()
-            .map(|&h| cell.d(h))
-            .fold((0.0f64, f64::INFINITY), |(hi, lo), d| {
-                (hi.max(d), lo.min(d))
-            });
-        // As DIALS: `if params.r_free_flags.d_max:` (so 0 is no limit).
-        if let Some(x) = f.d_max.filter(|x| *x != 0.0) {
-            d_max = d_max.max(x);
+            .map(|&c| rfree::flag(c, self.seed, self.flag_max))
+            .collect();
+        info!(
+            "R-free flags: {} of {} reflections in the test set (flags 0 to {}, fraction \
+             {:.4} of {}), lattice symmetry of order {}",
+            flags.iter().filter(|&&x| x == 0).count(),
+            flags.len(),
+            self.flag_max,
+            self.fraction,
+            self.n_set,
+            self.classes.lattice_order
+        );
+        Free {
+            flags,
+            classes: class,
+            flag_max: self.flag_max,
+            n_set: self.n_set,
+            lattice_order: self.classes.lattice_order,
         }
-        if let Some(x) = f.d_min.filter(|x| *x != 0.0) {
-            d_min = d_min.min(x);
-        }
-        let generator_d_min = d_min - f.d_eps;
-        CompleteSet::new(cell, group, asu, generator_d_min)?
-            .count(&Query {
-                d_min: generator_d_min,
-                exact_d_min: false,
-                filter_d_max: Some(d_max + f.d_eps),
-                filter_d_min: None,
-            })
-            .all
-    } else {
-        merged.hkl.len()
-    };
-    let (flag_max, fraction) = rfree::flag_max(n_set, f.fraction, f.max_free)?;
-    let classes = rfree::Classes::new(
-        cell,
-        group,
-        f.use_lattice_symmetry,
-        f.lattice_symmetry_max_delta,
-    )?;
-    let class: Vec<[i32; 3]> = merged.hkl.iter().map(|&h| classes.class(h)).collect();
-    let flags: Vec<i32> = class
-        .iter()
-        .map(|&c| rfree::flag(c, f.seed, flag_max))
-        .collect();
-    info!(
-        "R-free flags: {} of {} reflections in the test set (flags 0 to {flag_max}, fraction \
-         {fraction:.4} of {n_set}), lattice symmetry of order {}",
-        flags.iter().filter(|&&x| x == 0).count(),
-        flags.len(),
-        classes.lattice_order
-    );
-    Ok(Free {
-        flags,
-        classes: class,
-        flag_max,
-        n_set,
-        lattice_order: classes.lattice_order,
-    })
+    }
 }
 
 /// The MTZ dataset's wavelength: the crystals' common wavelength, or their
@@ -1161,8 +1221,13 @@ mod tests {
                 }
             })
             .collect();
+        // The second crystal's rows reach further, so each wave on its own
+        // would count a different complete set.
         let hkl = (0..n as i32)
-            .map(|i| [1 + i % 3, i % 4, 1 + i % 5])
+            .map(|i| {
+                let reach = if i > ROWS { 2 } else { 1 };
+                [1 + i % 3, i % 4, reach * (1 + i % 5)]
+            })
             .collect();
         let value = (0..n).map(|i| 100.0 + (i % 7) as f64).collect();
         let mut t = ReflectionTable::new();
@@ -1202,7 +1267,11 @@ mod tests {
         assert!(dir.join("merged_1.20000.mtz").is_file());
         let text = std::fs::read_to_string(dir.join("merged.json")).unwrap();
         let json: Value = serde_json::from_str(&text).unwrap();
-        assert!(json.get("1.00000").is_some() && json.get("1.20000").is_some());
+        let free = |w: &str| json[w]["quicken"]["r_free_flags"].clone();
+        for key in ["flag_max", "n_set"] {
+            assert!(free("1.00000")[key].is_u64());
+            assert_eq!(free("1.00000")[key], free("1.20000")[key], "{key}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
